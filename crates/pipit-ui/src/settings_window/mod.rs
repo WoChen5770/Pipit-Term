@@ -12,16 +12,19 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::input::{InputEvent, InputState};
+use gpui_kit::component::color_picker::{ColorPickerEvent, ColorPickerState};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::scroll::ScrollableElement;
-use gpui_kit::component::select::{SearchableVec, SelectEvent, SelectItem, SelectState};
+use gpui_kit::component::select::{
+    SearchableVec, Select, SelectDelegate, SelectEvent, SelectItem, SelectState,
+};
 use gpui_kit::component::{Icon, Sizable, ThemeMode, TitleBar, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use parking_lot::RwLock;
 use pipit_core::{
     AppLanguage, AppSettings, AppearanceMode, HighlightRule, ResolvedLanguage, SettingsEvent,
-    SettingsStore, VaultEvent,
+    SettingsStore, RgbColor, VaultEvent,
 };
 use pipit_vault::{VaultService, VaultUnlockAttempt};
 use tokio::runtime::Handle as TokioHandle;
@@ -32,7 +35,7 @@ use crate::actions::{CloseTab, Quit};
 use crate::design_tokens::{PREFS_SIDEBAR_WIDTH_PX, SPACE_1, SPACE_2, SPACE_3, SPACE_6, SPACE_8};
 use crate::i18n::tr;
 use crate::themes::ThemeRegistry;
-use crate::ui_kit::{reset_secret_input, small_input};
+use crate::ui_kit::reset_secret_input;
 use crate::ui_theme::{UiSemanticPalette, apply_ui_theme_from_settings};
 
 /// Semantic visual tone for the Preferences window top feedback banner.
@@ -46,6 +49,62 @@ pub(crate) enum BannerTone {
 
 /// How long a centered transient toast stays visible before dismissing itself.
 const SETTINGS_TOAST_MS: u64 = 2_400;
+pub(super) const SETTINGS_INPUT_MAX_WIDTH_PX: f32 = 360.0;
+pub(super) const SETTINGS_SELECT_WIDTH_PX: f32 = 196.0;
+pub(super) const SETTINGS_WIDE_CONTROL_MAX_WIDTH_PX: f32 = 320.0;
+pub(super) const SETTINGS_MENU_WIDTH_PX: f32 = 240.0;
+
+fn hsla_from_accent(color: RgbColor) -> Hsla {
+    rgb(color.to_u32()).into()
+}
+
+fn accent_from_hsla(color: Hsla) -> RgbColor {
+    let rgba: Rgba = color.into();
+    let channel = |value: f32| (value.clamp(0.0, 1.0) * 255.0).round() as u8;
+    RgbColor::new(channel(rgba.r), channel(rgba.g), channel(rgba.b))
+}
+
+/// Semantic-palette single-line input matching the Hosts and Library controls.
+pub(super) fn settings_input(state: &Entity<InputState>, palette: &UiSemanticPalette) -> Input {
+    Input::new(state)
+        .appearance(false)
+        .bordered(false)
+        .w_full()
+        .max_w(px(SETTINGS_INPUT_MAX_WIDTH_PX))
+        .h(palette.style.control_h_sm())
+        .px(px(10.0))
+        .py_0()
+        .text_size(palette.font_item())
+        .text_color(palette.text_primary)
+        .bg(palette.card)
+        .border_1()
+        .border_color(palette.border_subtle)
+        .rounded(palette.radius_control())
+}
+
+/// Semantic-palette dropdown trigger matching the compact controls in the main UI.
+pub(super) fn settings_select<D>(
+    select: Select<D>,
+    palette: &UiSemanticPalette,
+) -> Select<D>
+where
+    D: SelectDelegate + 'static,
+    D::Item: SelectItem,
+    <D::Item as SelectItem>::Value: PartialEq + Clone,
+{
+    select
+        .appearance(false)
+        .w_full()
+        .h(palette.style.control_h_sm())
+        .px(px(10.0))
+        .py(px(0.0))
+        .text_size(palette.font_item())
+        .text_color(palette.text_primary)
+        .bg(palette.card)
+        .border_1()
+        .border_color(palette.border_subtle)
+        .rounded(palette.radius_control())
+}
 
 /// Logical sidebar groups for the Preferences window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -193,7 +252,7 @@ impl SettingsSection {
                 "ssh network keepalive reconnect sftp auto open auto upload editor remote monitor docker podman cpu memory disk processes ports gpu npu poll interval 网络 心跳 重连 编辑器 远程监控 采样 轮询 频率"
             }
             Self::VaultSecurity => {
-                "vault security lock timeout sleep wake biometric touch id windows hello master password known hosts fingerprint revoke 保险库 安全 锁定 休眠 生物识别 主密码 指纹 主机密钥"
+                "vault security workspace lock auto lock timeout sleep wake biometric touch id windows hello master password known hosts fingerprint revoke 保险库 安全 工作台锁定 自动锁定 休眠 生物识别 主密码 指纹 主机密钥"
             }
             Self::Cloud => {
                 "cloud sync data webdav gist s3 r2 minio gitlab gitea forgejo gogs google drive auto sync interval push restore scope hosts credentials snippets notes 云同步 多云 自动同步 定时同步 同步到远端 恢复 同步内容"
@@ -563,6 +622,7 @@ pub struct SettingsWindow {
     pub(crate) shell_picker: Entity<SelectState<ShellChoices>>,
     pub(crate) detected_shells: Vec<String>,
     pub(crate) ui_font_picker: Entity<SelectState<UiFontChoices>>,
+    pub(crate) accent_picker: Entity<ColorPickerState>,
     pub(crate) available_ui_fonts: Vec<String>,
     typography: typography::TypographyControls,
     // Highlighting form inputs & modal state
@@ -578,6 +638,7 @@ pub struct SettingsWindow {
     pub(crate) new_pw_input: Entity<InputState>,
     pub(crate) confirm_pw_input: Entity<InputState>,
     pub(crate) pw_change_busy: bool,
+    pub(crate) pw_change_disable_unlock: bool,
     pub(crate) biometric_pw_input: Entity<InputState>,
     pub(crate) biometric_enrollment_attempt: Option<VaultUnlockAttempt>,
     pub(crate) known_host_filter_input: Entity<InputState>,
@@ -711,6 +772,12 @@ impl SettingsWindow {
                 cx,
             );
         }
+        let initial_accent = settings
+            .accent_color
+            .map(hsla_from_accent)
+            .unwrap_or_else(|| UiSemanticPalette::current(cx).accent);
+        let accent_picker =
+            cx.new(|cx| ColorPickerState::new(window, cx).default_value(initial_accent));
 
         let hl_name_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder(tr(
@@ -745,8 +812,8 @@ impl SettingsWindow {
             InputState::new(window, cx)
                 .placeholder(tr(
                     lang,
-                    "New Master Password (min 4 chars)",
-                    "新主密码（至少 4 个字符）",
+                    "New Master Password (min 6 chars)",
+                    "新主密码（至少 6 个字符）",
                 ))
                 .masked(true)
         });
@@ -799,21 +866,22 @@ impl SettingsWindow {
                         let next_shell = value.clone();
                         if this.mutate_settings(cx, |cfg| cfg.default_shell = next_shell.clone()) {
                             let l = this.lang();
-                            this.set_banner(
+                            this.show_toast(
                                 BannerTone::Success,
                                 if next_shell.is_empty() {
                                     tr(
                                         l,
-                                        "Local terminal reset to system default (applies to new local terminals).",
-                                        "本地终端已设为默认（对新建本地终端生效）。",
+                                        "Default restored",
+                                        "已恢复默认",
                                     )
                                 } else {
                                     tr(
                                         l,
-                                        "Local terminal shell updated (applies to new local terminals).",
-                                        "本地终端已更新（对新建本地终端生效）。",
+                                        "Shell updated",
+                                        "终端已更新",
                                     )
                                 },
+                                cx,
                             );
                         }
                     }
@@ -833,6 +901,24 @@ impl SettingsWindow {
                     }
                 },
             ),
+            cx.subscribe_in(
+                &accent_picker,
+                window,
+                |this: &mut Self, _, event: &ColorPickerEvent, window, cx| {
+                    let ColorPickerEvent::Change(Some(value)) = event else {
+                        return;
+                    };
+                    this.apply_appearance_theme_and_accent(
+                        this.settings.appearance_mode,
+                        this.settings.dark_theme_id.clone(),
+                        this.settings.light_theme_id.clone(),
+                        Some(accent_from_hsla(*value)),
+                        window,
+                        cx,
+                    );
+                },
+            ),
+            cx.observe(&accent_picker, |_, _, cx| cx.notify()),
             cx.observe_window_appearance(window, |this, window, cx| {
                 if this.settings.appearance_mode == AppearanceMode::System {
                     this.apply_appearance_and_theme(
@@ -993,6 +1079,7 @@ impl SettingsWindow {
                             win.clear_cloud_inputs(window, cx);
                             if win.vault.status() != pipit_core::VaultStatus::Unlocked {
                                 win.pw_change_open = false;
+                                win.pw_change_disable_unlock = false;
                                 win.close_ai_editor(window, cx);
                                 win.close_cloud_editors(window, cx);
                                 crate::cloud_sync::CloudSyncRuntime::shared_or_detached(cx)
@@ -1065,6 +1152,7 @@ impl SettingsWindow {
             shell_picker,
             detected_shells,
             ui_font_picker,
+            accent_picker,
             available_ui_fonts,
             typography,
             hl_editor_open: false,
@@ -1078,6 +1166,7 @@ impl SettingsWindow {
             new_pw_input,
             confirm_pw_input,
             pw_change_busy: false,
+            pw_change_disable_unlock: false,
             biometric_pw_input,
             biometric_enrollment_attempt: None,
             known_host_filter_input,
@@ -1297,6 +1386,7 @@ impl SettingsWindow {
         }
         if self.pw_change_open {
             self.pw_change_open = false;
+            self.pw_change_disable_unlock = false;
             self.clear_master_password_inputs(window, cx);
             cx.notify();
             return true;
@@ -1433,8 +1523,8 @@ impl SettingsWindow {
             s.set_placeholder(
                 tr(
                     lang,
-                    "New Master Password (min 4 chars)",
-                    "新主密码（至少 4 个字符）",
+                    "New Master Password (min 6 chars)",
+                    "新主密码（至少 6 个字符）",
                 ),
                 window,
                 cx,
@@ -1473,7 +1563,7 @@ impl SettingsWindow {
         });
     }
 
-    pub(crate) fn reapply_theme_now(&self, window: &Window, cx: &mut Context<Self>) {
+    pub(crate) fn reapply_theme_now(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let system_is_dark = matches!(
             window.appearance(),
             WindowAppearance::Dark | WindowAppearance::VibrantDark
@@ -1498,6 +1588,13 @@ impl SettingsWindow {
             &self.settings,
             cx,
         );
+        let picker_color = self
+            .settings
+            .accent_color
+            .map(hsla_from_accent)
+            .unwrap_or_else(|| UiSemanticPalette::current(cx).accent);
+        self.accent_picker
+            .update(cx, |picker, cx| picker.set_value(picker_color, window, cx));
     }
 
     pub(crate) fn apply_ui_appearance<F>(
@@ -1527,6 +1624,7 @@ impl SettingsWindow {
         self.hl_editor_open = false;
         self.hl_error = None;
         self.pw_change_open = false;
+        self.pw_change_disable_unlock = false;
         self.mcp_host_dropdown_open = false;
         self.typography.sync_from_settings(&s, window, cx);
         self.close_cloud_editors(window, cx);
@@ -1604,7 +1702,7 @@ impl SettingsWindow {
         mode: AppearanceMode,
         dark_id: String,
         light_id: String,
-        accent: Option<pipit_core::RgbColor>,
+        accent: Option<RgbColor>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1636,6 +1734,11 @@ impl SettingsWindow {
             s.accent_color = accent;
             s.palette = resolved.palette.clone();
         });
+        let picker_color = accent
+            .map(hsla_from_accent)
+            .unwrap_or_else(|| UiSemanticPalette::current(cx).accent);
+        self.accent_picker
+            .update(cx, |picker, cx| picker.set_value(picker_color, window, cx));
         cx.refresh_windows();
     }
 
@@ -1698,21 +1801,24 @@ impl SettingsWindow {
             div()
                 .id("pref-toast")
                 .absolute()
-                .inset_0()
+                .bottom(px(16.0))
+                .left_0()
+                .right_0()
                 .flex()
-                .items_center()
                 .justify_center()
+                .px(px(16.0))
                 .child(
                     div()
-                        .max_w(px(420.0))
-                        .px(px(14.0))
-                        .py(px(9.0))
+                        .max_w(px(360.0))
+                        .px(px(12.0))
+                        .py(px(7.0))
+                        .overflow_hidden()
                         .rounded(palette.radius_control())
                         .bg(bg_c)
                         .border_1()
                         .border_color(fg_c.opacity(0.32))
                         .shadow_md()
-                        .text_sm()
+                        .text_xs()
                         .text_color(fg_c)
                         .child(msg),
                 )
@@ -2075,7 +2181,7 @@ impl Render for SettingsWindow {
             );
 
         let search_bar = div().flex_shrink_0().w_full().child(
-            small_input(&self.search_input)
+            settings_input(&self.search_input, &palette)
                 .id("settings-search")
                 .prefix(
                     SettingsIcon::Search

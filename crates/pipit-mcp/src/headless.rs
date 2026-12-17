@@ -705,11 +705,14 @@ impl HeadlessRuntime {
                     .map_err(|e| format!("rename failed: {e}"))?;
             }
             "chmod" => {
-                let mode = args
+                let raw_mode = args
                     .get("mode")
                     .and_then(|v| v.as_u64())
-                    .ok_or("Missing numeric mode for chmod")? as u32;
-                sftp.chmod(path, mode)
+                    .ok_or("Missing numeric mode for chmod")?;
+                if raw_mode > 0o7777 {
+                    return Err("Invalid chmod mode (must be between 0 and 4095)".into());
+                }
+                sftp.chmod(path, raw_mode as u32)
                     .await
                     .map_err(|e| format!("chmod failed: {e}"))?;
             }
@@ -976,10 +979,14 @@ impl HeadlessRuntime {
                 Ok(json!({ "ports": list, "count": list.len() }))
             }
             "signal" => {
-                let pid = args
+                let raw_pid = args
                     .get("pid")
                     .and_then(|v| v.as_u64())
-                    .ok_or("Missing pid")? as u32;
+                    .ok_or("Missing pid")?;
+                let pid = u32::try_from(raw_pid)
+                    .ok()
+                    .filter(|&p| p >= 1)
+                    .ok_or("Invalid pid (must be a positive 32-bit process ID)")?;
                 let sig_str = args
                     .get("signal")
                     .and_then(|v| v.as_str())
@@ -1018,7 +1025,7 @@ impl HeadlessRuntime {
         let action = args
             .get("action")
             .and_then(|v| v.as_str())
-            .unwrap_or("list");
+            .unwrap_or("inventory");
         let (_, conn) = self.pool.get_ssh(host.meta.id).await?;
         let ops = RemoteOps(conn);
         let stop = CancellationToken::new();
@@ -1027,7 +1034,7 @@ impl HeadlessRuntime {
             other => return Err(format!("Container engine unavailable: {other:?}")),
         };
         match action {
-            "list" => {
+            "inventory" | "list" => {
                 let inv = ops
                     .inventory(engine, &stop)
                     .await
@@ -1203,9 +1210,10 @@ impl HeadlessRuntime {
                     .and_then(|s| Uuid::parse_str(s).ok())
                     .ok_or("Missing note_id")?;
                 let revision = args
-                    .get("revision")
+                    .get("expected_revision")
+                    .or_else(|| args.get("revision"))
                     .and_then(|v| v.as_u64())
-                    .ok_or("Missing expected revision")?;
+                    .ok_or("Missing expected_revision")?;
                 let mut note = self
                     .vault
                     .list_notes()

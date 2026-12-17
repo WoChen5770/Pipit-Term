@@ -62,6 +62,10 @@ pub struct CloudSyncScope {
     pub snippets: bool,
     /// Markdown notes and note folders.
     pub notes: bool,
+    /// AI model provider definitions and their API keys / custom headers.
+    pub ai_keys: bool,
+    /// Fixed MCP HTTP bearer token.
+    pub mcp_token: bool,
 }
 
 impl Default for CloudSyncScope {
@@ -72,13 +76,21 @@ impl Default for CloudSyncScope {
             known_hosts: true,
             snippets: true,
             notes: true,
+            ai_keys: true,
+            mcp_token: true,
         }
     }
 }
 
 impl CloudSyncScope {
     pub fn any_enabled(self) -> bool {
-        self.hosts || self.credentials || self.known_hosts || self.snippets || self.notes
+        self.hosts
+            || self.credentials
+            || self.known_hosts
+            || self.snippets
+            || self.notes
+            || self.ai_keys
+            || self.mcp_token
     }
 
     pub fn enabled_count(self) -> usize {
@@ -88,10 +100,30 @@ impl CloudSyncScope {
             self.known_hosts,
             self.snippets,
             self.notes,
+            self.ai_keys,
+            self.mcp_token,
         ]
         .into_iter()
         .filter(|flag| *flag)
         .count()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::CloudSyncScope;
+
+    #[test]
+    fn older_scope_json_defaults_new_categories_to_enabled() {
+        let parsed: CloudSyncScope = serde_json::from_str(
+            r#"{"hosts":true,"credentials":false,"known_hosts":true,"snippets":true,"notes":false}"#,
+        )
+        .unwrap();
+        assert!(parsed.hosts);
+        assert!(!parsed.credentials);
+        assert!(parsed.ai_keys);
+        assert!(parsed.mcp_token);
+        assert_eq!(parsed.enabled_count(), 5);
     }
 }
 

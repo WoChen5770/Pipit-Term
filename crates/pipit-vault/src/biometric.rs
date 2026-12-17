@@ -1,4 +1,4 @@
-//! Optional OS-presence protection for a master-password-derived unlock token.
+//! Optional OS-presence protection for a Vault key token.
 //! This never stores the master password and is excluded from Vault sync.
 
 #[cfg(target_os = "windows")]

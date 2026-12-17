@@ -147,11 +147,13 @@ impl AppShell {
         let lang = self.lang();
         let validation = if password.is_empty() {
             Some(tr(lang, "Enter your master password", "请输入主密码"))
-        } else if entry == VaultPasswordEntry::Setup && password.expose().chars().count() < 4 {
+        } else if entry == VaultPasswordEntry::Setup
+            && password.expose().chars().count() < pipit_vault::MIN_MASTER_PASSWORD_CHARS
+        {
             Some(tr(
                 lang,
-                "Password must be at least 4 characters",
-                "主密码长度至少为 4 个字符",
+                "Master password must be at least 6 characters",
+                "主密码长度至少为 6 个字符",
             ))
         } else if confirm.as_ref().is_some_and(|value| value != &password) {
             Some(tr(lang, "Passwords do not match", "两次输入的密码不一致"))
@@ -281,6 +283,9 @@ impl AppShell {
                 self.vault_lock_screen = false;
                 self.home_vault_error = None;
                 self.vault.touch_activity();
+                if !self.workspace_lock_enabled() {
+                    let _ = self.vault.enable_device_auto_unlock();
+                }
                 self.set_terminal_snippet_access(true, cx);
                 super::editor_window::EditorWindowManager::set_locked(false, cx);
                 self.refresh_history_sessions(cx);
@@ -620,7 +625,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn settings_lock_now_hides_the_workspace_without_locking_the_vault(cx: &mut TestAppContext) {
+    fn sidebar_lock_entry_hides_the_workspace_without_locking_the_vault(cx: &mut TestAppContext) {
         cx.update(gpui_kit::init);
         let directory = tempfile::tempdir().unwrap();
         let vault = Arc::new(VaultService::open(&directory.path().join("vault.db")).unwrap());
@@ -658,8 +663,9 @@ mod tests {
                 shell.open_settings_tab(SettingsSection::VaultSecurity, window, cx)
             });
             window.render_frame(cx);
-            assert!(window.find("sec-lock-now").visible());
-            window.click("sec-lock-now", cx);
+            assert!(window.try_find("sec-lock-now").is_none());
+            assert!(window.find("rail-vault").visible());
+            window.click("rail-vault", cx);
         })
         .unwrap();
         cx.run_until_parked();

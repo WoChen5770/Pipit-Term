@@ -622,7 +622,7 @@ impl Render for DesktopView {
                                 toolbar
                                     .child(
                                         div()
-                                            .id("rdp-macro-cad")
+                                            .id(("rdp-macro-cad", self.session_id.0.as_u128() as usize))
                                             .flex_shrink_0()
                                             .px(px(6.0))
                                             .py(px(2.0))
@@ -639,7 +639,7 @@ impl Render for DesktopView {
                                     )
                                     .child(
                                         div()
-                                            .id("rdp-macro-win")
+                                            .id(("rdp-macro-win", self.session_id.0.as_u128() as usize))
                                             .flex_shrink_0()
                                             .px(px(6.0))
                                             .py(px(2.0))
@@ -674,7 +674,12 @@ impl Render for DesktopView {
                                         (VolumeUp, false) => "Vol+",
                                     };
                                     div()
-                                        .id(("desktop-control", index))
+                                        .id((
+                                            "desktop-control",
+                                            (self.session_id.0.as_u128() as usize)
+                                                .wrapping_mul(31)
+                                                .wrapping_add(index),
+                                        ))
                                         .px(px(5.0))
                                         .py(px(2.0))
                                         .rounded(px(4.0))

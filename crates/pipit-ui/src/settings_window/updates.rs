@@ -330,11 +330,7 @@ impl Render for UpdatePanel {
                     .py(px(11.0))
                     .child(setting_row(
                         tr(lang, "Check Automatically", "自动检查更新"),
-                        tr(
-                            lang,
-                            "Check for updates in background.",
-                            "后台定期检查新版本。",
-                        ),
+                        "",
                         &palette,
                         false,
                         small_switch("auto-update")
@@ -359,11 +355,7 @@ impl Render for UpdatePanel {
                         .py(px(11.0))
                         .child(setting_row(
                             tr(lang, "Update Channel", "更新源"),
-                            tr(
-                                lang,
-                                "Official release feed or mirror.",
-                                "切换官方源或国内镜像。",
-                            ),
+                            "",
                             &palette,
                             false,
                             segmented_shell(&palette).children(

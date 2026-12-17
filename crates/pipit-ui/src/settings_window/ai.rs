@@ -19,7 +19,10 @@ use uuid::Uuid;
 use super::icons::SettingsIcon;
 use super::panes::section_header;
 use super::search::SettingItem;
-use super::{BannerTone, SettingsWindow, SettingsWindowManager};
+use super::{
+    BannerTone, SETTINGS_INPUT_MAX_WIDTH_PX, SETTINGS_WIDE_CONTROL_MAX_WIDTH_PX, SettingsWindow,
+    SettingsWindowManager, settings_input,
+};
 use crate::actions::ui_mono_font;
 use crate::design_tokens::{
     FONT_CAPTION_PX, FONT_ITEM_PX, FONT_MICRO_PX, SPACE_1, SPACE_2, SPACE_3,
@@ -28,7 +31,7 @@ use crate::i18n::tr;
 use crate::ui_kit::{
     StatusChip, inset_group_card, inset_group_divider, modal_shell, protocol_badge,
     reset_secret_input, segmented_option, segmented_shell, setting_group_title, setting_row,
-    small_input, small_switch, status_chip, truncate_text,
+    small_switch, status_chip, truncate_text,
 };
 use crate::ui_theme::UiSemanticPalette;
 
@@ -168,13 +171,14 @@ impl SettingsWindow {
             match timeout_raw.parse::<u64>() {
                 Ok(secs) if (5..=300).contains(&secs) => secs,
                 _ => {
-                    self.set_banner(
+                    self.show_toast(
                         BannerTone::Warning,
                         tr(
                             lang,
-                            "Timeout must be a number between 5 and 300 seconds.",
-                            "超时时间必须为 5 到 300 之间的数字（秒）。",
+                            "Invalid timeout",
+                            "超时值无效",
                         ),
+                        cx,
                     );
                     cx.notify();
                     return;
@@ -189,13 +193,14 @@ impl SettingsWindow {
             url => AiProxy::Custom(url.to_owned()),
         };
         if provider.name.is_empty() || provider.name.len() > 120 || provider.model.len() > 256 {
-            self.set_banner(
+            self.show_toast(
                 BannerTone::Warning,
                 tr(
                     lang,
-                    "Enter a provider name and a valid model ID.",
-                    "请输入服务名称与有效模型 ID。",
+                    "Fill required fields",
+                    "请填写完整",
                 ),
+                cx,
             );
             cx.notify();
             return;
@@ -238,8 +243,8 @@ impl SettingsWindow {
                     .map_err(|_| {
                         tr(
                             lang,
-                            "Unlock the Vault before saving credentials.",
-                            "请先解锁保险库再保存凭据。",
+                            "Unlock the workspace before saving credentials.",
+                            "请先解锁工作台再保存凭据。",
                         )
                         .to_owned()
                     })?
@@ -297,28 +302,31 @@ impl SettingsWindow {
             self.ai_preferences.editor = None;
             if origin_changed {
                 if cleared_old {
-                    self.set_banner(
+                    self.show_toast(
                         BannerTone::Success,
                         tr(
                             lang,
-                            "Provider saved. Endpoint changed, so previous credentials were cleared.",
-                            "已保存模型服务。因端点变更，原有凭据已清除。",
+                            "Saved; keys cleared",
+                            "已保存并清凭据",
                         ),
+                        cx,
                     );
                 } else {
-                    self.set_banner(
+                    self.show_toast(
                         BannerTone::Warning,
                         tr(
                             lang,
-                            "Provider saved. Unlock the Vault to clear previous endpoint credentials.",
-                            "已保存模型服务。保险库当前锁定，原端点凭据尚未清理。",
+                            "Saved; unlock to clear",
+                            "请解锁以清理",
                         ),
+                        cx,
                     );
                 }
             } else {
-                self.set_banner(
+                self.show_toast(
                     BannerTone::Success,
-                    tr(lang, "AI provider saved.", "已保存模型服务。"),
+                    tr(lang, "Saved", "已保存"),
+                    cx,
                 );
             }
             cx.notify();
@@ -355,7 +363,6 @@ impl SettingsWindow {
                 }
                 match result {
                     Ok(Ok(report)) => {
-                        let count = report.models.len();
                         let selected = provider.id;
                         let models = report.models;
                         if let Some(editor) = &mut this.ai_preferences.editor
@@ -380,15 +387,10 @@ impl SettingsWindow {
                             cx.notify();
                             return;
                         }
-                        this.set_banner(
+                        this.show_toast(
                             BannerTone::Success,
-                            format!(
-                                "{} · {} ms · {} {}",
-                                tr(lang, "Connected", "连接成功"),
-                                report.elapsed.as_millis(),
-                                count,
-                                tr(lang, "models", "个模型")
-                            ),
+                            tr(lang, "Connected", "连接成功"),
+                            cx,
                         );
                     }
                     Ok(Err(error)) => this.set_banner(BannerTone::Danger, error.to_string()),
@@ -809,7 +811,7 @@ impl SettingsWindow {
                         inset_group_card(&palette)
                             .child(self.searchable_inset_row(
                                 SettingItem::AiRedactContext,
-                                tr(lang, "Mask secrets before sending context.", "发送上下文前自动脱敏凭据。"),
+                                tr(lang, "Mask secrets before sending.", "发送前脱敏密钥。"),
                                 &palette,
                                 false,
                                 small_switch("ai-redact")
@@ -839,7 +841,7 @@ impl SettingsWindow {
                             .child(inset_group_divider(&palette))
                             .child(self.searchable_inset_row(
                                 SettingItem::AiContextLines,
-                                tr(lang, "Max recent terminal lines included.", "附带的最近终端行数上限。"),
+                                "",
                                 &palette,
                                 is_narrow,
                                 segmented_shell(&palette).children([50, 100, 200, 500].map(
@@ -875,7 +877,7 @@ impl SettingsWindow {
                         inset_group_card(&palette)
                             .child(self.searchable_inset_row(
                                 SettingItem::AiAuditRetention,
-                                tr(lang, "Local audit log retention days.", "本地审计日志保留天数。"),
+                                "",
                                 &palette,
                                 is_narrow,
                                 segmented_shell(&palette).children([7_u32, 30, 90].map(|days| {
@@ -931,13 +933,14 @@ impl SettingsWindow {
                                                         {
                                                             Ok(()) => {
                                                                 this.ai_preferences.audit.clear();
-                                                                this.set_banner(
+                                                                this.show_toast(
                                                                     BannerTone::Success,
                                                                     tr(
                                                                         l,
-                                                                        "Command audit log cleared.",
-                                                                        "已清空命令审计日志。",
+                                                                        "Audit cleared",
+                                                                        "审计已清空",
                                                                     ),
+                                                                    cx,
                                                                 );
                                                             }
                                                             Err(err) => {
@@ -1097,31 +1100,34 @@ impl SettingsWindow {
                             }
                         }
                     });
-                    this.set_banner(
+                    this.show_toast(
                         BannerTone::Success,
                         if l.is_zh() {
-                            format!("已添加 {added} 个本地文件传输根目录。")
+                            "已添加目录".to_owned()
                         } else {
-                            format!("Added {added} local transfer root directory(ies).")
+                            "Folders added".to_owned()
                         },
+                        cx,
                     );
                 } else if invalid {
-                    this.set_banner(
+                    this.show_toast(
                         BannerTone::Warning,
                         tr(
                             l,
-                            "Selected path is not a valid local directory.",
-                            "所选路径不是有效的本地目录。",
+                            "Invalid path",
+                            "路径无效",
                         ),
+                        cx,
                     );
                 } else {
-                    this.set_banner(
+                    this.show_toast(
                         BannerTone::Info,
                         tr(
                             l,
-                            "Directory is already in the transfer roots list.",
-                            "该目录已在本地传输根目录列表中。",
+                            "Already added",
+                            "目录已存在",
                         ),
+                        cx,
                     );
                 }
                 cx.notify();
@@ -1249,15 +1255,17 @@ impl SettingsWindow {
                     StatusChip::Warn,
                     None,
                 ),
-                crate::shell::McpRuntimeStatus::WaitingForVault => (
-                    tr(lang, "Paused (Vault Locked)", "已暂停（Vault 已锁定）").to_owned(),
-                    StatusChip::Warn,
-                    Some(tr(
-                        lang,
-                        "The HTTP service is paused while the Vault is locked. Unlock the Vault to resume it with the same fixed token.",
-                        "Vault 锁定期间 HTTP 服务已暂停。解锁 Vault 后将以同一个固定令牌恢复服务。",
-                    ).to_owned()),
-                ),
+                crate::shell::McpRuntimeStatus::WaitingForVault => {
+                    (
+                        tr(lang, "Paused (Workspace Locked)", "已暂停（工作台已锁定）").to_owned(),
+                        StatusChip::Warn,
+                        Some(tr(
+                            lang,
+                            "The HTTP service is paused while the workspace is locked. Unlock it to resume with the same fixed token.",
+                            "工作台锁定期间 HTTP 服务已暂停。解锁工作台后将以同一个固定令牌恢复服务。",
+                        ).to_owned()),
+                    )
+                }
             }
         };
 
@@ -1298,8 +1306,8 @@ impl SettingsWindow {
                     SettingItem::McpEnableBridge,
                     tr(
                         lang,
-                        "Expose local MCP endpoint for AI agents.",
-                        "启用本地 MCP 服务供外部客户端接入。",
+                        "Allow external client access.",
+                        "供外部客户端接入。",
                     ),
                     &palette,
                     false,
@@ -1345,11 +1353,7 @@ impl SettingsWindow {
                     .py(px(11.0))
                     .child(setting_row(
                         tr(lang, "Transport Mode", "传输模式"),
-                        tr(
-                            lang,
-                            "Streamable HTTP, Stdio, or both.",
-                            "选择 HTTP 端口或 Stdio 桥接。",
-                        ),
+                        "",
                         &palette,
                         false,
                         segmented_shell(&palette)
@@ -1409,7 +1413,7 @@ impl SettingsWindow {
                     div().w_full().min_w_0().px(px(14.0)).py(px(11.0)).child(
                         setting_row(
                             tr(lang, "Listening Port", "监听端口"),
-                            tr(lang, "Loopback 127.0.0.1:<port>/mcp.", "本地回环监听端口（1024–65535）。"),
+                            tr(lang, "Loopback only.", "仅本机回环。"),
                             &palette,
                             false,
                             h_flex()
@@ -1418,7 +1422,7 @@ impl SettingsWindow {
                                 .child(
                                     div()
                                         .w(px(84.0))
-                                        .child(small_input(&self.mcp_port_input)),
+                                        .child(settings_input(&self.mcp_port_input, &palette)),
                                 )
                                 .child(
                                     Button::new("mcp-apply-port")
@@ -1435,13 +1439,14 @@ impl SettingsWindow {
                                             match raw.parse::<u16>() {
                                                 Ok(port) if port >= 1024 => {
                                                     this.mutate_settings(cx, |s| s.mcp.port = port);
-                                                    this.set_banner(
+                                                    this.show_toast(
                                                         BannerTone::Success,
                                                         if this.lang().is_zh() {
-                                                            format!("MCP 端口已更新为 {port}。")
+                                                            "端口已更新".to_owned()
                                                         } else {
-                                                            format!("MCP port updated to {port}.")
+                                                            "Port updated".to_owned()
                                                         },
+                                                        cx,
                                                     );
                                                 }
                                                 _ => {
@@ -1520,8 +1525,8 @@ impl SettingsWindow {
                                                     BannerTone::Warning,
                                                     tr(
                                                         l,
-                                                        "Unlock the Vault first to generate a new fixed token.",
-                                                        "请先解锁 Vault，再生成新的固定令牌。",
+                                                        "Unlock first",
+                                                        "请先解锁",
                                                     ),
                                                     cx,
                                                 );
@@ -1532,8 +1537,8 @@ impl SettingsWindow {
                                                 BannerTone::Success,
                                                 tr(
                                                     this.lang(),
-                                                    "Generated a new MCP Bearer token.",
-                                                    "已生成新的 MCP 访问令牌。",
+                                                    "Token generated",
+                                                    "已生成令牌",
                                                 ),
                                                 cx,
                                             );
@@ -1815,8 +1820,8 @@ impl SettingsWindow {
             let trigger_summary = if !vault_unlocked {
                 tr(
                     lang,
-                    "Unlock Vault to select hosts…",
-                    "请先解锁保险库以选择主机…",
+                    "Unlock the workspace to select hosts…",
+                    "请先解锁工作台以选择主机…",
                 )
                 .to_string()
             } else if saved_hosts.is_empty() {
@@ -1843,22 +1848,24 @@ impl SettingsWindow {
                     h_flex()
                         .id("mcp-host-dropdown-trigger")
                         .w_full()
+                        .max_w(px(SETTINGS_WIDE_CONTROL_MAX_WIDTH_PX))
                         .min_w_0()
-                        .px(px(12.0))
-                        .py(px(9.0))
-                        .gap(px(SPACE_2))
+                        .h(palette.style.control_h_sm())
+                        .px(px(10.0))
+                        .py_0()
+                        .gap(px(8.0))
                         .items_center()
                         .justify_between()
                         .rounded(palette.radius_control())
                         .cursor_pointer()
-                        .bg(palette.input_bg)
+                        .bg(palette.card)
                         .border_1()
                         .border_color(if dropdown_open {
                             palette.accent
                         } else {
-                            palette.border_strong
+                            palette.border_subtle
                         })
-                        .hover(move |st| st.border_color(palette.accent))
+                        .hover(move |st| st.bg(palette.card_hover))
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.mcp_host_dropdown_open = !this.mcp_host_dropdown_open;
                             if this.mcp_host_dropdown_open {
@@ -1977,7 +1984,7 @@ impl SettingsWindow {
                     .gap(px(10.0))
                     .child(setting_row(
                         tr(lang, "Local Transfer Roots", "本地文件传输根目录"),
-                        tr(lang, "Allowed local folders for MCP transfers.", "允许 MCP 读写的本地目录。"),
+                        "",
                         &palette,
                         false,
                         Button::new("mcp-choose-transfer-root")
@@ -2123,7 +2130,6 @@ impl SettingsWindow {
             );
 
         // --- Card 3: Redesigned Client Configuration Export (4 Primary Clients — Item 13) ---
-        let export_label = active_client.label();
         let copy_snippet = full_copy_snippet.clone();
         let format_badge = active_client.format_badge(mcp.export_transport);
         let file_hint = active_client.config_file_hint(mcp.export_transport);
@@ -2394,13 +2400,9 @@ impl SettingsWindow {
                                                                 this.show_toast(
                                                                     BannerTone::Success,
                                                                     if l.is_zh() {
-                                                                        format!(
-                                                                            "已复制 {export_label} MCP 配置到剪贴板（含真实令牌）。"
-                                                                        )
+                                                                        "已复制配置".to_owned()
                                                                     } else {
-                                                                        format!(
-                                                                            "Copied {export_label} MCP configuration to clipboard."
-                                                                        )
+                                                                        "Copied".to_owned()
                                                                     },
                                                                     cx,
                                                                 );
@@ -2451,6 +2453,7 @@ impl SettingsWindow {
             v_flex()
                 .flex_1()
                 .min_w_0()
+                .max_w(px(SETTINGS_INPUT_MAX_WIDTH_PX))
                 .gap(px(SPACE_1))
                 .child(
                     div()
@@ -2460,9 +2463,9 @@ impl SettingsWindow {
                         .child(label.to_string()),
                 )
                 .child(if is_secret {
-                    small_input(field).mask_toggle()
+                    settings_input(field, &palette).mask_toggle()
                 } else {
-                    small_input(field)
+                    settings_input(field, &palette)
                 })
         };
 
@@ -2750,7 +2753,7 @@ impl SettingsWindow {
                                             .text_color(palette.text_secondary)
                                             .child(tr(lang, "Timeout (sec)", "超时时间（秒）")),
                                     )
-                                    .child(small_input(&editor.timeout)),
+                                    .child(settings_input(&editor.timeout, &palette)),
                             ),
                     ),
             );
@@ -2770,17 +2773,19 @@ impl SettingsWindow {
                         this.clear_ai_secrets(window, cx);
                         let l = this.lang();
                         match this.vault.store_ai_provider_secret(id, &[]) {
-                            Ok(()) => this.set_banner(
+                            Ok(()) => this.show_toast(
                                 BannerTone::Success,
                                 tr(
                                     l,
-                                    "Provider credentials cleared.",
-                                    "已清除该服务的已保存凭据。",
+                                    "Credentials cleared",
+                                    "凭据已清除",
                                 ),
+                                cx,
                             ),
-                            Err(_) => this.set_banner(
+                            Err(_) => this.show_toast(
                                 BannerTone::Warning,
-                                tr(l, "Unlock the Vault first.", "请先解锁保险库。"),
+                                tr(l, "Unlock first", "请先解锁"),
+                                cx,
                             ),
                         }
                         cx.notify();
@@ -2982,8 +2987,8 @@ impl SettingsWindow {
                     .bg(palette.warning_bg)
                     .child(tr(
                         lang,
-                        "Unlock your Vault in the main window to view and check saved hosts.",
-                        "请先在主窗口解锁保险库，随后即可查看并勾选需要授权的主机。",
+                        "Unlock your workspace in the main window to view and check saved hosts.",
+                        "请先在主窗口解锁工作台，随后即可查看并勾选需要授权的主机。",
                     )),
             );
         } else if saved_hosts.is_empty() {
@@ -3011,7 +3016,7 @@ impl SettingsWindow {
                     .items_center()
                     .child(
                         div().flex_1().min_w_0().child(
-                            small_input(&self.mcp_host_filter_input)
+                            settings_input(&self.mcp_host_filter_input, &palette)
                                 .prefix(
                                     SettingsIcon::Search
                                         .icon()

@@ -17,12 +17,15 @@ use pipit_terminal_gpui::fonts::{
 
 use super::icons::SettingsIcon;
 use super::search::SettingItem;
-use super::{BannerTone, SettingsWindow};
+use super::{
+    BannerTone, SETTINGS_MENU_WIDTH_PX, SETTINGS_SELECT_WIDTH_PX, SettingsWindow, settings_input,
+    settings_select,
+};
 use crate::actions::ui_mono_font;
 use crate::i18n::tr;
 use crate::ui_kit::{
     inset_group_card, inset_group_divider, segmented_option, segmented_shell, setting_group_title,
-    small_input, small_switch, truncate_text,
+    small_switch, truncate_text,
 };
 use crate::ui_theme::UiSemanticPalette;
 
@@ -393,13 +396,11 @@ impl SettingsWindow {
 
     fn refresh_terminal_fonts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // Invalidate cached resolutions so newly installed fonts can replace fallbacks.
-        if let Err(error) = pipit_terminal_gpui::fonts::refresh_terminal_fonts(cx) {
-            self.set_banner(
+        if pipit_terminal_gpui::fonts::refresh_terminal_fonts(cx).is_err() {
+            self.show_toast(
                 BannerTone::Warning,
-                format!(
-                    "{}: {error}",
-                    tr(self.lang(), "Could not refresh fonts", "刷新字体失败")
-                ),
+                tr(self.lang(), "Font refresh failed", "字体刷新失败"),
+                cx,
             );
             return;
         }
@@ -446,7 +447,7 @@ impl SettingsWindow {
                     })),
             )
             .child(
-                small_input(&self.typography.values[field.index()])
+                settings_input(&self.typography.values[field.index()], palette)
                     .id(SharedString::from(format!(
                         "typography-number-{}",
                         field.index()
@@ -515,9 +516,10 @@ impl SettingsWindow {
             .to_owned(),
         };
         let picker_width = if narrow {
-            (f32::from(window.viewport_size().width) - 286.0).max(200.0)
+            (f32::from(window.viewport_size().width) - 286.0)
+                .clamp(180.0, SETTINGS_MENU_WIDTH_PX)
         } else {
-            360.0
+            SETTINGS_MENU_WIDTH_PX
         };
         let choose = h_flex()
             .min_w_0()
@@ -527,28 +529,36 @@ impl SettingsWindow {
                 div()
                     .min_w_0()
                     .when(narrow, |control| control.flex_1())
-                    .when(!narrow, |control| control.w(px(196.0)))
+                    .when(!narrow, |control| {
+                        control.w(px(SETTINGS_SELECT_WIDTH_PX))
+                    })
                     .child(
-                        Select::new(&self.typography.font_picker)
-                            .id("typography-font-picker")
-                            .small()
-                            .w_full()
-                            .placeholder(settings.font_family.clone())
-                            .accessibility_label(tr(lang, "Terminal font", "终端字体"))
-                            .search_placeholder(tr(lang, "Search font names…", "搜索字体名称…"))
+                        settings_select(
+                            Select::new(&self.typography.font_picker)
+                                .id("typography-font-picker")
+                                .small()
+                                .placeholder(settings.font_family.clone())
+                                .accessibility_label(tr(lang, "Terminal font", "终端字体"))
+                                .search_placeholder(tr(
+                                    lang,
+                                    "Search font names…",
+                                    "搜索字体名称…",
+                                ))
+                                .empty(move |_, _| {
+                                    v_flex()
+                                        .p(px(16.0))
+                                        .gap(px(4.0))
+                                        .child(tr(lang, "No matching fonts", "没有匹配的字体"))
+                                        .child(div().text_size(px(11.0)).child(tr(
+                                            lang,
+                                            "Install a monospace font, then refresh the list.",
+                                            "安装等宽字体后，刷新列表。",
+                                        )))
+                                }),
+                            &palette,
+                        )
                             .menu_width(px(picker_width))
-                            .menu_max_h(px(300.0))
-                            .empty(move |_, _| {
-                                v_flex()
-                                    .p(px(16.0))
-                                    .gap(px(4.0))
-                                    .child(tr(lang, "No matching fonts", "没有匹配的字体"))
-                                    .child(div().text_size(px(11.0)).child(tr(
-                                        lang,
-                                        "Install a monospace font, then refresh the list.",
-                                        "安装等宽字体后，刷新列表。",
-                                    )))
-                            }),
+                            .menu_max_h(px(300.0)),
                     ),
             )
             .child(
@@ -668,7 +678,7 @@ impl SettingsWindow {
                 .child(setting_group_title(tr(lang, "Typography & Layout", "字体与排列"), &palette))
                 .child(div().text_size(px(11.0)).text_color(palette.text_muted).child(tr(lang, "Live · Auto-saved", "即时生效 · 自动保存"))))
             .child(inset_group_card(&palette)
-                .child(self.searchable_inset_row(SettingItem::FontFamily, tr(lang, "Built-in or installed monospace fonts.", "内置或本机已安装等宽字体。"), &palette, true, font_control))
+                .child(self.searchable_inset_row(SettingItem::FontFamily, "", &palette, true, font_control))
                 .child(div().w_full().px(px(14.0)).pb(px(10.0)).text_size(px(11.0)).text_color(palette.text_muted)
                     .child(tr(lang, "CJK: automatic system fallback · Nerd / Powerline symbols: included", "中文：系统自动回退 · Nerd / Powerline 符号：内置支持")))
                 .child(inset_group_divider(&palette))
@@ -699,7 +709,7 @@ impl SettingsWindow {
                         .child(format!("{}: {} ({min}–{max} {})", field.item().label(lang), tr(lang, "Enter a valid number", "请输入有效数值"), field.unit())))
                 })
                 .child(inset_group_divider(&palette))
-                .child(self.searchable_inset_row(SettingItem::FontLigatures, tr(lang, "Render ligatures like -> and !==.", "启用 ->、!== 等连字显示。"), &palette, false,
+                .child(self.searchable_inset_row(SettingItem::FontLigatures, "", &palette, false,
                     small_switch("typography-ligatures").checked(settings.font_ligatures).on_click(cx.listener(|this, checked: &bool, _, cx| {
                         this.mutate_settings(cx, |settings| settings.font_ligatures = *checked);
                     }))))

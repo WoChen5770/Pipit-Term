@@ -156,7 +156,11 @@ impl TerminalSession {
                     Ok(SessionEvent::Closed { id: event_id }) if event_id == id => {
                         break;
                     }
-                    Ok(_) => {}
+                    Ok(_) => {
+                        if lifecycle_session.strong_count() == 0 {
+                            break;
+                        }
+                    }
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
                         if let Some(session) = lifecycle_session.upgrade() {
                             session.command_capture.lock().take();

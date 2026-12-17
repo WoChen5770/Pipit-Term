@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use pipit_core::{VaultRecordKind, VaultRecordMeta, now_ms};
 use pipit_vault::VaultSyncSnapshot;
@@ -84,6 +84,25 @@ impl ThreeWayMerger {
                 )
             };
         }
+        let ai_providers = merge_simple_map(
+            &base.ai_providers,
+            &local.ai_providers,
+            &remote.ai_providers,
+        );
+        let mut ai_active_provider = merge_optional(
+            &base.ai_active_provider,
+            &local.ai_active_provider,
+            &remote.ai_active_provider,
+        );
+        if ai_active_provider.is_some_and(|id| !ai_providers.contains_key(&id)) {
+            ai_active_provider = ai_providers.keys().next().copied();
+        }
+        let ai_secrets = merge_simple_map(&base.ai_secrets, &local.ai_secrets, &remote.ai_secrets);
+        let mcp_fixed_token = merge_optional(
+            &base.mcp_fixed_token,
+            &local.mcp_fixed_token,
+            &remote.mcp_fixed_token,
+        );
         let merged = VaultSyncSnapshot {
             groups: records!(groups, Group, pipit_core::HostGroup, |g| g.name.clone()),
             hosts: records!(hosts, Host, pipit_core::HostProfile, |h| h.name.clone()),
@@ -110,6 +129,10 @@ impl ThreeWayMerger {
             note_folders: records!(note_folders, NoteFolder, pipit_core::NoteFolder, |f| f
                 .name
                 .clone()),
+            ai_providers,
+            ai_active_provider,
+            ai_secrets,
+            mcp_fixed_token,
         };
         MergeOutcome {
             changed_vs_remote: merged != *remote,
@@ -117,6 +140,55 @@ impl ThreeWayMerger {
             merged,
             conflicts,
         }
+    }
+}
+
+fn merge_simple_map<K: Ord + Clone, V: Clone + PartialEq>(
+    base: &BTreeMap<K, V>,
+    local: &BTreeMap<K, V>,
+    remote: &BTreeMap<K, V>,
+) -> BTreeMap<K, V> {
+    let keys: BTreeSet<&K> = base
+        .keys()
+        .chain(local.keys())
+        .chain(remote.keys())
+        .collect();
+    let mut merged = BTreeMap::new();
+    for key in keys {
+        let before = base.get(key);
+        let mine = local.get(key);
+        let theirs = remote.get(key);
+        let chosen = if mine == theirs {
+            mine
+        } else if mine == before {
+            theirs
+        } else if theirs == before {
+            mine
+        } else {
+            // Secret/provider maps carry no per-entry revision metadata. If both
+            // sides changed the same entry, keep the local value deterministically.
+            mine
+        };
+        if let Some(value) = chosen {
+            merged.insert(key.clone(), value.clone());
+        }
+    }
+    merged
+}
+
+fn merge_optional<V: Clone + PartialEq>(
+    base: &Option<V>,
+    local: &Option<V>,
+    remote: &Option<V>,
+) -> Option<V> {
+    if local == remote {
+        local.clone()
+    } else if local == base {
+        remote.clone()
+    } else if remote == base {
+        local.clone()
+    } else {
+        local.clone()
     }
 }
 

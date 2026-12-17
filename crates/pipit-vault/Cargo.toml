@@ -8,6 +8,7 @@ license.workspace = true
 aes-gcm.workspace = true
 argon2.workspace = true
 dirs.workspace = true
+keyring = { version = "3.6", default-features = false, features = ["apple-native", "windows-native"] }
 parking_lot.workspace = true
 pipit-core.workspace = true
 rand.workspace = true

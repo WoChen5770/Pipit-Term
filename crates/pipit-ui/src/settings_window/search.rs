@@ -98,7 +98,7 @@ settings! {
     MonitorAcceleratorsInterval => SshNetwork, "GPU & NPU", "GPU 与 NPU", "nvidia gpu npu 显卡 加速器",
 
     // Vault & Security
-    VaultStatus => VaultSecurity, "Workspace Lock Status", "工作台锁定状态", "lock unlock 界面锁定",
+    WorkspaceLockEnabled => VaultSecurity, "Enable Workspace Locking", "启用工作台锁定", "workspace lock unlock auto lock idle sleep toggle 工作台锁定 启用锁定 关闭锁定 自动锁定",
     AutoLockAfterInactivity => VaultSecurity, "Auto-Lock Workspace After Inactivity", "空闲自动锁定界面", "idle lock 空闲锁定 界面锁定",
     LockOnSystemSleepAndWake => VaultSecurity, "Lock Workspace on System Sleep and Wake", "系统休眠与唤醒时锁定界面", "sleep wake 休眠",
     BiometricUnlock => VaultSecurity, "Biometric Quick Unlock", "生物识别快速解锁", "touch id windows hello biometric 指纹 生物识别",
@@ -109,7 +109,7 @@ settings! {
     CloudDestinations => Cloud, "Cloud Sync Destinations", "云同步目标", "webdav gist gitlab gitea s3 r2 minio google drive 多云 同步",
     CloudAutoSync => Cloud, "Background Auto-Sync", "后台自动同步", "auto sync background 定时同步 自动同步",
     CloudSyncInterval => Cloud, "Auto-Sync Interval", "自动同步间隔", "sync interval 同步频率 同步间隔",
-    CloudSyncScope => Cloud, "Sync Content", "同步内容", "hosts credentials passwords snippets notes known hosts 主机 密码 快捷命令 笔记",
+    CloudSyncScope => Cloud, "Sync Content", "同步内容", "hosts credentials passwords snippets notes known hosts ai api key mcp token 主机 密码 快捷命令 笔记 固定令牌",
 
     // Session History & Recording
     SaveVerifiedCommands => SessionHistory, "Save Verified Commands Locally", "在本机保存已核实命令", "session history command history 会话历史 命令历史",
@@ -224,7 +224,7 @@ mod tests {
     use std::sync::Arc;
 
     use gpui_kit::test::TestWindowExt;
-    use gpui_kit::{AppContext, TestAppContext, WindowOptions, point, px};
+    use gpui_kit::{AppContext, TestAppContext, WindowOptions, hsla, point, px};
     use parking_lot::RwLock;
     use pipit_core::{AppLanguage, SettingsStore};
     use pipit_vault::VaultService;
@@ -247,6 +247,7 @@ mod tests {
             matching_settings("空闲锁定"),
             [SettingItem::AutoLockAfterInactivity]
         );
+        assert!(matching_settings("工作台锁定").contains(&SettingItem::WorkspaceLockEnabled));
         assert!(matching_settings("粘贴").contains(&SettingItem::MiddleClickAction));
         assert!(matching_settings("粘贴").contains(&SettingItem::MultiLinePasteProtection));
         assert!(matching_settings("粘贴").contains(&SettingItem::PerLinePasteDelay));
@@ -343,8 +344,32 @@ mod tests {
             assert_eq!(reset.ui_density, UiDensity::Comfortable);
             assert_eq!(reset.ui_font_size, AppSettings::DEFAULT_UI_FONT_SIZE);
             assert_eq!(cx.theme().radius, px(8.0));
+
+            // Custom accent color opens from the picker button and persists.
+            window.click("accent-custom-picker", cx);
+            window.render_frame(cx);
+            let picker = settings.update(cx, |win, _| win.accent_picker.clone());
+            assert!(picker.read(cx).is_open());
+            assert!(window.try_find("accent-custom-swatch").is_none());
+            picker.update(cx, |picker, cx| {
+                picker.select_color(hsla(0.56, 0.75, 0.46, 1.0), window, cx)
+            });
+            window.render_frame(cx);
         })
         .unwrap();
+        cx.run_until_parked();
+        assert!(settings_store.snapshot().accent_color.is_some());
+
+        // Follow-theme restores the automatic accent.
+        cx.update_window(handle, |_, window, cx| {
+            window.click("accent-preset-default", cx);
+            window.render_frame(cx);
+            assert!(window.try_find("accent-custom-swatch").is_none());
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert!(settings_store.snapshot().accent_color.is_none());
+
         cx.update_window(handle, |_, window, _| window.remove_window())
             .unwrap();
         drop(settings);
@@ -496,6 +521,83 @@ mod tests {
             let search = window.within("settings-search").find("input-state");
             assert_eq!(search.label(), Some("搜索偏好设置"));
             assert_eq!(search.placeholder(), Some("搜索偏好设置..."));
+        })
+        .unwrap();
+        cx.update_window(handle, |_, window, _| window.remove_window())
+            .unwrap();
+        drop(settings);
+        drop(runtime);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui_kit::test]
+    fn workspace_lock_switch_replaces_status_row_and_keeps_vault_available(
+        cx: &mut TestAppContext,
+    ) {
+        use pipit_core::VaultStatus;
+
+        cx.update(gpui_kit::init);
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let dir = std::env::temp_dir().join(format!("pipit-vault-switch-{}", Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        let settings_store = Arc::new(SettingsStore::open(dir.join("settings.json")));
+        settings_store.update(|s| s.reduce_motion = true).unwrap();
+        let vault = Arc::new(VaultService::open(&dir.join("vault.db")).unwrap());
+        vault.initialize("test password").unwrap();
+        let (handle, settings) = cx.update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                cx.new(|cx| {
+                    SettingsWindow::new(
+                        SettingsSection::VaultSecurity,
+                        settings_store.clone(),
+                        vault.clone(),
+                        Arc::new(RwLock::new(ThemeRegistry::new())),
+                        runtime.handle().clone(),
+                        window,
+                        cx,
+                    )
+                })
+            })
+            .unwrap()
+        });
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            let switch_top = window.find("sec-workspace-lock-enabled").bounds().top();
+            let auto_lock_top = window
+                .find("pref-item-AutoLockAfterInactivity")
+                .bounds()
+                .top();
+            assert!(switch_top < auto_lock_top);
+            assert!(window.try_find("pref-item-VaultStatus").is_none());
+            assert!(window.try_find("sec-lock-now").is_none());
+            assert!(window.find("sec-lock-on-sleep").visible());
+
+            window.click("sec-workspace-lock-enabled", cx);
+            window.render_frame(cx);
+            assert!(
+                !settings_store
+                    .snapshot()
+                    .vault_security
+                    .workspace_lock_enabled
+            );
+            assert_eq!(vault.status(), VaultStatus::Unlocked);
+            assert!(settings.read(cx).status_banner.is_none());
+            assert!(window.try_find("sec-lock-on-sleep").is_none());
+            assert!(window.try_find("sec-lock-now").is_none());
+
+            window.click("sec-workspace-lock-enabled", cx);
+            window.render_frame(cx);
+            assert!(
+                settings_store
+                    .snapshot()
+                    .vault_security
+                    .workspace_lock_enabled
+            );
+            assert!(window.find("sec-lock-on-sleep").visible());
+            assert_eq!(vault.status(), VaultStatus::Unlocked);
         })
         .unwrap();
         cx.update_window(handle, |_, window, _| window.remove_window())

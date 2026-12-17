@@ -1996,22 +1996,22 @@ impl AppShell {
         if vault_status != VaultStatus::Unlocked {
             let (title, hint, action_label) = match vault_status {
                 VaultStatus::Uninitialized => (
-                    tr(lang, "Vault Not Initialized", "保险库尚未初始化"),
+                    tr(lang, "Set Master Password", "设置主密码"),
                     tr(
                         lang,
-                        "Create a Vault to save and manage port forwarding tunnel rules.",
-                        "创建保险库后即可保存与管理端口转发隧道规则。",
+                        "Set a Master Password to save and manage port forwarding tunnel rules.",
+                        "设置主密码后即可保存与管理端口转发隧道规则。",
                     ),
-                    tr(lang, "Create Vault", "创建保险库"),
+                    tr(lang, "Set Master Password", "设置主密码"),
                 ),
                 VaultStatus::Locked | VaultStatus::Unlocked => (
-                    tr(lang, "Vault is Locked", "保险库已锁定"),
+                    tr(lang, "Workspace is Locked", "工作台已锁定"),
                     tr(
                         lang,
-                        "Unlock the Vault to view saved tunnel rules or create new port forwards.",
-                        "解锁保险库以查看已保存的隧道规则或创建新的端口转发。",
+                        "Unlock the workspace to view saved tunnel rules or create new port forwards.",
+                        "解锁工作台以查看已保存的隧道规则或创建新的端口转发。",
                     ),
-                    tr(lang, "Unlock Vault", "解锁保险库"),
+                    tr(lang, "Unlock Workspace", "解锁工作台"),
                 ),
             };
             return v_flex()

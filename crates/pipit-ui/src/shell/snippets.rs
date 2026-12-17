@@ -1485,6 +1485,7 @@ impl AppShell {
                 metrics,
                 f32::from(viewport.width),
                 f32::from(viewport.height),
+                window,
                 cx,
             ));
         } else if let Some(snippet) = self
@@ -1690,6 +1691,7 @@ impl AppShell {
         metrics: LibraryMetrics,
         viewport_width: f32,
         viewport_height: f32,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let lang = self.lang();
@@ -1783,7 +1785,17 @@ impl AppShell {
                 .mt_0(),
             );
         }
-        let mut folder_control = v_flex().w_full().min_w_0().gap(px(6.)).child(
+        let reduced = crate::motion::reduced_motion(self.settings.reduce_motion, cx);
+        let folder_sample = crate::motion::presence(
+            ("snippet-folder-dropdown", draft.title.entity_id()),
+            draft.folder_open,
+            crate::motion::PresenceKind::Menu,
+            reduced,
+            window,
+            cx,
+        );
+        let folder_progress = folder_sample.progress.clamp(0.0, 1.0);
+        let mut folder_control = v_flex().relative().w_full().min_w_0().child(
             library::button(
                 "snippet-folder-select",
                 folder_label.clone(),
@@ -1802,16 +1814,14 @@ impl AppShell {
                 cx.notify();
             })),
         );
-        if draft.folder_open {
+        if folder_sample.should_render() {
             let mut choices = v_flex()
+                .id("snippet-folder-choices")
                 .w_full()
-                .p(px(5.))
+                .max_h(px(240.))
+                .overflow_y_scroll()
                 .gap(px(2.))
-                .rounded(p.style.radius_control())
-                .bg(p.panel)
-                .border_1()
-                .border_color(p.line2)
-                .occlude();
+                .test_support();
             for (index, (id, name)) in
                 std::iter::once((None, tr(lang, "All snippets", "全部片段").to_owned()))
                     .chain(paths.iter().cloned().map(|(id, name)| (Some(id), name)))
@@ -1843,7 +1853,28 @@ impl AppShell {
                     })),
                 );
             }
-            folder_control = folder_control.child(choices);
+            folder_control = folder_control.child(deferred(
+                div()
+                    .absolute()
+                    .left_0()
+                    .right_0()
+                    .top(
+                        p.style.control_h_primary() + px(6.)
+                            - crate::motion::surface_offset(folder_progress),
+                    )
+                    .opacity(folder_progress)
+                    .p(px(5.))
+                    .rounded(p.style.radius_control())
+                    .bg(p.panel)
+                    .border_1()
+                    .border_color(p.line2)
+                    .shadow_md()
+                    .occlude()
+                    .child(choices)
+                    .when(!draft.folder_open, |menu| {
+                        menu.child(crate::motion::exiting_shield())
+                    }),
+            ));
         }
         let form = v_flex()
             .id("snippet-editor-form")
@@ -1876,7 +1907,7 @@ impl AppShell {
             ))
             .child(editor_row(
                 tr(lang, "Tags", "标签"),
-                library::input(&draft.tags, p),
+                library::input(&draft.tags, p).id("snippet-draft-tags"),
                 false,
                 p,
             ))
@@ -3467,6 +3498,89 @@ mod tests {
             assert!(preview.right() <= scroll.right() + px(1.));
             assert!(preview.top() > scroll.top() + px(200.));
             assert!(window.try_find("snippet-editor-preview-scroll").is_none());
+        });
+    }
+
+    #[gpui_kit::test]
+    fn snippet_folder_dropdown_floats_and_animates(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let settings = Arc::new(SettingsStore::open(dir.path().join("settings.json")));
+        settings
+            .update(|settings| settings.reduce_motion = false)
+            .unwrap();
+        let vault = Arc::new(VaultService::open(&dir.path().join("vault.db")).unwrap());
+        vault.initialize("fixture password").unwrap();
+        let folder = vault.save_snippet_folder("Ops", None).unwrap();
+        let (handle, shell) = cx.update(|cx| {
+            let options = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                    point(px(0.), px(0.)),
+                    size(px(1200.), px(720.)),
+                ))),
+                ..Default::default()
+            };
+            gpui_kit::open_window(options, cx, |window, cx| {
+                cx.new(|cx| {
+                    AppShell::new(
+                        Arc::new(SessionRegistry::new()),
+                        vault.clone(),
+                        settings,
+                        Arc::new(RwLock::new(ThemeRegistry::new())),
+                        runtime.handle().clone(),
+                        window,
+                        cx,
+                    )
+                })
+            })
+            .unwrap()
+        });
+        let mut visual = VisualTestContext::from_window(handle, cx);
+        visual.update(|window, cx| {
+            shell.update(cx, |shell, cx| shell.show_snippets_library(cx));
+            window.render_frame(cx);
+            window.click("snippet-header-new", cx);
+            window.render_frame(cx);
+        });
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(300));
+        cx.run_until_parked();
+        let (tags_top, select_bottom, initial_top) = visual.update(|window, cx| {
+            window.render_frame(cx);
+            let tags_top = window.find("snippet-draft-tags").bounds().top();
+            let select = window.find("snippet-folder-select").bounds();
+            window.click("snippet-folder-select", cx);
+            let choices = window.find("snippet-folder-choices").bounds();
+            assert!(choices.top() >= select.bottom());
+            assert_eq!(window.find("snippet-draft-tags").bounds().top(), tags_top);
+            (tags_top, select.bottom(), choices.top())
+        });
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(200));
+        cx.run_until_parked();
+        visual.update(|window, cx| {
+            window.render_frame(cx);
+            let settled = window.find("snippet-folder-choices").bounds();
+            assert_eq!(settled.top() - initial_top, px(6.));
+            assert!(settled.top() >= select_bottom);
+            assert_eq!(window.find("snippet-draft-tags").bounds().top(), tags_top);
+            window.click(("snippet-draft-folder", 1_usize), cx);
+            let draft = shell.read(cx).snippets.draft.as_ref().unwrap();
+            assert_eq!(draft.folder, Some(folder.meta.id));
+            assert!(!draft.folder_open);
+        });
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(200));
+        cx.run_until_parked();
+        visual.update(|window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find("snippet-folder-choices").is_none());
+            assert_eq!(window.find("snippet-draft-tags").bounds().top(), tags_top);
+            window.remove_window();
         });
     }
 

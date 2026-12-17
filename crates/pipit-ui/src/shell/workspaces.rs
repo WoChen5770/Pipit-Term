@@ -496,7 +496,11 @@ impl AppShell {
                 true,
             ),
             WorkspaceTarget::Host { .. } if !self.workspace_ui_unlocked() => (
-                tr(lang, "Unlock the Vault to connect", "解锁保险库后连接"),
+                if self.vault.status() == VaultStatus::Uninitialized {
+                    tr(lang, "Set a Master Password to connect", "设置主密码后连接")
+                } else {
+                    tr(lang, "Unlock the workspace to connect", "解锁工作台后连接")
+                },
                 false,
             ),
             WorkspaceTarget::Host { profile, .. } => match self.vault.get_host(*profile) {

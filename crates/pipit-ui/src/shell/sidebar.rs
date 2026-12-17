@@ -292,20 +292,22 @@ impl AppShell {
                             cx.notify();
                         })),
                     ))
-                    .child(nav_item(
-                        "rail-vault",
-                        Icon::new(if vault_status == VaultStatus::Unlocked {
-                            LucideIcon::LockKeyholeOpen
-                        } else {
-                            LucideIcon::LockKeyhole
-                        }),
-                        vault_label,
-                        Some(vault_tooltip),
-                        false,
-                        Box::new(cx.listener(|this, _, window, cx| {
-                            this.open_vault_modal(window, cx);
-                        })),
-                    ))
+                    .when(self.workspace_lock_enabled(), |footer| {
+                        footer.child(nav_item(
+                            "rail-vault",
+                            Icon::new(if vault_status == VaultStatus::Unlocked {
+                                LucideIcon::LockKeyholeOpen
+                            } else {
+                                LucideIcon::LockKeyhole
+                            }),
+                            vault_label,
+                            Some(vault_tooltip),
+                            false,
+                            Box::new(cx.listener(|this, _, window, cx| {
+                                this.open_vault_modal(window, cx);
+                            })),
+                        ))
+                    })
                     .child(nav_item(
                         "rail-settings",
                         Icon::new(IconName::Settings),
@@ -501,6 +503,137 @@ mod tests {
             assert!(window.try_find("pipit-settings-window").is_none());
             assert!(window.find("home-gallery-scroll").visible());
 
+            window.remove_window();
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn vault_entry_is_hidden_when_workspace_lock_is_disabled(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let directory = tempfile::tempdir().unwrap();
+        let settings = Arc::new(SettingsStore::open(directory.path().join("settings.json")));
+        settings
+            .update(|settings| {
+                settings.sidebar_mode = SidebarMode::IconRail;
+                settings.reduce_motion = true;
+                settings.vault_security.workspace_lock_enabled = false;
+            })
+            .unwrap();
+        let vault = Arc::new(VaultService::open(&directory.path().join("vault.db")).unwrap());
+        vault.initialize("test password").unwrap();
+        let registry = Arc::new(SessionRegistry::new());
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let (handle, shell) = cx.update(|cx| {
+            let bounds = Bounds::centered(None, size(px(1200.), px(720.)), cx);
+            gpui_kit::open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(bounds)),
+                    ..Default::default()
+                },
+                cx,
+                |window, cx| {
+                    cx.new(|cx| {
+                        AppShell::new(
+                            registry.clone(),
+                            vault,
+                            settings.clone(),
+                            Arc::new(RwLock::new(ThemeRegistry::new())),
+                            runtime.handle().clone(),
+                            window,
+                            cx,
+                        )
+                    })
+                },
+            )
+            .unwrap()
+        });
+
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find("rail-vault").is_none());
+            assert!(window.find("rail-settings").visible());
+            assert!(shell.read(cx).workspace_ui_unlocked());
+            assert!(window.try_find("home-vault-form").is_none());
+            assert!(window.try_find("rail-vault").is_none());
+            window.remove_window();
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn disabling_workspace_lock_live_keeps_vault_open_and_hides_entry(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let directory = tempfile::tempdir().unwrap();
+        let settings = Arc::new(SettingsStore::open(directory.path().join("settings.json")));
+        settings
+            .update(|settings| {
+                settings.sidebar_mode = SidebarMode::IconRail;
+                settings.reduce_motion = true;
+            })
+            .unwrap();
+        let vault = Arc::new(VaultService::open(&directory.path().join("vault.db")).unwrap());
+        vault.initialize("test password").unwrap();
+        let registry = Arc::new(SessionRegistry::new());
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let (handle, shell) = cx.update(|cx| {
+            let bounds = Bounds::centered(None, size(px(1200.), px(720.)), cx);
+            gpui_kit::open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(bounds)),
+                    ..Default::default()
+                },
+                cx,
+                |window, cx| {
+                    cx.new(|cx| {
+                        AppShell::new(
+                            registry.clone(),
+                            vault.clone(),
+                            settings.clone(),
+                            Arc::new(RwLock::new(ThemeRegistry::new())),
+                            runtime.handle().clone(),
+                            window,
+                            cx,
+                        )
+                    })
+                },
+            )
+            .unwrap()
+        });
+
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.find("rail-vault").visible());
+            assert!(shell.read(cx).workspace_ui_unlocked());
+        })
+        .unwrap();
+
+        settings
+            .update(|settings| settings.vault_security.workspace_lock_enabled = false)
+            .unwrap();
+        cx.run_until_parked();
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(shell.read(cx).workspace_ui_unlocked());
+            assert!(window.try_find("rail-vault").is_none());
+            assert!(window.try_find("home-unlock-submit").is_none());
+        })
+        .unwrap();
+
+        settings
+            .update(|settings| settings.vault_security.workspace_lock_enabled = true)
+            .unwrap();
+        cx.run_until_parked();
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(shell.read(cx).workspace_ui_unlocked());
+            assert!(window.find("rail-vault").visible());
             window.remove_window();
         })
         .unwrap();

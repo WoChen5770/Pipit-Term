@@ -599,9 +599,9 @@ impl AppShell {
                 .small()
                 .primary()
                 .label(if status == VaultStatus::Uninitialized {
-                    tr(lang, "Create Vault", "创建保险库")
+                    tr(lang, "Set Master Password", "设置主密码")
                 } else {
-                    tr(lang, "Unlock Vault", "解锁保险库")
+                    tr(lang, "Unlock Workspace", "解锁工作台")
                 })
                 .on_click(cx.listener(|this, _, window, cx| this.open_vault_modal(window, cx)))
                 .into_any_element();
@@ -2986,7 +2986,7 @@ impl AppShell {
             let result = runtime
                 .spawn_blocking(move || -> std::io::Result<()> {
                     if vault.status() != VaultStatus::Unlocked {
-                        return Err(std::io::Error::other("Vault locked before export"));
+                        return Err(std::io::Error::other("Workspace locked before export"));
                     }
                     for (name, body) in entries {
                         let file = if directory {

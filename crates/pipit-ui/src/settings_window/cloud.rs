@@ -15,7 +15,7 @@ use uuid::Uuid;
 use super::icons::SettingsIcon;
 use super::panes::section_header;
 use super::search::SettingItem;
-use super::{BannerTone, SettingsWindow};
+use super::{BannerTone, SETTINGS_INPUT_MAX_WIDTH_PX, SettingsWindow, settings_input};
 use crate::actions::ui_mono_font;
 use crate::cloud_sync::{
     CloudOperation as Operation, CloudOperationKind as OperationKind, CloudSyncRuntime,
@@ -27,7 +27,7 @@ use crate::design_tokens::{
 use crate::i18n::tr;
 use crate::ui_kit::{
     StatusChip, inset_group_card, inset_group_divider, modal_shell, reset_secret_input,
-    segmented_option, segmented_shell, setting_group_title, small_input, small_switch, status_chip,
+    segmented_option, segmented_shell, setting_group_title, small_switch, status_chip,
     truncate_text,
 };
 use crate::ui_theme::UiSemanticPalette;
@@ -297,9 +297,10 @@ impl SettingsWindow {
                 this.cloud.testing = false;
                 let l = this.lang();
                 match result {
-                    Ok(Ok(())) => this.set_banner(
+                    Ok(Ok(())) => this.show_toast(
                         BannerTone::Success,
-                        tr(l, "Connection test succeeded.", "连接测试通过。"),
+                        tr(l, "Connected", "连接成功"),
+                        cx,
                     ),
                     Ok(Err(error)) => this.set_banner(BannerTone::Danger, error.to_string()),
                     Err(_) => this.set_banner(
@@ -394,13 +395,14 @@ impl SettingsWindow {
     fn save_cloud_config(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let shared = CloudSyncRuntime::shared_or_detached(cx);
         let Ok(_guard) = shared.sync_lock.try_lock() else {
-            self.set_banner(
+            self.show_toast(
                 BannerTone::Info,
                 tr(
                     self.lang(),
-                    "Wait for the current cloud operation to finish.",
-                    "请等待当前云同步操作完成后再修改目标。",
+                    "Please wait",
+                    "请稍候",
                 ),
+                cx,
             );
             return;
         };
@@ -541,13 +543,14 @@ impl SettingsWindow {
                     self.cloud.migrating_legacy_webdav = false;
                     shared.activate_destination(&active_config);
                     shared.notify_wake();
-                    self.set_banner(
+                    self.show_toast(
                         BannerTone::Success,
                         tr(
                             self.lang(),
-                            "Cloud sync destination saved.",
-                            "云同步目标已保存。",
+                            "Saved",
+                            "已保存",
                         ),
+                        cx,
                     );
                 } else {
                     let _ = self.vault.store_cloud_secret(
@@ -613,7 +616,12 @@ impl SettingsWindow {
                 })
                 .map_err(|error| pipit_sync::SyncError::Config(error.to_string()))?;
             let scope = shared_task.activate_destination(&config);
-            let engine = build_cloud_engine(Arc::clone(&vault), &config, current.cloud_sync_scope)?;
+            let engine = build_cloud_engine(
+                Arc::clone(&vault),
+                Arc::clone(&store),
+                &config,
+                current.cloud_sync_scope,
+            )?;
             engine.migrate_legacy_container().await?;
             let report = engine.sync_once().await?;
             let mut committed = false;
@@ -661,13 +669,14 @@ impl SettingsWindow {
                         this.settings = (*this.settings_store.snapshot()).clone();
                         this.cloud.editor = None;
                         this.cloud.migrating_legacy_webdav = false;
-                        this.set_banner(
+                        this.show_toast(
                             BannerTone::Success,
                             tr(
                                 lang,
-                                "Legacy cloud data migrated and verified.",
-                                "旧版云端数据已转换并验证，同步设置已迁移。",
+                                "Migrated",
+                                "迁移完成",
                             ),
+                            cx,
                         );
                     }
                     Ok(Err(error)) => this.set_banner(BannerTone::Danger, error.to_string()),
@@ -728,40 +737,41 @@ impl SettingsWindow {
                         this.cloud.review = report.filter(|r| !r.conflicts.is_empty());
                         this.cloud.choices.clear();
                         if this.cloud.review.is_some() {
-                            this.set_banner(
+                            this.show_toast(
                                 BannerTone::Warning,
                                 tr(
                                     lang,
-                                    "Concurrent changes detected. Choose how to resolve each conflict below.",
-                                    "检测到并发修改，请在下方选择每项冲突的处理方式。",
+                                    "Conflicts found",
+                                    "有冲突需处理",
                                 ),
+                                cx,
                             );
                         } else {
                             let msg = match kind {
                                 OperationKind::Test => {
-                                    tr(lang, "Cloud connection verified.", "云端连接测试通过。")
+                                    tr(lang, "Connected", "连接成功")
                                 }
                                 OperationKind::Sync => {
-                                    tr(lang, "Cloud synchronization finished.", "云同步已完成。")
+                                    tr(lang, "Sync complete", "同步完成")
                                 }
                                 OperationKind::Push => {
-                                    tr(lang, "Pushed local data to remote.", "已同步到远端。")
+                                    tr(lang, "Pushed", "已推送")
                                 }
                                 OperationKind::Restore => {
-                                    tr(lang, "Restored selected data from remote.", "已从远端恢复。")
+                                    tr(lang, "Restored", "已恢复")
                                 }
                                 OperationKind::Resolve => tr(
                                     lang,
-                                    "Conflict resolution applied and synced.",
-                                    "冲突已解决并完成同步。",
+                                    "Resolved",
+                                    "冲突已解决",
                                 ),
                                 OperationKind::Rotate => tr(
                                     lang,
-                                    "Synchronization passphrase rotated and verified.",
-                                    "同步口令已轮换并验证通过。",
+                                    "Passphrase rotated",
+                                    "口令已轮换",
                                 ),
                             };
-                            this.set_banner(BannerTone::Success, msg);
+                            this.show_toast(BannerTone::Success, msg, cx);
                         }
                     }
                     Ok(Err(error)) => {
@@ -787,7 +797,8 @@ impl SettingsWindow {
     pub(super) fn render_cloud(&self, is_narrow: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let lang = self.lang();
         let palette = UiSemanticPalette::current(cx);
-        let locked = self.vault.status() != VaultStatus::Unlocked;
+        let vault_status = self.vault.status();
+        let locked = vault_status != VaultStatus::Unlocked;
         let running = self.cloud.running.is_some();
         let shared = CloudSyncRuntime::shared_or_detached(cx);
         let live_snapshot = shared.snapshot();
@@ -818,6 +829,51 @@ impl SettingsWindow {
                 ),
                 &palette,
             ));
+
+        if locked {
+            let (title, detail) = if vault_status == VaultStatus::Uninitialized {
+                (
+                    tr(lang, "Set a Master Password First", "请先设置主密码"),
+                    tr(
+                        lang,
+                        "On a new device, set a local Master Password first. Then add this device's cloud credentials and the synchronization passphrase to restore encrypted data.",
+                        "在新设备上，请先设置本机主密码，再填写此设备的云服务凭据与同步口令，即可恢复云端加密数据。",
+                    ),
+                )
+            } else {
+                (
+                    tr(lang, "Unlock the Workspace First", "请先解锁工作台"),
+                    tr(
+                        lang,
+                        "Cloud credentials and the synchronization passphrase are stored inside the encrypted Vault. Unlock the workspace before configuring or restoring cloud sync.",
+                        "云服务凭据与同步口令保存在加密保险库中，请先解锁工作台后再配置或恢复云同步。",
+                    ),
+                )
+            };
+            page = page.child(
+                inset_group_card(&palette).child(
+                    v_flex()
+                        .w_full()
+                        .min_w_0()
+                        .px(px(14.0))
+                        .py(px(11.0))
+                        .gap(px(3.0))
+                        .child(
+                            div()
+                                .text_size(px(FONT_ITEM_PX))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(palette.text_primary)
+                                .child(title),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(FONT_CAPTION_PX))
+                                .text_color(palette.text_muted)
+                                .child(detail),
+                        ),
+                ),
+            );
+        }
 
         // Legacy WebDAV one-click migration notice.
         if has_legacy_webdav {
@@ -1029,7 +1085,11 @@ impl SettingsWindow {
                 )
             } else if locked {
                 status_chip(
-                    tr(lang, "Vault Locked", "保险库已锁定"),
+                    if vault_status == VaultStatus::Uninitialized {
+                        tr(lang, "Master Password Not Set", "未设置主密码")
+                    } else {
+                        tr(lang, "Workspace Locked", "工作台已锁定")
+                    },
                     StatusChip::Warn,
                     &palette,
                 )
@@ -1230,13 +1290,14 @@ impl SettingsWindow {
                                                         let Ok(_guard) =
                                                             shared.sync_lock.try_lock()
                                                         else {
-                                                            this.set_banner(
+                                                            this.show_toast(
                                                                 BannerTone::Info,
                                                                 tr(
                                                                     l,
-                                                                    "Wait for the current operation to finish.",
-                                                                    "请等待当前云同步操作完成后再移除目标。",
+                                                                    "Please wait",
+                                                                    "请稍候",
                                                                 ),
+                                                                cx,
                                                             );
                                                             return;
                                                         };
@@ -1262,13 +1323,14 @@ impl SettingsWindow {
                                                                 cx,
                                                             )
                                                             .clear_for_removed_destination();
-                                                            this.set_banner(
+                                                            this.show_toast(
                                                                 BannerTone::Info,
                                                                 tr(
                                                                     l,
-                                                                    "Cloud destination removed.",
-                                                                    "已移除云同步目标。",
+                                                                    "Removed",
+                                                                    "已移除",
                                                                 ),
+                                                                cx,
                                                             );
                                                         }
                                                         cx.notify();
@@ -1279,7 +1341,7 @@ impl SettingsWindow {
                             .child(inset_group_divider(&palette))
                             .child(self.searchable_inset_row(
                                 SettingItem::CloudAutoSync,
-                                tr(lang, "Sync unlocked Vault automatically.", "解锁后按周期自动同步。"),
+                                tr(lang, "Only while unlocked.", "仅解锁后同步。"),
                                 &palette,
                                 false,
                                 small_switch("cloud-auto-sync-toggle")
@@ -1296,7 +1358,7 @@ impl SettingsWindow {
                                 card.child(inset_group_divider(&palette)).child(
                                     self.searchable_inset_row(
                                         SettingItem::CloudSyncInterval,
-                                        tr(lang, "Remote check frequency.", "检查远端更新的时间间隔。"),
+                                        "",
                                         &palette,
                                         is_narrow,
                                         segmented_shell(&palette).children(
@@ -1337,7 +1399,7 @@ impl SettingsWindow {
             &'static str,
             bool,
             fn(&mut pipit_core::cloud::CloudSyncScope),
-        ); 5] = [
+        ); 7] = [
             (
                 "cloud-scope-hosts",
                 tr(lang, "Hosts & Groups", "主机信息与分组"),
@@ -1367,6 +1429,18 @@ impl SettingsWindow {
                 tr(lang, "Known Hosts", "已知主机指纹"),
                 sync_scope.known_hosts,
                 |sc| sc.known_hosts = !sc.known_hosts,
+            ),
+            (
+                "cloud-scope-ai-keys",
+                tr(lang, "AI Services & API Keys", "AI 服务与 API Key"),
+                sync_scope.ai_keys,
+                |sc| sc.ai_keys = !sc.ai_keys,
+            ),
+            (
+                "cloud-scope-mcp-token",
+                tr(lang, "MCP Fixed Token", "MCP 固定令牌"),
+                sync_scope.mcp_token,
+                |sc| sc.mcp_token = !sc.mcp_token,
             ),
         ];
 
@@ -1399,8 +1473,8 @@ impl SettingsWindow {
                                         .child(
                                             truncate_text(tr(
                                                 lang,
-                                                "Choose Vault categories included in cloud sync.",
-                                                "选择参与云同步与恢复的保险库数据类别。",
+                                                "Choose encrypted categories included in cloud sync. AI sync includes provider settings and API keys; MCP sync includes only the fixed token, not ports or authorization policy.",
+                                                "选择参与加密云同步与恢复的数据类别。AI 会同步提供商配置与 API Key；MCP 仅同步固定令牌，不包含端口与授权策略。",
                                             ))
                                             .text_size(px(FONT_CAPTION_PX))
                                             .text_color(palette.text_muted),
@@ -1410,9 +1484,9 @@ impl SettingsWindow {
                                                 tr(lang, "Select at least 1", "请至少选 1 项")
                                                     .to_string()
                                             } else if lang.is_zh() {
-                                                format!("已选 {enabled_scope_count} / 5")
+                                                format!("已选 {enabled_scope_count} / 7")
                                             } else {
-                                                format!("{enabled_scope_count} / 5")
+                                                format!("{enabled_scope_count} / 7")
                                             },
                                             if enabled_scope_count == 0 {
                                                 StatusChip::Warn
@@ -1691,6 +1765,7 @@ impl SettingsWindow {
             v_flex()
                 .flex_1()
                 .min_w_0()
+                .max_w(px(SETTINGS_INPUT_MAX_WIDTH_PX))
                 .gap(px(SPACE_1))
                 .child(
                     div()
@@ -1700,9 +1775,9 @@ impl SettingsWindow {
                         .child(label.to_string()),
                 )
                 .child(if is_secret {
-                    small_input(state).mask_toggle()
+                    settings_input(state, &palette).mask_toggle()
                 } else {
-                    small_input(state)
+                    settings_input(state, &palette)
                 })
         };
 
@@ -2003,7 +2078,18 @@ impl SettingsWindow {
                 )
             })
             .child(conn_section)
-            .child(auth_section);
+            .child(auth_section)
+            .child(
+                div()
+                    .w_full()
+                    .text_size(px(FONT_CAPTION_PX))
+                    .text_color(palette.text_muted)
+                    .child(tr(
+                        lang,
+                        "Use at least 8 characters; a longer or randomly generated passphrase is strongly recommended. The passphrase never leaves this device and is independent of the Master Password.",
+                        "同步口令至少 8 位，强烈建议使用更长或随机生成的密码。口令不会上传，且与主密码相互独立。",
+                    )),
+            );
 
         let footer = h_flex()
             .w_full()
@@ -2122,7 +2208,7 @@ impl SettingsWindow {
                                     .text_color(palette.text_secondary)
                                     .child(tr(lang, "New Passphrase", "新同步口令")),
                             )
-                            .child(small_input(first).mask_toggle()),
+                            .child(settings_input(first, &palette).mask_toggle()),
                     )
                     .child(
                         v_flex()
@@ -2136,7 +2222,7 @@ impl SettingsWindow {
                                     .text_color(palette.text_secondary)
                                     .child(tr(lang, "Confirm Passphrase", "确认新口令")),
                             )
-                            .child(small_input(second).mask_toggle()),
+                            .child(settings_input(second, &palette).mask_toggle()),
                     ),
             );
 
@@ -2164,25 +2250,27 @@ impl SettingsWindow {
                         if let Some([first, second]) = &this.cloud.rotation {
                             let new = SecretText::new(first.read(cx).value().to_string());
                             if new.expose().chars().count() < 8 {
-                                this.set_banner(
+                                this.show_toast(
                                     BannerTone::Warning,
                                     tr(
                                         this.lang(),
-                                        "Use a synchronization passphrase of at least 8 characters.",
-                                        "同步口令长度至少为 8 个字符。",
+                                        "Min 8 characters",
+                                        "至少 8 位",
                                     ),
+                                    cx,
                                 );
                                 cx.notify();
                                 return;
                             }
                             if new.expose() != second.read(cx).value().as_ref() {
-                                this.set_banner(
+                                this.show_toast(
                                     BannerTone::Warning,
                                     tr(
                                         this.lang(),
-                                        "Passphrases do not match.",
-                                        "两次输入的口令不一致。",
+                                        "Passphrases differ",
+                                        "口令不一致",
                                     ),
+                                    cx,
                                 );
                                 cx.notify();
                                 return;

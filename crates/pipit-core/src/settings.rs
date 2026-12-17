@@ -404,6 +404,11 @@ impl Default for SshDefaultsSettings {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct VaultSecuritySettings {
+    /// Whether manual, idle, and sleep/wake workspace locking is enabled.
+    /// The encrypted Vault is always required; when this is false the app
+    /// silently unlocks the Vault from the OS credential store at launch.
+    #[serde(alias = "enabled")]
+    pub workspace_lock_enabled: bool,
     /// Minutes of inactivity before auto-locking the Vault (0 = never).
     pub auto_lock_minutes: u32,
     /// Lock on system sleep and wake without closing authenticated sessions.
@@ -413,6 +418,7 @@ pub struct VaultSecuritySettings {
 impl Default for VaultSecuritySettings {
     fn default() -> Self {
         Self {
+            workspace_lock_enabled: true,
             auto_lock_minutes: 15,
             lock_on_sleep: true,
         }
@@ -1403,13 +1409,18 @@ mod tests {
         .unwrap();
 
         let store = SettingsStore::open(&path);
+        assert!(store.snapshot().vault_security.workspace_lock_enabled);
         assert_eq!(store.snapshot().vault_security.auto_lock_minutes, 7);
         assert!(!store.snapshot().reduce_motion);
         store
-            .update(|settings| settings.reduce_motion = true)
+            .update(|settings| {
+                settings.reduce_motion = true;
+                settings.vault_security.workspace_lock_enabled = false;
+            })
             .unwrap();
 
         let reloaded = SettingsStore::open(&path).snapshot();
+        assert!(!reloaded.vault_security.workspace_lock_enabled);
         assert_eq!(reloaded.vault_security.auto_lock_minutes, 7);
         assert!(reloaded.reduce_motion);
         assert!(
@@ -1417,6 +1428,19 @@ mod tests {
                 .unwrap()
                 .contains("keychain_unlock_enabled")
         );
+    }
+
+    #[test]
+    fn legacy_vault_enabled_toggle_maps_to_workspace_lock() {
+        let directory = tempdir().unwrap();
+        let path = directory.path().join("settings.json");
+        std::fs::write(
+            &path,
+            r#"{"vault_security":{"enabled":false,"auto_lock_minutes":15}}"#,
+        )
+        .unwrap();
+        let settings = SettingsStore::open(&path);
+        assert!(!settings.snapshot().vault_security.workspace_lock_enabled);
     }
 
     #[test]

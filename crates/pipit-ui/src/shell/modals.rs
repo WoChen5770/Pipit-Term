@@ -26,6 +26,7 @@ use crate::ui_theme::UiSemanticPalette;
 use super::vault_password::VaultPasswordEntry;
 use super::vault_views::PaletteCommand;
 use super::{ActiveContextMenu, ActiveModal, AppShell};
+use super::host_editor;
 
 impl AppShell {
     pub(crate) fn open_encoding_menu(
@@ -79,7 +80,11 @@ impl AppShell {
             VaultStatus::Uninitialized => {
                 let password_input = cx.new(|cx| {
                     InputState::new(window, cx)
-                        .placeholder(tr(lang, "New Master Password", "设置新主密码"))
+                        .placeholder(tr(
+                            lang,
+                            "Set Master Password (min 6 chars)",
+                            "设置主密码（至少 6 位）",
+                        ))
                         .masked(true)
                 });
                 let confirm_input = cx.new(|cx| {
@@ -101,9 +106,10 @@ impl AppShell {
             VaultStatus::Unlocked if self.vault_lock_screen => {
                 self.focus_vault_unlock_entry(window, cx);
             }
-            VaultStatus::Unlocked => {
+            VaultStatus::Unlocked if self.workspace_lock_enabled() => {
                 self.lock_ui(window, cx);
             }
+            VaultStatus::Unlocked => {}
         }
         cx.notify();
     }
@@ -111,7 +117,10 @@ impl AppShell {
     /// Hide the workspace behind the password gate. The Vault itself stays
     /// unlocked, so MCP requests and background jobs keep running.
     pub(crate) fn lock_ui(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.vault.status() != VaultStatus::Unlocked || self.workspace_ui_locked() {
+        if !self.workspace_lock_enabled()
+            || self.vault.status() != VaultStatus::Unlocked
+            || self.workspace_ui_locked()
+        {
             return;
         }
         self.cancel_vault_password_attempt();
@@ -128,6 +137,7 @@ impl AppShell {
         self.dismiss_modal(window, cx);
         self.active_modal = None;
         self.closing_modal = None;
+        self.command_bar.snippet_lines = None;
         self.broadcast_targets.write().clear();
         self.paused_sync_group.clear();
         self.sync_broadcast_borders(cx);
@@ -297,6 +307,55 @@ impl AppShell {
             window.focus(&focus, cx);
         }
         cx.notify();
+    }
+
+    pub(super) fn replace_pending_connection_modal(
+        &mut self,
+        resume_editor: Option<Box<host_editor::HostEditor>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Box<host_editor::HostEditor>> {
+        let mut carried_editor = resume_editor;
+        if let Some(mut existing) = self.active_modal.take() {
+            match &mut existing {
+                ActiveModal::HostKeyChallenge {
+                    reply,
+                    resume_editor: prev_editor,
+                    ..
+                } => {
+                    if let Some(tx) = reply.take() {
+                        let _ = tx.send(HostKeyDecision::Reject);
+                    }
+                    if carried_editor.is_none() {
+                        carried_editor = prev_editor.take();
+                    }
+                }
+                ActiveModal::AuthPrompt {
+                    reply,
+                    secret_input,
+                    resume_editor: prev_editor,
+                    ..
+                } => {
+                    if let Some(tx) = reply.take() {
+                        let _ = tx.send(None);
+                    }
+                    crate::ui_kit::reset_secret_input(secret_input, "", window, cx);
+                    if carried_editor.is_none() {
+                        carried_editor = prev_editor.take();
+                    }
+                }
+                ActiveModal::HostEditor(editor) => {
+                    editor.clear_test();
+                }
+                ActiveModal::RemoteConfirmation => self.remote_views.cancel_pending(),
+                ActiveModal::RemoteEditor(id) => self.dismiss_remote_editor(*id),
+                ActiveModal::FileConflict { job, .. } => {
+                    self.files.deferred_conflict = Some(job.id);
+                }
+                _ => {}
+            }
+        }
+        carried_editor
     }
 
     fn copy_command_block(
@@ -2240,12 +2299,12 @@ impl AppShell {
                     .text_sm()
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(fg)
-                    .child(tr(lang, "Create Encrypted Vault", "创建加密保险库")),
+                    .child(tr(lang, "Set Master Password", "设置主密码")),
             )
             .child(div().text_xs().text_color(muted).child(tr(
                 lang,
-                "Protected with Argon2id + AES-256-GCM Envelope Encryption.",
-                "使用 Argon2id + AES-256-GCM 信封加密保护您的主机与密钥。",
+                "At least 6 characters; 12+ mixed recommended. Protected with Argon2id + AES-256-GCM envelope encryption.",
+                "至少 6 位，建议使用 12 位以上组合；使用 Argon2id + AES-256-GCM 信封加密保护。",
             )));
 
         let body = v_flex()
@@ -2284,7 +2343,7 @@ impl AppShell {
                     .primary()
                     .small()
                     .disabled(self.vault_auth_attempt.is_some())
-                    .label(tr(lang, "Create Vault", "创建保险库"))
+                    .label(tr(lang, "Set Master Password", "设置主密码"))
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.submit_vault_password(VaultPasswordEntry::Setup, window, cx);
                     })),
@@ -2318,8 +2377,11 @@ impl AppShell {
         let q = query_input.read(cx).value().trim().to_lowercase();
         let commands: Vec<_> = PaletteCommand::ALL
             .into_iter()
-            .filter(|(_, en, zh, _)| {
-                q.is_empty() || en.to_lowercase().contains(&q) || zh.to_lowercase().contains(&q)
+            .filter(|(cmd, en, zh, _)| {
+                (*cmd != PaletteCommand::ToggleVaultLock || self.workspace_lock_enabled())
+                    && (q.is_empty()
+                        || en.to_lowercase().contains(&q)
+                        || zh.to_lowercase().contains(&q))
             })
             .collect();
         let snippets: Vec<_> = self

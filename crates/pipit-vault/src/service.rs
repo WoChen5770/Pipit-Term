@@ -1,10 +1,12 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
+use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
+use pipit_core::ai_settings::AiProvider;
 use pipit_core::{
     AuthMethod, CredentialRecord, HostGroup, HostProfile, KnownHostRecord, NoteFolder, NoteRecord,
     SnippetFolder, SnippetRecord, TunnelRule, VaultEvent, VaultRecordKind, VaultRecordMeta,
@@ -19,12 +21,17 @@ use zeroize::{Zeroize, Zeroizing};
 
 use crate::biometric::{BiometricStore, SystemBiometricStore};
 use crate::crypto::{KEY_LEN, KdfParams, SALT_LEN, VAULT_HEADER_VERSION, VaultCrypto, VaultHeader};
+use crate::device_unlock::{DeviceUnlockStore, SystemDeviceUnlockStore};
 use crate::error::{VaultError, VaultResult};
 use crate::store::{LocalSyncState, StoredRecordRow, VaultStore};
 
 const WEBDAV_PASSWORD: &str = "webdav_password";
-const BIOMETRIC_BINDING: &str = "biometric_header_binding_v1";
+const BIOMETRIC_BINDING: &str = "biometric_binding_v2";
 const BIOMETRIC_TOKEN_MAGIC: &[u8] = b"PipitBio1";
+const DEVICE_AUTO_UNLOCK_MAGIC: &[u8] = b"PipitAuto1";
+const MCP_FIXED_TOKEN_SECRET: &str = "mcp_fixed_token";
+const AI_PROVIDER_SECRET_PREFIX: &str = "ai_provider:";
+pub const MIN_MASTER_PASSWORD_CHARS: usize = 6;
 
 /// Identifies one authentication request. Locking or canceling invalidates it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -57,6 +64,40 @@ pub struct VaultSyncSnapshot {
     pub notes: HashMap<Uuid, NoteRecord>,
     #[serde(default)]
     pub note_folders: HashMap<Uuid, NoteFolder>,
+    #[serde(default)]
+    pub ai_providers: BTreeMap<Uuid, AiProvider>,
+    #[serde(default)]
+    pub ai_active_provider: Option<Uuid>,
+    #[serde(default)]
+    pub ai_secrets: BTreeMap<Uuid, SyncedSecret>,
+    #[serde(default)]
+    pub mcp_fixed_token: Option<SyncedSecret>,
+}
+
+/// Secret bytes that may travel inside the encrypted sync snapshot.
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SyncedSecret(Vec<u8>);
+
+impl SyncedSecret {
+    pub fn new(bytes: impl Into<Vec<u8>>) -> Self {
+        Self(bytes.into())
+    }
+
+    pub fn expose(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+impl fmt::Debug for SyncedSecret {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("[REDACTED]")
+    }
+}
+
+impl Drop for SyncedSecret {
+    fn drop(&mut self) {
+        self.0.zeroize();
+    }
 }
 
 /// Default vault path on macOS (`~/Library/Application Support/PipitTTY/vault.db`).
@@ -136,6 +177,7 @@ pub struct VaultService {
     biometric_store: Arc<dyn BiometricStore>,
     biometric_operations: Mutex<()>,
     biometric_revoked: AtomicBool,
+    device_unlock_store: Arc<dyn DeviceUnlockStore>,
     events_tx: broadcast::Sender<VaultEvent>,
 }
 
@@ -176,6 +218,22 @@ impl VaultService {
         idle_lock_timeout: Option<Duration>,
         biometric_store: Arc<dyn BiometricStore>,
     ) -> VaultResult<Self> {
+        Self::open_with_unlock_stores(
+            store,
+            kdf_params,
+            idle_lock_timeout,
+            biometric_store,
+            Arc::new(SystemDeviceUnlockStore),
+        )
+    }
+
+    pub fn open_with_unlock_stores(
+        store: VaultStore,
+        kdf_params: KdfParams,
+        idle_lock_timeout: Option<Duration>,
+        biometric_store: Arc<dyn BiometricStore>,
+        device_unlock_store: Arc<dyn DeviceUnlockStore>,
+    ) -> VaultResult<Self> {
         let (events_tx, _) = broadcast::channel(64);
         Ok(Self {
             store: Mutex::new(store),
@@ -189,6 +247,7 @@ impl VaultService {
             biometric_store,
             biometric_operations: Mutex::new(()),
             biometric_revoked: AtomicBool::new(false),
+            device_unlock_store,
             events_tx,
         })
     }
@@ -297,11 +356,10 @@ impl VaultService {
     }
 
     fn biometric_binding(header: &VaultHeader) -> VaultResult<[u8; 32]> {
-        let bytes = serde_json::to_vec(header).map_err(|_| VaultError::BiometricUnavailable)?;
-        Ok(Sha256::digest(bytes).into())
+        Ok(Sha256::digest(header.vault_id.as_bytes()).into())
     }
 
-    /// Non-secret local enrollment marker, bound to the current password wrapper.
+    /// Non-secret local enrollment marker for the OS-protected device token.
     pub fn has_biometric_unlock(&self) -> bool {
         if self.biometric_revoked.load(Ordering::SeqCst) {
             return false;
@@ -320,8 +378,11 @@ impl VaultService {
             .is_some_and(|value| value == binding)
     }
 
-    /// Explicit enrollment confirms the current master password before handing
-    /// its derived KEK to the OS. Run on a worker because OS verification can prompt.
+    /// Explicit enrollment confirms the current master password, then hands the
+    /// device-bound Vault data key (DEK) to the OS. The DEK is independent of
+    /// the master-password wrapper, so rotating the master password does not
+    /// invalidate biometric quick unlock. Run on a worker because OS verification
+    /// can prompt.
     pub fn enable_biometric_unlock(
         &self,
         attempt: VaultUnlockAttempt,
@@ -337,7 +398,7 @@ impl VaultService {
             .header
             .clone();
         let kek = VaultCrypto::derive_kek(password, &header.salt, header.kdf)?;
-        let _verified = VaultCrypto::unwrap_dek(
+        let dek = VaultCrypto::unwrap_dek(
             &kek,
             &header.dek_nonce,
             &header.wrapped_dek,
@@ -348,7 +409,7 @@ impl VaultService {
         let mut token = Zeroizing::new(Vec::with_capacity(BIOMETRIC_TOKEN_MAGIC.len() + 64));
         token.extend_from_slice(BIOMETRIC_TOKEN_MAGIC);
         token.extend_from_slice(&binding);
-        token.extend_from_slice(kek.as_ref());
+        token.extend_from_slice(dek.as_ref());
         self.check_unlock_attempt(attempt)?;
         let result = (|| {
             self.biometric_store.save(header.vault_id, &token)?;
@@ -391,6 +452,111 @@ impl VaultService {
         Ok(())
     }
 
+    fn encode_device_token(vault_id: Uuid, dek: &[u8; KEY_LEN]) -> Zeroizing<Vec<u8>> {
+        let mut token = Zeroizing::new(Vec::with_capacity(
+            DEVICE_AUTO_UNLOCK_MAGIC.len() + 16 + KEY_LEN,
+        ));
+        token.extend_from_slice(DEVICE_AUTO_UNLOCK_MAGIC);
+        token.extend_from_slice(vault_id.as_bytes());
+        token.extend_from_slice(dek);
+        token
+    }
+
+    fn decode_device_token(token: &[u8], vault_id: Uuid) -> Option<Zeroizing<[u8; KEY_LEN]>> {
+        let magic_len = DEVICE_AUTO_UNLOCK_MAGIC.len();
+        if token.len() != magic_len + 16 + KEY_LEN
+            || !token.starts_with(DEVICE_AUTO_UNLOCK_MAGIC)
+            || &token[magic_len..magic_len + 16] != vault_id.as_bytes()
+        {
+            return None;
+        }
+        token[magic_len + 16..].try_into().ok().map(Zeroizing::new)
+    }
+
+    /// Enroll the current device key in the OS credential store so a later
+    /// launch can unlock the Vault silently while workspace locking is off.
+    pub fn enable_device_auto_unlock(&self) -> VaultResult<()> {
+        let (vault_id, dek) = {
+            let guard = self.unlocked.lock();
+            let state = guard.as_ref().ok_or(VaultError::Locked)?;
+            (state.header.vault_id, state.dek.clone())
+        };
+        let token = Self::encode_device_token(vault_id, &dek);
+        self.device_unlock_store.save(vault_id, &token)?;
+        let stored = self.device_unlock_store.load(vault_id)?;
+        if stored.as_deref().map(|bytes| bytes.as_slice()) != Some(token.as_slice()) {
+            let _ = self.device_unlock_store.revoke(vault_id);
+            return Err(VaultError::Storage(
+                "device auto-unlock token verification failed".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    pub fn has_device_auto_unlock(&self) -> bool {
+        let Ok(Some(header)) = self.store.lock().load_header() else {
+            return false;
+        };
+        self.device_unlock_store
+            .load(header.vault_id)
+            .ok()
+            .flatten()
+            .is_some_and(|token| Self::decode_device_token(&token, header.vault_id).is_some())
+    }
+
+    pub fn revoke_device_auto_unlock(&self) -> VaultResult<()> {
+        if let Some(header) = self.store.lock().load_header()? {
+            self.device_unlock_store.revoke(header.vault_id)?;
+        }
+        Ok(())
+    }
+
+    /// Attempt a silent unlock from the OS credential store. Returns `true`
+    /// when the Vault is unlocked afterwards. Missing or stale tokens are
+    /// removed and reported as `Ok(false)` so the UI can fall back to the
+    /// master-password gate.
+    pub fn try_device_auto_unlock(&self) -> VaultResult<bool> {
+        let header = match self.store.lock().load_header()? {
+            Some(header) => header,
+            None => return Ok(false),
+        };
+        let token = match self.device_unlock_store.load(header.vault_id) {
+            Ok(Some(token)) => token,
+            Ok(None) => return Ok(false),
+            Err(_) => return Ok(false),
+        };
+        let Some(dek) = Self::decode_device_token(&token, header.vault_id) else {
+            let _ = self.device_unlock_store.revoke(header.vault_id);
+            return Ok(false);
+        };
+        let state = match self.load_unlocked_state(header.clone(), dek) {
+            Ok(state) => state,
+            Err(_) => {
+                let _ = self.device_unlock_store.revoke(header.vault_id);
+                return Ok(false);
+            }
+        };
+        let mut guard = self.unlocked.lock();
+        if guard.is_some() {
+            return Ok(true);
+        }
+        let current = self
+            .store
+            .lock()
+            .load_header()?
+            .ok_or(VaultError::Uninitialized)?;
+        if current != header {
+            return Ok(false);
+        }
+        let mut state = state;
+        state.last_activity = Instant::now();
+        *guard = Some(state);
+        self.advance_read_epoch(true);
+        self.unlock_generation.fetch_add(1, Ordering::SeqCst);
+        let _ = self.events_tx.send(VaultEvent::Unlocked);
+        Ok(true)
+    }
+
     pub fn prepare_unlock_with_biometric(
         &self,
         attempt: VaultUnlockAttempt,
@@ -415,17 +581,10 @@ impl VaultService {
             {
                 return Err(VaultError::BiometricUnavailable);
             }
-            let kek = Zeroizing::new(
+            let dek = Zeroizing::new(
                 <[u8; KEY_LEN]>::try_from(&token[magic_len + 32..])
                     .map_err(|_| VaultError::BiometricUnavailable)?,
             );
-            let dek = VaultCrypto::unwrap_dek(
-                &kek,
-                &header.dek_nonce,
-                &header.wrapped_dek,
-                header.vault_id,
-                header.version,
-            )?;
             let state = self.load_unlocked_state(header, dek)?;
             self.check_unlock_attempt(attempt)?;
             Ok(PreparedVaultUnlock {
@@ -463,11 +622,7 @@ impl VaultService {
         }
         let header = {
             let guard = self.unlocked.lock();
-            guard
-                .as_ref()
-                .ok_or(VaultError::Locked)?
-                .header
-                .clone()
+            guard.as_ref().ok_or(VaultError::Locked)?.header.clone()
         };
         let kek = VaultCrypto::derive_kek(master_password, &header.salt, header.kdf)?;
         let verified = VaultCrypto::unwrap_dek(
@@ -499,11 +654,7 @@ impl VaultService {
         }
         let header = {
             let guard = self.unlocked.lock();
-            guard
-                .as_ref()
-                .ok_or(VaultError::Locked)?
-                .header
-                .clone()
+            guard.as_ref().ok_or(VaultError::Locked)?.header.clone()
         };
         let token = self.biometric_store.load(header.vault_id)?;
         self.check_unlock_attempt(attempt)?;
@@ -514,27 +665,22 @@ impl VaultService {
         {
             return Err(VaultError::BiometricUnavailable);
         }
-        let kek = Zeroizing::new(
+        let stored_dek = Zeroizing::new(
             <[u8; KEY_LEN]>::try_from(&token[magic_len + 32..])
                 .map_err(|_| VaultError::BiometricUnavailable)?,
         );
-        let verified = VaultCrypto::unwrap_dek(
-            &kek,
-            &header.dek_nonce,
-            &header.wrapped_dek,
-            header.vault_id,
-            header.version,
-        );
-        if self
+        let verified = self
             .unlocked
             .lock()
             .as_ref()
-            .is_none_or(|state| state.header != header)
-        {
-            return Err(VaultError::Canceled);
+            .filter(|state| state.header == header)
+            .map(|state| state.dek.as_ref() == stored_dek.as_ref())
+            .ok_or(VaultError::Canceled)?;
+        if !verified {
+            return Err(VaultError::BiometricUnavailable);
         }
         self.check_unlock_attempt(attempt)?;
-        verified.map(|_| ())
+        Ok(())
     }
 
     /// Derive a new Vault on a worker thread. No data is written until accepted.
@@ -544,7 +690,7 @@ impl VaultService {
         master_password: &str,
     ) -> VaultResult<PreparedVaultUnlock> {
         self.check_unlock_attempt(attempt)?;
-        if master_password.is_empty() {
+        if master_password.chars().count() < MIN_MASTER_PASSWORD_CHARS {
             return Err(VaultError::InvalidPassword);
         }
         if self.store.lock().load_header()?.is_some() {
@@ -665,7 +811,7 @@ impl VaultService {
         self.store_local_secret(WEBDAV_PASSWORD, password.as_bytes())
     }
 
-    /// Store provider credentials locally, outside the cloud sync snapshot.
+    /// Store provider credentials encrypted in the Vault.
     pub fn store_ai_provider_secret(&self, provider: Uuid, data: &[u8]) -> VaultResult<()> {
         self.store_local_secret(&format!("ai_provider:{provider}"), data)
     }
@@ -784,7 +930,7 @@ impl VaultService {
         current_password: &str,
         new_password: &str,
     ) -> VaultResult<()> {
-        if new_password.is_empty() {
+        if new_password.chars().count() < MIN_MASTER_PASSWORD_CHARS {
             return Err(VaultError::InvalidPassword);
         }
         let (original_header, dek) = {
@@ -795,11 +941,8 @@ impl VaultService {
 
         // Run both Argon2id derivations outside the `unlocked` mutex so UI
         // reads, activity updates, and lock requests are never stalled.
-        let current_kek = VaultCrypto::derive_kek(
-            current_password,
-            &original_header.salt,
-            original_header.kdf,
-        )?;
+        let current_kek =
+            VaultCrypto::derive_kek(current_password, &original_header.salt, original_header.kdf)?;
         let _verified_dek = VaultCrypto::unwrap_dek(
             &current_kek,
             &original_header.dek_nonce,
@@ -835,7 +978,6 @@ impl VaultService {
         state.last_activity = Instant::now();
         self.unlock_generation.fetch_add(1, Ordering::SeqCst);
         drop(guard);
-        let _ = self.revoke_biometric_unlock();
         let _ = self.events_tx.send(VaultEvent::PasswordChanged);
         Ok(())
     }
@@ -1987,11 +2129,37 @@ impl VaultService {
     pub fn export_sync_snapshot(&self) -> VaultResult<VaultSyncSnapshot> {
         let guard = self.unlocked.lock();
         let state = guard.as_ref().ok_or(VaultError::Locked)?;
-        Ok(Self::snapshot(state))
+        self.snapshot(state)
     }
 
-    fn snapshot(state: &UnlockedState) -> VaultSyncSnapshot {
-        VaultSyncSnapshot {
+    fn synced_secrets_from_store(
+        &self,
+        state: &UnlockedState,
+    ) -> VaultResult<(BTreeMap<Uuid, SyncedSecret>, Option<SyncedSecret>)> {
+        let mut ai_secrets = BTreeMap::new();
+        let mut mcp_fixed_token = None;
+        for (name, ciphertext) in self.store.lock().list_local_secrets()? {
+            if name == MCP_FIXED_TOKEN_SECRET {
+                let plain = VaultCrypto::decrypt_local_secret(&state.dek, &name, &ciphertext)?;
+                if !plain.is_empty() {
+                    mcp_fixed_token = Some(SyncedSecret::new(plain.to_vec()));
+                }
+            } else if let Some(provider_id) = name
+                .strip_prefix(AI_PROVIDER_SECRET_PREFIX)
+                .and_then(|value| Uuid::parse_str(value).ok())
+            {
+                let plain = VaultCrypto::decrypt_local_secret(&state.dek, &name, &ciphertext)?;
+                if !plain.is_empty() {
+                    ai_secrets.insert(provider_id, SyncedSecret::new(plain.to_vec()));
+                }
+            }
+        }
+        Ok((ai_secrets, mcp_fixed_token))
+    }
+
+    fn snapshot(&self, state: &UnlockedState) -> VaultResult<VaultSyncSnapshot> {
+        let (ai_secrets, mcp_fixed_token) = self.synced_secrets_from_store(state)?;
+        Ok(VaultSyncSnapshot {
             groups: state.groups.clone(),
             hosts: state.hosts.clone(),
             credentials: state.credentials.clone(),
@@ -2001,7 +2169,11 @@ impl VaultService {
             snippet_folders: state.snippet_folders.clone(),
             notes: state.notes.clone(),
             note_folders: state.note_folders.clone(),
-        }
+            ai_providers: BTreeMap::new(),
+            ai_active_provider: None,
+            ai_secrets,
+            mcp_fixed_token,
+        })
     }
 
     pub fn apply_sync_snapshot(&self, snapshot: VaultSyncSnapshot) -> VaultResult<()> {
@@ -2023,8 +2195,15 @@ impl VaultService {
     ) -> VaultResult<()> {
         let mut guard = self.unlocked.lock();
         let state = guard.as_mut().ok_or(VaultError::Locked)?;
-        if expected.is_some_and(|expected| Self::snapshot(state) != *expected) {
-            return Err(VaultError::RecordChanged);
+        if let Some(expected) = expected {
+            // Provider metadata lives in SettingsStore and is applied by the
+            // sync engine; compare only the Vault-owned portion here.
+            let mut vault_expected = expected.clone();
+            vault_expected.ai_providers.clear();
+            vault_expected.ai_active_provider = None;
+            if self.snapshot(state)? != vault_expected {
+                return Err(VaultError::RecordChanged);
+            }
         }
         let mut rows = Vec::new();
         macro_rules! encode {
@@ -2048,7 +2227,36 @@ impl VaultService {
         encode!(snippet_folders, SnippetFolder);
         encode!(notes, Note);
         encode!(note_folders, NoteFolder);
-        self.store.lock().replace_records(&rows)?;
+        let mut secret_upserts = Vec::new();
+        for (provider_id, secret) in &snapshot.ai_secrets {
+            let name = format!("{AI_PROVIDER_SECRET_PREFIX}{provider_id}");
+            let ciphertext = VaultCrypto::encrypt_local_secret(&state.dek, &name, secret.expose())?;
+            secret_upserts.push((name, ciphertext));
+        }
+        let mut secret_deletes = Vec::new();
+        if let Some(token) = &snapshot.mcp_fixed_token {
+            let ciphertext = VaultCrypto::encrypt_local_secret(
+                &state.dek,
+                MCP_FIXED_TOKEN_SECRET,
+                token.expose(),
+            )?;
+            secret_upserts.push((MCP_FIXED_TOKEN_SECRET.to_string(), ciphertext));
+        } else {
+            secret_deletes.push(MCP_FIXED_TOKEN_SECRET.to_string());
+        }
+        let desired_ai_names: std::collections::BTreeSet<String> = snapshot
+            .ai_secrets
+            .keys()
+            .map(|id| format!("{AI_PROVIDER_SECRET_PREFIX}{id}"))
+            .collect();
+        let store = self.store.lock();
+        for (name, _) in store.list_local_secrets()? {
+            if name.starts_with(AI_PROVIDER_SECRET_PREFIX) && !desired_ai_names.contains(&name) {
+                secret_deletes.push(name);
+            }
+        }
+        store.replace_records_and_local_secrets(&rows, &secret_upserts, &secret_deletes)?;
+        drop(store);
 
         state.groups = snapshot.groups;
         state.hosts = snapshot.hosts;
@@ -2664,6 +2872,22 @@ mod tests {
     }
 
     #[test]
+    fn master_password_minimum_is_six_characters() {
+        let dir = tempdir().unwrap();
+        let svc = make_test_vault(&dir.path().join("vault.db"));
+        assert!(matches!(
+            svc.initialize("12345"),
+            Err(VaultError::InvalidPassword)
+        ));
+        assert_eq!(svc.status(), VaultStatus::Uninitialized);
+        svc.initialize("123456").unwrap();
+        assert!(matches!(
+            svc.change_master_password("123456", "12345"),
+            Err(VaultError::InvalidPassword)
+        ));
+    }
+
+    #[test]
     fn init_zero_plaintext_on_disk_and_wrong_password_rejected() {
         let dir = tempdir().unwrap();
         let db_path = dir.path().join("vault.db");
@@ -3134,7 +3358,7 @@ mod tests {
     }
 
     #[test]
-    fn biometric_failure_and_password_rotation_revoke_the_shortcut() {
+    fn biometric_failure_revokes_the_shortcut_but_password_rotation_preserves_it() {
         let dir = tempdir().unwrap();
         let (svc, backend) = biometric_test_vault(&dir.path().join("vault.db"));
         svc.initialize("master").unwrap();
@@ -3155,10 +3379,72 @@ mod tests {
         svc.enable_biometric_unlock(svc.begin_unlock_attempt(), "master")
             .unwrap();
         svc.change_master_password("master", "new master").unwrap();
-        assert!(!svc.has_biometric_unlock());
-        assert!(backend.tokens.lock().is_empty());
+        assert!(svc.has_biometric_unlock());
+        svc.lock_for_inactivity();
+        let prepared = svc
+            .prepare_unlock_with_biometric(svc.begin_unlock_attempt())
+            .unwrap();
+        svc.complete_unlock(prepared).unwrap();
         svc.lock();
         svc.unlock_with_password("new master").unwrap();
+    }
+
+    #[derive(Default)]
+    struct MemoryDeviceUnlockStore {
+        tokens: Mutex<HashMap<Uuid, Zeroizing<Vec<u8>>>>,
+    }
+
+    impl DeviceUnlockStore for MemoryDeviceUnlockStore {
+        fn save(&self, vault_id: Uuid, token: &[u8]) -> VaultResult<()> {
+            self.tokens
+                .lock()
+                .insert(vault_id, Zeroizing::new(token.to_vec()));
+            Ok(())
+        }
+
+        fn load(&self, vault_id: Uuid) -> VaultResult<Option<Zeroizing<Vec<u8>>>> {
+            Ok(self.tokens.lock().get(&vault_id).cloned())
+        }
+
+        fn revoke(&self, vault_id: Uuid) -> VaultResult<()> {
+            self.tokens.lock().remove(&vault_id);
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn device_auto_unlock_survives_restart_and_master_password_rotation() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("vault.db");
+        let device = Arc::new(MemoryDeviceUnlockStore::default());
+        let open = || {
+            VaultService::open_with_unlock_stores(
+                VaultStore::open(&path).unwrap(),
+                KdfParams::fast_for_test(),
+                None,
+                Arc::new(MemoryBiometricStore::default()),
+                device.clone(),
+            )
+            .unwrap()
+        };
+
+        let svc = open();
+        svc.initialize("master").unwrap();
+        svc.enable_device_auto_unlock().unwrap();
+        svc.change_master_password("master", "new master").unwrap();
+        svc.lock_for_inactivity();
+
+        let reopened = open();
+        assert_eq!(reopened.status(), VaultStatus::Locked);
+        assert!(reopened.try_device_auto_unlock().unwrap());
+        assert_eq!(reopened.status(), VaultStatus::Unlocked);
+        reopened.revoke_device_auto_unlock().unwrap();
+        reopened.lock_for_inactivity();
+
+        let third = open();
+        assert!(!third.try_device_auto_unlock().unwrap());
+        assert_eq!(third.status(), VaultStatus::Locked);
+        third.unlock_with_password("new master").unwrap();
     }
 
     #[test]

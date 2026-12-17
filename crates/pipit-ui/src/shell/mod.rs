@@ -618,7 +618,9 @@ impl WorkspaceServices {
             let vault = Arc::clone(vault);
             let settings = Arc::clone(settings);
             let lock = move |cx: &mut App| {
-                if settings.snapshot().vault_security.lock_on_sleep
+                let vault_security = settings.snapshot().vault_security.clone();
+                if vault_security.workspace_lock_enabled
+                    && vault_security.lock_on_sleep
                     && vault.status() == VaultStatus::Unlocked
                 {
                     WorkspaceServices::lock_ui(cx);
@@ -633,17 +635,34 @@ impl WorkspaceServices {
 
         let vault = Arc::clone(vault);
         let settings = Arc::clone(settings);
-        let vault_idle_lock = cx.spawn(async move |this, cx| {
+        let vault_idle_lock = cx.spawn(async move |_, cx| {
             loop {
                 cx.background_executor().timer(Duration::from_secs(1)).await;
-                let mins = settings.snapshot().vault_security.auto_lock_minutes;
+                let vault_security = settings.snapshot().vault_security.clone();
+                let mins = vault_security.auto_lock_minutes;
                 vault.set_idle_lock_timeout(
-                    (mins > 0).then(|| Duration::from_secs(u64::from(mins) * 60)),
+                    (vault_security.workspace_lock_enabled && mins > 0)
+                        .then(|| Duration::from_secs(u64::from(mins) * 60)),
                 );
-                if vault.status() == VaultStatus::Unlocked && vault.idle_lock_due() {
-                    let mcp_active = this
-                        .update(cx, |shell, _| shell.has_active_mcp_operations())
-                        .unwrap_or(false);
+                if vault_security.workspace_lock_enabled
+                    && vault.status() == VaultStatus::Unlocked
+                    && vault.idle_lock_due()
+                {
+                    let (already_locked, mcp_active) = cx.update(|cx| {
+                        cx.try_global::<Self>()
+                            .and_then(|services| services.shell.upgrade())
+                            .map(|view| {
+                                let shell = view.read(cx);
+                                (
+                                    shell.workspace_ui_locked(),
+                                    shell.has_active_mcp_operations(),
+                                )
+                            })
+                            .unwrap_or((false, false))
+                    });
+                    if already_locked {
+                        continue;
+                    }
                     if mcp_active {
                         vault.touch_activity();
                     } else {
@@ -782,6 +801,10 @@ impl AppShell {
         cx: &mut Context<Self>,
     ) -> Self {
         let mut settings = (*settings_store.snapshot()).clone();
+        if !settings.vault_security.workspace_lock_enabled && vault.status() == VaultStatus::Locked
+        {
+            let _ = vault.try_device_auto_unlock();
+        }
         let activity = session_activity::SessionActivity::open(
             settings_store.path().with_file_name("connections.json"),
         );
@@ -1135,7 +1158,11 @@ impl AppShell {
                                 shell.snippets = snippets::Snippets::new(window, cx);
                                 shell.notes.library = notes_open;
                                 shell.snippets.library = snippets_open;
-                                shell.vault_lock_screen = true;
+                                shell.vault_lock_screen = shell
+                                    .settings_store
+                                    .snapshot()
+                                    .vault_security
+                                    .workspace_lock_enabled;
                                 editor_window::EditorWindowManager::set_locked(true, cx);
                                 shell.set_terminal_snippet_access(false, cx);
                                 shell.toast_message = None;
@@ -1379,6 +1406,9 @@ impl AppShell {
                     break;
                 }
             }
+        }));
+        subscriptions.push(cx.on_release(|this, _| {
+            this.close_workspace_sessions();
         }));
         let shell_view = cx.weak_entity();
         subscriptions.push(window.observe_window_visibility(move |visibility, _, cx| {
@@ -1691,7 +1721,7 @@ impl AppShell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.workspace_ui_locked() && !self.is_local_terminal_session(anchor_id) {
+        if self.session_is_locked(anchor_id) {
             self.focus_vault_unlock_entry(window, cx);
             return;
         }
@@ -1734,6 +1764,10 @@ impl AppShell {
             }
         }
         self.spawn_local_pty_tab(Some(placement), window, cx);
+    }
+
+    pub(crate) fn workspace_lock_enabled(&self) -> bool {
+        self.settings.vault_security.workspace_lock_enabled
     }
 
     pub(crate) fn workspace_ui_locked(&self) -> bool {
@@ -2021,6 +2055,9 @@ impl AppShell {
         if self.handle_tab_rename_key(ev, window, cx) {
             return;
         }
+        if self.handle_sftp_path_edit_key(ev, window, cx) {
+            return;
+        }
         if let Some(modal) = &self.active_modal {
             if matches!(modal, ActiveModal::QuickConnect { .. }) {
                 self.handle_quick_connect_key(ev, window, cx);
@@ -2080,10 +2117,12 @@ impl AppShell {
                     if let Some((cmd, _, _, _)) =
                         vault_views::PaletteCommand::ALL
                             .into_iter()
-                            .find(|(_, en, zh, _)| {
-                                query.is_empty()
-                                    || en.to_lowercase().contains(&query)
-                                    || zh.to_lowercase().contains(&query)
+                            .find(|(cmd, en, zh, _)| {
+                                (*cmd != vault_views::PaletteCommand::ToggleVaultLock
+                                    || self.workspace_lock_enabled())
+                                    && (query.is_empty()
+                                        || en.to_lowercase().contains(&query)
+                                        || zh.to_lowercase().contains(&query))
                             })
                     {
                         self.dismiss_modal(window, cx);
@@ -2382,6 +2421,17 @@ impl AppShell {
         let prev = self.settings.clone();
         let prev_lang = prev.language.resolve();
         self.settings = next.clone();
+        if prev.vault_security.workspace_lock_enabled != next.vault_security.workspace_lock_enabled
+        {
+            if !next.vault_security.workspace_lock_enabled {
+                self.cancel_vault_password_attempt();
+                self.clear_vault_password_inputs(window, cx);
+                self.home_vault_error = None;
+                self.vault_lock_screen = false;
+            }
+            self.refresh_command_control(window, cx);
+            cx.notify();
+        }
         if prev.session_history != next.session_history {
             self.local_history.configure(
                 next.session_history.save_commands,
@@ -2590,6 +2640,7 @@ impl AppShell {
                     let _ = reply.send(HostKeyDecision::Reject);
                     return;
                 };
+                let resume_editor = self.replace_pending_connection_modal(resume_editor, window, cx);
                 self.active_modal = Some(ActiveModal::HostKeyChallenge {
                     source,
                     challenge,
@@ -2614,6 +2665,7 @@ impl AppShell {
                     let _ = reply.send(None);
                     return;
                 };
+                let resume_editor = self.replace_pending_connection_modal(resume_editor, window, cx);
                 let placeholder = match request.kind {
                     AuthPromptKind::Password => "Enter SSH password...",
                     AuthPromptKind::KeyPassphrase => "Enter key passphrase...",
@@ -2721,11 +2773,13 @@ impl AppShell {
                 resolved_path,
             } => {
                 let mut should_sync_cwd = false;
+                let mut path_editing_ended = false;
                 if let Some(st) = self.session_drawers.get_mut(&session_id)
                     && st.sftp_navigation.complete(request_id, resolved_path)
                 {
-                    st.browser
-                        .complete_path_sync(&st.sftp_navigation.cwd, window, cx);
+                    path_editing_ended =
+                        st.browser
+                            .complete_path_sync(&st.sftp_navigation.cwd, window, cx);
                     st.browser
                         .auto_refresh
                         .reset(cx.background_executor().now());
@@ -2739,6 +2793,9 @@ impl AppShell {
                         should_sync_cwd = st.follow_terminal_cwd;
                     }
                     cx.notify();
+                }
+                if path_editing_ended {
+                    self.restore_workspace_focus(window, cx);
                 }
                 if should_sync_cwd
                     && let Some(path) = self.detect_session_terminal_cwd(session_id, true)
@@ -3354,7 +3411,7 @@ impl AppShell {
                     .vault
                     .list_hosts()
                     .map_err(|_| {
-                        CoreError::Transport("Unlock the Vault to use saved jump hosts".into())
+                        CoreError::Transport("Unlock the workspace to use saved jump hosts".into())
                     })?
                     .into_iter()
                     .find(|host| &host.meta.id == id)
@@ -4473,8 +4530,9 @@ impl Render for AppShell {
                 }
                 ActiveWorkspaceView::Session(session_id) => {
                     if protected_session {
-                        page_content = page_content
-                            .child(self.render_workspace_vault_gate(VaultStatus::Locked, cx));
+                        page_content = page_content.child(
+                            self.render_workspace_vault_gate(self.displayed_vault_status(), cx),
+                        );
                     } else {
                         if self.session_supports_sftp(self.sftp_drawer_session(session_id)) {
                             body = body.child(drawer_spacer(self.left_sftp_layout_width));

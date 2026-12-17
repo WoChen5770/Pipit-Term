@@ -22,22 +22,22 @@ impl SettingsWindow {
         let rows = [
             (
                 SettingItem::MonitorMetricsInterval,
-                tr(lang, "Host resource metrics.", "主机资源概览刷新频率。"),
+                "",
                 settings.metrics_secs,
             ),
             (
                 SettingItem::MonitorContainersInterval,
-                tr(lang, "Docker / Podman containers.", "容器列表刷新频率。"),
+                "",
                 settings.containers_secs,
             ),
             (
                 SettingItem::MonitorProcessesInterval,
-                tr(lang, "Top processes and sockets.", "进程与端口刷新频率。"),
+                "",
                 settings.processes_secs,
             ),
             (
                 SettingItem::MonitorAcceleratorsInterval,
-                tr(lang, "GPU / NPU telemetry.", "显卡与加速器刷新频率。"),
+                "",
                 settings.accelerators_secs,
             ),
         ];

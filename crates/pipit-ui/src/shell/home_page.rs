@@ -1042,7 +1042,7 @@ impl AppShell {
         &self,
         status: VaultStatus,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    ) -> AnyElement {
         let palette = UiSemanticPalette::current(cx);
         let lang = self.lang();
         let is_init = status == VaultStatus::Uninitialized;
@@ -1099,11 +1099,9 @@ impl AppShell {
                                     .text_color(palette.text_primary)
                                     .text_center()
                                     .child(if is_init {
-                                        tr(lang, "Set Up Encrypted Vault", "初始化加密保险库")
-                                    } else if ui_only_lock {
-                                        tr(lang, "Workspace Is Locked", "工作台已锁定")
+                                        tr(lang, "Set Master Password", "设置主密码")
                                     } else {
-                                        tr(lang, "Vault Is Locked", "保险库已锁定")
+                                        tr(lang, "Workspace Is Locked", "工作台已锁定")
                                     }),
                             )
                             .child(
@@ -1127,8 +1125,8 @@ impl AppShell {
                                     } else {
                                         tr(
                                             lang,
-                                            "Unlock the Vault to access your saved data.",
-                                            "解锁保险库以查看和管理已保存的资料。",
+                                            "Unlock the workspace with your master password to access your saved data.",
+                                            "使用主密码解锁工作台以查看和管理已保存的资料。",
                                         )
                                     }),
                             ),
@@ -1188,11 +1186,11 @@ impl AppShell {
                                                 .font_weight(FontWeight::MEDIUM)
                                                 .loading(is_authenticating)
                                                 .disabled(is_authenticating)
-                                                .label(if ui_only_lock {
-                                                    tr(lang, "Unlock Workspace", "解锁工作台")
-                                                } else {
-                                                    tr(lang, "Unlock Vault", "解锁保险库")
-                                                })
+                                                .label(tr(
+                                                    lang,
+                                                    "Unlock Workspace",
+                                                    "解锁工作台",
+                                                ))
                                                 .on_click(cx.listener(|this, _, window, cx| {
                                                     this.submit_vault_password(
                                                         super::vault_password::VaultPasswordEntry::Workspace,
@@ -1236,7 +1234,7 @@ impl AppShell {
                                     .h(px(38.0))
                                     .rounded(palette.radius_control())
                                     .font_weight(FontWeight::MEDIUM)
-                                    .label(tr(lang, "Create Encrypted Vault", "创建加密保险库"))
+                                    .label(tr(lang, "Set Master Password", "设置主密码"))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.open_vault_modal(window, cx);
                                     })),
@@ -1244,6 +1242,7 @@ impl AppShell {
                         )
                     }),
             )
+            .into_any_element()
     }
 
     pub(super) fn live_host_session(&self, host_id: Uuid) -> Option<pipit_core::SessionId> {

@@ -159,15 +159,7 @@ impl Adb {
         if !local.is_file() {
             return Err(error("Choose a regular file"));
         }
-        let temporary = tempfile::Builder::new()
-            .prefix(".pipit-adb-")
-            .tempfile()
-            .map_err(io_error)?;
-        let temporary = temporary
-            .path()
-            .file_name()
-            .and_then(OsStr::to_str)
-            .unwrap();
+        let temporary = format!(".pipit-adb-{}", pipit_core::SessionId::new().0.simple());
         let remote = format!("{}/{name}", directory.trim_end_matches('/'));
         let stage = format!("{}/{temporary}", directory.trim_end_matches('/'));
         let stage_arg = quote_path(&stage)?;

@@ -3,6 +3,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::color_picker::{ColorPicker, ColorPickerState};
 use gpui_kit::component::select::Select;
 use gpui_kit::component::{Disableable, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -17,11 +18,14 @@ use uuid::Uuid;
 
 use super::icons::SettingsIcon;
 use super::search::SettingItem;
-use super::{BannerTone, SettingsSection, SettingsWindow};
+use super::{
+    BannerTone, SETTINGS_MENU_WIDTH_PX, SETTINGS_SELECT_WIDTH_PX, SettingsSection, SettingsWindow,
+    settings_input, settings_select,
+};
 use crate::actions::{shortcut_label, ui_mono_font};
 use crate::design_tokens::{
-    ACCENT_PRESETS, FONT_CAPTION_PX, FONT_ITEM_PX, FONT_MICRO_PX, PREFS_SIDEBAR_WIDTH_PX, SPACE_1,
-    SPACE_2, SPACE_3, SPACE_6,
+    FONT_CAPTION_PX, FONT_ITEM_PX, FONT_MICRO_PX, PREFS_SIDEBAR_WIDTH_PX, SPACE_1, SPACE_2,
+    SPACE_3, SPACE_6,
 };
 use crate::i18n::{
     app_language_label, appearance_mode_label, bell_mode_label, corner_style_label,
@@ -30,8 +34,8 @@ use crate::i18n::{
 };
 use crate::ui_kit::{
     StatusChip, inset_group_card, inset_group_divider, kbd_cap, modal_shell, segmented_option,
-    segmented_shell, setting_group_title, setting_row, small_input, small_switch, status_chip,
-    stepper, truncate_text,
+    segmented_shell, setting_group_title, setting_row, small_switch, status_chip, stepper,
+    truncate_text,
 };
 use crate::ui_theme::UiSemanticPalette;
 
@@ -43,6 +47,88 @@ const THEME_PREVIEW_MIN_H_PX: f32 = 78.0;
 
 fn rgb_hex(c: RgbColor) -> Rgba {
     rgb(c.to_u32())
+}
+
+fn accent_color_picker_button(
+    current: Option<RgbColor>,
+    picker: &Entity<ColorPickerState>,
+    palette: &UiSemanticPalette,
+    lang: ResolvedLanguage,
+    cx: &mut Context<SettingsWindow>,
+) -> Div {
+    let open = picker.read(cx).is_open();
+    let is_custom = current.is_some();
+    let swatch = current.map(rgb_hex);
+    let label = tr(lang, "Custom Color", "自定义颜色");
+    let focus_handle = picker.read(cx).focus_handle(cx);
+    let button = h_flex()
+        .id("accent-custom-picker")
+        .role(Role::Button)
+        .tab_stop(true)
+        .focusable()
+        .aria_label(label.to_owned())
+        .aria_expanded(open)
+        .h(palette.style.control_h_sm())
+        .px(px(10.0))
+        .gap(px(6.0))
+        .items_center()
+        .rounded(palette.radius_control())
+        .cursor_pointer()
+        .bg(if is_custom || open {
+            palette.accent_soft
+        } else {
+            palette.bg_2
+        })
+        .border_1()
+        .border_color(if is_custom || open {
+            palette.accent
+        } else {
+            palette.border_subtle
+        })
+        .hover(move |st| st.border_color(palette.border_strong))
+        .focus_visible(move |st| st.border_color(palette.accent))
+        .on_click(cx.listener(move |this, _, window, cx| {
+            this.accent_picker.update(cx, |picker, cx| picker.toggle_open(cx));
+            if this.accent_picker.read(cx).is_open() {
+                window.focus(&focus_handle, cx);
+            }
+            cx.notify();
+        }))
+        .when_some(swatch, |button, swatch| {
+            button.child(
+                div()
+                    .id("accent-custom-swatch")
+                    .size(px(14.0))
+                    .flex_shrink_0()
+                    .rounded_full()
+                    .bg(swatch)
+                    .border_1()
+                    .border_color(palette.border_hairline)
+                    .test_support(),
+            )
+        })
+        .child(
+            div()
+                .text_size(px(FONT_CAPTION_PX))
+                .font_weight(if is_custom { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
+                .text_color(palette.text_primary)
+                .child(label),
+        )
+        .test_support();
+    div()
+        .relative()
+        .flex_shrink_0()
+        .child(button)
+        .child(
+            div()
+                .absolute()
+                .top(px(0.0))
+                .left(px(0.0))
+                .w(px(0.0))
+                .h(px(0.0))
+                .overflow_hidden()
+                .child(ColorPicker::new(picker).anchor(Anchor::TopLeft)),
+        )
 }
 
 fn password_strength_score(pw: &str) -> u8 {
@@ -79,8 +165,8 @@ fn localize_vault_error(err: &pipit_vault::VaultError, lang: ResolvedLanguage) -
         .into(),
         pipit_vault::VaultError::Locked => tr(
             lang,
-            "Vault is locked. Unlock it first.",
-            "保险库已锁定，请先解锁。",
+            "Workspace is locked. Unlock it first.",
+            "工作台已锁定，请先解锁。",
         )
         .into(),
         pipit_vault::VaultError::BiometricUnavailable => tr(
@@ -138,8 +224,8 @@ impl SettingsWindow {
                 &self.new_pw_input,
                 tr(
                     lang,
-                    "New Master Password (min 4 chars)",
-                    "新主密码（至少 4 个字符）",
+                    "New Master Password (min 6 chars)",
+                    "新主密码（至少 6 个字符）",
                 ),
             ),
             (
@@ -227,9 +313,10 @@ impl SettingsWindow {
                 if this.mutate_settings(cx, |cfg| {
                     cfg.ssh_defaults.external_editor_command = clean;
                 }) {
-                    this.set_banner(
+                    this.show_toast(
                         BannerTone::Success,
-                        tr(l, "External editor updated.", "外部编辑器已更新。"),
+                        tr(l, "Updated", "已更新"),
+                        cx,
                     );
                 }
             });
@@ -245,13 +332,14 @@ impl SettingsWindow {
         }
         let password = SecretText::new(self.biometric_pw_input.read(cx).value().to_string());
         if password.is_empty() {
-            self.set_banner(
+            self.show_toast(
                 BannerTone::Warning,
                 tr(
                     self.lang(),
-                    "Confirm your current master password first.",
-                    "请先输入当前主密码以确认身份。",
+                    "Enter password",
+                    "请输入主密码",
                 ),
+                cx,
             );
             window.focus(&self.biometric_pw_input.focus_handle(cx), cx);
             cx.notify();
@@ -277,13 +365,14 @@ impl SettingsWindow {
                 let lang = this.lang();
                 match result {
                     Ok(()) => {
-                        this.set_banner(
+                        this.show_toast(
                             BannerTone::Success,
                             tr(
                                 lang,
-                                "Biometric quick unlock enabled.",
-                                "已启用生物识别快捷解锁。",
+                                "Enabled",
+                                "已启用",
                             ),
+                            cx,
                         );
                     }
                     Err(err) => {
@@ -321,39 +410,42 @@ impl SettingsWindow {
 
         // Validate BEFORE clearing inputs so typos don't force re-typing all 3 fields.
         if cur.is_empty() {
-            self.set_banner(
+            self.show_toast(
                 BannerTone::Warning,
                 tr(
                     lang,
-                    "Enter your current master password.",
-                    "请输入当前主密码。",
+                    "Enter password",
+                    "请输入主密码",
                 ),
+                cx,
             );
             window.focus(&self.current_pw_input.focus_handle(cx), cx);
             cx.notify();
             return;
         }
-        if n1.expose().chars().count() < 4 {
-            self.set_banner(
+        if n1.expose().chars().count() < pipit_vault::MIN_MASTER_PASSWORD_CHARS {
+            self.show_toast(
                 BannerTone::Warning,
                 tr(
                     lang,
-                    "New password must be at least 4 characters.",
-                    "新主密码长度至少为 4 个字符。",
+                    "Min 6 characters",
+                    "至少 6 位",
                 ),
+                cx,
             );
             window.focus(&self.new_pw_input.focus_handle(cx), cx);
             cx.notify();
             return;
         }
         if n1 != n2 {
-            self.set_banner(
+            self.show_toast(
                 BannerTone::Warning,
                 tr(
                     lang,
-                    "New passwords do not match.",
-                    "两次输入的新密码不一致。",
+                    "Passwords differ",
+                    "密码不一致",
                 ),
+                cx,
             );
             window.focus(&self.confirm_pw_input.focus_handle(cx), cx);
             cx.notify();
@@ -362,6 +454,7 @@ impl SettingsWindow {
 
         self.clear_master_password_inputs(window, cx);
         self.pw_change_busy = true;
+        let disable_unlock = self.pw_change_disable_unlock;
         let vault = Arc::clone(&self.vault);
         let task = self
             .tokio_handle
@@ -374,14 +467,41 @@ impl SettingsWindow {
                 match result {
                     Ok(Ok(())) => {
                         this.pw_change_open = false;
-                        this.set_banner(
-                            BannerTone::Success,
-                            tr(
-                                l,
-                                "Master Password updated without re-encrypting records.",
-                                "主密码已更新（无需重加密所有记录）。",
-                            ),
-                        );
+                        this.pw_change_disable_unlock = false;
+                        let mut disable_failed = false;
+                        if disable_unlock {
+                            disable_failed |= this.vault.revoke_biometric_unlock().is_err();
+                            disable_failed |= this.vault.revoke_device_auto_unlock().is_err();
+                        }
+                        if disable_failed {
+                            this.show_toast(
+                                BannerTone::Warning,
+                                tr(
+                                    l,
+                                    "Check unlock setup",
+                                    "请检查解锁项",
+                                ),
+                                cx,
+                            );
+                        } else {
+                            this.show_toast(
+                                BannerTone::Success,
+                                if disable_unlock {
+                                    tr(
+                                        l,
+                                        "Updated, disabled",
+                                        "已更新并停用",
+                                    )
+                                } else {
+                                    tr(
+                                        l,
+                                        "Password updated",
+                                        "主密码已更新",
+                                    )
+                                },
+                                cx,
+                            );
+                        }
                     }
                     Ok(Err(err)) => {
                         this.set_banner(BannerTone::Danger, localize_vault_error(&err, l));
@@ -434,7 +554,7 @@ impl SettingsWindow {
                         inset_group_card(&palette)
                             .child(self.searchable_inset_row(
                                 SettingItem::Language,
-                                tr(lang, "Takes effect immediately.", "切换后立即生效。"),
+                                "",
                                 &palette,
                                 is_narrow,
                                 segmented_shell(&palette).children(AppLanguage::ALL.map(|opt| {
@@ -456,11 +576,7 @@ impl SettingsWindow {
                             .child(
                                 self.searchable_inset_row(
                                     SettingItem::SidebarMode,
-                                    tr(
-                                        lang,
-                                        "Left navigation bar display.",
-                                        "左侧导航栏显示方式。",
-                                    ),
+                                    "",
                                     &palette,
                                     is_narrow,
                                     segmented_shell(&palette).children(
@@ -495,11 +611,7 @@ impl SettingsWindow {
                             .child(
                                 self.searchable_inset_row(
                                     SettingItem::ShowTerminalStatusStrip,
-                                    tr(
-                                        lang,
-                                        "Show status bar below terminal.",
-                                        "在终端底部显示状态栏。",
-                                    ),
+                                    "",
                                     &palette,
                                     false,
                                     small_switch("gen-show-status-bar")
@@ -516,11 +628,7 @@ impl SettingsWindow {
                             .child(
                                 self.searchable_inset_row(
                                     SettingItem::ConfirmBeforeClosingActiveSession,
-                                    tr(
-                                        lang,
-                                        "Confirm before closing active tabs.",
-                                        "关闭活跃标签前弹出确认。",
-                                    ),
+                                    "",
                                     &palette,
                                     false,
                                     small_switch("gen-confirm-close")
@@ -548,29 +656,27 @@ impl SettingsWindow {
                         inset_group_card(&palette).child(
                             self.searchable_inset_row(
                                 SettingItem::DefaultLocalShell,
-                                tr(
-                                    lang,
-                                    "Shell for new local terminals.",
-                                    "新建本地终端使用的 Shell。",
-                                ),
+                                "",
                                 &palette,
                                 is_narrow,
                                 div()
                                     .when(is_narrow, |d| d.w_full())
-                                    .when(!is_narrow, |d| d.w(px(236.0)))
+                                    .when(!is_narrow, |d| d.w(px(SETTINGS_SELECT_WIDTH_PX)))
                                     .min_w_0()
                                     .child(
-                                        Select::new(&self.shell_picker)
-                                            .id("gen-shell-select")
-                                            .small()
-                                            .w_full()
-                                            .placeholder(tr(lang, "Default", "默认"))
-                                            .accessibility_label(tr(
-                                                lang,
-                                                "Local Terminal",
-                                                "本地终端",
-                                            ))
-                                            .menu_width(px(340.0))
+                                        settings_select(
+                                            Select::new(&self.shell_picker)
+                                                .id("gen-shell-select")
+                                                .small()
+                                                .placeholder(tr(lang, "Default", "默认"))
+                                                .accessibility_label(tr(
+                                                    lang,
+                                                    "Local Terminal",
+                                                    "本地终端",
+                                                )),
+                                            &palette,
+                                        )
+                                            .menu_width(px(SETTINGS_MENU_WIDTH_PX))
                                             .menu_max_h(px(260.0)),
                                     ),
                             ),
@@ -777,125 +883,65 @@ impl SettingsWindow {
             );
         }
 
-        // Persisted Accent Color swatches (Theme Default + 5 curated presets).
+        // Accent color: follow the active theme, or choose a custom color.
         let current_accent = s.accent_color;
-        let mut accent_swatches: Vec<AnyElement> = Vec::new();
-        {
-            let is_default = current_accent.is_none();
-            let d = dark_id.clone();
-            let l = light_id.clone();
-            accent_swatches.push(
-                h_flex()
-                    .id("accent-preset-default")
-                    .px(px(10.0))
-                    .py(px(6.0))
-                    .gap(px(6.0))
-                    .items_center()
-                    .rounded(palette.radius_control())
-                    .cursor_pointer()
-                    .border_1()
-                    .border_color(if is_default {
-                        palette.accent
+        let is_default_accent = current_accent.is_none();
+        let follow_dark = dark_id.clone();
+        let follow_light = light_id.clone();
+        let follow_theme_button = h_flex()
+            .id("accent-preset-default")
+            .h(palette.style.control_h_sm())
+            .px(px(10.0))
+            .items_center()
+            .rounded(palette.radius_control())
+            .cursor_pointer()
+            .border_1()
+            .border_color(if is_default_accent {
+                palette.accent
+            } else {
+                palette.border_subtle
+            })
+            .bg(if is_default_accent {
+                palette.accent_soft
+            } else {
+                palette.bg_2
+            })
+            .hover(move |st| st.border_color(palette.border_strong))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.apply_appearance_theme_and_accent(
+                    cur_mode,
+                    follow_dark.clone(),
+                    follow_light.clone(),
+                    None,
+                    window,
+                    cx,
+                );
+            }))
+            .child(
+                div()
+                    .text_size(px(FONT_CAPTION_PX))
+                    .font_weight(if is_default_accent {
+                        FontWeight::SEMIBOLD
                     } else {
-                        palette.border_subtle
+                        FontWeight::MEDIUM
                     })
-                    .bg(if is_default {
-                        palette.accent_soft
-                    } else {
-                        palette.bg_2
-                    })
-                    .hover(move |st| st.border_color(palette.border_strong))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.apply_appearance_theme_and_accent(
-                            cur_mode,
-                            d.clone(),
-                            l.clone(),
-                            None,
-                            window,
-                            cx,
-                        );
-                    }))
-                    .child(
-                        div()
-                            .size(px(12.0))
-                            .rounded_full()
-                            .bg(palette.accent)
-                            .border_1()
-                            .border_color(palette.border_hairline),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(FONT_CAPTION_PX))
-                            .font_weight(if is_default {
-                                FontWeight::SEMIBOLD
-                            } else {
-                                FontWeight::NORMAL
-                            })
-                            .text_color(palette.text_primary)
-                            .child(tr(lang, "Theme Default", "跟随主题")),
-                    )
-                    .into_any_element(),
-            );
-        }
-        for (name, hex) in ACCENT_PRESETS {
-            let color = RgbColor::from_hex(hex);
-            let is_active = current_accent == Some(color);
-            let d = dark_id.clone();
-            let l = light_id.clone();
-            accent_swatches.push(
-                h_flex()
-                    .id(SharedString::from(format!("accent-preset-{name}")))
-                    .px(px(10.0))
-                    .py(px(6.0))
-                    .gap(px(6.0))
-                    .items_center()
-                    .rounded(palette.radius_control())
-                    .cursor_pointer()
-                    .border_1()
-                    .border_color(if is_active {
-                        palette.accent
-                    } else {
-                        palette.border_subtle
-                    })
-                    .bg(if is_active {
-                        palette.accent_soft
-                    } else {
-                        palette.bg_2
-                    })
-                    .hover(move |st| st.border_color(palette.border_strong))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.apply_appearance_theme_and_accent(
-                            cur_mode,
-                            d.clone(),
-                            l.clone(),
-                            Some(color),
-                            window,
-                            cx,
-                        );
-                    }))
-                    .child(
-                        div()
-                            .size(px(12.0))
-                            .flex_shrink_0()
-                            .rounded_full()
-                            .bg(rgb(hex))
-                            .border_1()
-                            .border_color(palette.border_hairline),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(FONT_CAPTION_PX))
-                            .font_weight(if is_active {
-                                FontWeight::SEMIBOLD
-                            } else {
-                                FontWeight::NORMAL
-                            })
-                            .text_color(palette.text_primary)
-                            .child(name),
-                    )
-                    .into_any_element(),
-            );
-        }
+                    .text_color(palette.text_primary)
+                    .child(tr(lang, "Follow Theme", "跟随主题")),
+            )
+            .test_support();
+        let accent_controls = h_flex()
+            .min_w_0()
+            .flex_wrap()
+            .items_center()
+            .gap(px(SPACE_2))
+            .child(follow_theme_button)
+            .child(accent_color_picker_button(
+                current_accent,
+                &self.accent_picker,
+                &palette,
+                lang,
+                cx,
+            ));
 
         let has_custom_interface_style = !s.ui_font_family.trim().is_empty()
             || (s.ui_font_size - AppSettings::DEFAULT_UI_FONT_SIZE).abs() > 0.01
@@ -930,7 +976,7 @@ impl SettingsWindow {
                     .child(
                         inset_group_card(&palette).child(self.searchable_inset_row(
                             SettingItem::AppearanceMode,
-                            tr(lang, "Follow system or lock Dark / Light.", "跟随系统或固定深色 / 浅色。"),
+                            "",
                             &palette,
                             is_narrow,
                             segmented_shell(&palette).children(
@@ -997,15 +1043,10 @@ impl SettingsWindow {
                             .child(inset_group_divider(&palette))
                             .child(self.searchable_inset_row(
                                 SettingItem::AccentColor,
-                                tr(lang, "Global highlight color for controls.", "按钮与选中态全局强调色。"),
+                                "",
                                 &palette,
-                                true,
-                                h_flex()
-                                    .w_full()
-                                    .min_w_0()
-                                    .flex_wrap()
-                                    .gap(px(SPACE_2))
-                                    .children(accent_swatches),
+                                is_narrow,
+                                accent_controls,
                             )),
                     ),
             ))
@@ -1047,40 +1088,34 @@ impl SettingsWindow {
                         inset_group_card(&palette)
                             .child(self.searchable_inset_row(
                                 SettingItem::UiFontFamily,
-                                tr(
-                                    lang,
-                                    "Font used for all screens outside the terminal.",
-                                    "应用于终端以外的所有界面文字。",
-                                ),
+                                "",
                                 &palette,
                                 is_narrow,
                                 div()
                                     .when(is_narrow, |d| d.w_full())
-                                    .when(!is_narrow, |d| d.w(px(236.0)))
+                                    .when(!is_narrow, |d| d.w(px(SETTINGS_SELECT_WIDTH_PX)))
                                     .min_w_0()
                                     .child(
-                                        Select::new(&self.ui_font_picker)
-                                            .id("appearance-ui-font-select")
-                                            .small()
-                                            .w_full()
-                                            .placeholder(tr(lang, "Follow System", "跟随系统"))
-                                            .accessibility_label(tr(
-                                                lang,
-                                                "Interface Font",
-                                                "界面字体",
-                                            ))
-                                            .menu_width(px(320.0))
+                                        settings_select(
+                                            Select::new(&self.ui_font_picker)
+                                                .id("appearance-ui-font-select")
+                                                .small()
+                                                .placeholder(tr(lang, "Follow System", "跟随系统"))
+                                                .accessibility_label(tr(
+                                                    lang,
+                                                    "Interface Font",
+                                                    "界面字体",
+                                                )),
+                                            &palette,
+                                        )
+                                            .menu_width(px(SETTINGS_MENU_WIDTH_PX))
                                             .menu_max_h(px(280.0)),
                                     ),
                             ))
                             .child(inset_group_divider(&palette))
                             .child(self.searchable_inset_row(
                                 SettingItem::UiFontSize,
-                                tr(
-                                    lang,
-                                    "Scale text size across hosts, snippets, notes, and chrome.",
-                                    "统一调整主机、快捷片段、笔记库与系统栏字号。",
-                                ),
+                                "",
                                 &palette,
                                 is_narrow,
                                 stepper(
@@ -1114,11 +1149,7 @@ impl SettingsWindow {
                             .child(inset_group_divider(&palette))
                             .child(self.searchable_inset_row(
                                 SettingItem::CornerStyle,
-                                tr(
-                                    lang,
-                                    "Unify corner geometry for all cards, inputs, badges, and buttons.",
-                                    "统一所有卡片、输入框、标签与按钮的边角风格。",
-                                ),
+                                "",
                                 &palette,
                                 is_narrow,
                                 segmented_shell(&palette).children(CornerStyle::ALL.map(|opt| {
@@ -1145,11 +1176,7 @@ impl SettingsWindow {
                             .child(inset_group_divider(&palette))
                             .child(self.searchable_inset_row(
                                 SettingItem::UiDensity,
-                                tr(
-                                    lang,
-                                    "Adjust row height and surface padding across lists and forms.",
-                                    "调整侧栏、列表与表单的行高及内边距密度。",
-                                ),
+                                "",
                                 &palette,
                                 is_narrow,
                                 segmented_shell(&palette).children(UiDensity::ALL.map(|opt| {
@@ -1247,7 +1274,7 @@ impl SettingsWindow {
                     .child(
                         inset_group_card(&palette).child(self.searchable_inset_row(
                             SettingItem::ReduceMotion,
-                            tr(lang, "Disable interface transition animations.", "关闭界面过渡动画。"),
+                            "",
                             &palette,
                             false,
                             small_switch("appearance-reduce-motion")
@@ -1300,11 +1327,7 @@ impl SettingsWindow {
                             .child(
                                 self.searchable_inset_row(
                                     SettingItem::LineTimestamps,
-                                    tr(
-                                        lang,
-                                        "Show local time next to terminal rows.",
-                                        "行首显示本地时区时间。",
-                                    ),
+                                    "",
                                     &palette,
                                     false,
                                     small_switch("term-timestamps")
@@ -1320,11 +1343,7 @@ impl SettingsWindow {
                             .child(
                                 self.searchable_inset_row(
                                     SettingItem::ZebraStripes,
-                                    tr(
-                                        lang,
-                                        "Subtle alternating row background.",
-                                        "相邻行交替浅色底纹。",
-                                    ),
+                                    "",
                                     &palette,
                                     false,
                                     small_switch("term-zebra-stripes")
@@ -1340,11 +1359,7 @@ impl SettingsWindow {
                             .child(
                                 self.searchable_inset_row(
                                     SettingItem::CursorStyle,
-                                    tr(
-                                        lang,
-                                        "Default terminal cursor shape.",
-                                        "默认终端光标形状。",
-                                    ),
+                                    "",
                                     &palette,
                                     is_narrow,
                                     segmented_shell(&palette).children(
@@ -1379,7 +1394,7 @@ impl SettingsWindow {
                             .child(
                                 self.searchable_inset_row(
                                     SettingItem::CursorBlink,
-                                    tr(lang, "Blink cursor when focused.", "聚焦时光标闪烁。"),
+                                    "",
                                     &palette,
                                     false,
                                     small_switch("term-cursor-blink")
@@ -1405,11 +1420,7 @@ impl SettingsWindow {
                         inset_group_card(&palette)
                             .child(self.searchable_inset_row(
                                 SettingItem::ScrollbackBuffer,
-                                tr(
-                                    lang,
-                                    "History lines kept per session.",
-                                    "单会话保留历史行数。",
-                                ),
+                                "",
                                 &palette,
                                 is_narrow,
                                 segmented_shell(&palette).children(
@@ -1434,11 +1445,7 @@ impl SettingsWindow {
                             .child(inset_group_divider(&palette))
                             .child(self.searchable_inset_row(
                                 SettingItem::TerminalBell,
-                                tr(
-                                    lang,
-                                    "Feedback on terminal BEL signal.",
-                                    "收到响铃信号时的提示方式。",
-                                ),
+                                "",
                                 &palette,
                                 is_narrow,
                                 segmented_shell(&palette).children(
@@ -1472,11 +1479,7 @@ impl SettingsWindow {
         let mut rules_card = inset_group_card(&palette).child(
             self.searchable_inset_row(
                 SettingItem::EnableKeywordHighlighting,
-                tr(
-                    lang,
-                    "Highlight matching logs, IPs, and tokens in terminal.",
-                    "按正则高亮终端内的日志、IP 与关键词。",
-                ),
+                tr(lang, "Highlight logs, IPs, and keywords.", "高亮日志、IP 与关键词。"),
                 &palette,
                 false,
                 small_switch("hl-master-toggle")
@@ -1652,13 +1655,14 @@ impl SettingsWindow {
                                     if this.mutate_settings(cx, |cfg| {
                                         cfg.highlighting.rules = defaults;
                                     }) {
-                                        this.set_banner(
+                                        this.show_toast(
                                             BannerTone::Success,
                                             tr(
                                                 this.lang(),
-                                                "Restored built-in highlight rules.",
-                                                "已恢复内置关键词高亮规则。",
+                                                "Defaults restored",
+                                                "已恢复默认",
                                             ),
+                                            cx,
                                         );
                                     }
                                 });
@@ -1871,7 +1875,7 @@ impl SettingsWindow {
                                     .text_color(palette.text_secondary)
                                     .child(tr(lang, "Rule Name", "规则名称")),
                             )
-                            .child(small_input(&self.hl_name_input)),
+                            .child(settings_input(&self.hl_name_input, &palette)),
                     )
                     .child(
                         v_flex()
@@ -1912,7 +1916,7 @@ impl SettingsWindow {
                                         )),
                                     }),
                             )
-                            .child(small_input(&self.hl_pattern_input)),
+                            .child(settings_input(&self.hl_pattern_input, &palette)),
                     ),
             )
             .child(
@@ -1982,7 +1986,7 @@ impl SettingsWindow {
                                         div()
                                             .w(px(92.0))
                                             .ml(px(4.0))
-                                            .child(small_input(&self.hl_fg_input)),
+                                            .child(settings_input(&self.hl_fg_input, &palette)),
                                     ),
                             )
                             .child(
@@ -2040,7 +2044,7 @@ impl SettingsWindow {
                                     )),
                             ),
                     )
-                    .child(small_input(&self.hl_sample_input))
+                    .child(settings_input(&self.hl_sample_input, &palette))
                     .child(if !hl.enabled {
                         div()
                             .text_xs()
@@ -2224,9 +2228,10 @@ impl SettingsWindow {
                         this.hl_pattern_input
                             .update(cx, |st, cx| st.set_value(String::new(), window, cx));
                         this.hl_editor_open = false;
-                        this.set_banner(
+                        this.show_toast(
                             BannerTone::Success,
-                            tr(lang, "Highlight rule added.", "已添加关键词高亮规则。"),
+                            tr(lang, "Rule added", "已添加规则"),
+                            cx,
                         );
                     })),
             )
@@ -2280,11 +2285,7 @@ impl SettingsWindow {
                             .child(
                                 self.searchable_inset_row(
                                     SettingItem::CopyOnSelect,
-                                    tr(
-                                        lang,
-                                        "Copy selected text automatically.",
-                                        "选中文本后自动复制。",
-                                    ),
+                                    "",
                                     &palette,
                                     false,
                                     small_switch("int-copy-select")
@@ -2299,11 +2300,7 @@ impl SettingsWindow {
                             .child(
                                 self.searchable_inset_row(
                                     SettingItem::MiddleClickAction,
-                                    tr(
-                                        lang,
-                                        "Action on middle-clicking terminal.",
-                                        "终端中键点击行为。",
-                                    ),
+                                    "",
                                     &palette,
                                     is_narrow,
                                     segmented_shell(&palette).children(
@@ -2337,11 +2334,7 @@ impl SettingsWindow {
                             .child(inset_group_divider(&palette))
                             .child(self.searchable_inset_row(
                                 SettingItem::RightClickAction,
-                                tr(
-                                    lang,
-                                    "Action on right-clicking terminal.",
-                                    "终端右键点击行为。",
-                                ),
+                                "",
                                 &palette,
                                 is_narrow,
                                 segmented_shell(&palette).children(
@@ -2372,11 +2365,7 @@ impl SettingsWindow {
                             .child(
                                 self.searchable_inset_row(
                                     SettingItem::MultiLinePasteProtection,
-                                    tr(
-                                        lang,
-                                        "Confirm before pasting multiple lines.",
-                                        "粘贴多行内容前弹出确认。",
-                                    ),
+                                    "",
                                     &palette,
                                     false,
                                     small_switch("int-multiline-guard")
@@ -2392,11 +2381,7 @@ impl SettingsWindow {
                             .child(inset_group_divider(&palette))
                             .child(self.searchable_inset_row(
                                 SettingItem::PerLinePasteDelay,
-                                tr(
-                                    lang,
-                                    "Interval between pasted lines.",
-                                    "多行粘贴时的行间间隔。",
-                                ),
+                                "",
                                 &palette,
                                 is_narrow,
                                 segmented_shell(&palette).children([0u64, 5, 20, 50].map(|ms| {
@@ -2425,11 +2410,7 @@ impl SettingsWindow {
                             .child(
                                 self.searchable_inset_row(
                                     SettingItem::ClipboardImages,
-                                    tr(
-                                        lang,
-                                        "Save pasted images and insert file path.",
-                                        "保存剪贴板图片并粘贴路径。",
-                                    ),
+                                    tr(lang, "Paste as a local file path.", "粘贴为本地文件路径。"),
                                     &palette,
                                     false,
                                     small_switch("term-clipboard-images")
@@ -2445,11 +2426,7 @@ impl SettingsWindow {
                             .child(
                                 self.searchable_inset_row(
                                     SettingItem::AllowOsc52ClipboardWrites,
-                                    tr(
-                                        lang,
-                                        "Allow remote apps to write clipboard.",
-                                        "允许远端应用写入本地剪贴板。",
-                                    ),
+                                    tr(lang, "Allow remote clipboard writes.", "允许远端写入剪贴板。"),
                                     &palette,
                                     false,
                                     small_switch("int-osc52")
@@ -2478,11 +2455,7 @@ impl SettingsWindow {
                             .child(
                                 self.searchable_inset_row(
                                     SettingItem::ShowCommandSuggestions,
-                                    tr(
-                                        lang,
-                                        "Popup SSH history and snippet suggestions.",
-                                        "弹出历史命令与片段候选。",
-                                    ),
+                                    "",
                                     &palette,
                                     false,
                                     small_switch("pref-history-show-suggestions")
@@ -2499,11 +2472,7 @@ impl SettingsWindow {
                             .child(
                                 self.searchable_inset_row(
                                     SettingItem::LocalHistorySuggestions,
-                                    tr(
-                                        lang,
-                                        "Inline ghost completion from local history.",
-                                        "输入时显示内联历史补全。",
-                                    ),
+                                    "",
                                     &palette,
                                     false,
                                     small_switch("term-local-history")
@@ -2519,11 +2488,7 @@ impl SettingsWindow {
                             .child(
                                 self.searchable_inset_row(
                                     SettingItem::ShellCommandBlocks,
-                                    tr(
-                                        lang,
-                                        "OSC 133 command block markers.",
-                                        "启用 OSC 133 命令块标记。",
-                                    ),
+                                    tr(lang, "Use OSC 133 command markers.", "使用 OSC 133 命令标记。"),
                                     &palette,
                                     false,
                                     small_switch("term-command-blocks")
@@ -2552,11 +2517,7 @@ impl SettingsWindow {
                                 card.child(
                                     self.searchable_inset_row(
                                         SettingItem::MacOSOptionKeyAsMeta,
-                                        tr(
-                                            lang,
-                                            "Send Option key as ESC Meta.",
-                                            "将 Option 键作为 Meta 发送。",
-                                        ),
+                                        "",
                                         &palette,
                                         is_narrow,
                                         segmented_shell(&palette).children(
@@ -2593,19 +2554,7 @@ impl SettingsWindow {
                             .child(
                                 self.searchable_inset_row(
                                     SettingItem::CmdClickUrls,
-                                    if cfg!(target_os = "macos") {
-                                        tr(
-                                            lang,
-                                            "Open terminal URLs on ⌘+Click.",
-                                            "按住 ⌘ 点击打开终端链接。",
-                                        )
-                                    } else {
-                                        tr(
-                                            lang,
-                                            "Open terminal URLs on Ctrl+Click.",
-                                            "按住 Ctrl 点击打开终端链接。",
-                                        )
-                                    },
+                                    "",
                                     &palette,
                                     false,
                                     small_switch("int-cmd-url")
@@ -2663,7 +2612,7 @@ impl SettingsWindow {
                         inset_group_card(&palette)
                             .child(self.searchable_inset_row(
                                 SettingItem::DefaultKeepaliveInterval,
-                                tr(lang, "SSH heartbeat interval for new hosts.", "新建 SSH 连接的心跳间隔。"),
+                                "",
                                 &palette,
                                 is_narrow,
                                 segmented_shell(&palette).children([0u64, 15, 30, 60].map(|secs| {
@@ -2691,7 +2640,7 @@ impl SettingsWindow {
                             .child(inset_group_divider(&palette))
                             .child(self.searchable_inset_row(
                                 SettingItem::DefaultAutoReconnect,
-                                tr(lang, "Reconnect automatically on network drop.", "断线时自动尝试重连。"),
+                                "",
                                 &palette,
                                 false,
                                 small_switch("ssh-auto-reconnect")
@@ -2718,7 +2667,7 @@ impl SettingsWindow {
                         inset_group_card(&palette)
                             .child(self.searchable_inset_row(
                                 SettingItem::AutoOpenLeftSftpOnSsh,
-                                tr(lang, "Open SFTP sidebar automatically on SSH.", "连接 SSH 时自动展开左侧 SFTP。"),
+                                "",
                                 &palette,
                                 false,
                                 small_switch("gen-auto-left-sftp")
@@ -2733,7 +2682,7 @@ impl SettingsWindow {
                             .child(inset_group_divider(&palette))
                             .child(self.searchable_inset_row(
                                 SettingItem::SftpAutoUploadOnLocalSave,
-                                tr(lang, "Auto-upload edited SFTP files on save.", "本地保存后自动回传远程文件。"),
+                                "",
                                 &palette,
                                 false,
                                 small_switch("ssh-sftp-autoupload")
@@ -2748,7 +2697,7 @@ impl SettingsWindow {
                             .child(inset_group_divider(&palette))
                             .child(self.searchable_inset_row(
                                 SettingItem::ExternalEditorCommand,
-                                tr(lang, "App used to open SFTP files externally.", "外部打开远程文件使用的应用。"),
+                                "",
                                 &palette,
                                 false,
                                 h_flex()
@@ -2776,13 +2725,14 @@ impl SettingsWindow {
                                                             .clear();
                                                     }) {
                                                         let l = this.lang();
-                                                        this.set_banner(
+                                                        this.show_toast(
                                                             BannerTone::Success,
                                                             tr(
                                                                 l,
-                                                                "External editor reset to system default.",
-                                                                "已恢复使用系统默认编辑器。",
+                                                                "Defaults restored",
+                                                                "已恢复默认",
                                                             ),
+                                                            cx,
                                                         );
                                                     }
                                                 })),
@@ -2848,14 +2798,9 @@ impl SettingsWindow {
         let fg = palette.text_primary;
         let muted = palette.text_muted;
         let vsec = self.settings.vault_security.clone();
+        let workspace_lock_enabled = vsec.workspace_lock_enabled;
         let status = self.vault.status();
         let lang = self.lang();
-
-        let (status_text, status_tone) = match status {
-            VaultStatus::Unlocked => (tr(lang, "Unlocked", "已解锁"), StatusChip::Ok),
-            VaultStatus::Locked => (tr(lang, "Locked", "已锁定"), StatusChip::Warn),
-            VaultStatus::Uninitialized => (tr(lang, "Not Set Up", "未初始化"), StatusChip::Neutral),
-        };
 
         let known_hosts_group = {
             let mut card = inset_group_card(&palette);
@@ -2901,8 +2846,8 @@ impl SettingsWindow {
                                 )),
                         )
                         .child(
-                            div().w(px(220.0)).max_w_full().child(
-                                small_input(&self.known_host_filter_input)
+                            div().w(px(SETTINGS_SELECT_WIDTH_PX)).max_w_full().child(
+                                settings_input(&self.known_host_filter_input, &palette)
                                     .prefix(
                                         SettingsIcon::Search
                                             .icon()
@@ -3012,13 +2957,14 @@ impl SettingsWindow {
                                                     ) {
                                                         Ok(_) => {
                                                             settings.known_host_replacement = None;
-                                                            settings.set_banner(
+                                                            settings.show_toast(
                                                                 BannerTone::Success,
                                                                 tr(
                                                                     l,
-                                                                    "Updated trusted host key. Retry the connection from its tab.",
-                                                                    "已更新信任密钥，请从原标签页重新连接。",
+                                                                    "Reconnect now",
+                                                                    "请重新连接",
                                                                 ),
+                                                                cx,
                                                             );
                                                         }
                                                         Err(error) => {
@@ -3155,13 +3101,14 @@ impl SettingsWindow {
                                                     let _ = this.update_in(cx, |this, _, cx| {
                                                         let l = this.lang();
                                                         match this.vault.delete_known_host(kid) {
-                                                            Ok(()) => this.set_banner(
+                                                            Ok(()) => this.show_toast(
                                                                 BannerTone::Success,
                                                                 tr(
                                                                     l,
-                                                                    "Revoked trusted host key.",
-                                                                    "已撤销该主机的密钥信任。",
+                                                                    "Trust revoked",
+                                                                    "已撤销",
                                                                 ),
+                                                                cx,
                                                             ),
                                                             Err(error) => this.set_banner(
                                                                 BannerTone::Danger,
@@ -3193,9 +3140,9 @@ impl SettingsWindow {
                                 .text_size(px(FONT_CAPTION_PX))
                                 .text_color(palette.warning_fg)
                                 .child(if lang.is_zh() {
-                                    format!("有一项待审阅的主机密钥变更（{host}:{port}）。请在主窗口解锁保险库后查看并处理。")
+                                    format!("有一项待审阅的主机密钥变更（{host}:{port}）。请在主窗口解锁工作台后查看并处理。")
                                 } else {
-                                    format!("A host key change for {host}:{port} is waiting for review. Unlock the Vault in the main window to inspect it.")
+                                    format!("A host key change for {host}:{port} is waiting for review. Unlock the workspace in the main window to inspect it.")
                                 }),
                         )
                         .child(inset_group_divider(&palette));
@@ -3209,8 +3156,8 @@ impl SettingsWindow {
                         .text_color(muted)
                         .child(tr(
                             lang,
-                            "Unlock the Vault in the main window to change the Master Password or manage trusted SSH Known Hosts.",
-                            "请在主窗口解锁保险库后再修改主密码或管理已信任的 SSH 主机密钥。",
+                            "Unlock the workspace in the main window to change the Master Password or manage trusted SSH Known Hosts.",
+                            "请在主窗口解锁工作台后再修改主密码或管理已信任的 SSH 主机密钥。",
                         )),
                 );
             }
@@ -3237,12 +3184,12 @@ impl SettingsWindow {
                 tr(lang, "Vault & Security", "安全与保险库"),
                 tr(
                     lang,
-                    "Workspace locking, biometrics, master password, and SSH keys.",
-                    "工作台锁定、生物识别、主密码与主机密钥。",
+                    "Workspace locking, biometrics, master password, and SSH keys. The Vault is always encrypted.",
+                    "工作台锁定、生物识别、主密码与主机密钥。保险库始终加密保存。",
                 ),
                 &palette,
             ))
-            // Group 1: Vault Protection
+            // Vault Protection
             .child(
                 v_flex()
                     .w_full()
@@ -3254,87 +3201,106 @@ impl SettingsWindow {
                     .child(
                         inset_group_card(&palette)
                             .child(self.searchable_inset_row(
-                                SettingItem::VaultStatus,
+                                SettingItem::WorkspaceLockEnabled,
                                 tr(
                                     lang,
-                                    "Locking hides the workspace while MCP and background tasks keep running. Quitting the app clears decrypted secrets from memory.",
-                                    "锁定界面会隐藏工作台，MCP 与后台任务继续运行；退出应用后内存中的明文密钥会被清除。",
+                                    "Hide the lock entry when off.",
+                                    "关闭后隐藏锁定入口。",
                                 ),
                                 &palette,
                                 false,
-                                h_flex()
-                                    .gap(px(8.0))
-                                    .items_center()
-                                    .child(status_chip(status_text, status_tone, &palette))
-                                    .when(status == VaultStatus::Unlocked, |el| {
-                                        el.child(
-                                            Button::new("sec-lock-now")
-                                                .xsmall()
-                                                .outline()
-                                                .label(tr(lang, "Lock Workspace Now", "立即锁定界面"))
-                                                .on_click(cx.listener(|this, _, window, cx| {
-                                                    if crate::shell::WorkspaceServices::has_attached_shell(cx) {
-                                                        window.defer(cx, |window, cx| {
-                                                            crate::shell::WorkspaceServices::lock_ui_in_window(window, cx);
-                                                        });
-                                                    } else {
-                                                        this.vault.lock();
-                                                        cx.notify();
-                                                    }
-                                                })),
-                                        )
-                                    }),
-                            ))
-                            .child(inset_group_divider(&palette))
-                            .child(self.searchable_inset_row(
-                                SettingItem::AutoLockAfterInactivity,
-                                tr(lang, "Lock the workspace automatically when idle; background tasks continue.", "空闲超时后自动锁定工作台，后台任务继续运行。"),
-                                &palette,
-                                is_narrow,
-                                segmented_shell(&palette).children(
-                                    [0u32, 5, 15, 30, 60].map(|mins| {
-                                        let active = vsec.auto_lock_minutes == mins;
-                                        let lbl = if mins == 0 {
-                                            tr(lang, "Never", "永不").to_string()
-                                        } else {
-                                            format!("{mins}m")
-                                        };
-                                        segmented_option(
-                                            SharedString::from(format!("sec-lock-{mins}")),
-                                            lbl,
-                                            active,
-                                            &palette,
-                                        )
-                                        .on_click(cx.listener(
-                                            move |this, _, _, cx| {
-                                                let dur = if mins == 0 {
-                                                    None
-                                                } else {
-                                                    Some(Duration::from_secs(u64::from(mins) * 60))
-                                                };
-                                                this.vault.set_idle_lock_timeout(dur);
-                                                this.mutate_settings(cx, |cfg| {
-                                                    cfg.vault_security.auto_lock_minutes = mins;
-                                                });
-                                            },
-                                        ))
-                                    }),
-                                ),
-                            ))
-                            .child(inset_group_divider(&palette))
-                            .child(self.searchable_inset_row(
-                                SettingItem::LockOnSystemSleepAndWake,
-                                tr(lang, "Lock the workspace on sleep or wake.", "系统休眠或唤醒时自动锁定工作台。"),
-                                &palette,
-                                false,
-                                small_switch("sec-lock-on-sleep")
-                                    .checked(vsec.lock_on_sleep)
+                                small_switch("sec-workspace-lock-enabled")
+                                    .checked(workspace_lock_enabled)
                                     .on_click(cx.listener(|this, checked: &bool, _, cx| {
-                                        this.mutate_settings(cx, |cfg| {
-                                            cfg.vault_security.lock_on_sleep = *checked
-                                        });
+                                        let enabled = *checked;
+                                        let l = this.lang();
+                                        if this.mutate_settings(cx, |cfg| {
+                                            cfg.vault_security.workspace_lock_enabled = enabled;
+                                        }) {
+                                            if enabled {
+                                                let _ = this.vault.revoke_device_auto_unlock();
+                                            } else if this.vault.status() == VaultStatus::Unlocked {
+                                                let _ = this.vault.enable_device_auto_unlock();
+                                            }
+                                            if !enabled {
+                                                this.show_toast(
+                                                    BannerTone::Info,
+                                                    tr(
+                                                        l,
+                                                        "Workspace lock off",
+                                                        "已关闭锁定",
+                                                    ),
+                                                    cx,
+                                                );
+                                            } else {
+                                                this.show_toast(
+                                                    BannerTone::Info,
+                                                    tr(
+                                                        l,
+                                                        "Workspace lock on",
+                                                        "已开启锁定",
+                                                    ),
+                                                    cx,
+                                                );
+                                            }
+                                        }
                                     })),
                             ))
+                            .when(workspace_lock_enabled, |el| {
+                                el.child(inset_group_divider(&palette))
+                                    .child(self.searchable_inset_row(
+                                        SettingItem::AutoLockAfterInactivity,
+                                        tr(lang, "Background tasks keep running.", "后台任务继续运行。"),
+                                        &palette,
+                                        is_narrow,
+                                        segmented_shell(&palette).children(
+                                            [0u32, 5, 15, 30, 60].map(|mins| {
+                                                let active = vsec.auto_lock_minutes == mins;
+                                                let lbl = if mins == 0 {
+                                                    tr(lang, "Never", "永不").to_string()
+                                                } else {
+                                                    format!("{mins}m")
+                                                };
+                                                segmented_option(
+                                                    SharedString::from(format!("sec-lock-{mins}")),
+                                                    lbl,
+                                                    active,
+                                                    &palette,
+                                                )
+                                                .on_click(cx.listener(
+                                                    move |this, _, _, cx| {
+                                                        let dur = if mins == 0 {
+                                                            None
+                                                        } else {
+                                                            Some(Duration::from_secs(
+                                                                u64::from(mins) * 60,
+                                                            ))
+                                                        };
+                                                        this.vault.set_idle_lock_timeout(dur);
+                                                        this.mutate_settings(cx, |cfg| {
+                                                            cfg.vault_security.auto_lock_minutes =
+                                                                mins;
+                                                        });
+                                                    },
+                                                ))
+                                            }),
+                                        ),
+                                    ))
+                                    .child(inset_group_divider(&palette))
+                                    .child(self.searchable_inset_row(
+                                        SettingItem::LockOnSystemSleepAndWake,
+                                        "",
+                                        &palette,
+                                        false,
+                                        small_switch("sec-lock-on-sleep")
+                                            .checked(vsec.lock_on_sleep)
+                                            .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                                                this.mutate_settings(cx, |cfg| {
+                                                    cfg.vault_security.lock_on_sleep = *checked
+                                                });
+                                            })),
+                                    ))
+                            })
                             .when(
                                 status == VaultStatus::Unlocked
                                     && pipit_vault::biometric_platform_supported(),
@@ -3344,18 +3310,21 @@ impl SettingsWindow {
                                     el.child(inset_group_divider(&palette)).child(
                                         self.searchable_inset_row(
                                             SettingItem::BiometricUnlock,
-                                            tr(lang, "Touch ID / Windows Hello quick unlock.", "使用 Touch ID / Windows Hello 解锁。"),
+                                            "",
                                             &palette,
-                                            true,
+                                            false,
                                             h_flex()
-                                                .w_full()
                                                 .min_w_0()
                                                 .items_center()
                                                 .gap(px(8.0))
                                                 .when(!enabled, |row| {
                                                     row.child(
-                                                        div().flex_1().min_w_0().child(
-                                                            small_input(&self.biometric_pw_input)
+                                                        div().w(px(180.0)).min_w_0().child(
+                                                            settings_input(
+                                                                &self.biometric_pw_input,
+                                                                &palette,
+                                                            )
+                                                                .id("sec-biometric-password")
                                                                 .mask_toggle()
                                                                 .disabled(enrolling),
                                                         ),
@@ -3397,13 +3366,14 @@ impl SettingsWindow {
                                                                         .vault
                                                                         .revoke_biometric_unlock()
                                                                     {
-                                                                        Ok(()) => this.set_banner(
+                                                                        Ok(()) => this.show_toast(
                                                                             BannerTone::Info,
                                                                             tr(
                                                                                 l,
-                                                                                "Biometric quick unlock disabled.",
-                                                                                "已停用生物识别快捷解锁。",
+                                                                                "Disabled",
+                                                                                "已停用",
                                                                             ),
+                                                                            cx,
                                                                         ),
                                                                         Err(err) => this.set_banner(
                                                                             BannerTone::Danger,
@@ -3447,15 +3417,16 @@ impl SettingsWindow {
                                 div().w_full().min_w_0().px(px(14.0)).py(px(11.0)).child(
                                     setting_row(
                                         tr(lang, "Change Master Password", "修改主密码"),
-                                        tr(lang, "Update your Vault master password.", "更换保险库主密码。"),
+                                        "",
                                         &palette,
                                         false,
                                         Button::new("sec-toggle-pw-form")
                                             .small()
                                             .primary()
-                                            .label(tr(lang, "Change Password…", "修改主密码…"))
+                                            .label(tr(lang, "Change Password", "修改主密码"))
                                             .on_click(cx.listener(|this, _, window, cx| {
                                                 this.pw_change_open = true;
+                                                this.pw_change_disable_unlock = false;
                                                 window.focus(
                                                     &this.current_pw_input.focus_handle(cx),
                                                     cx,
@@ -3555,6 +3526,7 @@ impl SettingsWindow {
                     .accessibility_label(tr(lang, "Close", "关闭"))
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.pw_change_open = false;
+                        this.pw_change_disable_unlock = false;
                         this.clear_master_password_inputs(window, cx);
                         cx.notify();
                     })),
@@ -3581,7 +3553,7 @@ impl SettingsWindow {
                                 .child(tr(lang, "Current Master Password", "当前主密码")),
                         )
                         .child(
-                            small_input(&self.current_pw_input)
+                            settings_input(&self.current_pw_input, &palette)
                                 .mask_toggle()
                                 .disabled(self.pw_change_busy),
                         ),
@@ -3605,7 +3577,7 @@ impl SettingsWindow {
                                         .child(tr(lang, "New Master Password", "新主密码")),
                                 )
                                 .child(
-                                    small_input(&self.new_pw_input)
+                                    settings_input(&self.new_pw_input, &palette)
                                         .mask_toggle()
                                         .disabled(self.pw_change_busy),
                                 ),
@@ -3651,7 +3623,7 @@ impl SettingsWindow {
                                         }),
                                 )
                                 .child(
-                                    small_input(&self.confirm_pw_input)
+                                    settings_input(&self.confirm_pw_input, &palette)
                                         .mask_toggle()
                                         .disabled(self.pw_change_busy),
                                 ),
@@ -3695,7 +3667,52 @@ impl SettingsWindow {
                                 },
                             ))),
                     )
-                });
+                })
+                .child(inset_group_divider(&palette))
+                .child(
+                    h_flex()
+                        .w_full()
+                        .min_w_0()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(SPACE_3))
+                        .child(
+                            v_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .gap(px(2.0))
+                                .child(
+                                    div()
+                                        .text_size(px(FONT_CAPTION_PX))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(palette.text_primary)
+                                        .child(tr(
+                                            lang,
+                                            "Also disable Touch ID and local auto-unlock",
+                                            "同时停用 Touch ID 与本机自动解锁",
+                                        )),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(FONT_MICRO_PX))
+                                        .text_color(muted)
+                                        .child(tr(
+                                            lang,
+                                            "Leave off to keep existing unlock shortcuts working after the password changes.",
+                                            "默认关闭；保持关闭时，修改密码不会使现有快捷解锁方式失效。",
+                                        )),
+                                ),
+                        )
+                        .child(
+                            small_switch("sec-change-disable-unlock")
+                                .checked(self.pw_change_disable_unlock)
+                                .disabled(self.pw_change_busy)
+                                .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                                    this.pw_change_disable_unlock = *checked;
+                                    cx.notify();
+                                })),
+                        ),
+                );
 
         let footer = h_flex()
             .w_full()
@@ -3708,8 +3725,8 @@ impl SettingsWindow {
                     .text_color(muted)
                     .child(tr(
                         lang,
-                        "Min 4 chars; 12+ mixed recommended.",
-                        "至少 4 位字符，建议 12 位以上组合。",
+                        "Min 6 chars; 12+ mixed recommended.",
+                        "至少 6 位字符，建议 12 位以上组合。",
                     )),
             )
             .child(
@@ -3724,6 +3741,7 @@ impl SettingsWindow {
                             .label(tr(lang, "Cancel", "取消"))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.pw_change_open = false;
+                                this.pw_change_disable_unlock = false;
                                 this.clear_master_password_inputs(window, cx);
                                 cx.notify();
                             })),
@@ -3788,7 +3806,7 @@ impl SettingsWindow {
                         inset_group_card(&palette)
                             .child(self.searchable_inset_row(
                                 SettingItem::SaveVerifiedCommands,
-                                tr(lang, "Keep verified SSH commands locally.", "仅在本机记录已核实 SSH 命令。"),
+                                tr(lang, "Stored on this device only.", "仅保存在本机。"),
                                 &palette,
                                 false,
                                 small_switch("pref-history-save-commands")
@@ -3803,7 +3821,7 @@ impl SettingsWindow {
                             .child(inset_group_divider(&palette))
                             .child(self.searchable_inset_row(
                                 SettingItem::CommandHistoryLimit,
-                                tr(lang, "Max commands kept per host.", "单主机保留命令上限。"),
+                                "",
                                 &palette,
                                 is_narrow,
                                 segmented_shell(&palette).children(
@@ -3830,7 +3848,7 @@ impl SettingsWindow {
                             .child(inset_group_divider(&palette))
                             .child(self.searchable_inset_row(
                                 SettingItem::CommandRetentionDays,
-                                tr(lang, "Auto-delete older command history.", "自动清理过期命令历史。"),
+                                "",
                                 &palette,
                                 is_narrow,
                                 segmented_shell(&palette).children(
@@ -3905,7 +3923,7 @@ impl SettingsWindow {
                             .child(inset_group_divider(&palette))
                             .child(self.searchable_inset_row(
                                 SettingItem::AutoRecordSessions,
-                                tr(lang, "Record new sessions to local .cast files.", "自动录制新会话为本地 .cast 文件。"),
+                                tr(lang, "Save recordings as .cast files.", "录制为 .cast 文件。"),
                                 &palette,
                                 false,
                                 small_switch("pref-history-auto-record")
@@ -3999,7 +4017,7 @@ impl SettingsWindow {
                             .child(inset_group_divider(&palette))
                             .child(self.searchable_inset_row(
                                 SettingItem::RecordingRetentionDays,
-                                tr(lang, "Auto-delete older recordings.", "自动清理过期录像文件。"),
+                                "",
                                 &palette,
                                 is_narrow,
                                 segmented_shell(&palette).children(
@@ -4032,7 +4050,7 @@ impl SettingsWindow {
                             .child(inset_group_divider(&palette))
                             .child(self.searchable_inset_row(
                                 SettingItem::RecordingCapacityLimit,
-                                tr(lang, "Max disk space for recordings.", "录像最大磁盘占用。"),
+                                "",
                                 &palette,
                                 is_narrow,
                                 segmented_shell(&palette).children(
@@ -4158,11 +4176,7 @@ impl SettingsWindow {
             ),
             (
                 shortcut_label("⌘⇧L", "Ctrl+Shift+L"),
-                tr(
-                    lang,
-                    "Lock Workspace / Unlock Vault",
-                    "锁定工作台 / 解锁保险库",
-                ),
+                tr(lang, "Lock / Unlock Workspace", "锁定 / 解锁工作台"),
             ),
             (
                 shortcut_label("⌘⇧I", "Ctrl+Shift+I"),
@@ -4299,7 +4313,7 @@ impl SettingsWindow {
                             let _ = this.update_in(cx, |this, window, cx| {
                                 let sync = crate::cloud_sync::CloudSyncRuntime::shared_or_detached(cx);
                                 let Ok(_guard) = sync.sync_lock.try_lock() else {
-                                    this.set_banner(BannerTone::Info, tr(this.lang(), "Wait for the current cloud operation before resetting settings.", "请等待当前云同步操作完成后再恢复默认设置。"));
+                                    this.show_toast(BannerTone::Info, tr(this.lang(), "Please wait", "请稍候"), cx);
                                     cx.notify();
                                     return;
                                 };
@@ -4326,13 +4340,14 @@ impl SettingsWindow {
                                     crate::cloud_sync::CloudSyncRuntime::shared_or_detached(cx)
                                         .clear_for_removed_destination();
                                     let l = this.lang();
-                                    this.set_banner(
+                                    this.show_toast(
                                         BannerTone::Success,
                                         tr(
                                             l,
-                                            "Restored factory default settings.",
-                                            "已恢复全部默认设置。",
+                                            "Defaults restored",
+                                            "已恢复默认",
                                         ),
+                                        cx,
                                     );
                                     cx.refresh_windows();
                                     cx.notify();

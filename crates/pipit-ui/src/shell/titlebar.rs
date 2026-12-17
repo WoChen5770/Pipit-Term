@@ -52,7 +52,7 @@ impl WorkspaceTool {
 
     pub(super) fn label(self, lang: pipit_core::ResolvedLanguage) -> &'static str {
         match self {
-            Self::Files => tr(lang, "File Transfer Window", "文件传输窗口"),
+            Self::Files => tr(lang, "File Transfer Window", "文件传输"),
             Self::Search => tr(lang, "Search Terminal", "搜索终端"),
             Self::Snippets => tr(lang, "Snippets", "快捷片段"),
             Self::Theme => tr(lang, "Switch Light or Dark", "切换浅色或深色"),

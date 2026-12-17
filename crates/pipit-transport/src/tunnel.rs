@@ -340,12 +340,25 @@ async fn handle_socks5_client(
                         .read_u8()
                         .await
                         .map_err(|e| CoreError::Transport(e.to_string()))?;
+                    if len == 0 {
+                        return Err(CoreError::Transport(
+                            "empty SOCKS5 domain name".to_string(),
+                        ));
+                    }
                     let mut dom = vec![0_u8; usize::from(len)];
                     stream
                         .read_exact(&mut dom)
                         .await
                         .map_err(|e| CoreError::Transport(e.to_string()))?;
-                    String::from_utf8_lossy(&dom).into_owned()
+                    let host = String::from_utf8(dom).map_err(|_| {
+                        CoreError::Transport("invalid UTF-8 SOCKS5 domain name".to_string())
+                    })?;
+                    if host.chars().any(|c| c.is_control() || c.is_whitespace()) {
+                        return Err(CoreError::Transport(
+                            "invalid characters in SOCKS5 domain name".to_string(),
+                        ));
+                    }
+                    host
                 }
                 0x04 => {
                     let mut ip = [0_u8; 16];
@@ -365,6 +378,9 @@ async fn handle_socks5_client(
                 .read_u16()
                 .await
                 .map_err(|e| CoreError::Transport(e.to_string()))?;
+            if target_port == 0 {
+                return Err(CoreError::Transport("invalid SOCKS5 target port 0".to_string()));
+            }
             Ok::<_, CoreError>((target_host, target_port))
         })
         .await
@@ -447,7 +463,7 @@ async fn dial_tcp_with_proxy_inner(
                 .await
                 .map_err(|e| CoreError::Transport(format!("HTTP proxy connect: {e}")))?;
             let authority = pipit_core::connection_address("", target_host, target_port);
-            if authority.contains(['\r', '\n']) {
+            if authority.chars().any(|c| c.is_control() || c.is_whitespace()) {
                 return Err(CoreError::Transport(
                     "Invalid HTTP proxy destination".to_owned(),
                 ));

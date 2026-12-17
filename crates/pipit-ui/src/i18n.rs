@@ -94,9 +94,9 @@ pub fn option_as_meta_label(lang: ResolvedLanguage, opt: OptionAsMeta) -> &'stat
 
 pub fn vault_status_label(lang: ResolvedLanguage, status: VaultStatus) -> &'static str {
     match status {
-        VaultStatus::Unlocked => tr(lang, "Vault Unlocked", "保险库已解锁"),
-        VaultStatus::Locked => tr(lang, "Vault Locked", "保险库已锁定"),
-        VaultStatus::Uninitialized => tr(lang, "Setup Vault", "初始化保险库"),
+        VaultStatus::Unlocked => tr(lang, "Workspace Unlocked", "工作台已解锁"),
+        VaultStatus::Locked => tr(lang, "Workspace Locked", "工作台已锁定"),
+        VaultStatus::Uninitialized => tr(lang, "Set Master Password", "设置主密码"),
     }
 }
 
@@ -148,7 +148,7 @@ mod tests {
         );
         assert_eq!(
             vault_status_label(ResolvedLanguage::ZhCn, VaultStatus::Unlocked),
-            "保险库已解锁"
+            "工作台已解锁"
         );
         assert_eq!(
             sidebar_mode_label(ResolvedLanguage::ZhCn, SidebarMode::IconRail),

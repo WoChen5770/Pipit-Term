@@ -218,33 +218,49 @@ impl SshConnectionHandle {
 
     /// Execute a single non-PTY command over a multiplexed SSH channel and return its stdout.
     pub async fn exec_stdout(&self, command: &str) -> CoreResult<String> {
-        self.exec_stdout_capped(command, usize::MAX).await
+        self.exec_stdout_capped(command, 16 * 1024 * 1024).await
     }
 
     pub async fn exec_stdout_capped(&self, command: &str, max_bytes: usize) -> CoreResult<String> {
-        let mut channel = self.open_session_channel().await?;
-        channel
-            .exec(true, command)
+        let mut channel = tokio::time::timeout(
+            Duration::from_secs(30),
+            self.open_session_channel(),
+        )
+        .await
+        .map_err(|_| CoreError::Transport("SSH exec channel open timed out".into()))??;
+        tokio::time::timeout(Duration::from_secs(30), channel.exec(true, command))
             .await
+            .map_err(|_| CoreError::Transport("SSH exec request timed out".into()))?
             .map_err(|e| CoreError::Transport(format!("SSH exec failed: {e}")))?;
 
         let mut buf = Vec::new();
-        while let Some(msg) = channel.wait().await {
-            match msg {
-                ChannelMsg::Data { data } => {
-                    if buf.len().saturating_add(data.len()) > max_bytes {
-                        let _ = channel.close().await;
-                        return Err(CoreError::Transport(
-                            "SSH command output exceeded the expected size".into(),
-                        ));
+        let read_result = tokio::time::timeout(Duration::from_secs(30), async {
+            while let Some(msg) = channel.wait().await {
+                match msg {
+                    ChannelMsg::Data { data } => {
+                        if buf.len().saturating_add(data.len()) > max_bytes {
+                            let _ = channel.close().await;
+                            return Err(CoreError::Transport(
+                                "SSH command output exceeded the expected size".into(),
+                            ));
+                        }
+                        buf.extend_from_slice(&data);
                     }
-                    buf.extend_from_slice(&data);
+                    ChannelMsg::Eof | ChannelMsg::Close => break,
+                    _ => {}
                 }
-                ChannelMsg::Eof | ChannelMsg::Close => break,
-                _ => {}
+            }
+            Ok(())
+        })
+        .await;
+        match read_result {
+            Ok(Ok(())) => Ok(String::from_utf8_lossy(&buf).into_owned()),
+            Ok(Err(err)) => Err(err),
+            Err(_) => {
+                let _ = channel.close().await;
+                Err(CoreError::Transport("SSH command timed out".into()))
             }
         }
-        Ok(String::from_utf8_lossy(&buf).into_owned())
     }
 
     pub async fn disconnect(&self) {

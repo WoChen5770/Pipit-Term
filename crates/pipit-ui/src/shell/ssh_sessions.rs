@@ -383,14 +383,14 @@ impl AppShell {
                 let _ = self.registry.set_state(
                     session,
                     SessionState::Disconnected {
-                        reason: Some("Vault locked".into()),
+                        reason: Some("Workspace locked".into()),
                     },
                 );
             } else if waiting {
                 let _ = self.registry.set_state(
                     session,
                     SessionState::Disconnected {
-                        reason: Some("Vault locked".into()),
+                        reason: Some("Workspace locked".into()),
                     },
                 );
             }
@@ -428,10 +428,13 @@ impl AppShell {
     }
 
     fn schedule_ssh_retry(&mut self, session: SessionId) {
+        if self.workspace_ui_locked() {
+            return;
+        }
         let Some(live) = self.ssh_sessions.get_mut(&session) else {
             return;
         };
-        if !live.auto_reconnect || self.vault.status() == VaultStatus::Locked {
+        if !live.auto_reconnect {
             return;
         }
         let Some(seconds) = BACKOFF_SECONDS.get(live.backoff).copied() else {
@@ -474,19 +477,20 @@ impl AppShell {
                     return;
                 }
                 self.dismiss_connection_prompt(session, attempt, window, cx);
+                let ui_locked = self.workspace_ui_locked();
                 let live = self
                     .ssh_sessions
                     .get_mut(&session)
                     .expect("current SSH session");
                 live.current = None;
-                if self.vault.status() == VaultStatus::Locked {
+                if ui_locked {
                     if let Ok(transport) = result {
                         let _ = transport.close();
                     }
                     let _ = self.registry.set_state(
                         session,
                         SessionState::Disconnected {
-                            reason: Some("Vault locked".into()),
+                            reason: Some("Workspace locked".into()),
                         },
                     );
                     cx.notify();
@@ -539,6 +543,7 @@ impl AppShell {
                 }
             }
             SshEvent::RetryDue(session, token) => {
+                let ui_locked = self.workspace_ui_locked();
                 let Some(live) = self
                     .ssh_sessions
                     .get_mut(&session)
@@ -547,6 +552,16 @@ impl AppShell {
                     return;
                 };
                 live.scheduled = None;
+                if ui_locked {
+                    let _ = self.registry.set_state(
+                        session,
+                        SessionState::Disconnected {
+                            reason: Some("Workspace locked".into()),
+                        },
+                    );
+                    cx.notify();
+                    return;
+                }
                 match self.ssh_retry_config(session) {
                     Ok(config) => self.start_live_ssh(session, config, false, cx),
                     Err(error) => {

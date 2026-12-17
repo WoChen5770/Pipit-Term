@@ -235,7 +235,12 @@ impl AppShell {
             return;
         }
         let settings = self.settings_store.snapshot();
-        let scope = self.ai_panel.scope(self.contextual_session());
+        let scope = self
+            .ai_panel
+            .attached
+            .as_ref()
+            .map(|(session, _)| *session)
+            .or_else(|| self.ai_panel.scope(self.contextual_session()));
         let lang = self.lang();
         let next = self.ai_panel.conversations.entry(scope).or_default();
         if prompt.len() > 12 * 1024 {

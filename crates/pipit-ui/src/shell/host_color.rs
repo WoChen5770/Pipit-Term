@@ -1,182 +1,67 @@
-use std::rc::Rc;
-
-use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::base::TestSupportExt as _;
-use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::color_picker::{ColorPickerState, ColorSelect};
-use gpui_kit::component::{Sizable, h_flex, v_flex};
+use gpui_kit::component::color_picker::{ColorPicker, ColorPickerState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use pipit_core::{ResolvedLanguage, RgbColor};
 use uuid::Uuid;
 
 use crate::i18n::tr;
-use crate::ui_kit::inset_group_divider;
 use crate::ui_theme::UiSemanticPalette;
 
 use super::AppShell;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum HostColorAction {
-    Clear,
-    Set(RgbColor),
-}
-
-pub(super) struct HostColorPickerSpec<'a> {
-    pub id_prefix: &'static str,
-    pub selection: Option<HostColorAction>,
-    pub picker: &'a Entity<ColorPickerState>,
-}
-
-pub(super) fn host_color_picker(
-    spec: HostColorPickerSpec<'_>,
+pub(super) fn host_color_dot(
+    id_prefix: &'static str,
+    color: Option<RgbColor>,
+    picker: &Entity<ColorPickerState>,
     palette: &UiSemanticPalette,
     lang: ResolvedLanguage,
     cx: &mut Context<AppShell>,
-    on_change: impl Fn(&mut AppShell, HostColorAction, &mut Window, &mut Context<AppShell>) + 'static,
 ) -> Div {
-    let HostColorPickerSpec {
-        id_prefix,
-        selection,
-        picker,
-    } = spec;
-    let handler: Rc<dyn Fn(&mut AppShell, HostColorAction, &mut Window, &mut Context<AppShell>)> =
-        Rc::new(on_change);
-    let preset_colors = [
-        ("red", RgbColor::new(214, 63, 75), "Red", "红色", 0xD63F4B),
-        (
-            "blue",
-            RgbColor::new(56, 126, 215),
-            "Blue",
-            "蓝色",
-            0x387ED7,
-        ),
-        (
-            "green",
-            RgbColor::new(38, 147, 95),
-            "Green",
-            "绿色",
-            0x26935F,
-        ),
-        (
-            "amber",
-            RgbColor::new(219, 150, 41),
-            "Amber",
-            "琥珀色",
-            0xDB9629,
-        ),
-    ];
-
-    let mut presets = h_flex().flex_wrap().gap(px(6.0));
-    let mut options: Vec<(HostColorAction, &'static str, Option<u32>, SharedString)> = Vec::new();
-    options.push((
-        HostColorAction::Clear,
-        tr(lang, "No Color", "无颜色"),
-        None,
-        format!("{id_prefix}-color-none").into(),
-    ));
-    for (key, color, english, chinese, swatch) in preset_colors {
-        options.push((
-            HostColorAction::Set(color),
-            tr(lang, english, chinese),
-            Some(swatch),
-            format!("{id_prefix}-color-{key}").into(),
-        ));
-    }
-    for (action, label, swatch, id) in options {
-        let button = Button::new(id)
-            .small()
-            .h(px(30.0))
-            .rounded(palette.radius_control())
-            .accessibility_label(label);
-        let button = if selection == Some(action) {
-            button.primary()
+    let open = picker.read(cx).is_open();
+    let label = tr(lang, "Choose a color", "选择颜色");
+    let toggle = picker.clone();
+    let focus_handle = picker.read(cx).focus_handle(cx);
+    let dot = div()
+        .id(SharedString::from(format!("{id_prefix}-color-dot")))
+        .flex_shrink_0()
+        .size(px(16.0))
+        .rounded_full()
+        .border_1()
+        .border_color(if open {
+            palette.accent
         } else {
-            button.outline()
-        };
-        let picker = picker.clone();
-        let handler = handler.clone();
-        presets = presets.child(
-            button
-                .child(
-                    h_flex()
-                        .items_center()
-                        .gap(px(6.0))
-                        .when_some(swatch, |row, swatch| {
-                            row.child(
-                                div()
-                                    .size(px(10.0))
-                                    .flex_shrink_0()
-                                    .rounded_full()
-                                    .bg(rgb(swatch)),
-                            )
-                        })
-                        .child(label),
-                )
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    match action {
-                        HostColorAction::Clear => {
-                            picker.update(cx, |picker, cx| picker.clear_value(window, cx))
-                        }
-                        HostColorAction::Set(color) => picker.update(cx, |picker, cx| {
-                            picker.set_value(hsla_from_rgb(color), window, cx)
-                        }),
-                    }
-                    handler(this, action, window, cx);
-                    cx.notify();
-                })),
-        );
-    }
+            palette.border_strong
+        })
+        .when_some(color, |el, color| el.bg(hsla_from_rgb(color)))
+        .when(color.is_none(), |el| el.bg(palette.card))
+        .cursor_pointer()
+        .hover(|el| el.border_color(palette.accent))
+        .role(Role::Button)
+        .aria_label(label.to_owned())
+        .aria_expanded(open)
+        .on_click(cx.listener(move |_this, _, window, cx| {
+            let opened = toggle.update(cx, |picker, cx| {
+                picker.toggle_open(cx);
+                picker.is_open()
+            });
+            if opened {
+                window.focus(&focus_handle, cx);
+            }
+            cx.notify();
+        }))
+        .test_support();
 
-    let random_picker = picker.clone();
-    let random_handler = handler.clone();
-    let featured_colors = preset_colors
-        .iter()
-        .map(|(_, color, _, _, _)| hsla_from_rgb(*color))
-        .collect();
-    let color_select = ColorSelect::new(picker)
-        .small()
-        .featured_colors(featured_colors)
-        .placeholder(tr(lang, "Choose a color", "选择颜色"))
-        .accessibility_label(tr(lang, "Choose a color", "选择颜色"));
-    v_flex()
-        .w_full()
-        .min_w_0()
-        .gap(px(8.0))
-        .child(presets)
-        .child(inset_group_divider(palette))
-        .child(
-            h_flex()
-                .w_full()
-                .min_w_0()
-                .items_center()
-                .gap(px(6.0))
-                .child(
-                    div()
-                        .id(SharedString::from(format!("{id_prefix}-color-picker")))
-                        .flex_1()
-                        .min_w_0()
-                        .child(color_select)
-                        .test_support(),
-                )
-                .child(
-                    Button::new(SharedString::from(format!("{id_prefix}-color-random")))
-                        .outline()
-                        .small()
-                        .h(px(28.0))
-                        .rounded(palette.radius_control())
-                        .icon(LucideIcon::Dices)
-                        .label(tr(lang, "Random", "随机"))
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            let color = random_host_color();
-                            random_picker.update(cx, |picker, cx| {
-                                picker.set_value(hsla_from_rgb(color), window, cx)
-                            });
-                            random_handler(this, HostColorAction::Set(color), window, cx);
-                            cx.notify();
-                        })),
-                ),
-        )
+    div().relative().flex_shrink_0().child(dot).child(
+        div()
+            .absolute()
+            .top(px(0.0))
+            .left(px(0.0))
+            .w(px(0.0))
+            .h(px(0.0))
+            .overflow_hidden()
+            .child(ColorPicker::new(picker).anchor(Anchor::TopLeft)),
+    )
 }
 
 pub(super) fn hsla_from_rgb(color: RgbColor) -> Hsla {

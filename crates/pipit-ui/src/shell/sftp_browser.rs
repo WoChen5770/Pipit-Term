@@ -284,6 +284,7 @@ pub(super) struct SftpBrowser {
     query: Entity<InputState>,
     name: Entity<InputState>,
     pub(super) path: Entity<InputState>,
+    path_editing: bool,
     path_edit_revision: u64,
     pending_path_revision: Option<u64>,
     pub(super) checked: std::collections::HashSet<String>,
@@ -310,26 +311,29 @@ impl SftpBrowser {
         let name = cx.new(|cx| InputState::new(window, cx));
         let path = cx.new(|cx| InputState::new(window, cx).default_value("/"));
         let observer = cx.observe(&query, |_, _, cx| cx.notify());
-        let path_subscription =
-            cx.subscribe(
-                &path,
-                move |shell, input, event: &InputEvent, cx| match event {
-                    InputEvent::Change => {
-                        if let Some(state) = shell.session_drawers.get_mut(&id) {
-                            state.browser.path_edit_revision =
-                                state.browser.path_edit_revision.wrapping_add(1);
-                        }
+        let path_subscription = cx.subscribe_in(
+            &path,
+            window,
+            move |shell, input, event: &InputEvent, window, cx| match event {
+                InputEvent::Change => {
+                    if let Some(state) = shell.session_drawers.get_mut(&id) {
+                        state.browser.path_edit_revision =
+                            state.browser.path_edit_revision.wrapping_add(1);
                     }
-                    InputEvent::PressEnter { .. } => {
-                        let input = input.read(cx);
-                        if !input.is_composing() {
-                            let value = input.value().to_string();
-                            shell.submit_sftp_path(id, &value, cx);
-                        }
+                }
+                InputEvent::PressEnter { .. } => {
+                    let input = input.read(cx);
+                    if !input.is_composing() {
+                        let value = input.value().to_string();
+                        shell.submit_sftp_path(id, &value, cx);
                     }
-                    _ => {}
-                },
-            );
+                }
+                InputEvent::Blur => {
+                    shell.cancel_sftp_path_edit(id, window, cx);
+                }
+                InputEvent::Focus => {}
+            },
+        );
         let name_subscription = cx.subscribe_in(
             &name,
             window,
@@ -350,6 +354,7 @@ impl SftpBrowser {
             query,
             name,
             path,
+            path_editing: false,
             path_edit_revision: 0,
             pending_path_revision: None,
             checked: Default::default(),
@@ -378,13 +383,19 @@ impl SftpBrowser {
         cwd: &str,
         window: &mut Window,
         cx: &mut Context<AppShell>,
-    ) {
+    ) -> bool {
         let unchanged = self.pending_path_revision.take() == Some(self.path_edit_revision);
         let input = self.path.read(cx);
-        if unchanged && !input.is_composing() && input.value().as_ref() != cwd {
+        let synced = unchanged && !input.is_composing();
+        if synced && input.value().as_ref() != cwd {
             self.path
                 .update(cx, |input, cx| input.set_value(cwd.to_owned(), window, cx));
         }
+        let ended_editing = synced && self.path_editing;
+        if ended_editing {
+            self.path_editing = false;
+        }
+        ended_editing
     }
 
     pub(super) fn cancel_path_sync(&mut self) {
@@ -450,7 +461,8 @@ impl SftpBrowser {
     }
 
     pub(super) fn is_interacting(&self, cwd: &str, window: &Window, cx: &App) -> bool {
-        self.editing.is_some()
+        self.path_editing
+            || self.editing.is_some()
             || self.columns_open
             || [&self.path, &self.query, &self.name].iter().any(|input| {
                 let input = input.read(cx);
@@ -498,6 +510,56 @@ fn resolve_sftp_path_input(
         };
     }
     Ok(format!("{}/{}", cwd.trim_end_matches('/'), value))
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SftpPathCrumb {
+    label: String,
+    path: String,
+}
+
+/// Split an absolute remote directory into clickable breadcrumb segments.
+fn sftp_path_crumbs(cwd: &str) -> Vec<SftpPathCrumb> {
+    if !cwd.starts_with('/') {
+        let trimmed = cwd.trim();
+        if trimmed.is_empty() {
+            return Vec::new();
+        }
+        return vec![SftpPathCrumb {
+            label: trimmed.to_owned(),
+            path: trimmed.to_owned(),
+        }];
+    }
+    let mut crumbs = vec![SftpPathCrumb {
+        label: "/".to_owned(),
+        path: "/".to_owned(),
+    }];
+    let mut prefix = String::new();
+    for segment in cwd.split('/').filter(|part| !part.is_empty()) {
+        prefix.push('/');
+        prefix.push_str(segment);
+        crumbs.push(SftpPathCrumb {
+            label: segment.to_owned(),
+            path: prefix.clone(),
+        });
+    }
+    crumbs
+}
+
+const SFTP_PATH_VISIBLE_TAIL: usize = 3;
+const SFTP_PATH_ALL_VISIBLE_LIMIT: usize = 4;
+
+/// Keep the current directory and its closest ancestors visible, collapsing the rest behind `…`.
+fn visible_sftp_path_crumbs(crumbs: &[SftpPathCrumb]) -> (Vec<SftpPathCrumb>, Vec<SftpPathCrumb>) {
+    if crumbs.len() <= SFTP_PATH_ALL_VISIBLE_LIMIT + 1 {
+        return (Vec::new(), crumbs.to_vec());
+    }
+    let tail_start = crumbs.len() - SFTP_PATH_VISIBLE_TAIL;
+    let hidden = crumbs[1..tail_start].to_vec();
+    let mut visible = Vec::with_capacity(SFTP_PATH_VISIBLE_TAIL + 1);
+    visible.push(crumbs[0].clone());
+    visible.extend_from_slice(&crumbs[tail_start..]);
+    (hidden, visible)
 }
 
 pub(super) fn sftp_entry_icon(entry: &SftpEntry, palette: &UiSemanticPalette) -> (IconName, Hsla) {
@@ -567,6 +629,85 @@ pub(super) fn format_mtime(mtime: Option<u32>) -> String {
 }
 
 impl AppShell {
+    fn begin_sftp_path_edit(&mut self, id: SessionId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(state) = self.session_drawers.get_mut(&id) else {
+            return;
+        };
+        let cwd = state.sftp_navigation.cwd.clone();
+        state.browser.path_editing = true;
+        state.browser.pending_path_revision = None;
+        if state.browser.path.read(cx).value().as_ref() != cwd {
+            state
+                .browser
+                .path
+                .update(cx, |input, cx| input.set_value(cwd, window, cx));
+        }
+        let input = state.browser.path.clone();
+        window.focus(&input.focus_handle(cx), cx);
+        cx.notify();
+    }
+
+    pub(super) fn cancel_sftp_path_edit(
+        &mut self,
+        id: SessionId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(state) = self.session_drawers.get_mut(&id) else {
+            return;
+        };
+        if !state.browser.path_editing {
+            return;
+        }
+        state.browser.path_editing = false;
+        state.browser.pending_path_revision = None;
+        let cwd = state.sftp_navigation.cwd.clone();
+        if state.browser.path.read(cx).value().as_ref() != cwd {
+            state
+                .browser
+                .path
+                .update(cx, |input, cx| input.set_value(cwd, window, cx));
+        }
+        cx.notify();
+    }
+
+    pub(super) fn handle_sftp_path_edit_key(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if event.keystroke.key != "escape" {
+            return false;
+        }
+        let editing = self.session_drawers.iter().find_map(|(id, state)| {
+            (state.browser.path_editing
+                && state
+                    .browser
+                    .path
+                    .read(cx)
+                    .focus_handle(cx)
+                    .is_focused(window))
+            .then_some(*id)
+        });
+        let Some(id) = editing else {
+            return false;
+        };
+        if self
+            .session_drawers
+            .get(&id)
+            .is_some_and(|state| state.browser.path.read(cx).is_composing())
+        {
+            return false;
+        }
+        self.cancel_sftp_path_edit(id, window, cx);
+        self.restore_workspace_focus(window, cx);
+        window.prevent_default();
+        cx.stop_propagation();
+        cx.notify();
+        true
+    }
+
     fn submit_sftp_path(&mut self, id: SessionId, value: &str, cx: &mut Context<Self>) {
         let Some(state) = self.session_drawers.get(&id) else {
             return;
@@ -1176,6 +1317,116 @@ impl AppShell {
         let palette = UiSemanticPalette::current(cx);
         let browser = &state.browser;
         let follow_cwd = state.follow_terminal_cwd;
+        let cwd = state.sftp_navigation.cwd.clone();
+        let crumbs = sftp_path_crumbs(&cwd);
+        let (hidden_crumbs, visible_crumbs) = visible_sftp_path_crumbs(&crumbs);
+
+        let path_control = if browser.path_editing {
+            div()
+                .flex_1()
+                .min_w_0()
+                .child(small_input(&browser.path).id("sftp-path-input"))
+                .into_any_element()
+        } else {
+            let mut trail = h_flex()
+                .id("sftp-path-breadcrumb")
+                .flex_1()
+                .min_w_0()
+                .h(px(24.0))
+                .items_center()
+                .gap(px(1.0))
+                .overflow_hidden()
+                .test_support();
+
+            // macOS-style path bar: the current directory is emphasized, ancestors are
+            // clickable, and a long path keeps its tail visible behind an overflow menu.
+            let last_index = visible_crumbs.len().saturating_sub(1);
+            for (index, crumb) in visible_crumbs.into_iter().enumerate() {
+                let current = index == last_index;
+                if index > 0 {
+                    trail = trail.child(
+                        Icon::new(IconName::ChevronRight)
+                            .size(px(11.0))
+                            .text_color(palette.text_faint),
+                    );
+                }
+                if index == 1 && !hidden_crumbs.is_empty() {
+                    let hidden_paths: Vec<String> = hidden_crumbs
+                        .iter()
+                        .map(|crumb| crumb.path.clone())
+                        .collect();
+                    let overflow_shell = cx.weak_entity();
+                    trail = trail
+                        .child(
+                            Button::new("sftp-crumb-overflow")
+                                .ghost()
+                                .xsmall()
+                                .flex_shrink_0()
+                                .label("…")
+                                .tooltip(tr(lang, "More parent folders", "更多上级目录"))
+                                .dropdown_menu(move |menu, _, _| {
+                                    hidden_paths.iter().fold(menu, |menu, path| {
+                                        let shell = overflow_shell.clone();
+                                        let target = path.clone();
+                                        menu.item(PopupMenuItem::new(path.clone()).on_click(
+                                            move |_, _, cx| {
+                                                let _ = shell.update(cx, |shell, cx| {
+                                                    shell.navigate_sftp_dir_manually(
+                                                        id,
+                                                        target.clone(),
+                                                        cx,
+                                                    );
+                                                });
+                                            },
+                                        ))
+                                    })
+                                }),
+                        )
+                        .child(
+                            Icon::new(IconName::ChevronRight)
+                                .size(px(11.0))
+                                .text_color(palette.text_faint),
+                        );
+                }
+                let mut crumb_el = h_flex()
+                    .id(SharedString::from(format!("sftp-crumb-{}", crumb.path)))
+                    .min_w_0()
+                    .px(px(4.0))
+                    .h(px(22.0))
+                    .items_center()
+                    .rounded(palette.radius_badge())
+                    .text_xs()
+                    .font_weight(if current {
+                        FontWeight::SEMIBOLD
+                    } else {
+                        FontWeight::MEDIUM
+                    })
+                    .text_color(if current {
+                        palette.text_primary
+                    } else {
+                        palette.text_secondary
+                    })
+                    .child(
+                        div()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .truncate()
+                            .child(crumb.label),
+                    );
+                if !current {
+                    let target = crumb.path.clone();
+                    crumb_el = crumb_el
+                        .cursor_pointer()
+                        .hover(|style| style.bg(palette.hover).text_color(palette.text_primary))
+                        .on_click(cx.listener(move |shell, _, _, cx| {
+                            shell.navigate_sftp_dir_manually(id, target.clone(), cx);
+                        }));
+                }
+                trail = trail.child(crumb_el.test_support());
+            }
+            trail.into_any_element()
+        };
 
         let upload_label = tr(lang, "Upload", "上传");
         let upload_shell = cx.weak_entity();
@@ -1294,12 +1545,46 @@ impl AppShell {
                         .child("SFTP"),
                 )
             })
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .child(small_input(&browser.path).id("sftp-path-input")),
-            )
+            .child(path_control)
+            .when(!browser.path_editing, |row| {
+                row.child(
+                    Button::new("sftp-path-edit")
+                        .ghost()
+                        .xsmall()
+                        .flex_shrink_0()
+                        .tab_stop(true)
+                        .icon(LucideIcon::Pencil)
+                        .accessibility_label(tr(lang, "Edit Path", "编辑路径"))
+                        .tooltip(tr(
+                            lang,
+                            "Edit path · Type a directory to jump",
+                            "编辑路径 · 手动输入目录跳转",
+                        ))
+                        .on_click(cx.listener(move |shell, _, window, cx| {
+                            shell.begin_sftp_path_edit(id, window, cx);
+                        })),
+                )
+            })
+            .when(browser.path_editing, |row| {
+                row.child(
+                    Button::new("sftp-path-cancel")
+                        .ghost()
+                        .xsmall()
+                        .flex_shrink_0()
+                        .tab_stop(true)
+                        .icon(IconName::Close)
+                        .accessibility_label(tr(lang, "Cancel Path Editing", "取消编辑路径"))
+                        .tooltip(tr(
+                            lang,
+                            "Cancel path editing · Esc",
+                            "取消编辑路径 · Esc",
+                        ))
+                        .on_click(cx.listener(move |shell, _, window, cx| {
+                            shell.cancel_sftp_path_edit(id, window, cx);
+                            shell.restore_workspace_focus(window, cx);
+                        })),
+                )
+            })
             .when(workspace, |row| {
                 row.child(
                     div()
@@ -1880,14 +2165,17 @@ mod path_input_tests {
     use gpui_kit::prelude::*;
     use gpui_kit::test::TestWindowExt;
     use gpui_kit::{
-        AppContext, Context, Entity, EntityInputHandler, IntoElement, Render, TestAppContext,
-        Window, WindowOptions, div,
+        AppContext, Context, Entity, EntityInputHandler, Focusable, IntoElement, Render,
+        TestAppContext, Window, WindowOptions, div,
     };
     use parking_lot::RwLock;
     use pipit_core::{SessionId, SessionRegistry, SettingsStore};
     use pipit_vault::VaultService;
 
-    use super::{AppShell, FileAction, SftpBrowser, SftpPathInputError, resolve_sftp_path_input};
+    use super::{
+        AppShell, FileAction, SftpBrowser, SftpPathInputError, resolve_sftp_path_input,
+        sftp_path_crumbs, visible_sftp_path_crumbs,
+    };
     use crate::shell::drawers::SessionDrawerState;
     use crate::themes::ThemeRegistry;
     #[test]
@@ -1920,6 +2208,47 @@ mod path_input_tests {
         assert_eq!(
             resolve_sftp_path_input("", "/", None),
             Err(SftpPathInputError::EmptyOrInvalid)
+        );
+    }
+
+    #[test]
+    fn splits_paths_into_clickable_breadcrumbs() {
+        let root = sftp_path_crumbs("/");
+        assert_eq!(root.len(), 1);
+        assert_eq!(root[0].label, "/");
+        assert_eq!(root[0].path, "/");
+
+        let crumbs = sftp_path_crumbs("/root/projects/pipit");
+        let pairs: Vec<(&str, &str)> = crumbs
+            .iter()
+            .map(|crumb| (crumb.label.as_str(), crumb.path.as_str()))
+            .collect();
+        assert_eq!(
+            pairs,
+            vec![
+                ("/", "/"),
+                ("root", "/root"),
+                ("projects", "/root/projects"),
+                ("pipit", "/root/projects/pipit"),
+            ]
+        );
+
+        let trailing = sftp_path_crumbs("/root/projects/");
+        assert_eq!(trailing.last().unwrap().path, "/root/projects");
+
+        let deep = sftp_path_crumbs("/home/user/projects/pipit/src");
+        let (hidden, visible) = visible_sftp_path_crumbs(&deep);
+        let hidden_paths: Vec<&str> = hidden.iter().map(|crumb| crumb.path.as_str()).collect();
+        let visible_paths: Vec<&str> = visible.iter().map(|crumb| crumb.path.as_str()).collect();
+        assert_eq!(hidden_paths, vec!["/home", "/home/user"]);
+        assert_eq!(
+            visible_paths,
+            vec![
+                "/",
+                "/home/user/projects",
+                "/home/user/projects/pipit",
+                "/home/user/projects/pipit/src",
+            ]
         );
     }
 
@@ -2010,7 +2339,9 @@ mod path_input_tests {
             let upload = window.find("sftp-upload").bounds();
             assert_eq!(filter.center().y, upload.center().y);
             assert!(filter.right() <= upload.left());
-            assert!(window.find("sftp-path-input").bounds().center().y < filter.center().y);
+            assert!(window.find("sftp-path-breadcrumb").bounds().center().y < filter.center().y);
+            assert!(window.try_find("sftp-path-input").is_none());
+            assert!(window.find("sftp-path-edit").visible());
             fixture.update(cx, |fixture, cx| {
                 fixture.workspace = true;
                 cx.notify();
@@ -2018,7 +2349,7 @@ mod path_input_tests {
             window.render_frame(cx);
             assert!(window.try_find("sftp-sync").is_none());
             let filter = window.find("sftp-filter-input").bounds();
-            let path = window.find("sftp-path-input").bounds();
+            let path = window.find("sftp-path-breadcrumb").bounds();
             let refresh = window.find("sftp-refresh").bounds();
             assert_eq!(filter.center().y, path.center().y);
             assert_eq!(filter.center().y, refresh.center().y);
@@ -2098,18 +2429,25 @@ mod path_input_tests {
         cx.update_window(handle, |_, window, cx| {
             let shell = fixture.read(cx).shell.clone();
             shell.update(cx, |shell, cx| {
-                let browser = &mut shell.session_drawers.get_mut(&first).unwrap().browser;
+                let state = shell.session_drawers.get_mut(&first).unwrap();
+                state.sftp_navigation.cwd = "/root".into();
+                let browser = &mut state.browser;
                 browser.begin_path_sync("/", false, cx);
                 browser.complete_path_sync("/root", window, cx);
             });
             window.render_frame(cx);
-            assert_eq!(window.find("sftp-path-input").value(), Some("/root"));
+            assert!(window.try_find("sftp-path-input").is_none());
+            assert!(window.find("sftp-crumb-/root").visible());
+            assert!(window.find("sftp-crumb-/").visible());
             assert!(
-                window.find("sftp-path-input").bounds().center().y
+                window.find("sftp-path-breadcrumb").bounds().center().y
                     < window.find("sftp-filter-input").bounds().center().y
             );
             assert!(window.find("sftp-refresh").visible());
 
+            window.click("sftp-path-edit", cx);
+            window.render_frame(cx);
+            assert_eq!(window.find("sftp-path-input").value(), Some("/root"));
             window.click("sftp-path-input", cx);
             window.press("end", cx);
             window.input("/draft", cx);
@@ -2162,6 +2500,9 @@ mod path_input_tests {
                 cx.notify();
             });
             window.render_frame(cx);
+            assert!(window.find("sftp-crumb-/").visible());
+            window.click("sftp-path-edit", cx);
+            window.render_frame(cx);
             assert_eq!(window.find("sftp-path-input").value(), Some("/"));
             window.click("sftp-path-input", cx);
             window.press("end", cx);
@@ -2212,6 +2553,86 @@ mod path_input_tests {
                 Some("/root/draft-new")
             );
             window.remove_window();
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn breadcrumb_navigation_and_inline_path_editing(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let directory = tempfile::tempdir().unwrap();
+        let settings = Arc::new(SettingsStore::open(directory.path().join("settings.json")));
+        let vault = Arc::new(VaultService::open(&directory.path().join("vault.db")).unwrap());
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let id = SessionId::new();
+        let (handle, fixture) = cx.update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                let shell = cx.new(|cx| {
+                    AppShell::new(
+                        Arc::new(SessionRegistry::new()),
+                        vault,
+                        settings,
+                        Arc::new(RwLock::new(ThemeRegistry::new())),
+                        runtime.handle().clone(),
+                        window,
+                        cx,
+                    )
+                });
+                shell.update(cx, |shell, cx| {
+                    let browser = SftpBrowser::new(id, shell.lang(), window, cx);
+                    let mut state = SessionDrawerState::new(None, false, browser);
+                    state.sftp_navigation.cwd = "/root/projects/pipit".into();
+                    shell.session_drawers.insert(id, state);
+                });
+                cx.new(|cx| {
+                    cx.observe(&shell, |_, _, cx| cx.notify()).detach();
+                    PathFixture {
+                        shell,
+                        session: id,
+                        workspace: false,
+                        show_directory: false,
+                    }
+                })
+            })
+            .unwrap()
+        });
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find("sftp-path-input").is_none());
+            assert!(window.find("sftp-crumb-/").visible());
+            assert!(window.find("sftp-crumb-/root").visible());
+            assert!(window.find("sftp-crumb-/root/projects").visible());
+            assert!(window.find("sftp-crumb-/root/projects/pipit").visible());
+
+            window.click("sftp-crumb-/root", cx);
+            assert!(!fixture.read(cx).shell.read(cx).session_drawers[&id].follow_terminal_cwd);
+
+            window.click("sftp-path-edit", cx);
+            window.render_frame(cx);
+            assert!(window.find("sftp-path-input").visible());
+            assert_eq!(
+                window.find("sftp-path-input").value(),
+                Some("/root/projects/pipit")
+            );
+            assert!(window.try_find("sftp-path-edit").is_none());
+            assert!(
+                fixture.read(cx).shell.read(cx).session_drawers[&id]
+                    .browser
+                    .path
+                    .read(cx)
+                    .focus_handle(cx)
+                    .is_focused(window)
+            );
+            assert!(window.find("sftp-path-cancel").visible());
+
+            window.click("sftp-path-cancel", cx);
+            window.render_frame(cx);
+            assert!(window.try_find("sftp-path-input").is_none());
+            assert!(window.find("sftp-path-breadcrumb").visible());
+            assert!(window.find("sftp-path-edit").visible());
         })
         .unwrap();
     }

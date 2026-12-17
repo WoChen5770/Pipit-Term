@@ -195,6 +195,30 @@ impl VaultStore {
         tx.commit().map_err(|e| VaultError::Storage(e.to_string()))
     }
 
+    pub fn replace_records_and_local_secrets(
+        &self,
+        records: &[StoredRecordRow],
+        secret_upserts: &[(String, Vec<u8>)],
+        secret_deletes: &[String],
+    ) -> VaultResult<()> {
+        let tx = self
+            .conn
+            .unchecked_transaction()
+            .map_err(|e| VaultError::Storage(e.to_string()))?;
+        tx.execute("DELETE FROM vault_records", [])
+            .map_err(|e| VaultError::Storage(e.to_string()))?;
+        for row in records {
+            self.put_record(row)?;
+        }
+        for (name, ciphertext) in secret_upserts {
+            self.put_local_secret(name, ciphertext)?;
+        }
+        for name in secret_deletes {
+            self.delete_local_secret(name)?;
+        }
+        tx.commit().map_err(|e| VaultError::Storage(e.to_string()))
+    }
+
     pub fn load_all_records(&self) -> VaultResult<Vec<StoredRecordRow>> {
         let mut stmt = self
             .conn
@@ -263,6 +287,18 @@ impl VaultStore {
             )
             .optional()
             .map_err(|e| VaultError::Storage(format!("read local secret failed: {e}")))
+    }
+
+    pub fn list_local_secrets(&self) -> VaultResult<Vec<(String, Vec<u8>)>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT name, ciphertext FROM local_secrets ORDER BY name")
+            .map_err(|e| VaultError::Storage(format!("prepare list local secrets failed: {e}")))?;
+        let rows = stmt
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .map_err(|e| VaultError::Storage(format!("query local secrets failed: {e}")))?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|e| VaultError::Storage(format!("read local secrets failed: {e}")))
     }
 
     pub fn delete_local_secret(&self, name: &str) -> VaultResult<()> {

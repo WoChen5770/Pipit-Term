@@ -320,13 +320,13 @@ impl AppShell {
                     .group(hover_group.clone())
                     .flex_1()
                     .min_w(px(if narrow {
-                        if pane_count > 1 { 92.0 } else { 78.0 }
+                        if pane_count > 1 { 84.0 } else { 72.0 }
                     } else if pane_count > 1 {
-                        136.0
+                        112.0
                     } else {
-                        108.0
+                        96.0
                     }))
-                    .max_w(px(if narrow { 184.0 } else { 248.0 }))
+                    .max_w(px(if narrow { 144.0 } else { 192.0 }))
                     .h_full()
                     .px(px(8.0))
                     .gap(px(5.0))
@@ -507,8 +507,8 @@ impl AppShell {
             .aria_label(title)
             .group("top-tab-hover-settings")
             .flex_shrink_0()
-            .min_w(px(if narrow { 92.0 } else { 118.0 }))
-            .max_w(px(if narrow { 160.0 } else { 200.0 }))
+            .min_w(px(if narrow { 80.0 } else { 96.0 }))
+            .max_w(px(if narrow { 120.0 } else { 144.0 }))
             .h_full()
             .px(px(8.0))
             .gap(px(5.0))

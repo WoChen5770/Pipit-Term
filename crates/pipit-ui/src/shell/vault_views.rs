@@ -192,8 +192,8 @@ impl PaletteCommand {
         ),
         (
             Self::ToggleVaultLock,
-            "Lock Workspace / Unlock Vault",
-            "锁定工作台 / 解锁保险库",
+            "Lock / Unlock Workspace",
+            "锁定 / 解锁工作台",
             "⌘⇧L",
         ),
     ];
@@ -224,10 +224,12 @@ impl AppShell {
                 InputEvent::PressEnter { .. } => {
                     let q = input.read(cx).value().trim().to_lowercase();
                     if let Some((cmd, _, _, _)) =
-                        PaletteCommand::ALL.iter().find(|(_, en, zh, _)| {
-                            q.is_empty()
-                                || en.to_lowercase().contains(&q)
-                                || zh.to_lowercase().contains(&q)
+                        PaletteCommand::ALL.iter().find(|(cmd, en, zh, _)| {
+                            (*cmd != PaletteCommand::ToggleVaultLock
+                                || this.workspace_lock_enabled())
+                                && (q.is_empty()
+                                    || en.to_lowercase().contains(&q)
+                                    || zh.to_lowercase().contains(&q))
                         })
                     {
                         this.dismiss_modal(window, cx);
@@ -405,9 +407,12 @@ impl AppShell {
                 .map_err(|error| error.to_string())?
                 .map_err(|error| error.to_string())?;
                 if vault.status() != VaultStatus::Unlocked {
-                    return Err(
-                        tr(lang, "Vault locked before deployment", "部署前保险库已锁定").into(),
-                    );
+                    return Err(tr(
+                        lang,
+                        "Workspace locked before deployment",
+                        "部署前工作台已锁定",
+                    )
+                    .into());
                 }
                 let sftp = pipit_transport::SftpService::from_ssh(&connection)
                     .await
@@ -439,6 +444,7 @@ impl AppShell {
         let border = palette.border_hairline;
 
         if !self.workspace_ui_unlocked() {
+            let uninitialized = self.vault.status() == VaultStatus::Uninitialized;
             return v_flex()
                 .w_full()
                 .min_w_0()
@@ -473,17 +479,29 @@ impl AppShell {
                                         .text_size(px(FONT_ITEM_PX))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(palette.text_primary)
-                                        .child(tr(lang, "Vault locked", "保险库已锁定")),
+                                        .child(if uninitialized {
+                                            tr(lang, "Set Master Password", "设置主密码")
+                                        } else {
+                                            tr(lang, "Workspace locked", "工作台已锁定")
+                                        }),
                                 )
                                 .child(
                                     div()
                                         .text_size(px(FONT_CAPTION_PX))
                                         .text_color(muted)
-                                        .child(tr(
-                                            lang,
-                                            "Reusable SSH credentials are encrypted in the Vault.",
-                                            "可复用 SSH 凭证在保险库中加密存储。",
-                                        )),
+                                        .child(if uninitialized {
+                                            tr(
+                                                lang,
+                                                "Set a Master Password before saving reusable SSH credentials.",
+                                                "设置主密码后才能保存可复用的 SSH 凭据。",
+                                            )
+                                        } else {
+                                            tr(
+                                                lang,
+                                                "Unlock the workspace to use reusable SSH credentials.",
+                                                "解锁工作台后即可使用可复用的 SSH 凭据。",
+                                            )
+                                        }),
                                 ),
                         ),
                 )
@@ -491,7 +509,11 @@ impl AppShell {
                     Button::new("cred-unlock")
                         .primary()
                         .small()
-                        .label(tr(lang, "Unlock Vault", "解锁保险库"))
+                        .label(if uninitialized {
+                            tr(lang, "Set Master Password", "设置主密码")
+                        } else {
+                            tr(lang, "Unlock Workspace", "解锁工作台")
+                        })
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.open_vault_modal(window, cx);
                         })),

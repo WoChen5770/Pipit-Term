@@ -10,7 +10,7 @@ use sha2::{Digest, Sha256};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::runtime::Handle;
-use tokio::sync::{Semaphore, broadcast, mpsc, oneshot};
+use tokio::sync::{Semaphore, SemaphorePermit, broadcast, mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
@@ -55,6 +55,7 @@ struct HttpState {
     sse_tx: broadcast::Sender<String>,
     cancel: CancellationToken,
     request_slots: Semaphore,
+    sse_slots: Semaphore,
 }
 
 pub struct HttpServer {
@@ -97,6 +98,7 @@ impl HttpServer {
             sse_tx,
             cancel: CancellationToken::new(),
             request_slots: Semaphore::new(64),
+            sse_slots: Semaphore::new(32),
         });
 
         let accept_state = Arc::clone(&state);
@@ -109,10 +111,10 @@ impl HttpServer {
                 let Ok((stream, _)) = conn else { break };
                 let s = Arc::clone(&accept_state);
                 tokio::spawn(async move {
-                    let Ok(_permit) = s.request_slots.try_acquire() else {
+                    let Ok(permit) = s.request_slots.try_acquire() else {
                         return;
                     };
-                    let _ = handle_connection(stream, Arc::clone(&s)).await;
+                    let _ = handle_connection(stream, &s, permit).await;
                 });
             }
         });
@@ -314,7 +316,11 @@ async fn write_response(
     writer.flush().await
 }
 
-async fn handle_connection(mut stream: TcpStream, state: Arc<HttpState>) -> io::Result<()> {
+async fn handle_connection(
+    mut stream: TcpStream,
+    state: &HttpState,
+    request_permit: SemaphorePermit<'_>,
+) -> io::Result<()> {
     let (read_half, mut write_half) = stream.split();
     let mut reader = BufReader::new(read_half);
 
@@ -414,8 +420,11 @@ async fn handle_connection(mut stream: TcpStream, state: Arc<HttpState>) -> io::
             }
             write_response(&mut write_half, 204, "No Content", &cors_headers, b"").await
         }
-        "GET" => handle_sse(&req, &mut write_half, &state, &cors_headers).await,
-        "POST" => handle_post(&req, &mut write_half, &state, &cors_headers).await,
+        "GET" => {
+            drop(request_permit);
+            handle_sse(&req, &mut write_half, state, &cors_headers).await
+        }
+        "POST" => handle_post(&req, &mut write_half, state, &cors_headers).await,
         _ => {
             write_response(
                 &mut write_half,
@@ -435,6 +444,16 @@ async fn handle_sse(
     state: &HttpState,
     cors_headers: &[(&str, String)],
 ) -> io::Result<()> {
+    let Ok(_sse_permit) = state.sse_slots.try_acquire() else {
+        return write_response(
+            writer,
+            503,
+            "Service Unavailable",
+            cors_headers,
+            b"Too many active SSE streams",
+        )
+        .await;
+    };
     let Some(sid) = req.headers.get("mcp-session-id") else {
         return write_response(
             writer,

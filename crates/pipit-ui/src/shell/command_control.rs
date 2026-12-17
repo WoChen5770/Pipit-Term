@@ -5684,7 +5684,11 @@ impl AppShell {
                                                 Some(tr(lang, "Target unavailable", "目标不可用"))
                                             }
                                             "vault-locked" => {
-                                                Some(tr(lang, "Vault locked", "Vault 已锁定"))
+                                                Some(tr(
+                                                    lang,
+                                                    "Workspace locked",
+                                                    "工作台已锁定",
+                                                ))
                                             }
                                             "emergency-stopped" => {
                                                 Some(tr(lang, "Stopped by user", "用户中止"))

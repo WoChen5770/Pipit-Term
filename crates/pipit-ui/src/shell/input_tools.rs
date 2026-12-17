@@ -24,10 +24,10 @@ use super::{ActiveModal, AppShell};
 pub(crate) struct CommandBar {
     pub(super) terminal_expansion: Option<pipit_terminal_gpui::SnippetExpansionRequest>,
     pub(super) invalid_expansion: bool,
-    snippet_lines: Option<SnippetLineOperation>,
+    pub(super) snippet_lines: Option<SnippetLineOperation>,
 }
 
-struct SnippetLineOperation {
+pub(super) struct SnippetLineOperation {
     id: uuid::Uuid,
     session: SessionId,
     cancel: Arc<AtomicBool>,

@@ -250,6 +250,7 @@ impl CloudSyncRuntime {
 /// Build an authenticated `SyncEngine` for the configured `CloudDestination`.
 pub(crate) fn build_cloud_engine(
     vault: Arc<VaultService>,
+    settings_store: Arc<SettingsStore>,
     config: &CloudDestination,
     sync_scope: CloudSyncScope,
 ) -> Result<SyncEngine, SyncError> {
@@ -267,7 +268,8 @@ pub(crate) fn build_cloud_engine(
     let remote = cloud_remote(config, credentials)?;
     Ok(SyncEngine::new(vault, remote, ConflictPolicy::Report)
         .with_passphrase(config.id, SecretText::new(passphrase))
-        .with_sync_scope(sync_scope))
+        .with_sync_scope(sync_scope)
+        .with_settings_store(settings_store))
 }
 
 #[allow(dead_code)]
@@ -309,7 +311,7 @@ pub(crate) async fn run_cloud_operation(
     if vault.status() != VaultStatus::Unlocked {
         shared.clear_for_locked_vault();
         return Err(SyncError::Config(
-            "Unlock the Vault before synchronizing".into(),
+            "Unlock the workspace before synchronizing".into(),
         ));
     }
     let is_sync = matches!(
@@ -324,7 +326,12 @@ pub(crate) async fn run_cloud_operation(
     }
     let sync_scope = settings_store.snapshot().cloud_sync_scope;
     let result: Result<(CloudOperationKind, Option<SyncReport>), SyncError> = async {
-        let engine = build_cloud_engine(Arc::clone(&vault), &config, sync_scope)?;
+        let engine = build_cloud_engine(
+            Arc::clone(&vault),
+            Arc::clone(&settings_store),
+            &config,
+            sync_scope,
+        )?;
         Ok(match operation {
             CloudOperation::Test => {
                 engine.test_connection().await?;
@@ -441,6 +448,7 @@ fn spawn_auto_sync_loop(
                             last_attempt = Some(Instant::now());
                             let result = match build_cloud_engine(
                                 Arc::clone(&vault),
+                                Arc::clone(&settings_store),
                                 &config,
                                 current.cloud_sync_scope,
                             ) {

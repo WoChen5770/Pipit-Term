@@ -1785,7 +1785,7 @@ impl EditorWindow {
                     .text_base()
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(palette.text_primary)
-                    .child(tr(lang, "Vault Locked", "保险库已锁定")),
+                    .child(tr(lang, "Workspace Locked", "工作台已锁定")),
             )
             .child(
                 div()
@@ -1793,8 +1793,8 @@ impl EditorWindow {
                     .text_color(palette.text_secondary)
                     .child(tr(
                         lang,
-                        "Unlock the Vault in the main window to resume editing. Unsaved buffers are preserved.",
-                        "请在主窗口解锁保险库以继续编辑，未保存的内容已保留。",
+                        "Unlock the workspace in the main window to resume editing. Unsaved buffers are preserved.",
+                        "请在主窗口解锁工作台以继续编辑，未保存的内容已保留。",
                     )),
             )
             .into_any_element()

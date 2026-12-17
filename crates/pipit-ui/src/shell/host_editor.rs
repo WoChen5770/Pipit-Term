@@ -29,9 +29,7 @@ use crate::ui_theme::UiSemanticPalette;
 use super::{
     ActiveModal, AppShell, ShellAsyncMessage,
     home_page::{ancestry, group_path_labels},
-    host_color::{
-        HostColorAction, HostColorPickerSpec, host_color_picker, hsla_from_rgb, rgb_color_from_hsla,
-    },
+    host_color::{host_color_dot, hsla_from_rgb, random_host_color, rgb_color_from_hsla},
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -661,8 +659,7 @@ impl AppShell {
         let mut baud = SerialConfig::default().baud_rate;
         let mut rdp_password = "";
         let mut vnc_password = "";
-        let default_user = std::env::var("USER").unwrap_or_else(|_| "root".to_owned());
-        let mut username = default_user.as_str();
+        let mut username = "root";
         let (protocol, host, port) = match original {
             Some(ProtocolConfig::Ssh(ssh)) => (
                 EditorProtocolKind::Ssh,
@@ -712,7 +709,7 @@ impl AppShell {
         let mut credential_id = None;
         let mut proxy_jumps = Vec::new();
         let mut totp = "";
-        let mut auth = EditorAuthKind::Agent;
+        let mut auth = EditorAuthKind::Password;
         let mut forward_x11 = false;
         let mut auto_reconnect = self.settings.ssh_defaults.default_auto_reconnect;
         let mut legacy_algorithms = false;
@@ -771,10 +768,13 @@ impl AppShell {
             }
             None => (String::new(), ""),
         };
-        let existing_color = existing.and_then(|host| host.appearance.color);
+        let initial_color = match existing {
+            Some(host) => host.appearance.color,
+            None => Some(random_host_color()),
+        };
         let color_picker = cx.new(|cx| {
             let picker = ColorPickerState::new(window, cx);
-            if let Some(color) = existing_color {
+            if let Some(color) = initial_color {
                 picker.default_value(hsla_from_rgb(color))
             } else {
                 picker
@@ -818,7 +818,7 @@ impl AppShell {
                 "",
                 false,
             ),
-            color: existing_color,
+            color: initial_color,
             color_picker: color_picker.clone(),
             host: input(host, "example.net", false),
             port: input(
@@ -875,6 +875,9 @@ impl AppShell {
                 }
             },
         ));
+        editor
+            ._subscriptions
+            .push(cx.observe(&color_picker, |_, _, cx| cx.notify()));
         for input in [
             &editor.host,
             &editor.port,
@@ -1138,17 +1141,6 @@ impl AppShell {
         let palette = UiSemanticPalette::current(cx);
         let lang = self.lang();
         let protocol_colors = protocol_badge_colors(editor.protocol.label(), palette.is_dark);
-        let route_preview =
-            editor
-                .profile(&self.settings, cx)
-                .ok()
-                .and_then(|host| match host.protocol {
-                    ProtocolConfig::Ssh(config) => self
-                        .resolve_ssh_route(config)
-                        .ok()
-                        .map(|(_, route)| route.display_route().join(" → ")),
-                    _ => None,
-                });
         let testing = matches!(editor.connection_test, Some(HostEditorTest::Running { .. }));
         let test_feedback = editor.connection_test.as_ref().map(|test| match test {
             HostEditorTest::Running {
@@ -1271,44 +1263,6 @@ impl AppShell {
                     ),
             )
             .child(rail)
-            .when_some(route_preview, |form, route| {
-                // Single-line breadcrumb preview: hops are joined by `→` and the whole
-                // row truncates instead of wrapping, so the sheet height never shifts.
-                form.child(
-                    h_flex()
-                        .id("host-editor-route-preview")
-                        .flex_shrink_0()
-                        .w_full()
-                        .min_w_0()
-                        .items_center()
-                        .gap(px(SPACE_2))
-                        .px(px(SPACE_5))
-                        .py(px(SPACE_2))
-                        .bg(palette.card)
-                        .border_b_1()
-                        .border_color(palette.border_hairline)
-                        .aria_label(route.clone())
-                        .child(
-                            div()
-                                .flex_shrink_0()
-                                .font_family(ui_mono_font())
-                                .text_size(px(FONT_CAPTION_PX))
-                                .text_color(palette.text_muted)
-                                .child("→"),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .whitespace_nowrap()
-                                .truncate()
-                                .font_family(ui_mono_font())
-                                .text_size(px(FONT_CAPTION_PX))
-                                .text_color(palette.text_secondary)
-                                .child(route),
-                        ),
-                )
-            })
             .child(workspace)
             .when_some(test_feedback, |form, (message, color)| {
                 form.child(
@@ -1689,160 +1643,117 @@ impl AppShell {
         all_tags.sort_unstable();
         all_tags.dedup();
         let tags_open = editor.open_dropdown == Some(EditorDropdown::Tags);
-        let tags_trigger_label = if editor.selected_tags.is_empty() {
-            tr(lang, "Select or create tags", "选择或新建标签").to_owned()
-        } else {
-            format!(
-                "{} ({})",
-                tr(lang, "Selected tags", "已选标签"),
-                editor.selected_tags.len()
+        let tags_picker = editor_dropdown(
+            "host-editor-tags-popover",
+            tags_dropdown_trigger(
+                "host-editor-tags-trigger",
+                &editor.selected_tags,
+                tr(lang, "Select or create tags", "选择或新建标签").into(),
+                tags_open,
+                palette,
+                |_, _, _| {},
             )
-        };
-        let tags_picker = v_flex()
-            .w_full()
-            .min_w_0()
-            .gap(px(6.0))
-            .when(!editor.selected_tags.is_empty(), |el| {
-                el.child(h_flex().flex_wrap().gap(px(4.0)).children(
-                    editor.selected_tags.iter().enumerate().map(|(index, tag)| {
-                        let tag_to_remove = tag.clone();
-                        removable_pill(
-                            ("host-editor-tag-pill", index),
-                            format!("#{tag}"),
-                            palette,
-                            cx.listener(move |this, _, _, cx| {
-                                if let Some(ActiveModal::HostEditor(editor)) =
-                                    this.active_modal.as_mut()
-                                {
-                                    editor.selected_tags.retain(|item| item != &tag_to_remove);
-                                    cx.notify();
-                                }
-                            }),
-                        )
-                    }),
-                ))
-            })
-            .child(
-                editor_dropdown(
-                    "host-editor-tags-popover",
-                    dropdown_trigger(
-                        "host-editor-tags-trigger",
-                        tags_trigger_label,
-                        tags_open,
-                        palette,
-                        |_, _, _| {},
-                    )
-                    .test_support(),
-                    tags_open,
-                    EditorDropdown::Tags,
-                    cx,
-                )
-                .when(tags_open, |el| {
-                    let menu = v_flex()
-                        .id("host-editor-tags-menu")
-                        .w(dropdown_width)
-                        .p(px(6.0))
-                        .gap(px(6.0))
-                        .rounded(palette.radius_control())
-                        .bg(palette.popover)
-                        .border_1()
-                        .border_color(palette.border_strong)
-                        .shadow_sm()
-                        .child(if all_tags.is_empty() {
-                            div()
-                                .px(px(4.0))
-                                .py(px(2.0))
-                                .text_xs()
-                                .text_color(palette.text_muted)
-                                .child(tr(
-                                    lang,
-                                    "No existing tags yet. Create one below.",
-                                    "暂无已有标签，可在下方直接新建。",
-                                ))
-                                .into_any_element()
-                        } else {
-                            h_flex()
-                                .id("host-editor-tags-list")
-                                .max_h(px(160.0))
-                                .overflow_y_scroll()
-                                .flex_wrap()
-                                .gap(px(4.0))
-                                .children(all_tags.into_iter().enumerate().map(|(index, tag)| {
-                                    let active = editor.selected_tags.contains(&tag);
-                                    let tag_clone = tag.clone();
-                                    selector_chip(
-                                        ("host-editor-tag-opt", index),
-                                        format!("#{tag}"),
-                                        active,
-                                    )
-                                    .on_click(cx.listener(
-                                        move |this, _, _, cx| {
-                                            if let Some(ActiveModal::HostEditor(editor)) =
-                                                this.active_modal.as_mut()
-                                            {
-                                                if let Some(pos) = editor
-                                                    .selected_tags
-                                                    .iter()
-                                                    .position(|item| item == &tag_clone)
-                                                {
-                                                    editor.selected_tags.remove(pos);
-                                                } else {
-                                                    editor.selected_tags.push(tag_clone.clone());
-                                                }
-                                                cx.notify();
-                                            }
-                                        },
-                                    ))
+            .test_support(),
+            tags_open,
+            EditorDropdown::Tags,
+            cx,
+        )
+        .when(tags_open, |el| {
+            let menu = v_flex()
+                .id("host-editor-tags-menu")
+                .w(dropdown_width)
+                .p(px(6.0))
+                .gap(px(6.0))
+                .rounded(palette.radius_control())
+                .bg(palette.popover)
+                .border_1()
+                .border_color(palette.border_strong)
+                .shadow_sm()
+                .child(if all_tags.is_empty() {
+                    div()
+                        .px(px(4.0))
+                        .py(px(2.0))
+                        .text_xs()
+                        .text_color(palette.text_muted)
+                        .child(tr(
+                            lang,
+                            "No existing tags yet. Create one below.",
+                            "暂无已有标签，可在下方直接新建。",
+                        ))
+                        .into_any_element()
+                } else {
+                    h_flex()
+                        .id("host-editor-tags-list")
+                        .max_h(px(160.0))
+                        .overflow_y_scroll()
+                        .flex_wrap()
+                        .gap(px(4.0))
+                        .children(all_tags.into_iter().enumerate().map(|(index, tag)| {
+                            let active = editor.selected_tags.contains(&tag);
+                            let tag_clone = tag.clone();
+                            selector_chip(("host-editor-tag-opt", index), format!("#{tag}"), active)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if let Some(ActiveModal::HostEditor(editor)) =
+                                        this.active_modal.as_mut()
+                                    {
+                                        if let Some(pos) = editor
+                                            .selected_tags
+                                            .iter()
+                                            .position(|item| item == &tag_clone)
+                                        {
+                                            editor.selected_tags.remove(pos);
+                                        } else {
+                                            editor.selected_tags.push(tag_clone.clone());
+                                        }
+                                        cx.notify();
+                                    }
                                 }))
-                                .into_any_element()
-                        })
-                        .child(inset_group_divider(palette))
+                        }))
+                        .into_any_element()
+                })
+                .child(inset_group_divider(palette))
+                .child(
+                    h_flex()
+                        .w_full()
+                        .gap(px(6.0))
+                        .items_center()
                         .child(
-                            h_flex()
-                                .w_full()
-                                .gap(px(6.0))
-                                .items_center()
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .child(small_input(&editor.new_tag_input)),
-                                )
-                                .child(
-                                    Button::new("host-editor-create-tag")
-                                        .xsmall()
-                                        .primary()
-                                        .label(tr(lang, "Add", "添加"))
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            if let Some(ActiveModal::HostEditor(editor)) =
-                                                this.active_modal.as_mut()
-                                            {
-                                                let raw = editor.new_tag_input.read(cx).value();
-                                                for tag in raw
-                                                    .split(',')
-                                                    .map(str::trim)
-                                                    .filter(|tag| !tag.is_empty())
-                                                {
-                                                    if !editor
-                                                        .selected_tags
-                                                        .iter()
-                                                        .any(|item| item == tag)
-                                                    {
-                                                        editor.selected_tags.push(tag.to_owned());
-                                                    }
-                                                }
-                                                editor.new_tag_input.update(cx, |input, cx| {
-                                                    input.set_value("", window, cx)
-                                                });
-                                                cx.notify();
-                                            }
-                                        })),
-                                ),
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .child(small_input(&editor.new_tag_input)),
                         )
-                        .test_support();
-                    el.content(move |_, _, _| menu)
-                }),
-            );
+                        .child(
+                            Button::new("host-editor-create-tag")
+                                .xsmall()
+                                .primary()
+                                .label(tr(lang, "Add", "添加"))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    if let Some(ActiveModal::HostEditor(editor)) =
+                                        this.active_modal.as_mut()
+                                    {
+                                        let raw = editor.new_tag_input.read(cx).value();
+                                        for tag in raw
+                                            .split(',')
+                                            .map(str::trim)
+                                            .filter(|tag| !tag.is_empty())
+                                        {
+                                            if !editor.selected_tags.iter().any(|item| item == tag)
+                                            {
+                                                editor.selected_tags.push(tag.to_owned());
+                                            }
+                                        }
+                                        editor.new_tag_input.update(cx, |input, cx| {
+                                            input.set_value("", window, cx)
+                                        });
+                                        cx.notify();
+                                    }
+                                })),
+                        ),
+                )
+                .test_support();
+            el.content(move |_, _, _| menu)
+        });
 
         let mut fields = inset_group_card(palette).p(px(10.0)).gap(px(10.0));
         if protocol == EditorProtocolKind::Serial {
@@ -1928,29 +1839,13 @@ impl AppShell {
             );
         }
 
-        let color_selection = editor
-            .color
-            .map(HostColorAction::Set)
-            .or(Some(HostColorAction::Clear));
-        let color_picker = host_color_picker(
-            HostColorPickerSpec {
-                id_prefix: "host-editor",
-                selection: color_selection,
-                picker: &editor.color_picker,
-            },
+        let color_dot = host_color_dot(
+            "host-editor",
+            editor.color,
+            &editor.color_picker,
             palette,
             lang,
             cx,
-            |shell, action, _, cx| {
-                if let Some(ActiveModal::HostEditor(editor)) = shell.active_modal.as_mut() {
-                    editor.color = match action {
-                        HostColorAction::Set(color) => Some(color),
-                        HostColorAction::Clear => None,
-                    };
-                    editor.clear_test();
-                }
-                cx.notify();
-            },
         );
 
         fields
@@ -1993,11 +1888,12 @@ impl AppShell {
             )
             .child(inset_group_divider(palette))
             .child(
-                v_flex()
+                h_flex()
                     .id("host-editor-color-field")
                     .w_full()
                     .min_w_0()
-                    .gap(px(6.0))
+                    .items_center()
+                    .gap(px(8.0))
                     .child(
                         div()
                             .text_xs()
@@ -2005,7 +1901,7 @@ impl AppShell {
                             .text_color(palette.text_primary)
                             .child(tr(lang, "Color", "颜色")),
                     )
-                    .child(color_picker)
+                    .child(color_dot)
                     .test_support(),
             )
     }
@@ -2047,8 +1943,8 @@ impl AppShell {
         }
 
         let mut auth_kinds = vec![
-            EditorAuthKind::Agent,
             EditorAuthKind::Password,
+            EditorAuthKind::Agent,
             EditorAuthKind::PrivateKeyFile,
             EditorAuthKind::Prompt,
         ];
@@ -2122,22 +2018,17 @@ impl AppShell {
             _ => None,
         };
         fields
-            .child(editor_field(
-                tr(lang, "Method", "验证方式"),
-                choices,
-                palette,
-            ))
             .child(
-                h_flex()
-                    .items_start()
-                    .gap(px(12.0))
-                    .child(editor_field(
-                        username_label,
-                        small_input(&editor.username),
-                        palette,
-                    ))
-                    .when_some(extra, |row, field| row.child(field)),
+                editor_field(username_label, small_input(&editor.username), palette)
+                    .id("host-editor-username-field")
+                    .test_support(),
             )
+            .child(
+                editor_field(tr(lang, "Method", "验证方式"), choices, palette)
+                    .id("host-editor-method-field")
+                    .test_support(),
+            )
+            .when_some(extra, |fields, field| fields.child(field))
     }
 
     fn render_editor_advanced(
@@ -2636,6 +2527,102 @@ pub(super) fn dropdown_trigger(
         .on_click(on_click)
 }
 
+fn tags_dropdown_trigger(
+    id: impl Into<ElementId>,
+    tags: &[String],
+    placeholder: SharedString,
+    open: bool,
+    palette: &UiSemanticPalette,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    let accent = palette.accent;
+    let accessible_label = if tags.is_empty() {
+        placeholder.clone()
+    } else {
+        SharedString::from(tags.join(", "))
+    };
+    h_flex()
+        .id(id)
+        .focusable()
+        .tab_stop(true)
+        .role(Role::Button)
+        .aria_label(accessible_label)
+        .aria_expanded(open)
+        .w_full()
+        .min_w_0()
+        .h(px(28.0))
+        .px(px(8.0))
+        .gap(px(6.0))
+        .items_center()
+        .justify_between()
+        .cursor_pointer()
+        .rounded(palette.radius_control())
+        .bg(palette.card)
+        .border_1()
+        .border_color(if open {
+            palette.accent
+        } else {
+            palette.border_subtle
+        })
+        .hover(|el| el.bg(palette.hover))
+        .focus_visible(move |el| el.border_color(accent))
+        .child(
+            h_flex()
+                .flex_1()
+                .min_w_0()
+                .items_center()
+                .gap(px(4.0))
+                .overflow_hidden()
+                .when(tags.is_empty(), |row| {
+                    row.child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_xs()
+                            .text_color(palette.text_muted)
+                            .child(placeholder),
+                    )
+                })
+                .children(tags.iter().enumerate().map(|(index, tag)| {
+                    inline_tag_chip(
+                        SharedString::from(format!("host-editor-tag-chip-{index}")),
+                        format!("#{tag}"),
+                        palette,
+                    )
+                })),
+        )
+        .child(
+            Icon::new(if open {
+                IconName::ChevronUp
+            } else {
+                IconName::ChevronDown
+            })
+            .xsmall()
+            .text_color(palette.text_muted),
+        )
+        .on_click(on_click)
+}
+
+fn inline_tag_chip(
+    id: SharedString,
+    label: String,
+    palette: &UiSemanticPalette,
+) -> impl IntoElement {
+    div()
+        .id(id)
+        .flex_shrink_0()
+        .px(px(5.0))
+        .py(px(1.0))
+        .rounded(palette.radius_control())
+        .bg(palette.hover)
+        .border_1()
+        .border_color(palette.border_subtle)
+        .text_xs()
+        .text_color(palette.text_primary)
+        .child(label)
+        .test_support()
+}
+
 pub(super) fn dropdown_option_row(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
@@ -2841,7 +2828,17 @@ mod tests {
                     editor.name.read(cx).presentation().placeholder().as_str(),
                     "默认为主机名或IP"
                 );
+                assert_eq!(editor.auth, EditorAuthKind::Password);
+                assert_eq!(editor.username.read(cx).value().as_str(), "root");
+                assert!(editor.color.is_some());
             });
+            let username_top = window.find("host-editor-username-field").bounds().top();
+            let method_top = window.find("host-editor-method-field").bounds().top();
+            assert!(username_top < method_top);
+            assert_eq!(
+                window.find(("host-editor-auth-kind", 0usize)).label(),
+                Some("密码")
+            );
             assert!(window.try_find("host-editor-system-trigger").is_none());
             let tags_top = window.find("host-editor-tags-field").bounds().top();
             let auth_top = window.find("host-editor-auth-section").bounds().top();
@@ -2911,6 +2908,16 @@ mod tests {
             });
             window.press("escape", cx);
             assert!(window.try_find("host-editor-tags-menu").is_none());
+            let trigger_bounds = window.find("host-editor-tags-trigger").bounds();
+            for index in 0..2 {
+                let chip = window
+                    .find(SharedString::from(format!("host-editor-tag-chip-{index}")))
+                    .bounds();
+                assert!(chip.left() >= trigger_bounds.left());
+                assert!(chip.right() <= trigger_bounds.right());
+                assert!(chip.top() >= trigger_bounds.top());
+                assert!(chip.bottom() <= trigger_bounds.bottom());
+            }
             assert!(window.find("host-editor-close").visible());
             window.click("host-editor-tags-trigger", cx);
             assert!(window.find("host-editor-tags-menu").visible());
@@ -2922,13 +2929,20 @@ mod tests {
                 ScrollDelta::Pixels(point(px(0.0), px(-280.0))),
                 cx,
             );
-            assert!(window.find("host-editor-color-none").visible());
-            assert!(window.find("host-editor-color-random").visible());
-            assert!(window.find("host-editor-color-picker").visible());
+            assert!(window.find("host-editor-color-dot").visible());
+            assert!(window.try_find("host-editor-color-none").is_none());
+            assert!(window.try_find("host-editor-color-random").is_none());
             assert!(window.try_find("host-editor-color-custom-input").is_none());
             assert!(window.try_find("host-editor-color-apply").is_none());
-            window.click("host-editor-color-picker", cx);
+            shell.update(cx, |shell, _| {
+                let Some(ActiveModal::HostEditor(editor)) = shell.active_modal.as_ref() else {
+                    panic!("expected host editor");
+                };
+                assert!(editor.color.is_some());
+            });
+            window.click("host-editor-color-dot", cx);
             window.render_frame(cx);
+            assert_eq!(window.find("host-editor-color-dot").expanded(), Some(true));
             shell.update(cx, |shell, cx| {
                 let Some(ActiveModal::HostEditor(editor)) = shell.active_modal.as_ref() else {
                     panic!("expected host editor");
@@ -2937,21 +2951,12 @@ mod tests {
             });
             window.press("escape", cx);
             window.render_frame(cx);
-            let picked = RgbColor::new(56, 126, 215);
-            window.click("host-editor-color-blue", cx);
-            window.render_frame(cx);
-            shell.update(cx, |shell, _| {
+            assert_eq!(window.find("host-editor-color-dot").expanded(), Some(false));
+            shell.update(cx, |shell, cx| {
                 let Some(ActiveModal::HostEditor(editor)) = shell.active_modal.as_ref() else {
                     panic!("expected host editor");
                 };
-                assert_eq!(editor.color, Some(picked));
-            });
-            window.click("host-editor-color-random", cx);
-            shell.update(cx, |shell, _| {
-                let Some(ActiveModal::HostEditor(editor)) = shell.active_modal.as_ref() else {
-                    panic!("expected host editor");
-                };
-                assert!(editor.color.is_some_and(|color| color != picked));
+                assert!(!editor.color_picker.read(cx).is_open());
             });
 
             window.scroll(

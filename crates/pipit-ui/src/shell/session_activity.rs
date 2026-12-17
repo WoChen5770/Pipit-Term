@@ -245,7 +245,7 @@ impl SessionActivity {
                 state: SessionState::Disconnected { reason },
             } => {
                 let outcome = match reason.as_deref() {
-                    Some("Connection canceled" | "Vault locked") => Outcome::Cancelled,
+                    Some("Connection canceled" | "Workspace locked") => Outcome::Cancelled,
                     _ if self.attempts.get(id).is_some_and(|attempt| attempt.opened) => {
                         Outcome::Disconnected
                     }

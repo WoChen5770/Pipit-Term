@@ -794,20 +794,44 @@ impl TerminalView {
                 .map(|s| s.to_string())
                 .collect();
             self._paste_task = Some(cx.spawn(async move |_this, cx| {
+                struct BracketedPasteGuard {
+                    active: bool,
+                    sid: SessionId,
+                    reg: Arc<SessionRegistry>,
+                    bt: Option<BroadcastTargets>,
+                }
+                impl Drop for BracketedPasteGuard {
+                    fn drop(&mut self) {
+                        if self.active {
+                            let _ = dispatch_broadcast_bytes(
+                                self.sid,
+                                b"\x1b[201~",
+                                &self.reg,
+                                self.bt.as_ref(),
+                            );
+                        }
+                    }
+                }
                 if bracketed && dispatch_broadcast_bytes(sid, b"\x1b[200~", &reg, bt.as_ref()) == 0 {
                     return;
                 }
-                let mut aborted = false;
+                let mut guard = BracketedPasteGuard {
+                    active: bracketed,
+                    sid,
+                    reg: Arc::clone(&reg),
+                    bt: bt.clone(),
+                };
                 for chunk in lines {
                     if dispatch_broadcast_bytes(sid, chunk.as_bytes(), &reg, bt.as_ref()) == 0 {
-                        aborted = true;
+                        guard.active = false;
                         break;
                     }
                     cx.background_executor()
                         .timer(Duration::from_millis(delay_ms))
                         .await;
                 }
-                if bracketed && !aborted {
+                if guard.active {
+                    guard.active = false;
                     let _ = dispatch_broadcast_bytes(sid, b"\x1b[201~", &reg, bt.as_ref());
                 }
             }));

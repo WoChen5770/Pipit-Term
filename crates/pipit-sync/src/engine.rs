@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
-use pipit_core::SecretText;
 use pipit_core::cloud::CloudSyncScope;
+use pipit_core::{SecretText, SettingsStore};
 use pipit_vault::{VaultError, VaultService, VaultSyncSnapshot};
 use uuid::Uuid;
 
@@ -27,6 +27,7 @@ pub struct SyncEngine {
     conflict_policy: ConflictPolicy,
     cloud: Option<(Uuid, SecretText)>,
     scope: CloudSyncScope,
+    settings_store: Option<Arc<SettingsStore>>,
 }
 
 impl SyncEngine {
@@ -41,6 +42,7 @@ impl SyncEngine {
             conflict_policy,
             cloud: None,
             scope: CloudSyncScope::default(),
+            settings_store: None,
         }
     }
 
@@ -52,6 +54,63 @@ impl SyncEngine {
     pub fn with_sync_scope(mut self, scope: CloudSyncScope) -> Self {
         self.scope = scope;
         self
+    }
+
+    pub fn with_settings_store(mut self, settings_store: Arc<SettingsStore>) -> Self {
+        self.settings_store = Some(settings_store);
+        self
+    }
+
+    fn export_local_snapshot(&self) -> SyncResult<VaultSyncSnapshot> {
+        let mut snapshot = self.vault.export_sync_snapshot()?;
+        if let Some(settings_store) = &self.settings_store {
+            let settings = settings_store.snapshot();
+            snapshot.ai_providers = settings
+                .ai
+                .providers
+                .iter()
+                .map(|provider| (provider.id, provider.clone()))
+                .collect();
+            snapshot.ai_active_provider = settings.ai.active_provider;
+        }
+        Ok(snapshot)
+    }
+
+    fn apply_local_snapshot(
+        &self,
+        expected: &VaultSyncSnapshot,
+        snapshot: VaultSyncSnapshot,
+    ) -> SyncResult<()> {
+        self.vault
+            .apply_sync_snapshot_if_current(expected, snapshot.clone())?;
+        if let Some(settings_store) = &self.settings_store {
+            let current = settings_store.snapshot();
+            let mut ordered = Vec::with_capacity(snapshot.ai_providers.len());
+            let mut included = std::collections::HashSet::new();
+            for existing in &current.ai.providers {
+                if let Some(provider) = snapshot.ai_providers.get(&existing.id) {
+                    ordered.push(provider.clone());
+                    included.insert(existing.id);
+                }
+            }
+            for (id, provider) in &snapshot.ai_providers {
+                if included.insert(*id) {
+                    ordered.push(provider.clone());
+                }
+            }
+            let next_active = snapshot
+                .ai_active_provider
+                .filter(|id| snapshot.ai_providers.contains_key(id));
+            if current.ai.providers != ordered || current.ai.active_provider != next_active {
+                settings_store
+                    .update(|settings| {
+                        settings.ai.providers = ordered;
+                        settings.ai.active_provider = next_active;
+                    })
+                    .map_err(|error| SyncError::Config(error.to_string()))?;
+            }
+        }
+        Ok(())
     }
 
     pub async fn test_connection(&self) -> SyncResult<()> {
@@ -86,7 +145,7 @@ impl SyncEngine {
             ));
         }
         let (vault_header, vault_dek) = self.vault.sync_crypto_material()?;
-        let full_local = self.vault.export_sync_snapshot()?;
+        let full_local = self.export_local_snapshot()?;
         let (_, raw_base) = self.load_checkpoint()?;
         let payload = filter_snapshot(&full_local, self.scope);
         let head = self.remote.head_meta().await?;
@@ -157,12 +216,11 @@ impl SyncEngine {
             }
             None => VaultContainerCodec::decode(&bytes, &vault_dek)?.1,
         };
-        let full_local = self.vault.export_sync_snapshot()?;
+        let full_local = self.export_local_snapshot()?;
         let (_, raw_base) = self.load_checkpoint()?;
         let restored = overlay_snapshot(&full_local, &remote, self.scope);
         if restored != full_local {
-            self.vault
-                .apply_sync_snapshot_if_current(&full_local, restored.clone())?;
+            self.apply_local_snapshot(&full_local, restored.clone())?;
         }
         let checkpoint = overlay_snapshot(&raw_base, &restored, self.scope);
         self.save_checkpoint(etag.clone(), &checkpoint)?;
@@ -300,7 +358,7 @@ impl SyncEngine {
             });
         }
         let (vault_header, vault_dek) = self.vault.sync_crypto_material()?;
-        let full_local = self.vault.export_sync_snapshot()?;
+        let full_local = self.export_local_snapshot()?;
         let local = filter_snapshot(&full_local, self.scope);
         let (last_etag, raw_base) = self.load_checkpoint()?;
         let base = filter_snapshot(&raw_base, self.scope);
@@ -379,7 +437,7 @@ impl SyncEngine {
                     "The cloud server did not supply a revision for safe writes".into(),
                 ));
             }
-            if self.vault.export_sync_snapshot()? != full_local {
+            if self.export_local_snapshot()? != full_local {
                 return Err(VaultError::RecordChanged.into());
             }
             let next = VaultContainerCodec::encode(&header, &dek, &remote_payload)?;
@@ -391,8 +449,7 @@ impl SyncEngine {
         };
         if outcome.changed_vs_local {
             let merged_local = overlay_snapshot(&full_local, &outcome.merged, self.scope);
-            self.vault
-                .apply_sync_snapshot_if_current(&full_local, merged_local)?;
+            self.apply_local_snapshot(&full_local, merged_local)?;
         }
         self.save_checkpoint(remote_tag.clone(), &checkpoint_payload)?;
         Ok(SyncReport {
@@ -1188,6 +1245,8 @@ mod tests {
             known_hosts: false,
             snippets: false,
             notes: false,
+            ai_keys: false,
+            mcp_token: false,
         };
         let push_engine = SyncEngine::new(source.clone(), remote.clone(), ConflictPolicy::Report)
             .with_passphrase(scope_id, SecretText::new(passphrase))
@@ -1219,6 +1278,146 @@ mod tests {
         assert_eq!(target.list_hosts().unwrap().len(), 1);
         assert_eq!(target.list_notes().unwrap().len(), 1);
         assert_eq!(target.list_notes().unwrap()[0].title, "local-only");
+    }
+
+    #[tokio::test]
+    async fn ai_keys_and_mcp_token_sync_without_erasing_unselected_local_data() {
+        use pipit_core::ai_settings::{AiProtocol, AiProvider};
+        use pipit_core::{NoteRecord, SettingsStore, VaultRecordMeta};
+
+        let directory = tempdir().unwrap();
+        let remote = Arc::new(MockWebDavServer::new());
+        let scope_id = Uuid::new_v4();
+        let passphrase = "shared sync passphrase";
+        let ai_and_mcp = CloudSyncScope {
+            hosts: false,
+            credentials: false,
+            known_hosts: false,
+            snippets: false,
+            notes: false,
+            ai_keys: true,
+            mcp_token: true,
+        };
+
+        let source = make_vault(&directory.path().join("source.db"), "source password");
+        let provider = AiProvider::new(AiProtocol::OpenAiChat);
+        let provider_id = provider.id;
+        let source_settings = Arc::new(SettingsStore::open(
+            directory.path().join("source-settings.json"),
+        ));
+        source_settings
+            .update(|settings| {
+                settings.ai.providers = vec![provider.clone()];
+                settings.ai.active_provider = Some(provider_id);
+            })
+            .unwrap();
+        source
+            .store_ai_provider_secret(provider_id, b"sk-source-secret")
+            .unwrap();
+        source.store_mcp_fixed_token("source-fixed-token").unwrap();
+
+        SyncEngine::new(source.clone(), remote.clone(), ConflictPolicy::Report)
+            .with_passphrase(scope_id, SecretText::new(passphrase))
+            .with_sync_scope(ai_and_mcp)
+            .with_settings_store(source_settings)
+            .push_to_remote()
+            .await
+            .unwrap();
+
+        let target = make_vault(&directory.path().join("target.db"), "target password");
+        target
+            .save_note(
+                NoteRecord {
+                    meta: VaultRecordMeta::new(Uuid::nil()),
+                    title: "local-only".into(),
+                    folder_id: None,
+                    tags: vec![],
+                    linked_host_ids: vec![],
+                    body_markdown: SecretText::new("keep me"),
+                },
+                None,
+            )
+            .unwrap();
+        let target_settings = Arc::new(SettingsStore::open(
+            directory.path().join("target-settings.json"),
+        ));
+        SyncEngine::new(target.clone(), remote.clone(), ConflictPolicy::Report)
+            .with_passphrase(scope_id, SecretText::new(passphrase))
+            .with_sync_scope(ai_and_mcp)
+            .with_settings_store(target_settings.clone())
+            .restore_from_remote()
+            .await
+            .unwrap();
+
+        let restored = target_settings.snapshot();
+        assert_eq!(restored.ai.providers, vec![provider]);
+        assert_eq!(restored.ai.active_provider, Some(provider_id));
+        assert_eq!(
+            target
+                .load_ai_provider_secret(provider_id)
+                .unwrap()
+                .as_deref(),
+            Some(&b"sk-source-secret".to_vec())
+        );
+        assert_eq!(
+            target
+                .load_mcp_fixed_token()
+                .unwrap()
+                .as_deref()
+                .map(String::as_str),
+            Some("source-fixed-token")
+        );
+        assert_eq!(target.list_notes().unwrap()[0].title, "local-only");
+
+        let mcp_only = CloudSyncScope {
+            hosts: false,
+            credentials: false,
+            known_hosts: false,
+            snippets: false,
+            notes: false,
+            ai_keys: false,
+            mcp_token: true,
+        };
+        let local = make_vault(&directory.path().join("local.db"), "local password");
+        let local_provider = AiProvider::new(AiProtocol::Anthropic);
+        let local_provider_id = local_provider.id;
+        let local_settings = Arc::new(SettingsStore::open(
+            directory.path().join("local-settings.json"),
+        ));
+        local_settings
+            .update(|settings| {
+                settings.ai.providers = vec![local_provider.clone()];
+                settings.ai.active_provider = Some(local_provider_id);
+            })
+            .unwrap();
+        local
+            .store_ai_provider_secret(local_provider_id, b"local-secret")
+            .unwrap();
+
+        SyncEngine::new(local.clone(), remote.clone(), ConflictPolicy::Report)
+            .with_passphrase(scope_id, SecretText::new(passphrase))
+            .with_sync_scope(mcp_only)
+            .with_settings_store(local_settings.clone())
+            .restore_from_remote()
+            .await
+            .unwrap();
+
+        assert_eq!(local_settings.snapshot().ai.providers, vec![local_provider]);
+        assert_eq!(
+            local
+                .load_ai_provider_secret(local_provider_id)
+                .unwrap()
+                .as_deref(),
+            Some(&b"local-secret".to_vec())
+        );
+        assert_eq!(
+            local
+                .load_mcp_fixed_token()
+                .unwrap()
+                .as_deref()
+                .map(String::as_str),
+            Some("source-fixed-token")
+        );
     }
 }
 
@@ -1268,6 +1467,26 @@ fn filter_snapshot(snapshot: &VaultSyncSnapshot, scope: CloudSyncScope) -> Vault
             snapshot.note_folders.clone()
         } else {
             Default::default()
+        },
+        ai_providers: if scope.ai_keys {
+            snapshot.ai_providers.clone()
+        } else {
+            Default::default()
+        },
+        ai_active_provider: if scope.ai_keys {
+            snapshot.ai_active_provider
+        } else {
+            None
+        },
+        ai_secrets: if scope.ai_keys {
+            snapshot.ai_secrets.clone()
+        } else {
+            Default::default()
+        },
+        mcp_fixed_token: if scope.mcp_token {
+            snapshot.mcp_fixed_token.clone()
+        } else {
+            None
         },
     }
 }
@@ -1322,6 +1541,26 @@ fn overlay_snapshot(
             incoming.note_folders.clone()
         } else {
             base.note_folders.clone()
+        },
+        ai_providers: if scope.ai_keys {
+            incoming.ai_providers.clone()
+        } else {
+            base.ai_providers.clone()
+        },
+        ai_active_provider: if scope.ai_keys {
+            incoming.ai_active_provider
+        } else {
+            base.ai_active_provider
+        },
+        ai_secrets: if scope.ai_keys {
+            incoming.ai_secrets.clone()
+        } else {
+            base.ai_secrets.clone()
+        },
+        mcp_fixed_token: if scope.mcp_token {
+            incoming.mcp_fixed_token.clone()
+        } else {
+            base.mcp_fixed_token.clone()
         },
     }
 }

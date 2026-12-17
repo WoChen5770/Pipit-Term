@@ -269,6 +269,20 @@ impl AppShell {
                 }
             }
             EditorEvent::Modified(id) => {
+                if self.workspace_ui_locked() {
+                    if let Some(edit) = self.remote_editors.get_mut(&id) {
+                        edit.status = Some(
+                            tr(
+                                lang,
+                                "Local file changed while workspace is locked (auto-upload paused).",
+                                "工作台锁定期间检测到本地文件修改（已暂停自动上传）。",
+                            )
+                            .into(),
+                        );
+                    }
+                    cx.notify();
+                    return;
+                }
                 if !self.settings.ssh_defaults.sftp_auto_upload_on_save {
                     if let Some(edit) = self.remote_editors.get_mut(&id) {
                         edit.status = Some(
@@ -891,12 +905,22 @@ fn local_document(
         .filter(|name| valid_component(name))
         .unwrap_or("remote.txt");
     let path = directory.path().join(name);
-    std::fs::write(&path, text).map_err(|error| error.to_string())?;
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
+        use std::io::Write as _;
+        use std::os::unix::fs::OpenOptionsExt as _;
+        let mut file = std::fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .mode(0o600)
+            .open(&path)
             .map_err(|error| error.to_string())?;
+        file.write_all(text.as_bytes())
+            .map_err(|error| error.to_string())?;
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::write(&path, text).map_err(|error| error.to_string())?;
     }
     let watcher = LocalEditWatcher::watch(path.clone(), Duration::from_millis(400), on_modified)
         .map_err(|error| error.to_string())?;

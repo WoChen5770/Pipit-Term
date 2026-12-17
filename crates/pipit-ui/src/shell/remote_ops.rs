@@ -218,7 +218,7 @@ impl AppShell {
 
     pub(super) fn sync_remote_ops(&mut self, visible: bool, cx: &mut Context<Self>) {
         let inline_hosts = self.sync_hosts_telemetry(visible, cx);
-        let active = visible && !self.vault_lock_screen;
+        let active = visible && !self.workspace_ui_locked();
         let settings = &self.settings.remote_monitoring;
         let mini = (active && self.active_right_tool == Some(RightRailTool::Monitor))
             .then(|| self.contextual_session())
