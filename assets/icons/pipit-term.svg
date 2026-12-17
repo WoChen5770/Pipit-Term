@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 128 128" role="img" aria-label="Pipit Term">
+  <defs>
+    <clipPath id="tile-clip"><path d="M36 0H92Q128 0 128 36V92Q128 128 92 128H36Q0 128 0 92V36Q0 0 36 0Z"/></clipPath>
+    <clipPath id="bird-clip"><path d="M1 58L15 50.5C22 39 35 36 48 40C55 27 67 16 84 8L81 25C39 45 26 73 58 84C35 68 57 36 125 12Q118 33 103 46L121 38Q113 59 93 72L127 97L82 88L109 107L57 90C42 85 33 80 23 70Q16 63 10 61ZM34 54a3.7 3.7 0 1 1 -7.4 0a3.7 3.7 0 1 1 7.4 0Z" clip-rule="evenodd"/></clipPath>
+    
+      <radialGradient id="iv-bg">
+        <stop offset="0" stop-color="#FAF7EF"/>
+        <stop offset=".65" stop-color="#F2EDE2"/>
+        <stop offset="1" stop-color="#EAE4D8"/>
+      </radialGradient>
+    
+  </defs>
+  <g clip-path="url(#tile-clip)">
+    
+      <rect width="128" height="128" fill="url(#iv-bg)"/>
+      <circle cx="99" cy="29" r="49" fill="#E7E2D8"/>
+      <circle cx="66" cy="63" r="47" fill="none" stroke="#17191C" stroke-width=".7" opacity=".14"/>
+      <path d="M10 21H24M17 14V28" fill="none" stroke="#17191C" stroke-width=".8" opacity=".55"/>
+      <path d="M0 104H128" fill="none" stroke="#17191C" stroke-width=".5" opacity=".18"/>
+      <path d="M106 102h8M110 98v8" fill="none" stroke="#D5472F" stroke-width="1" opacity=".9"/>
+      <path d="M0 109H36V128H0Z" fill="#D5472F"/>
+    
+  </g>
+  <g transform="translate(13.72 14.72) scale(.77)">
+    <g transform="translate(0 6)">
+      <path d="M1 58L15 50.5C22 39 35 36 48 40C55 27 67 16 84 8L81 25C39 45 26 73 58 84C35 68 57 36 125 12Q118 33 103 46L121 38Q113 59 93 72L127 97L82 88L109 107L57 90C42 85 33 80 23 70Q16 63 10 61ZM34 54a3.7 3.7 0 1 1 -7.4 0a3.7 3.7 0 1 1 7.4 0Z" fill="#17191C" fill-rule="evenodd"/>
+      <g clip-path="url(#bird-clip)">
+        <path d="M42 43L63 19L85 7L82 25L52 45L34 57L23 56Z" fill="#58606A"/>
+        <path d="M96 49L126 21L124 48L101 64L127 96L109 108L96 91L104 69Z" fill="#D5472F"/>
+        <path d="M108 26L126 12L122 38L107 47Z" fill="#17191C"/>
+        <path d="M114 72L127 67L128 98L114 108Z" fill="#58606A"/>
+        <path d="M100 52L114 43L118 51L104 60Z" fill="#F5F1E7" opacity=".9"/>
+        <path d="M58 34L78 15L83 16L65 36Z" fill="#F5F1E7" opacity=".7"/>
+        <path d="M88 55L113 45" fill="none" stroke="#17191C" stroke-width=".75" opacity=".58"/>
+      </g>
+      <path transform="translate(7 1) scale(0.89) translate(75 68) scale(0.9) translate(-75 -68)" fill="#FBF8F1" fill-rule="evenodd" d="M56 60L61 55L75 68L61 81L56 76L65 68Z"/>
+<path transform="translate(7 1) scale(0.89) translate(75 68) scale(0.9) translate(-75 -68)" fill="#D5472F" fill-rule="evenodd" d="M77 74H94V81H77Z"/>
+      
+    </g>
+  </g>
+</svg>

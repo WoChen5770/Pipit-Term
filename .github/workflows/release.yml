@@ -1,0 +1,141 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version label (defaults to Cargo.toml version)"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build-windows:
+    name: Package Windows Installer and Portable (x86_64)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Resolve version
+        id: ver
+        shell: pwsh
+        env:
+          RELEASE_REF_TYPE: ${{ github.ref_type }}
+          RELEASE_REF_NAME: ${{ github.ref_name }}
+          RELEASE_INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          if ($env:RELEASE_REF_TYPE -eq "tag") {
+            $v = $env:RELEASE_REF_NAME.TrimStart("v")
+          } elseif ($env:RELEASE_INPUT_VERSION) {
+            $v = $env:RELEASE_INPUT_VERSION.TrimStart("v")
+          } else {
+            $toml = Get-Content Cargo.toml -Raw
+            $v = if ($toml -match '(?m)^version\s*=\s*"([^"]+)"') { $Matches[1] } else { "0.1.0" }
+          }
+          if ($v -notmatch '^[A-Za-z0-9][A-Za-z0-9.+_-]*$') { throw "Invalid release version label: $v" }
+          "version=$v" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+      - name: Build and package Windows installer and portable ZIP
+        shell: pwsh
+        env:
+          PIPIT_VERSION: ${{ steps.ver.outputs.version }}
+        run: ./scripts/package-windows.ps1
+
+      - name: Upload Windows installer and portable artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: pipit-term-windows-x86_64
+          path: |
+            dist/Pipit-Term-*-windows-x86_64-setup.exe
+            dist/Pipit-Term-*-windows-x86_64-setup.exe.sha256
+            dist/Pipit-Term-*-windows-x86_64-portable.zip
+            dist/Pipit-Term-*-windows-x86_64-portable.zip.sha256
+          if-no-files-found: error
+
+  build-macos:
+    name: Package macOS DMG (arm64)
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Resolve version
+        id: ver
+        shell: bash
+        run: |
+          if [[ "${{ github.ref_type }}" == "tag" ]]; then
+            v="${{ github.ref_name }}"
+          elif [[ -n "${{ inputs.version }}" ]]; then
+            v="${{ inputs.version }}"
+          else
+            v="$(sed -nE 's/^version[[:space:]]*=[[:space:]]*"([^"]+)"/\1/p' Cargo.toml | head -n 1)"
+            v="${v:-0.1.0}"
+          fi
+          echo "version=${v#v}" >> "$GITHUB_OUTPUT"
+
+      - name: Build and package macOS DMG
+        env:
+          PIPIT_VERSION: ${{ steps.ver.outputs.version }}
+        run: |
+          chmod +x scripts/package-macos.sh
+          ./scripts/package-macos.sh
+          cd dist
+          for f in Pipit-Term-*-macos-*.dmg; do
+            shasum -a 256 "$f" > "${f}.sha256"
+          done
+
+      - name: Upload macOS DMG artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: pipit-term-macos
+          path: |
+            dist/Pipit-Term-*-macos-*.dmg
+            dist/Pipit-Term-*-macos-*.dmg.sha256
+          if-no-files-found: error
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: [build-windows, build-macos]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download Windows artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: pipit-term-windows-x86_64
+          path: release-assets
+
+      - name: Download macOS artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: pipit-term-macos
+          path: release-assets
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          body: |
+            Unlock your Vault with its Master Password after updating. If you previously saved a WebDAV app password in the system credential store, unlock the Vault and enter it once in Preferences → WebDAV Sync.
+          files: release-assets/*

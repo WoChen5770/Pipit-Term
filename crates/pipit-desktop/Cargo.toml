@@ -1,0 +1,17 @@
+[package]
+name = "pipit-desktop"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+async-channel.workspace = true
+bytes.workspace = true
+ironrdp.workspace = true
+ironrdp-tokio.workspace = true
+parking_lot.workspace = true
+pipit-core.workspace = true
+tokio.workspace = true
+tokio-rustls.workspace = true
+tracing.workspace = true
+x509-cert.workspace = true

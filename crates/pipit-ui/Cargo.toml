@@ -1,0 +1,41 @@
+[package]
+name = "pipit-ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+async-channel.workspace = true
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+dirs.workspace = true
+gpui-kit.workspace = true
+image = { workspace = true, features = ["png", "jpeg", "webp"] }
+parking_lot.workspace = true
+pipit-core.workspace = true
+pipit-updater.workspace = true
+pipit-android.workspace = true
+pipit-ai.workspace = true
+pipit-mcp.workspace = true
+pipit-remote-ops.workspace = true
+pipit-desktop.workspace = true
+pipit-desktop-gpui.workspace = true
+pipit-sync.workspace = true
+pipit-terminal.workspace = true
+pipit-terminal-gpui.workspace = true
+pipit-transport.workspace = true
+pipit-vault.workspace = true
+plist.workspace = true
+regex.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+shell-words = "1.1"
+tempfile = "3.19"
+tokio.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+gpui-kit = { workspace = true, features = ["test-support"] }
+rusqlite.workspace = true

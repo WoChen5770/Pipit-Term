@@ -1,0 +1,86 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/pipit-core",
+    "crates/pipit-ai",
+    "crates/pipit-mcp",
+    "crates/pipit-remote-ops",
+    "crates/pipit-vault",
+    "crates/pipit-sync",
+    "crates/pipit-transport",
+    "crates/pipit-terminal",
+    "crates/pipit-terminal-gpui",
+    "crates/pipit-desktop",
+    "crates/pipit-desktop-gpui",
+    "crates/pipit-ui",
+    "crates/pipit-app",
+    "crates/pipit-android",
+    "crates/pipit-updater",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[workspace.dependencies]
+# Internal crates
+pipit-core = { path = "crates/pipit-core" }
+pipit-ai = { path = "crates/pipit-ai" }
+pipit-mcp = { path = "crates/pipit-mcp" }
+pipit-remote-ops = { path = "crates/pipit-remote-ops" }
+pipit-vault = { path = "crates/pipit-vault" }
+pipit-sync = { path = "crates/pipit-sync" }
+pipit-transport = { path = "crates/pipit-transport" }
+pipit-terminal = { path = "crates/pipit-terminal" }
+pipit-terminal-gpui = { path = "crates/pipit-terminal-gpui" }
+pipit-desktop = { path = "crates/pipit-desktop" }
+pipit-desktop-gpui = { path = "crates/pipit-desktop-gpui" }
+pipit-ui = { path = "crates/pipit-ui" }
+pipit-android = { path = "crates/pipit-android" }
+pipit-updater = { path = "crates/pipit-updater" }
+
+# Core / async / concurrency
+tokio = { version = "1.44", features = ["rt-multi-thread", "sync", "time", "macros", "net", "io-util", "fs"] }
+tokio-util = "0.7"
+parking_lot = "0.12"
+uuid = { version = "1.16", features = ["v4", "serde"] }
+thiserror = "2.0"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+bytes = "1.10"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+regex = "1.11"
+async-channel = "2.3"
+dirs = "6.0"
+base64 = "0.22"
+
+# Vault crypto, storage & WebDAV sync
+argon2 = "0.5"
+aes-gcm = "0.10"
+zeroize = { version = "1.8", features = ["derive"] }
+rand = "0.8"
+rusqlite = { version = "0.32", features = ["bundled"] }
+sha2 = "0.10"
+zstd = "0.13"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
+
+# Terminal, PTY, SSH2, SFTP, Themes & File Watcher
+alacritty_terminal = "0.26"
+portable-pty = "0.9"
+russh = "0.50"
+russh-sftp = "2.1"
+totp-rs = { version = "5.7", features = ["otpauth"] }
+notify = "9.0"
+plist = "1.7"
+
+# Remote Desktop (RDP via IronRDP)
+ironrdp = { version = "0.17", features = ["connector", "session", "graphics", "input", "pdu"] }
+ironrdp-tokio = "0.10"
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+x509-cert = { version = "0.2", default-features = false, features = ["std"] }
+image = { version = "0.25", default-features = false }
+
+# GPUI UI Framework (presentation crates ONLY)
+gpui-kit = { version = "0.12", features = ["syntect"] }

@@ -1,0 +1,2329 @@
+use std::sync::Arc;
+
+use chrono::{DateTime, Local};
+use gpui_kit::assets::IconName as LucideIcon;
+use gpui_kit::base::Disableable;
+use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::input::{InputEvent, InputState};
+use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
+use gpui_kit::component::{Icon, IconName, Sizable, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+use pipit_core::{ResolvedLanguage, SessionId, SftpColumnsSettings};
+use pipit_terminal::TerminalSession;
+use pipit_transport::{RemoteFileOperation, SftpEntry, TransferOperation, TransferState};
+
+use super::drawers::{SessionDrawerState, format_bytes, shell_escape};
+use super::file_transfers::SftpUploadKind;
+use super::sftp_auto_refresh::SftpAutoRefresh;
+use super::{ActiveModal, AppShell};
+use crate::actions::ui_mono_font;
+use crate::design_tokens::{FONT_CAPTION_PX, FONT_MICRO_PX, SPACE_1, SPACE_2};
+use crate::i18n::tr;
+use crate::ui_kit::{
+    ProgressTone, StatusChip, modal_shell, progress_bar, small_input, status_chip,
+};
+use crate::ui_theme::UiSemanticPalette;
+
+/// Monospace tabular-numeral font features shared by SFTP size / perms / mtime cells.
+pub(super) fn tabular_features() -> FontFeatures {
+    FontFeatures(Arc::new(vec![("tnum".into(), 1)]))
+}
+
+pub(super) const SFTP_COL_NAME_MIN_WIDTH: f32 = 96.0;
+pub(super) const SFTP_COL_SIZE_WIDTH: f32 = 64.0;
+pub(super) const SFTP_COL_MODE_WIDTH: f32 = 44.0;
+pub(super) const SFTP_COL_MTIME_WIDTH: f32 = 88.0;
+
+/// Compute which optional columns fit while always preserving a readable Name column.
+pub(super) fn effective_sftp_columns(
+    cols: &SftpColumnsSettings,
+    panel_width: f32,
+) -> (bool, bool, bool) {
+    // Subtract outer scroll padding (20px) and row horizontal padding (12px).
+    let available = (panel_width - 32.0).max(0.0);
+    let mut budget = (available - SFTP_COL_NAME_MIN_WIDTH).max(0.0);
+
+    let show_size = if cols.show_size && budget >= SFTP_COL_SIZE_WIDTH + 6.0 {
+        budget -= SFTP_COL_SIZE_WIDTH + 6.0;
+        true
+    } else {
+        false
+    };
+    let show_permissions = if cols.show_permissions && budget >= SFTP_COL_MODE_WIDTH + 6.0 {
+        budget -= SFTP_COL_MODE_WIDTH + 6.0;
+        true
+    } else {
+        false
+    };
+    let show_modified = cols.show_modified && budget >= SFTP_COL_MTIME_WIDTH + 6.0;
+    (show_size, show_permissions, show_modified)
+}
+
+#[derive(Default, Copy, Clone, PartialEq, Eq)]
+pub(super) enum FileSort {
+    #[default]
+    Name,
+    Size,
+    Modified,
+}
+
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub(super) enum FileAction {
+    CreateFile,
+    CreateDirectory,
+    Rename,
+}
+
+fn sftp_menu_item(
+    shell: &WeakEntity<AppShell>,
+    label: &'static str,
+    select: impl Fn(&mut AppShell, &mut Window, &mut Context<AppShell>) + 'static,
+) -> PopupMenuItem {
+    let shell = shell.clone();
+    PopupMenuItem::new(label).on_click(move |_, window, cx| {
+        let _ = shell.update(cx, |shell, cx| select(shell, window, cx));
+    })
+}
+
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub(super) enum SftpMenuAction {
+    OpenDir,
+    EditText,
+    OpenExternal,
+    Download,
+    CdInTerminal,
+    InsertPath,
+    CopyPath,
+    Rename,
+    Permissions,
+    Delete,
+}
+
+impl SftpMenuAction {
+    pub(super) fn id(self) -> &'static str {
+        match self {
+            Self::OpenDir => "sftp-ctx-open-dir",
+            Self::EditText => "sftp-ctx-edit-text",
+            Self::OpenExternal => "sftp-ctx-open-ext",
+            Self::Download => "sftp-ctx-download",
+            Self::CdInTerminal => "sftp-ctx-cd",
+            Self::InsertPath => "sftp-ctx-insert-path",
+            Self::CopyPath => "sftp-ctx-copy-path",
+            Self::Rename => "sftp-ctx-rename",
+            Self::Permissions => "sftp-ctx-permissions",
+            Self::Delete => "sftp-ctx-delete",
+        }
+    }
+
+    pub(super) fn label(self, lang: ResolvedLanguage) -> &'static str {
+        match self {
+            Self::OpenDir => tr(lang, "Open Directory", "打开目录"),
+            Self::EditText => tr(lang, "Edit Text", "内置编辑"),
+            Self::OpenExternal => tr(lang, "Open in External Editor", "外部编辑器打开"),
+            Self::Download => tr(lang, "Download", "下载"),
+            Self::CdInTerminal => tr(lang, "Open in Terminal (cd)", "在终端进入目录"),
+            Self::InsertPath => tr(lang, "Insert Path in Terminal", "插入路径到终端"),
+            Self::CopyPath => tr(lang, "Copy Path", "复制路径"),
+            Self::Rename => tr(lang, "Rename", "重命名"),
+            Self::Permissions => tr(lang, "Permissions…", "修改权限…"),
+            Self::Delete => tr(lang, "Delete…", "删除…"),
+        }
+    }
+
+    pub(super) fn is_danger(self) -> bool {
+        matches!(self, Self::Delete)
+    }
+
+    pub(super) fn icon(self) -> IconName {
+        match self {
+            Self::OpenDir => IconName::FolderOpen,
+            Self::EditText => IconName::FileText,
+            Self::OpenExternal => IconName::ExternalLink,
+            Self::Download => IconName::ArrowDown,
+            Self::CdInTerminal | Self::InsertPath => IconName::SquareTerminal,
+            Self::CopyPath => IconName::BookOpen,
+            Self::Rename => IconName::Settings2,
+            Self::Permissions => IconName::Settings,
+            Self::Delete => IconName::Delete,
+        }
+    }
+
+    pub(super) fn group(self) -> u8 {
+        match self {
+            Self::OpenDir | Self::EditText | Self::OpenExternal | Self::Download => 0,
+            Self::CdInTerminal | Self::InsertPath | Self::CopyPath => 1,
+            Self::Rename | Self::Permissions => 2,
+            Self::Delete => 3,
+        }
+    }
+}
+
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub(super) enum SftpBlankMenuAction {
+    NewFile,
+    NewFolder,
+    Upload,
+    CdInTerminal,
+    CopyPath,
+    Refresh,
+    ToggleHidden,
+    ToggleFollow,
+}
+
+impl SftpBlankMenuAction {
+    pub(super) const ALL: [Self; 8] = [
+        Self::NewFile,
+        Self::NewFolder,
+        Self::Upload,
+        Self::CdInTerminal,
+        Self::CopyPath,
+        Self::Refresh,
+        Self::ToggleHidden,
+        Self::ToggleFollow,
+    ];
+
+    pub(super) fn id(self) -> &'static str {
+        match self {
+            Self::NewFile => "sftp-blank-new-file",
+            Self::NewFolder => "sftp-blank-new-folder",
+            Self::Upload => "sftp-blank-upload",
+            Self::CdInTerminal => "sftp-blank-cd",
+            Self::CopyPath => "sftp-blank-copy-path",
+            Self::Refresh => "sftp-blank-refresh",
+            Self::ToggleHidden => "sftp-blank-toggle-hidden",
+            Self::ToggleFollow => "sftp-blank-toggle-follow",
+        }
+    }
+
+    pub(super) fn label(
+        self,
+        lang: ResolvedLanguage,
+        show_hidden: bool,
+        follow_cwd: bool,
+    ) -> &'static str {
+        match self {
+            Self::NewFile => tr(lang, "New File", "新建文件"),
+            Self::NewFolder => tr(lang, "New Folder", "新建文件夹"),
+            Self::Upload => tr(lang, "Upload Files Here…", "上传文件到此目录…"),
+            Self::CdInTerminal => tr(
+                lang,
+                "Open Directory in Terminal (cd)",
+                "在终端进入当前目录",
+            ),
+            Self::CopyPath => tr(lang, "Copy Directory Path", "复制当前路径"),
+            Self::Refresh => tr(lang, "Refresh", "刷新目录"),
+            Self::ToggleHidden => {
+                if show_hidden {
+                    tr(lang, "Hide Hidden Files", "不显示隐藏文件")
+                } else {
+                    tr(lang, "Show Hidden Files", "显示隐藏文件")
+                }
+            }
+            Self::ToggleFollow => {
+                if follow_cwd {
+                    tr(lang, "Disable Follow Terminal Path", "关闭跟随终端路径")
+                } else {
+                    tr(lang, "Follow Terminal Path", "跟随终端路径")
+                }
+            }
+        }
+    }
+
+    pub(super) fn icon(self, show_hidden: bool) -> IconName {
+        match self {
+            Self::NewFile => IconName::FileText,
+            Self::NewFolder => IconName::Folder,
+            Self::Upload => IconName::ArrowUp,
+            Self::CdInTerminal => IconName::SquareTerminal,
+            Self::CopyPath => IconName::BookOpen,
+            Self::Refresh => IconName::RefreshCw,
+            Self::ToggleHidden => {
+                if show_hidden {
+                    IconName::EyeOff
+                } else {
+                    IconName::Eye
+                }
+            }
+            Self::ToggleFollow => IconName::FolderOpen,
+        }
+    }
+
+    pub(super) fn group(self) -> u8 {
+        match self {
+            Self::NewFile | Self::NewFolder | Self::Upload => 0,
+            Self::CdInTerminal | Self::CopyPath => 1,
+            Self::Refresh | Self::ToggleHidden | Self::ToggleFollow => 2,
+        }
+    }
+}
+
+pub(super) fn sftp_menu_actions(entry: &SftpEntry) -> Vec<SftpMenuAction> {
+    let mut actions = Vec::new();
+    if entry.is_dir {
+        actions.push(SftpMenuAction::OpenDir);
+        actions.push(SftpMenuAction::Download);
+        actions.push(SftpMenuAction::CdInTerminal);
+    } else {
+        actions.push(SftpMenuAction::EditText);
+        actions.push(SftpMenuAction::OpenExternal);
+        actions.push(SftpMenuAction::Download);
+        actions.push(SftpMenuAction::InsertPath);
+    }
+    actions.push(SftpMenuAction::CopyPath);
+    actions.push(SftpMenuAction::Rename);
+    if entry.permissions.is_some() {
+        actions.push(SftpMenuAction::Permissions);
+    }
+    actions.push(SftpMenuAction::Delete);
+    actions
+}
+
+pub(super) struct SftpBrowser {
+    pub(super) auto_refresh: SftpAutoRefresh,
+    query: Entity<InputState>,
+    name: Entity<InputState>,
+    pub(super) path: Entity<InputState>,
+    path_edit_revision: u64,
+    pending_path_revision: Option<u64>,
+    pub(super) checked: std::collections::HashSet<String>,
+    pub(super) selected: Option<SftpEntry>,
+    editing: Option<FileAction>,
+    pub(super) sort: FileSort,
+    pub(super) sort_asc: bool,
+    pub(super) hidden: bool,
+    columns_open: bool,
+    _query_observer: Subscription,
+    _path_subscription: Subscription,
+    _name_subscription: Subscription,
+}
+
+impl SftpBrowser {
+    pub(super) fn new(
+        id: SessionId,
+        lang: ResolvedLanguage,
+        window: &mut Window,
+        cx: &mut Context<AppShell>,
+    ) -> Self {
+        let query =
+            cx.new(|cx| InputState::new(window, cx).placeholder(tr(lang, "Filter…", "筛选…")));
+        let name = cx.new(|cx| InputState::new(window, cx));
+        let path = cx.new(|cx| InputState::new(window, cx).default_value("/"));
+        let observer = cx.observe(&query, |_, _, cx| cx.notify());
+        let path_subscription =
+            cx.subscribe(
+                &path,
+                move |shell, input, event: &InputEvent, cx| match event {
+                    InputEvent::Change => {
+                        if let Some(state) = shell.session_drawers.get_mut(&id) {
+                            state.browser.path_edit_revision =
+                                state.browser.path_edit_revision.wrapping_add(1);
+                        }
+                    }
+                    InputEvent::PressEnter { .. } => {
+                        let input = input.read(cx);
+                        if !input.is_composing() {
+                            let value = input.value().to_string();
+                            shell.submit_sftp_path(id, &value, cx);
+                        }
+                    }
+                    _ => {}
+                },
+            );
+        let name_subscription = cx.subscribe_in(
+            &name,
+            window,
+            move |shell, input, event: &InputEvent, window, cx| {
+                if let InputEvent::PressEnter { .. } = event
+                    && !input.read(cx).is_composing()
+                    && let Some(action) = shell
+                        .session_drawers
+                        .get(&id)
+                        .and_then(|state| state.browser.editing)
+                {
+                    shell.submit_file_action(id, action, window, cx);
+                }
+            },
+        );
+        Self {
+            auto_refresh: SftpAutoRefresh::new(cx.background_executor().now()),
+            query,
+            name,
+            path,
+            path_edit_revision: 0,
+            pending_path_revision: None,
+            checked: Default::default(),
+            selected: None,
+            editing: None,
+            sort: FileSort::Name,
+            sort_asc: true,
+            hidden: false,
+            columns_open: false,
+            _query_observer: observer,
+            _path_subscription: path_subscription,
+            _name_subscription: name_subscription,
+        }
+    }
+
+    /// Remember whether a completed request may replace the current path draft.
+    pub(super) fn begin_path_sync(&mut self, cwd: &str, manual: bool, cx: &App) {
+        let input = self.path.read(cx);
+        self.pending_path_revision = (!input.is_composing()
+            && (manual || input.value().as_ref() == cwd))
+            .then_some(self.path_edit_revision);
+    }
+
+    pub(super) fn complete_path_sync(
+        &mut self,
+        cwd: &str,
+        window: &mut Window,
+        cx: &mut Context<AppShell>,
+    ) {
+        let unchanged = self.pending_path_revision.take() == Some(self.path_edit_revision);
+        let input = self.path.read(cx);
+        if unchanged && !input.is_composing() && input.value().as_ref() != cwd {
+            self.path
+                .update(cx, |input, cx| input.set_value(cwd.to_owned(), window, cx));
+        }
+    }
+
+    pub(super) fn cancel_path_sync(&mut self) {
+        self.pending_path_revision = None;
+    }
+
+    pub(super) fn toggle_sort(&mut self, column: FileSort) {
+        if self.sort == column {
+            self.sort_asc = !self.sort_asc;
+        } else {
+            self.sort = column;
+            self.sort_asc = matches!(column, FileSort::Name);
+        }
+    }
+
+    fn matches_filter(&self, entry: &SftpEntry, query: &str) -> bool {
+        (self.hidden || !entry.name.starts_with('.'))
+            && (query.is_empty() || entry.name.to_lowercase().contains(query))
+    }
+
+    pub(super) fn visible_selection<'a>(
+        &self,
+        source: &'a [SftpEntry],
+        cx: &App,
+    ) -> Vec<&'a SftpEntry> {
+        let query = self.query.read(cx).value().to_lowercase();
+        source
+            .iter()
+            .filter(|e| self.checked.contains(&e.path) && self.matches_filter(e, &query))
+            .collect()
+    }
+
+    pub(super) fn entries(&self, source: &[SftpEntry], cx: &App) -> Vec<SftpEntry> {
+        let query = self.query.read(cx).value().to_lowercase();
+        let mut entries: Vec<_> = source
+            .iter()
+            .filter(|entry| self.matches_filter(entry, &query))
+            .cloned()
+            .collect();
+        entries.sort_by(|left, right| {
+            let dir_ord = right.is_dir.cmp(&left.is_dir);
+            let field_ord = match self.sort {
+                FileSort::Name => left.name.to_lowercase().cmp(&right.name.to_lowercase()),
+                FileSort::Size => left.size.cmp(&right.size),
+                FileSort::Modified => left.mtime.cmp(&right.mtime),
+            };
+            let field_ord = if self.sort_asc {
+                field_ord
+            } else {
+                field_ord.reverse()
+            };
+            dir_ord
+                .then(field_ord)
+                .then_with(|| left.name.cmp(&right.name))
+        });
+        entries
+    }
+
+    pub(super) fn clear_selection(&mut self) {
+        self.checked.clear();
+        self.selected = None;
+        self.editing = None;
+    }
+
+    pub(super) fn is_interacting(&self, cwd: &str, window: &Window, cx: &App) -> bool {
+        self.editing.is_some()
+            || self.columns_open
+            || [&self.path, &self.query, &self.name].iter().any(|input| {
+                let input = input.read(cx);
+                input.is_composing() || input.focus_handle(cx).is_focused(window)
+            })
+            || self.path.read(cx).value().as_ref() != cwd
+    }
+
+    pub(super) fn reconcile_selection(&mut self, entries: &[SftpEntry]) {
+        let paths: std::collections::HashSet<_> = entries.iter().map(|entry| &entry.path).collect();
+        self.checked.retain(|path| paths.contains(path));
+        self.selected = self.selected.as_ref().and_then(|selected| {
+            entries
+                .iter()
+                .find(|entry| entry.path == selected.path)
+                .cloned()
+        });
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum SftpPathInputError {
+    EmptyOrInvalid,
+    UnknownHome,
+}
+
+fn resolve_sftp_path_input(
+    value: &str,
+    cwd: &str,
+    remote_home: Option<&str>,
+) -> Result<String, SftpPathInputError> {
+    // Leading and trailing spaces can be part of a remote filename.
+    if value.is_empty() || value.contains('\0') {
+        return Err(SftpPathInputError::EmptyOrInvalid);
+    }
+    if value.starts_with('/') {
+        return Ok(value.to_owned());
+    }
+    if value == "~" || value.starts_with("~/") {
+        let home = remote_home.ok_or(SftpPathInputError::UnknownHome)?;
+        return if value == "~" {
+            Ok(home.to_owned())
+        } else {
+            Ok(format!("{}/{}", home.trim_end_matches('/'), &value[2..]))
+        };
+    }
+    Ok(format!("{}/{}", cwd.trim_end_matches('/'), value))
+}
+
+pub(super) fn sftp_entry_icon(entry: &SftpEntry, palette: &UiSemanticPalette) -> (IconName, Hsla) {
+    if entry.is_dir {
+        // Obsidian Aurora: folders are always drawn in the live accent so the tree reads as
+        // navigation rather than content.
+        return (IconName::Folder, palette.accent);
+    }
+    if entry
+        .permissions
+        .is_some_and(|mode| (mode & 0o170000) == 0o120000)
+    {
+        return (IconName::ExternalLink, palette.info_fg);
+    }
+    let lower = entry.name.to_ascii_lowercase();
+    if matches!(
+        lower.as_str(),
+        "dockerfile" | "makefile" | "cmakelists.txt" | "vagrantfile" | "justfile"
+    ) {
+        return (IconName::Settings, palette.warning_fg);
+    }
+    let ext = lower.rsplit_once('.').map(|(_, ext)| ext).unwrap_or("");
+    match ext {
+        "sh" | "bash" | "zsh" | "fish" | "ps1" | "bat" | "cmd" => {
+            (IconName::SquareTerminal, palette.success_fg)
+        }
+        "rs" | "py" | "js" | "ts" | "tsx" | "jsx" | "go" | "java" | "c" | "cpp" | "cc" | "h"
+        | "hpp" | "rb" | "php" | "sql" | "html" | "css" | "scss" | "vue" | "svelte" | "lua"
+        | "kt" | "swift" => (IconName::BookOpen, palette.accent_ink(palette.card)),
+        "json" | "yaml" | "yml" | "toml" | "ini" | "conf" | "cfg" | "env" | "xml"
+        | "properties" | "service" | "socket" => (IconName::Settings, palette.warning_fg),
+        "zip" | "tar" | "gz" | "tgz" | "bz2" | "xz" | "7z" | "rar" | "zst" | "deb" | "rpm"
+        | "jar" | "war" => (IconName::Inbox, palette.danger_fg),
+        "png" | "jpg" | "jpeg" | "gif" | "svg" | "webp" | "ico" | "bmp" => {
+            (IconName::Palette, palette.accent_ink(palette.card))
+        }
+        "db" | "sqlite" | "sqlite3" | "iso" | "img" | "bin" | "exe" | "so" | "dll" => {
+            (IconName::HardDrive, palette.text_secondary)
+        }
+        "md" | "txt" | "log" | "csv" | "tsv" => (IconName::FileText, palette.text_secondary),
+        _ => (IconName::File, palette.text_muted),
+    }
+}
+
+pub(super) fn format_mode_octal(mode: u32) -> String {
+    format!("{:04o}", mode & 0o7777)
+}
+
+pub(super) fn format_mode_symbolic(mode: u32) -> String {
+    let mut out = String::with_capacity(9);
+    for shift in [6, 3, 0] {
+        let bits = (mode >> shift) & 0o7;
+        out.push(if bits & 4 != 0 { 'r' } else { '-' });
+        out.push(if bits & 2 != 0 { 'w' } else { '-' });
+        out.push(if bits & 1 != 0 { 'x' } else { '-' });
+    }
+    out
+}
+
+pub(super) fn format_mtime(mtime: Option<u32>) -> String {
+    let Some(secs) = mtime.map(i64::from) else {
+        return "-".to_owned();
+    };
+    DateTime::from_timestamp(secs, 0)
+        .map(|dt| dt.with_timezone(&Local).format("%m-%d %H:%M").to_string())
+        .unwrap_or_else(|| "-".to_owned())
+}
+
+impl AppShell {
+    fn submit_sftp_path(&mut self, id: SessionId, value: &str, cx: &mut Context<Self>) {
+        let Some(state) = self.session_drawers.get(&id) else {
+            return;
+        };
+        let target = resolve_sftp_path_input(
+            value,
+            &state.sftp_navigation.cwd,
+            state.remote_home.as_deref(),
+        );
+        match target {
+            Ok(path) => self.navigate_sftp_dir_manually(id, path, cx),
+            Err(error) => {
+                self.toast_message = Some(
+                    match error {
+                        SftpPathInputError::EmptyOrInvalid => {
+                            tr(self.lang(), "Enter a directory path.", "请输入目录路径。")
+                        }
+                        SftpPathInputError::UnknownHome => tr(
+                            self.lang(),
+                            "The remote home directory is not available yet.",
+                            "暂时无法确定远程主目录。",
+                        ),
+                    }
+                    .to_owned(),
+                );
+                cx.notify();
+            }
+        }
+    }
+
+    pub(super) fn refresh_sftp_directory(
+        &mut self,
+        id: SessionId,
+        directory: &str,
+        cx: &mut Context<Self>,
+    ) {
+        if self.session_drawers.get(&id).is_some_and(|state| {
+            state.sftp_navigation.cwd == directory && state.sftp_navigation.pending.is_none()
+        }) {
+            self.load_sftp_dir(id, None, cx);
+        }
+    }
+
+    pub(super) fn send_sftp_path(
+        &mut self,
+        id: SessionId,
+        path: &str,
+        change_dir: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if path.chars().any(char::is_control) {
+            self.toast_message = Some(
+                tr(
+                    self.lang(),
+                    "This path contains terminal control characters.",
+                    "此路径含有终端控制字符。",
+                )
+                .into(),
+            );
+            cx.notify();
+            return;
+        }
+        let escaped = shell_escape(path);
+        let text = if change_dir {
+            format!("cd {escaped}\r")
+        } else {
+            format!("{escaped} ")
+        };
+        if let Some(terminal) = self
+            .registry
+            .get(id)
+            .and_then(|session| session.runtime_as::<TerminalSession>())
+            && let Err(error) = terminal.write_input(text.as_bytes())
+        {
+            self.toast_message = Some(error.to_string());
+        }
+        cx.notify();
+    }
+
+    pub(super) fn select_sftp_entry(
+        &mut self,
+        id: SessionId,
+        entry: SftpEntry,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(state) = self.session_drawers.get_mut(&id) {
+            state.browser.checked.clear();
+            state.browser.checked.insert(entry.path.clone());
+            state.browser.selected = Some(entry);
+            state.browser.editing = None;
+        }
+        cx.notify();
+    }
+
+    pub(super) fn run_sftp_menu_action(
+        &mut self,
+        id: SessionId,
+        entry: SftpEntry,
+        action: SftpMenuAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.select_sftp_entry(id, entry.clone(), cx);
+        match action {
+            SftpMenuAction::OpenDir => self.navigate_sftp_dir_manually(id, entry.path, cx),
+            SftpMenuAction::EditText => self.open_remote_editor(id, &entry, false, window, cx),
+            SftpMenuAction::OpenExternal => self.open_remote_editor(id, &entry, true, window, cx),
+            SftpMenuAction::Download => self.choose_sftp_download(id, entry, cx),
+            SftpMenuAction::CdInTerminal => {
+                self.send_sftp_path(id, &entry.path, true, cx);
+                self.restore_workspace_focus(window, cx);
+            }
+            SftpMenuAction::InsertPath => {
+                self.send_sftp_path(id, &entry.path, false, cx);
+                self.restore_workspace_focus(window, cx);
+            }
+            SftpMenuAction::CopyPath => {
+                cx.write_to_clipboard(ClipboardItem::new_string(entry.path));
+                self.toast_message = Some(tr(self.lang(), "Path copied", "路径已复制").into());
+                cx.notify();
+            }
+            SftpMenuAction::Rename => self.begin_file_action(id, FileAction::Rename, window, cx),
+            SftpMenuAction::Permissions => self.open_sftp_permissions_modal(id, entry, window, cx),
+            SftpMenuAction::Delete => self.confirm_sftp_delete(id, window, cx),
+        }
+    }
+
+    pub(super) fn run_sftp_blank_menu_action(
+        &mut self,
+        id: SessionId,
+        directory: String,
+        action: SftpBlankMenuAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match action {
+            SftpBlankMenuAction::NewFile => {
+                self.begin_file_action(id, FileAction::CreateFile, window, cx);
+            }
+            SftpBlankMenuAction::NewFolder => {
+                self.begin_file_action(id, FileAction::CreateDirectory, window, cx);
+            }
+            SftpBlankMenuAction::Upload => {
+                self.choose_sftp_upload(id, directory, SftpUploadKind::Files, cx);
+            }
+            SftpBlankMenuAction::CdInTerminal => {
+                self.send_sftp_path(id, &directory, true, cx);
+                self.restore_workspace_focus(window, cx);
+            }
+            SftpBlankMenuAction::CopyPath => {
+                cx.write_to_clipboard(ClipboardItem::new_string(directory));
+                self.toast_message =
+                    Some(tr(self.lang(), "Directory path copied", "目录路径已复制").into());
+                cx.notify();
+            }
+            SftpBlankMenuAction::Refresh => {
+                self.load_sftp_dir(id, None, cx);
+            }
+            SftpBlankMenuAction::ToggleHidden => {
+                if let Some(state) = self.session_drawers.get_mut(&id) {
+                    state.browser.hidden = !state.browser.hidden;
+                }
+                cx.notify();
+            }
+            SftpBlankMenuAction::ToggleFollow => {
+                self.toggle_sftp_follow_cwd(id, cx);
+            }
+        }
+    }
+
+    pub(super) fn open_sftp_permissions_modal(
+        &mut self,
+        session_id: SessionId,
+        entry: SftpEntry,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mode = entry.permissions.unwrap_or(0o644) & 0o7777;
+        let initial = format_mode_octal(mode);
+        let mode_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("0755")
+                .default_value(initial)
+        });
+        let sub = cx.subscribe(&mode_input, |this, input, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                let raw = input.read(cx).value().to_string();
+                if let Some(parsed) = parse_mode(&raw)
+                    && let Some(ActiveModal::SftpPermissions { mode, .. }) =
+                        this.active_modal.as_mut()
+                {
+                    *mode = parsed & 0o7777;
+                    cx.notify();
+                }
+            }
+        });
+        window.focus(&mode_input.focus_handle(cx), cx);
+        self.active_modal = Some(ActiveModal::SftpPermissions {
+            session_id,
+            entry,
+            mode,
+            mode_input,
+            _sub: sub,
+        });
+        cx.notify();
+    }
+
+    pub(super) fn render_sftp_permissions_modal(
+        &self,
+        session_id: SessionId,
+        entry: &SftpEntry,
+        mode: u32,
+        mode_input: &Entity<InputState>,
+        viewport: Size<Pixels>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let lang = self.lang();
+        let palette = UiSemanticPalette::current(cx);
+        let header = v_flex()
+            .gap(px(2.0))
+            .child(
+                div()
+                    .text_sm()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(palette.text_primary)
+                    .child(tr(lang, "Edit Permissions", "修改权限")),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .truncate()
+                    .font_family(ui_mono_font())
+                    .text_color(palette.text_muted)
+                    .child(entry.path.clone()),
+            );
+
+        let rows = [
+            (tr(lang, "Owner", "所有者"), 6u32),
+            (tr(lang, "Group", "所属组"), 3u32),
+            (tr(lang, "Other", "其他用户"), 0u32),
+        ];
+        let perms = [
+            (tr(lang, "Read (4)", "读 (4)"), 4u32),
+            (tr(lang, "Write (2)", "写 (2)"), 2u32),
+            (tr(lang, "Exec (1)", "执行 (1)"), 1u32),
+        ];
+
+        let mut matrix = v_flex()
+            .w_full()
+            .rounded(palette.radius_control())
+            .bg(palette.card)
+            .border_1()
+            .border_color(palette.border_subtle)
+            .p(px(10.0))
+            .gap(px(8.0));
+
+        // Column labels
+        matrix = matrix.child(
+            h_flex()
+                .w_full()
+                .items_center()
+                .gap(px(8.0))
+                .child(div().w(px(76.0)))
+                .children(perms.iter().map(|(label, _)| {
+                    div()
+                        .flex_1()
+                        .text_xs()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(palette.text_muted)
+                        .child(*label)
+                })),
+        );
+
+        for (row_idx, (role_label, shift)) in rows.into_iter().enumerate() {
+            matrix = matrix.child(
+                h_flex()
+                    .w_full()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .w(px(76.0))
+                            .text_xs()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(palette.text_primary)
+                            .child(role_label),
+                    )
+                    .children(perms.iter().enumerate().map(|(col_idx, (_, bit))| {
+                        let mask = bit << shift;
+                        let checked = (mode & mask) != 0;
+                        let cell_id = row_idx * 3 + col_idx;
+                        h_flex()
+                            .id(("sftp-perm-bit", cell_id))
+                            .flex_1()
+                            .items_center()
+                            .cursor_pointer()
+                            .child(
+                                div()
+                                    .size(px(18.0))
+                                    .rounded(palette.radius_badge())
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .border_1()
+                                    .border_color(if checked {
+                                        palette.accent
+                                    } else {
+                                        palette.border_strong
+                                    })
+                                    .bg(if checked {
+                                        palette.accent
+                                    } else {
+                                        palette.sidebar
+                                    })
+                                    .when(checked, |box_el| {
+                                        box_el.child(
+                                            Icon::new(IconName::Check)
+                                                .xsmall()
+                                                .text_color(palette.accent_fg),
+                                        )
+                                    }),
+                            )
+                            .on_click(cx.listener(move |shell, _, window, cx| {
+                                if let Some(ActiveModal::SftpPermissions {
+                                    mode, mode_input, ..
+                                }) = shell.active_modal.as_mut()
+                                {
+                                    *mode ^= mask;
+                                    let formatted = format_mode_octal(*mode);
+                                    mode_input.update(cx, |input, cx| {
+                                        input.set_value(formatted, window, cx)
+                                    });
+                                    cx.notify();
+                                }
+                            }))
+                    })),
+            );
+        }
+
+        let presets = [(0o755u32, "0755"), (0o644u32, "0644"), (0o600u32, "0600")];
+        let body = v_flex().w_full().gap(px(10.0)).child(matrix).child(
+            h_flex()
+                .w_full()
+                .items_center()
+                .gap(px(8.0))
+                .child(div().text_xs().text_color(palette.text_secondary).child(tr(
+                    lang,
+                    "Octal",
+                    "八进制",
+                )))
+                .child(
+                    div()
+                        .w(px(90.0))
+                        .child(small_input(mode_input).font_family(ui_mono_font())),
+                )
+                .child(
+                    div()
+                        .px(px(7.0))
+                        .py(px(3.0))
+                        .rounded(palette.radius_control())
+                        .bg(palette.card)
+                        .border_1()
+                        .border_color(palette.border_subtle)
+                        .font_family(ui_mono_font())
+                        .text_xs()
+                        .text_color(palette.text_secondary)
+                        .child(format_mode_symbolic(mode)),
+                )
+                .child(
+                    h_flex()
+                        .ml_auto()
+                        .gap(px(4.0))
+                        .children(presets.into_iter().map(|(preset_mode, label)| {
+                            Button::new(SharedString::from(format!("sftp-perm-preset-{label}")))
+                                .xsmall()
+                                .map(|btn| {
+                                    if (mode & 0o7777) == preset_mode {
+                                        btn.primary()
+                                    } else {
+                                        btn.outline()
+                                    }
+                                })
+                                .label(label)
+                                .on_click(cx.listener(move |shell, _, window, cx| {
+                                    if let Some(ActiveModal::SftpPermissions {
+                                        mode,
+                                        mode_input,
+                                        ..
+                                    }) = shell.active_modal.as_mut()
+                                    {
+                                        *mode = preset_mode;
+                                        let formatted = format_mode_octal(preset_mode);
+                                        mode_input.update(cx, |input, cx| {
+                                            input.set_value(formatted, window, cx)
+                                        });
+                                        cx.notify();
+                                    }
+                                }))
+                        })),
+                ),
+        );
+
+        let target_path = entry.path.clone();
+        let footer = h_flex()
+            .justify_end()
+            .gap(px(6.0))
+            .child(
+                Button::new("sftp-perm-cancel")
+                    .ghost()
+                    .small()
+                    .label(tr(lang, "Cancel", "取消"))
+                    .on_click(cx.listener(|shell, _, window, cx| shell.dismiss_modal(window, cx))),
+            )
+            .child(
+                Button::new("sftp-perm-apply")
+                    .primary()
+                    .small()
+                    .label(tr(lang, "Apply", "应用权限"))
+                    .on_click(cx.listener(move |shell, _, window, cx| {
+                        let parsed = match &shell.active_modal {
+                            Some(ActiveModal::SftpPermissions { mode_input, .. }) => {
+                                parse_mode(&mode_input.read(cx).value())
+                            }
+                            _ => None,
+                        };
+                        let Some(final_mode) = parsed else {
+                            shell.toast_message = Some(
+                                tr(
+                                    shell.lang(),
+                                    "Enter three or four octal permission digits.",
+                                    "请输入三或四位八进制权限。",
+                                )
+                                .into(),
+                            );
+                            cx.notify();
+                            return;
+                        };
+                        if let Some((target, connection)) = shell.transfer_connection(session_id) {
+                            shell.transfer_manager.enqueue(
+                                target,
+                                &connection,
+                                [TransferOperation::File(RemoteFileOperation::Permissions {
+                                    path: target_path.clone(),
+                                    mode: final_mode,
+                                })],
+                            );
+                            cx.notify();
+                        }
+                        shell.dismiss_modal(window, cx);
+                    })),
+            );
+
+        modal_shell(
+            "sftp-permissions-modal",
+            px(440.0),
+            viewport,
+            &palette,
+            header,
+            body,
+            Some(footer.into_any_element()),
+        )
+        .into_any_element()
+    }
+
+    /// Pinned bottom transfer summary bar for the current session (empty when idle).
+    pub(super) fn render_sftp_transfer_summary(
+        &self,
+        id: SessionId,
+        palette: &UiSemanticPalette,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let lang = self.lang();
+        let jobs: Vec<_> = self
+            .transfer_manager
+            .list()
+            .into_iter()
+            .filter(|job| {
+                job.target.session == id
+                    && !matches!(job.state, TransferState::Skipped | TransferState::Cancelled)
+            })
+            .collect();
+        if jobs.is_empty() {
+            return div();
+        }
+        let active = jobs.iter().filter(|job| job.state.is_active()).count();
+        let failed = jobs
+            .iter()
+            .filter(|job| matches!(job.state, TransferState::Failed(_)))
+            .count();
+        let conflicts = jobs
+            .iter()
+            .filter(|job| job.state == TransferState::Conflict)
+            .count();
+        let completed = jobs.iter().filter(|job| job.state.is_complete()).count();
+        let transferred = jobs.iter();
+        let done: u64 = transferred.clone().map(|job| job.bytes_done).sum();
+        let total: u64 = transferred.map(|job| job.bytes_total).sum();
+        let fraction = if total > 0 {
+            done as f32 / total as f32
+        } else {
+            0.0
+        };
+        let tone = if failed > 0 || conflicts > 0 {
+            ProgressTone::Error
+        } else if active == 0 && completed == jobs.len() {
+            ProgressTone::Ok
+        } else {
+            ProgressTone::Default
+        };
+        v_flex()
+            .w_full()
+            .min_w_0()
+            .flex_shrink_0()
+            .gap(px(SPACE_1))
+            .px(px(SPACE_2))
+            .py(px(SPACE_1))
+            .mt(px(SPACE_1))
+            .rounded(palette.radius_control())
+            .bg(palette.bg_2)
+            .border_t_1()
+            .border_color(palette.border_hairline)
+            .child(
+                h_flex()
+                    .w_full()
+                    .min_w_0()
+                    .items_center()
+                    .gap(px(SPACE_2))
+                    .font_family(ui_mono_font())
+                    .text_size(px(FONT_CAPTION_PX))
+                    .text_color(palette.text_secondary)
+                    .child(
+                        h_flex()
+                            .flex_shrink_0()
+                            .items_center()
+                            .gap(px(SPACE_1))
+                            .child(
+                                Icon::new(IconName::ExternalLink)
+                                    .xsmall()
+                                    .text_color(palette.accent),
+                            )
+                            .child(tr(lang, "Transfers", "传输")),
+                    )
+                    .child(status_chip(
+                        format!("{active}"),
+                        if active > 0 {
+                            StatusChip::Accent
+                        } else {
+                            StatusChip::Neutral
+                        },
+                        palette,
+                    ))
+                    .when(failed > 0, |el| {
+                        el.child(status_chip(format!("{failed}"), StatusChip::Error, palette))
+                    })
+                    .when(conflicts > 0, |el| {
+                        el.child(status_chip(
+                            format!("{conflicts}"),
+                            StatusChip::Warn,
+                            palette,
+                        ))
+                    })
+                    .when(conflicts > 0, |el| {
+                        el.child(
+                            Button::new("sftp-conflict-resolve")
+                                .xsmall()
+                                .outline()
+                                .label(tr(lang, "Resolve", "处理冲突"))
+                                .on_click(cx.listener(move |shell, _, window, cx| {
+                                    let Some(job) =
+                                        shell.transfer_manager.list().into_iter().find(|job| {
+                                            job.target.session == id
+                                                && job.state == TransferState::Conflict
+                                        })
+                                    else {
+                                        return;
+                                    };
+                                    shell.files.deferred_conflict = None;
+                                    shell.active_modal = Some(ActiveModal::FileConflict {
+                                        job: Box::new(job),
+                                        all: false,
+                                    });
+                                    window.focus(&shell.focus_handle, cx);
+                                    cx.notify();
+                                })),
+                        )
+                    })
+                    .child(div().flex_1().min_w_0())
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .font_features(tabular_features())
+                            .child(format!("{} / {}", format_bytes(done), format_bytes(total))),
+                    ),
+            )
+            .child(progress_bar(fraction, tone, palette))
+    }
+
+    pub(super) fn render_sftp_controls(
+        &self,
+        id: SessionId,
+        state: &SessionDrawerState,
+        ready: bool,
+        workspace: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let lang = self.lang();
+        let palette = UiSemanticPalette::current(cx);
+        let browser = &state.browser;
+        let follow_cwd = state.follow_terminal_cwd;
+
+        let upload_label = tr(lang, "Upload", "上传");
+        let upload_shell = cx.weak_entity();
+        let upload = Button::new("sftp-upload")
+            .primary()
+            .xsmall()
+            .tab_stop(true)
+            .icon(IconName::ArrowUp)
+            .disabled(!ready)
+            .accessibility_label(upload_label)
+            .tooltip(upload_label)
+            .dropdown_menu(move |menu, _, _| {
+                [
+                    (SftpUploadKind::Files, tr(lang, "Upload Files", "上传文件")),
+                    (
+                        SftpUploadKind::Folder,
+                        tr(lang, "Upload Folder", "上传文件夹"),
+                    ),
+                ]
+                .into_iter()
+                .fold(menu, |menu, (kind, label)| {
+                    menu.item(sftp_menu_item(&upload_shell, label, move |shell, _, cx| {
+                        let Some(directory) = shell.ready_sftp_directory(id) else {
+                            return;
+                        };
+                        if !workspace || !shell.upload_selection(id, Some(kind), cx) {
+                            shell.choose_sftp_upload(id, directory, kind, cx);
+                        }
+                    }))
+                })
+            });
+
+        let new_label = tr(lang, "New", "新建");
+        let new_shell = cx.weak_entity();
+        let new = Button::new("sftp-new")
+            .ghost()
+            .xsmall()
+            .tab_stop(true)
+            .icon(IconName::Plus)
+            .disabled(!ready)
+            .accessibility_label(new_label)
+            .tooltip(new_label)
+            .dropdown_menu(move |menu, _, _| {
+                [
+                    (FileAction::CreateFile, tr(lang, "New File", "新建文件")),
+                    (
+                        FileAction::CreateDirectory,
+                        tr(lang, "New Folder", "新建文件夹"),
+                    ),
+                ]
+                .into_iter()
+                .fold(menu, |menu, (action, label)| {
+                    menu.item(sftp_menu_item(
+                        &new_shell,
+                        label,
+                        move |shell, window, cx| {
+                            shell.begin_file_action(id, action, window, cx);
+                        },
+                    ))
+                })
+            });
+
+        let sync_shell = cx.weak_entity();
+        let sync = Button::new("sftp-sync")
+            .map(|b| if follow_cwd { b.secondary() } else { b.ghost() })
+            .xsmall()
+            .tab_stop(true)
+            .icon(Icon::new(LucideIcon::Repeat2).xsmall())
+            .accessibility_label(tr(lang, "Sync Paths", "同步路径"))
+            .tooltip(tr(lang, "Sync Paths", "同步路径"))
+            .dropdown_menu(move |menu, _, _| {
+                menu.item(sftp_menu_item(
+                    &sync_shell,
+                    tr(lang, "Sync SFTP to Terminal Path", "SFTP 同步终端路径"),
+                    move |shell, _, cx| shell.sync_sftp_to_terminal_cwd(id, cx),
+                ))
+                .item(
+                    sftp_menu_item(
+                        &sync_shell,
+                        tr(lang, "Sync Terminal to SFTP Path", "终端同步 SFTP 路径"),
+                        move |shell, window, cx| {
+                            if let Some(directory) = shell.ready_sftp_directory(id) {
+                                shell.send_sftp_path(id, &directory, true, cx);
+                                shell.restore_workspace_focus(window, cx);
+                            }
+                        },
+                    )
+                    .disabled(!ready),
+                )
+                .item(
+                    sftp_menu_item(
+                        &sync_shell,
+                        tr(
+                            lang,
+                            "Automatically Follow Terminal Path",
+                            "SFTP 路径自动跟随终端",
+                        ),
+                        move |shell, _, cx| shell.toggle_sftp_follow_cwd(id, cx),
+                    )
+                    .checked(follow_cwd),
+                )
+            });
+
+        let path_row = h_flex()
+            .w_full()
+            .min_w_0()
+            .gap(px(SPACE_1))
+            .items_center()
+            .when(workspace, |row| {
+                row.child(
+                    div()
+                        .flex_shrink_0()
+                        .px(px(SPACE_1))
+                        .text_xs()
+                        .text_color(palette.accent)
+                        .child("SFTP"),
+                )
+            })
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(small_input(&browser.path).id("sftp-path-input")),
+            )
+            .when(workspace, |row| {
+                row.child(
+                    div()
+                        .w(relative(0.30))
+                        .min_w_0()
+                        .child(small_input(&browser.query).id("sftp-filter-input")),
+                )
+            })
+            .child(
+                Button::new("sftp-refresh")
+                    .ghost()
+                    .xsmall()
+                    .flex_shrink_0()
+                    .icon(IconName::RefreshCw)
+                    .tooltip(match browser.auto_refresh.error() {
+                        Some(error) => format!(
+                            "{}: {error}",
+                            tr(
+                                lang,
+                                "Auto-refresh failed; click to retry",
+                                "自动刷新失败，点击重试"
+                            )
+                        ),
+                        None => tr(
+                            lang,
+                            "Refresh now · Auto-refresh every 10 seconds (pauses while interacting)",
+                            "立即刷新 · 每 10 秒自动刷新（操作时暂停）",
+                        )
+                        .to_owned(),
+                    })
+                    .on_click(cx.listener(move |shell, _, _, cx| {
+                        shell.load_sftp_dir(id, None, cx);
+                    })),
+            );
+
+        let actions = h_flex()
+            .w_full()
+            .min_w_0()
+            .gap(px(SPACE_1))
+            .items_center()
+            .justify_end()
+            .when(!workspace, |row| {
+                row.child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(small_input(&browser.query).id("sftp-filter-input")),
+                )
+            })
+            .child(upload)
+            .child(new)
+            .when(!workspace, |row| row.child(sync))
+            .child(
+                Button::new("sftp-hidden")
+                    .map(|b| {
+                        if browser.hidden {
+                            b.secondary()
+                        } else {
+                            b.ghost()
+                        }
+                    })
+                    .xsmall()
+                    .icon(if browser.hidden {
+                        IconName::Eye
+                    } else {
+                        IconName::EyeOff
+                    })
+                    .tooltip(if browser.hidden {
+                        tr(lang, "Hide Hidden Files", "不显示隐藏文件")
+                    } else {
+                        tr(lang, "Show Hidden Files", "显示隐藏文件")
+                    })
+                    .on_click(cx.listener(move |shell, _, _, cx| {
+                        if let Some(state) = shell.session_drawers.get_mut(&id) {
+                            state.browser.hidden = !state.browser.hidden;
+                        }
+                        cx.notify();
+                    })),
+            )
+            .child(
+                Button::new("sftp-columns-btn")
+                    .map(|b| {
+                        if browser.columns_open {
+                            b.secondary()
+                        } else {
+                            b.ghost()
+                        }
+                    })
+                    .xsmall()
+                    .icon(IconName::Settings2)
+                    .tooltip(tr(lang, "List Display Options", "列表显示配置"))
+                    .on_click(cx.listener(move |shell, _, _, cx| {
+                        if let Some(state) = shell.session_drawers.get_mut(&id) {
+                            state.browser.columns_open = !state.browser.columns_open;
+                        }
+                        cx.notify();
+                    })),
+            );
+        let mut body = v_flex()
+            .w_full()
+            .min_w_0()
+            .gap(px(SPACE_2))
+            .child(path_row)
+            .child(actions);
+
+        if browser.columns_open {
+            let cols = self.sftp_columns(workspace);
+            let toggle_row =
+                |row_id: &'static str,
+                 label: &'static str,
+                 checked: bool,
+                 on_click: Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>| {
+                    h_flex()
+                        .id(row_id)
+                        .w_full()
+                        .px(px(6.0))
+                        .py(px(4.0))
+                        .gap(px(6.0))
+                        .items_center()
+                        .cursor_pointer()
+                        .rounded(palette.radius_badge())
+                        .hover(|el| el.bg(palette.hover))
+                        .child(
+                            div()
+                                .size(px(14.0))
+                                .rounded(palette.radius_indicator())
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .border_1()
+                                .border_color(if checked {
+                                    palette.accent
+                                } else {
+                                    palette.border_strong
+                                })
+                                .bg(if checked {
+                                    palette.accent
+                                } else {
+                                    palette.card
+                                })
+                                .when(checked, |el| {
+                                    el.child(
+                                        Icon::new(IconName::Check)
+                                            .xsmall()
+                                            .text_color(palette.accent_fg),
+                                    )
+                                }),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(palette.text_primary)
+                                .child(label),
+                        )
+                        .on_click(on_click)
+                };
+
+            let panel = v_flex()
+                .w_full()
+                .p(px(6.0))
+                .gap(px(2.0))
+                .rounded(palette.radius_control())
+                .bg(palette.popover)
+                .border_1()
+                .border_color(palette.border_strong)
+                .shadow_sm()
+                .child(toggle_row(
+                    "sftp-col-size",
+                    tr(lang, "Show Size", "显示大小"),
+                    cols.show_size,
+                    Box::new(cx.listener(move |shell, _, _, cx| {
+                        shell.update_sftp_columns(workspace, cx, |c| c.show_size = !c.show_size);
+                    })),
+                ))
+                .child(toggle_row(
+                    "sftp-col-perms",
+                    tr(lang, "Show Permissions", "显示权限"),
+                    cols.show_permissions,
+                    Box::new(cx.listener(move |shell, _, _, cx| {
+                        shell.update_sftp_columns(workspace, cx, |c| {
+                            c.show_permissions = !c.show_permissions
+                        });
+                    })),
+                ))
+                .child(toggle_row(
+                    "sftp-col-mtime",
+                    tr(lang, "Show Modified Time", "显示修改时间"),
+                    cols.show_modified,
+                    Box::new(cx.listener(move |shell, _, _, cx| {
+                        shell.update_sftp_columns(workspace, cx, |c| {
+                            c.show_modified = !c.show_modified
+                        });
+                    })),
+                ));
+            body = body.child(panel);
+        }
+
+        body = body
+            .when(!workspace, |body| {
+                body.child(self.render_sftp_transfer_summary(id, &palette, cx))
+            })
+            .child(
+                div()
+                    .w_full()
+                    .h(px(1.0))
+                    .flex_shrink_0()
+                    .bg(palette.border_hairline),
+            );
+
+        if let Some(action) = browser.editing {
+            body = body.child(
+                h_flex()
+                    .w_full()
+                    .gap(px(SPACE_1))
+                    .items_center()
+                    .child(div().flex_1().min_w_0().child(small_input(&browser.name)))
+                    .child(
+                        Button::new("sftp-submit-action")
+                            .primary()
+                            .xsmall()
+                            .icon(IconName::Check)
+                            .tooltip(match action {
+                                FileAction::CreateFile => tr(lang, "Create File", "创建文件"),
+                                FileAction::CreateDirectory => {
+                                    tr(lang, "Create Folder", "创建文件夹")
+                                }
+                                FileAction::Rename => tr(lang, "Confirm Rename", "确认重命名"),
+                            })
+                            .on_click(cx.listener(move |shell, _, window, cx| {
+                                shell.submit_file_action(id, action, window, cx)
+                            })),
+                    )
+                    .child(
+                        Button::new("sftp-cancel-action")
+                            .ghost()
+                            .xsmall()
+                            .icon(IconName::Close)
+                            .tooltip(tr(lang, "Cancel", "取消"))
+                            .on_click(cx.listener(move |shell, _, _, cx| {
+                                if let Some(state) = shell.session_drawers.get_mut(&id) {
+                                    state.browser.editing = None;
+                                }
+                                cx.notify();
+                            })),
+                    ),
+            );
+        }
+
+        body
+    }
+
+    pub(super) fn render_sftp_table_header(
+        &self,
+        id: SessionId,
+        browser: &SftpBrowser,
+        cols: &SftpColumnsSettings,
+        panel_width: f32,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let lang = self.lang();
+        let palette = UiSemanticPalette::current(cx);
+        let (show_size, show_permissions, show_modified) =
+            effective_sftp_columns(cols, panel_width);
+        let indicator = |col: FileSort| -> &'static str {
+            if browser.sort == col {
+                if browser.sort_asc { " ▲" } else { " ▼" }
+            } else {
+                ""
+            }
+        };
+        let header_cell = |cell_id: &'static str, label: String, active: bool, col: FileSort| {
+            div()
+                .id(cell_id)
+                .cursor_pointer()
+                .whitespace_nowrap()
+                .font_family(ui_mono_font())
+                .font_features(tabular_features())
+                .text_size(px(FONT_MICRO_PX))
+                .font_weight(if active {
+                    FontWeight::SEMIBOLD
+                } else {
+                    FontWeight::MEDIUM
+                })
+                .text_color(if active {
+                    palette.accent
+                } else {
+                    palette.text_muted
+                })
+                .hover(|el| el.text_color(palette.text_primary))
+                .child(label)
+                .on_click(cx.listener(move |shell, _, _, cx| {
+                    if let Some(state) = shell.session_drawers.get_mut(&id) {
+                        state.browser.toggle_sort(col);
+                    }
+                    cx.notify();
+                }))
+                .test_support()
+        };
+
+        h_flex()
+            .w_full()
+            .min_w_0()
+            .h(px(26.0))
+            .flex_shrink_0()
+            .px(px(SPACE_2))
+            .gap(px(SPACE_2))
+            .items_center()
+            .rounded(palette.radius_badge())
+            .bg(palette.bg_2)
+            .border_1()
+            .border_color(palette.border_hairline)
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_w(px(72.0))
+                    .overflow_hidden()
+                    .child(header_cell(
+                        "sftp-hdr-name",
+                        format!("{}{}", tr(lang, "Name", "名称"), indicator(FileSort::Name)),
+                        browser.sort == FileSort::Name,
+                        FileSort::Name,
+                    )),
+            )
+            .when(show_size, |el| {
+                el.child(
+                    h_flex()
+                        .w(px(SFTP_COL_SIZE_WIDTH))
+                        .flex_shrink_0()
+                        .justify_center()
+                        .child(header_cell(
+                            "sftp-hdr-size",
+                            format!("{}{}", tr(lang, "Size", "大小"), indicator(FileSort::Size)),
+                            browser.sort == FileSort::Size,
+                            FileSort::Size,
+                        )),
+                )
+            })
+            .when(show_permissions, |el| {
+                el.child(
+                    h_flex()
+                        .w(px(SFTP_COL_MODE_WIDTH))
+                        .flex_shrink_0()
+                        .justify_center()
+                        .child(
+                            div()
+                                .id("sftp-hdr-permissions")
+                                .whitespace_nowrap()
+                                .font_family(ui_mono_font())
+                                .font_features(tabular_features())
+                                .text_size(px(FONT_MICRO_PX))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(palette.text_muted)
+                                .child(tr(lang, "Mode", "权限"))
+                                .test_support(),
+                        ),
+                )
+            })
+            .when(show_modified, |el| {
+                el.child(
+                    h_flex()
+                        .w(px(SFTP_COL_MTIME_WIDTH))
+                        .flex_shrink_0()
+                        .justify_center()
+                        .child(header_cell(
+                            "sftp-hdr-mtime",
+                            format!(
+                                "{}{}",
+                                tr(lang, "Modified", "修改时间"),
+                                indicator(FileSort::Modified)
+                            ),
+                            browser.sort == FileSort::Modified,
+                            FileSort::Modified,
+                        )),
+                )
+            })
+    }
+
+    pub(super) fn sftp_columns(&self, workspace: bool) -> &SftpColumnsSettings {
+        if workspace {
+            &self.settings.file_workspace_columns
+        } else {
+            &self.settings.sftp_columns
+        }
+    }
+
+    fn update_sftp_columns(
+        &mut self,
+        workspace: bool,
+        cx: &mut Context<Self>,
+        mutate: impl FnOnce(&mut SftpColumnsSettings),
+    ) {
+        let cols = if workspace {
+            &mut self.settings.file_workspace_columns
+        } else {
+            &mut self.settings.sftp_columns
+        };
+        mutate(cols);
+        let updated = cols.clone();
+        if let Err(err) = self.settings_store.update(|s| {
+            if workspace {
+                s.file_workspace_columns = updated;
+            } else {
+                s.sftp_columns = updated;
+            }
+        }) {
+            self.toast_message = Some(err.to_string());
+        }
+        cx.notify();
+    }
+
+    pub(super) fn begin_file_action(
+        &mut self,
+        id: SessionId,
+        action: FileAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let lang = self.lang();
+        let Some(state) = self.session_drawers.get_mut(&id) else {
+            return;
+        };
+        let (value, placeholder) = match action {
+            FileAction::Rename => (
+                state
+                    .browser
+                    .selected
+                    .as_ref()
+                    .map(|entry| entry.name.clone()),
+                tr(lang, "New name", "输入新名称"),
+            ),
+            FileAction::CreateFile => {
+                (Some(String::new()), tr(lang, "File name", "输入新文件名称"))
+            }
+            FileAction::CreateDirectory => (
+                Some(String::new()),
+                tr(lang, "Folder name", "输入新文件夹名称"),
+            ),
+        };
+        if let Some(value) = value {
+            state.browser.editing = Some(action);
+            state.browser.columns_open = false;
+            state.browser.name.update(cx, |input, cx| {
+                input.set_placeholder(placeholder, window, cx);
+                input.set_value(value, window, cx);
+            });
+            window.focus(&state.browser.name.focus_handle(cx), cx);
+            cx.notify();
+        }
+    }
+
+    fn submit_file_action(
+        &mut self,
+        id: SessionId,
+        action: FileAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(state) = self.session_drawers.get_mut(&id) else {
+            return;
+        };
+        let directory = state.sftp_navigation.cwd.clone();
+        let value = state.browser.name.read(cx).value().to_string();
+        let selected = state.browser.selected.clone();
+        if !valid_component(&value) {
+            self.toast_message = Some(
+                tr(
+                    self.lang(),
+                    "Enter a single filename.",
+                    "请输入单个文件名。",
+                )
+                .into(),
+            );
+            cx.notify();
+            return;
+        }
+        let destination = format!("{}/{}", directory.trim_end_matches('/'), value);
+        let operation = match (action, selected) {
+            (FileAction::CreateFile, _) => RemoteFileOperation::CreateFile(destination),
+            (FileAction::CreateDirectory, _) => RemoteFileOperation::Mkdir(destination),
+            (FileAction::Rename, Some(entry)) => {
+                if entry.path == destination {
+                    state.browser.editing = None;
+                    cx.notify();
+                    return;
+                }
+                RemoteFileOperation::Rename {
+                    from: entry.path,
+                    to: destination,
+                }
+            }
+            _ => return,
+        };
+        state.browser.clear_selection();
+        if let Some((target, connection)) = self.transfer_connection(id) {
+            self.transfer_manager.enqueue(
+                target,
+                &connection,
+                [TransferOperation::File(operation)],
+            );
+            cx.notify();
+        }
+        self.restore_workspace_focus(window, cx);
+    }
+
+    pub(super) fn confirm_sftp_delete(
+        &mut self,
+        id: SessionId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((target, connection)) = self.transfer_connection(id) else {
+            return;
+        };
+        let Some(entry) = self
+            .session_drawers
+            .get(&id)
+            .and_then(|state| state.browser.selected.clone())
+        else {
+            return;
+        };
+        let lang = self.lang();
+        let response = window.prompt(
+            PromptLevel::Warning,
+            tr(lang, "Delete this remote item?", "删除这个远程项目？"),
+            Some(&entry.path),
+            &[tr(lang, "Cancel", "取消"), tr(lang, "Delete", "删除")],
+            cx,
+        );
+        cx.spawn(async move |this, cx| {
+            if response.await.ok() == Some(1) {
+                let _ = this.update(cx, |shell, cx| {
+                    if shell
+                        .registry
+                        .get(id)
+                        .and_then(|entry| entry.metadata().destination)
+                        .as_ref()
+                        == Some(&target.destination)
+                        && let Some(state) = shell.session_drawers.get_mut(&id)
+                    {
+                        state.browser.clear_selection();
+                        let delete = RemoteFileOperation::Delete {
+                            path: entry.path,
+                            directory: entry.is_dir,
+                        };
+                        shell.transfer_manager.enqueue(
+                            target,
+                            &connection,
+                            [TransferOperation::File(delete)],
+                        );
+                        cx.notify();
+                    }
+                });
+            }
+        })
+        .detach();
+    }
+}
+
+pub(super) fn valid_component(name: &str) -> bool {
+    !name.is_empty()
+        && !matches!(name, "." | "..")
+        && !name.contains(['/', '\\'])
+        && !name.chars().any(char::is_control)
+}
+
+fn parse_mode(text: &str) -> Option<u32> {
+    let text = text.trim();
+    if (3..=4).contains(&text.len()) && text.bytes().all(|digit| matches!(digit, b'0'..=b'7')) {
+        return u32::from_str_radix(text, 8).ok();
+    }
+    None
+}
+
+#[cfg(test)]
+mod path_input_tests {
+    use std::sync::Arc;
+
+    use gpui_kit::prelude::*;
+    use gpui_kit::test::TestWindowExt;
+    use gpui_kit::{
+        AppContext, Context, Entity, EntityInputHandler, IntoElement, Render, TestAppContext,
+        Window, WindowOptions, div,
+    };
+    use parking_lot::RwLock;
+    use pipit_core::{SessionId, SessionRegistry, SettingsStore};
+    use pipit_vault::VaultService;
+
+    use super::{AppShell, FileAction, SftpBrowser, SftpPathInputError, resolve_sftp_path_input};
+    use crate::shell::drawers::SessionDrawerState;
+    use crate::themes::ThemeRegistry;
+    #[test]
+    fn resolves_absolute_relative_and_home_paths_without_losing_spaces() {
+        assert_eq!(
+            resolve_sftp_path_input("/etc", "/root", None),
+            Ok("/etc".into())
+        );
+        assert_eq!(
+            resolve_sftp_path_input("../logs", "/root/app", None),
+            Ok("/root/app/../logs".into())
+        );
+        assert_eq!(resolve_sftp_path_input(" a ", "/", None), Ok("/ a ".into()));
+        assert_eq!(
+            resolve_sftp_path_input("/tmp/a ", "/", None),
+            Ok("/tmp/a ".into())
+        );
+        assert_eq!(
+            resolve_sftp_path_input("~/ a ", "/", Some("/home/user")),
+            Ok("/home/user/ a ".into())
+        );
+        assert_eq!(
+            resolve_sftp_path_input("~/项目", "/", Some("/home/user")),
+            Ok("/home/user/项目".into())
+        );
+        assert_eq!(
+            resolve_sftp_path_input("~/项目", "/", None),
+            Err(SftpPathInputError::UnknownHome)
+        );
+        assert_eq!(
+            resolve_sftp_path_input("", "/", None),
+            Err(SftpPathInputError::EmptyOrInvalid)
+        );
+    }
+
+    struct PathFixture {
+        shell: Entity<AppShell>,
+        session: SessionId,
+        workspace: bool,
+        show_directory: bool,
+    }
+
+    impl Render for PathFixture {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let toolbar = self.shell.update(cx, |shell, cx| {
+                let state = &shell.session_drawers[&self.session];
+                if self.show_directory {
+                    shell.render_sftp_directory_view(self.session, state, 500.0, self.workspace, cx)
+                } else {
+                    shell
+                        .render_sftp_controls(self.session, state, true, self.workspace, cx)
+                        .into_any_element()
+                }
+            });
+            div().size_full().child(toolbar)
+        }
+    }
+
+    #[gpui_kit::test]
+    fn path_edits_survive_loads_and_are_kept_per_session(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let directory = tempfile::tempdir().unwrap();
+        let settings = Arc::new(SettingsStore::open(directory.path().join("settings.json")));
+        let vault = Arc::new(VaultService::open(&directory.path().join("vault.db")).unwrap());
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let first = SessionId::new();
+        let second = SessionId::new();
+        let (handle, fixture) = cx.update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                let shell = cx.new(|cx| {
+                    AppShell::new(
+                        Arc::new(SessionRegistry::new()),
+                        vault,
+                        settings,
+                        Arc::new(RwLock::new(ThemeRegistry::new())),
+                        runtime.handle().clone(),
+                        window,
+                        cx,
+                    )
+                });
+                shell.update(cx, |shell, cx| {
+                    for id in [first, second] {
+                        let browser = SftpBrowser::new(id, shell.lang(), window, cx);
+                        shell
+                            .session_drawers
+                            .insert(id, SessionDrawerState::new(None, false, browser));
+                    }
+                });
+                cx.new(|cx| {
+                    cx.observe(&shell, |_, _, cx| cx.notify()).detach();
+                    PathFixture {
+                        shell,
+                        session: first,
+                        workspace: false,
+                        show_directory: false,
+                    }
+                })
+            })
+            .unwrap()
+        });
+        let select_menu_item = |cx: &mut TestAppContext, item: usize| {
+            cx.update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                assert!(window.find("popup-menu").visible());
+                for _ in 0..=item {
+                    window.press("down", cx);
+                }
+                window.press("enter", cx);
+            })
+            .unwrap();
+        };
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find("sftp-bookmarks-btn").is_none());
+            assert_eq!(window.find("sftp-sync").label(), Some("Sync Paths"));
+            let filter = window.find("sftp-filter-input").bounds();
+            let upload = window.find("sftp-upload").bounds();
+            assert_eq!(filter.center().y, upload.center().y);
+            assert!(filter.right() <= upload.left());
+            assert!(window.find("sftp-path-input").bounds().center().y < filter.center().y);
+            fixture.update(cx, |fixture, cx| {
+                fixture.workspace = true;
+                cx.notify();
+            });
+            window.render_frame(cx);
+            assert!(window.try_find("sftp-sync").is_none());
+            let filter = window.find("sftp-filter-input").bounds();
+            let path = window.find("sftp-path-input").bounds();
+            let refresh = window.find("sftp-refresh").bounds();
+            assert_eq!(filter.center().y, path.center().y);
+            assert_eq!(filter.center().y, refresh.center().y);
+            assert!(path.right() <= filter.left() && filter.right() <= refresh.left());
+            fixture.update(cx, |fixture, cx| {
+                fixture.workspace = false;
+                cx.notify();
+            });
+            window.render_frame(cx);
+            window.click("sftp-columns-btn", cx);
+            assert!(
+                fixture.read(cx).shell.read(cx).session_drawers[&first]
+                    .browser
+                    .columns_open
+            );
+            assert!(window.try_find("sftp-col-follow-cwd").is_none());
+            window.click("sftp-columns-btn", cx);
+            window.click("sftp-upload", cx);
+            assert!(window.find("popup-menu").visible());
+            window.press("escape", cx);
+        })
+        .unwrap();
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find("popup-menu").is_none());
+            window.click("sftp-new", cx);
+            assert!(
+                fixture.read(cx).shell.read(cx).session_drawers[&first]
+                    .browser
+                    .editing
+                    .is_none()
+            );
+        })
+        .unwrap();
+        select_menu_item(cx, 0);
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(
+                fixture.read(cx).shell.read(cx).session_drawers[&first]
+                    .browser
+                    .editing,
+                Some(FileAction::CreateFile)
+            );
+            window.click("sftp-new", cx);
+        })
+        .unwrap();
+        select_menu_item(cx, 1);
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(
+                fixture.read(cx).shell.read(cx).session_drawers[&first]
+                    .browser
+                    .editing,
+                Some(FileAction::CreateDirectory)
+            );
+            window.click("sftp-cancel-action", cx);
+            window.click("sftp-sync", cx);
+        })
+        .unwrap();
+        select_menu_item(cx, 2);
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(!fixture.read(cx).shell.read(cx).session_drawers[&first].follow_terminal_cwd);
+            window.click("sftp-sync", cx);
+        })
+        .unwrap();
+        select_menu_item(cx, 0);
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            let shell = fixture.read(cx).shell.read(cx);
+            assert!(shell.toast_message.is_some());
+            assert!(!shell.session_drawers[&first].follow_terminal_cwd);
+            window.click("sftp-sync", cx);
+        })
+        .unwrap();
+        select_menu_item(cx, 2);
+        cx.update_window(handle, |_, window, cx| {
+            let shell = fixture.read(cx).shell.clone();
+            shell.update(cx, |shell, cx| {
+                let browser = &mut shell.session_drawers.get_mut(&first).unwrap().browser;
+                browser.begin_path_sync("/", false, cx);
+                browser.complete_path_sync("/root", window, cx);
+            });
+            window.render_frame(cx);
+            assert_eq!(window.find("sftp-path-input").value(), Some("/root"));
+            assert!(
+                window.find("sftp-path-input").bounds().center().y
+                    < window.find("sftp-filter-input").bounds().center().y
+            );
+            assert!(window.find("sftp-refresh").visible());
+
+            window.click("sftp-path-input", cx);
+            window.press("end", cx);
+            window.input("/draft", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(handle, |_, window, cx| {
+            let shell = fixture.read(cx).shell.clone();
+            shell.update(cx, |shell, cx| {
+                let browser = &mut shell.session_drawers.get_mut(&first).unwrap().browser;
+                // Following the terminal cannot replace a draft already in progress.
+                browser.begin_path_sync("/root", false, cx);
+                browser.complete_path_sync("/var", window, cx);
+                // A failed request also keeps the attempted path.
+                browser.begin_path_sync("/root", true, cx);
+                browser.cancel_path_sync();
+                browser.complete_path_sync("/var", window, cx);
+            });
+            assert_eq!(window.find("sftp-path-input").value(), Some("/root/draft"));
+
+            shell.update(cx, |shell, cx| {
+                shell
+                    .session_drawers
+                    .get_mut(&first)
+                    .unwrap()
+                    .browser
+                    .begin_path_sync("/root", true, cx);
+            });
+            window.input("-new", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(handle, |_, window, cx| {
+            let shell = fixture.read(cx).shell.clone();
+            shell.update(cx, |shell, cx| {
+                shell
+                    .session_drawers
+                    .get_mut(&first)
+                    .unwrap()
+                    .browser
+                    .complete_path_sync("/var", window, cx);
+            });
+            assert_eq!(
+                window.find("sftp-path-input").value(),
+                Some("/root/draft-new")
+            );
+
+            fixture.update(cx, |fixture, cx| {
+                fixture.session = second;
+                cx.notify();
+            });
+            window.render_frame(cx);
+            assert_eq!(window.find("sftp-path-input").value(), Some("/"));
+            window.click("sftp-path-input", cx);
+            window.press("end", cx);
+            window.input("tmp", cx);
+            assert_eq!(window.find("sftp-path-input").value(), Some("/tmp"));
+            window.press("enter", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(handle, |_, window, cx| {
+            let shell = fixture.read(cx).shell.clone();
+            assert!(
+                shell.read(cx).session_drawers[&second]
+                    .browser
+                    .path_edit_revision
+                    > 0
+            );
+            assert!(!shell.read(cx).session_drawers[&second].follow_terminal_cwd);
+            assert!(shell.read(cx).session_drawers[&first].follow_terminal_cwd);
+
+            let input = shell.read(cx).session_drawers[&second].browser.path.clone();
+            shell.update(cx, |shell, _| {
+                shell
+                    .session_drawers
+                    .get_mut(&second)
+                    .unwrap()
+                    .follow_terminal_cwd = true
+            });
+            input.update(cx, |input, cx| {
+                input.replace_and_mark_text_in_range(None, "中文", None, window, cx);
+                assert!(input.is_composing());
+            });
+            window.press("enter", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(handle, |_, window, cx| {
+            let shell = fixture.read(cx).shell.clone();
+            assert!(shell.read(cx).session_drawers[&second].follow_terminal_cwd);
+
+            fixture.update(cx, |fixture, cx| {
+                fixture.session = first;
+                cx.notify();
+            });
+            window.render_frame(cx);
+            assert_eq!(
+                window.find("sftp-path-input").value(),
+                Some("/root/draft-new")
+            );
+            window.remove_window();
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn directory_and_parent_rows_navigate_only_on_double_click(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let directory = tempfile::tempdir().unwrap();
+        let settings = Arc::new(SettingsStore::open(directory.path().join("settings.json")));
+        let vault = Arc::new(VaultService::open(&directory.path().join("vault.db")).unwrap());
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let id = SessionId::new();
+        let (handle, fixture) = cx.update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                let shell = cx.new(|cx| {
+                    AppShell::new(
+                        Arc::new(SessionRegistry::new()),
+                        vault,
+                        settings,
+                        Arc::new(RwLock::new(ThemeRegistry::new())),
+                        runtime.handle().clone(),
+                        window,
+                        cx,
+                    )
+                });
+                shell.update(cx, |shell, cx| {
+                    let browser = SftpBrowser::new(id, shell.lang(), window, cx);
+                    let mut state = SessionDrawerState::new(None, false, browser);
+                    state.sftp_navigation.cwd = "/root".into();
+                    state.sftp_entries.push(pipit_transport::SftpEntry {
+                        name: "folder".into(),
+                        path: "/root/folder".into(),
+                        is_dir: true,
+                        size: 0,
+                        permissions: None,
+                        mtime: None,
+                    });
+                    shell.session_drawers.insert(id, state);
+                });
+                cx.new(|cx| {
+                    cx.observe(&shell, |_, _, cx| cx.notify()).detach();
+                    PathFixture {
+                        shell,
+                        session: id,
+                        workspace: false,
+                        show_directory: true,
+                    }
+                })
+            })
+            .unwrap()
+        });
+        for workspace in [false, true] {
+            cx.update_window(handle, |_, window, cx| {
+                let shell = fixture.read(cx).shell.clone();
+                fixture.update(cx, |fixture, cx| {
+                    fixture.workspace = workspace;
+                    cx.notify();
+                });
+                shell.update(cx, |shell, cx| {
+                    let state = shell.session_drawers.get_mut(&id).unwrap();
+                    state.browser.clear_selection();
+                    state.follow_terminal_cwd = true;
+                    cx.notify();
+                });
+                window.render_frame(cx);
+                if workspace {
+                    assert!(window.find("sftp-hdr-permissions").visible());
+                    assert!(window.find("sftp-hdr-mtime").visible());
+                    window.click("remote-check-/root/folder", cx);
+                    let state = &shell.read(cx).session_drawers[&id];
+                    assert!(state.browser.checked.contains("/root/folder"));
+                    assert!(state.follow_terminal_cwd);
+                    window.click("remote-check-/root/folder", cx);
+                    assert!(
+                        shell.read(cx).session_drawers[&id]
+                            .browser
+                            .checked
+                            .is_empty()
+                    );
+                } else {
+                    assert!(window.try_find("remote-check-/root/folder").is_none());
+                }
+                window.click("sftp-ent-/root/folder", cx);
+                let state = &shell.read(cx).session_drawers[&id];
+                assert!(state.follow_terminal_cwd);
+                assert_eq!(
+                    state
+                        .browser
+                        .selected
+                        .as_ref()
+                        .map(|entry| entry.path.as_str()),
+                    Some("/root/folder")
+                );
+                window.double_click("sftp-ent-/root/folder", cx);
+                assert!(!shell.read(cx).session_drawers[&id].follow_terminal_cwd);
+
+                shell.update(cx, |shell, _| {
+                    shell
+                        .session_drawers
+                        .get_mut(&id)
+                        .unwrap()
+                        .follow_terminal_cwd = true
+                });
+                window.click("sftp-ent-parent", cx);
+                assert!(shell.read(cx).session_drawers[&id].follow_terminal_cwd);
+                window.double_click("sftp-ent-parent", cx);
+                assert!(!shell.read(cx).session_drawers[&id].follow_terminal_cwd);
+            })
+            .unwrap();
+        }
+    }
+}

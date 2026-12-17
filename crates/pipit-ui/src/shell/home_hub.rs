@@ -1,0 +1,524 @@
+//! Sources and groups for the pinned Hosts page.
+
+use std::collections::{HashMap, HashSet};
+
+use gpui_kit::assets::IconName as LucideIcon;
+use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::{Icon, IconName, Sizable, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+
+use crate::actions::ui_mono_font;
+use crate::design_tokens::{
+    HOST_GROUP_GUIDE_PX, HOST_GROUP_INDENT_PX, HOSTS_HUB_NAV_WIDTH_PX, SPACE_1, SPACE_2, SPACE_3,
+    SPACE_4, environment_colors,
+};
+use crate::i18n::tr;
+use crate::ui_theme::UiSemanticPalette;
+
+use super::home_page::{HomeGroupFilter, HostDrag, group_path_labels};
+use super::host_inventory::InventoryTree;
+use super::{ActiveContextMenu, ActiveModal, AppShell, DragPreview};
+
+#[derive(Clone, Copy)]
+struct GroupDrag {
+    group_id: uuid::Uuid,
+}
+
+impl AppShell {
+    pub(super) fn render_home_source_list(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = UiSemanticPalette::current(cx);
+        let lang = self.lang();
+        let unlocked = self.workspace_ui_unlocked();
+        let hosts = if unlocked {
+            self.vault.list_hosts().unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let groups = if unlocked {
+            self.vault.list_groups().unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let tree = InventoryTree::new(&groups);
+        let counts = tree.subtree_counts(&hosts);
+        let paths = &tree.paths;
+        let parents: HashSet<_> = tree.parent_ids.values().flatten().copied().collect();
+        let group_ids: Vec<_> = groups
+            .iter()
+            .filter(|group| parents.contains(&group.meta.id))
+            .map(|group| group.meta.id)
+            .collect();
+        let all_collapsed = !group_ids.is_empty()
+            && group_ids
+                .iter()
+                .all(|id| self.home_nav_collapsed_groups.contains(id));
+        let ordered_groups: Vec<_> = tree
+            .ordered_groups
+            .iter()
+            .map(|id| &groups[tree.group_indices[id]])
+            .collect();
+        let mut last_sibling = HashMap::new();
+        for group in &ordered_groups {
+            last_sibling.insert(tree.parent_ids[&group.meta.id], group.meta.id);
+        }
+
+        let row_h = palette.style.sidebar_row_h();
+        let row_h_px = f32::from(row_h);
+        let heading = |label: &'static str| {
+            div()
+                .px(px(SPACE_2))
+                .text_size(palette.font_micro())
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(palette.text_muted)
+                .child(label)
+        };
+        let source = |id: SharedString,
+                      filter,
+                      label: String,
+                      mark: AnyElement,
+                      count: Option<usize>,
+                      indent,
+                      cx: &mut Context<Self>| {
+            let selected = self.home_group_filter == filter;
+            let help = match filter {
+                HomeGroupFilter::Group(id) => {
+                    group_path_labels(paths.get(&id), &groups).join(" › ")
+                }
+                _ => label.clone(),
+            };
+            let expand_ids = match filter {
+                HomeGroupFilter::Group(id) => tree.subtree_ids(id),
+                _ => Vec::new(),
+            };
+            let count_id = SharedString::from(format!("{id}-count"));
+            let button = Button::new(id)
+                .ghost()
+                .small()
+                .tab_stop(true)
+                .accessibility_label(help.clone())
+                .tooltip(help)
+                .w_full()
+                .h(row_h)
+                .p_0()
+                .rounded(palette.radius_control())
+                .when(selected, |button| button.bg(palette.accent_soft))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    for id in &expand_ids {
+                        this.home_nav_collapsed_groups.remove(id);
+                    }
+                    this.set_home_group(filter, cx);
+                }))
+                .child(
+                    h_flex()
+                        .relative()
+                        .size_full()
+                        .min_w_0()
+                        .pr(px(SPACE_2))
+                        .pl(px(SPACE_2 + indent))
+                        .gap(px(SPACE_2))
+                        .text_size(palette.font_item())
+                        .text_color(if selected {
+                            palette.accent
+                        } else {
+                            palette.text_secondary
+                        })
+                        .when(selected, |row| {
+                            row.font_weight(FontWeight::SEMIBOLD).child(
+                                div()
+                                    .absolute()
+                                    .left_0()
+                                    .top(px(9.0))
+                                    .bottom(px(9.0))
+                                    .w(px(2.0))
+                                    .rounded(palette.radius_indicator())
+                                    .bg(palette.accent),
+                            )
+                        })
+                        .child(div().w(px(SPACE_4)).flex_shrink_0().child(mark))
+                        .child(div().flex_1().min_w_0().truncate().child(label))
+                        .when_some(count, |row, count| {
+                            row.child(
+                                div()
+                                    .id(count_id)
+                                    .flex_shrink_0()
+                                    .font_family(ui_mono_font())
+                                    .text_size(palette.font_caption())
+                                    .text_color(if selected {
+                                        palette.accent
+                                    } else {
+                                        palette.text_muted
+                                    })
+                                    .role(Role::Label)
+                                    .aria_label(count.to_string())
+                                    .child(count.to_string())
+                                    .test_support(),
+                            )
+                        }),
+                );
+            let allow_group_drop = matches!(filter, HomeGroupFilter::All);
+            let host_drop_group = match filter {
+                HomeGroupFilter::All => Some(None),
+                HomeGroupFilter::Group(id) => Some(Some(id)),
+                HomeGroupFilter::Recent => None,
+            };
+            let allow_host_drop = host_drop_group.is_some();
+            let target_group = host_drop_group.flatten();
+            button.when(allow_group_drop || allow_host_drop, |button| {
+                button
+                    .can_drop(move |dragged: &dyn std::any::Any, _, _| {
+                        (allow_group_drop && dragged.downcast_ref::<GroupDrag>().is_some())
+                            || (allow_host_drop && dragged.downcast_ref::<HostDrag>().is_some())
+                    })
+                    .when(allow_group_drop, |button| {
+                        button
+                            .drag_over::<GroupDrag>(move |style, _, _, _| {
+                                style.bg(palette.accent_soft)
+                            })
+                            .on_drop(cx.listener(move |this, drag: &GroupDrag, _, cx| {
+                                this.move_host_group(drag.group_id, None, cx);
+                            }))
+                    })
+                    .when(allow_host_drop, |button| {
+                        button
+                            .drag_over::<HostDrag>(move |style, _, _, _| {
+                                style.bg(palette.accent_soft)
+                            })
+                            .on_drop(cx.listener(move |this, drag: &HostDrag, _, cx| {
+                                this.move_host_to_group(drag.host_id, target_group, cx);
+                            }))
+                    })
+            })
+        };
+        let icon = |name| {
+            Icon::new(name)
+                .size(px(14.0))
+                .text_color(palette.text_secondary)
+                .into_any_element()
+        };
+
+        v_flex()
+            .id("hosts-hub-navigation")
+            .w(px(HOSTS_HUB_NAV_WIDTH_PX))
+            .h_full()
+            .min_h_0()
+            .flex_shrink_0()
+            .overflow_x_hidden()
+            .overflow_y_scroll()
+            .bg(palette.sidebar)
+            .border_r_1()
+            .border_color(palette.border_hairline)
+            .px(px(SPACE_3))
+            .py(px(SPACE_4))
+            .gap(px(SPACE_1))
+            .child(
+                h_flex()
+                    .w_full()
+                    .min_w_0()
+                    .items_center()
+                    .justify_between()
+                    .child(heading(tr(lang, "Library", "资源库")))
+                    .when(unlocked, |header| {
+                        header.child(
+                            h_flex()
+                                .flex_shrink_0()
+                                .gap(px(SPACE_1))
+                                .when(!group_ids.is_empty(), |controls| {
+                                    let label = if all_collapsed {
+                                        tr(lang, "Expand all groups", "展开全部分组")
+                                    } else {
+                                        tr(lang, "Collapse all groups", "收起全部分组")
+                                    };
+                                    controls.child(
+                                        Button::new("home-expand-collapse-groups")
+                                            .ghost()
+                                            .xsmall()
+                                            .icon(if all_collapsed {
+                                                IconName::ChevronDown
+                                            } else {
+                                                IconName::ChevronRight
+                                            })
+                                            .accessibility_label(label)
+                                            .tooltip(label)
+                                            .tab_stop(true)
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                if all_collapsed {
+                                                    this.home_nav_collapsed_groups.clear();
+                                                } else {
+                                                    this.home_nav_collapsed_groups
+                                                        .extend(group_ids.iter().copied());
+                                                }
+                                                cx.notify();
+                                            })),
+                                    )
+                                })
+                                .child(
+                                    Button::new("home-new-group")
+                                        .ghost()
+                                        .xsmall()
+                                        .icon(IconName::Plus)
+                                        .accessibility_label(tr(lang, "New Group", "新建分组"))
+                                        .tooltip(tr(lang, "New Group", "新建分组"))
+                                        .tab_stop(true)
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.open_group_editor_in(None, window, cx)
+                                        })),
+                                ),
+                        )
+                    }),
+            )
+            .child(source(
+                "home-src-all".into(),
+                HomeGroupFilter::All,
+                tr(lang, "All Hosts", "全部主机").into(),
+                icon(LucideIcon::Server),
+                unlocked.then_some(hosts.len()),
+                0.0,
+                cx,
+            ))
+            .when(unlocked, |sidebar| {
+                sidebar.child(
+                    v_flex()
+                        .id("home-nav-groups")
+                        .w_full()
+                        .min_w_0()
+                        .children(
+                            ordered_groups
+                                .into_iter()
+                                .filter(|group| {
+                                    paths.get(&group.meta.id).is_none_or(|path| {
+                                        path.iter()
+                                            .take(path.len().saturating_sub(1))
+                                            .all(|id| !self.home_nav_collapsed_groups.contains(id))
+                                    })
+                                })
+                                .map(|group| {
+                                    let id = group.meta.id;
+                                    let group_preview_label = if group.name.trim().is_empty() {
+                                        tr(lang, "Group", "分组").to_owned()
+                                    } else {
+                                        group.name.clone()
+                                    };
+                                    let path = paths.get(&id).cloned().unwrap_or_else(|| vec![id]);
+                                    let drop_path = path.clone();
+                                    let depth = path.len().saturating_sub(1).min(5);
+                                    let has_children = parents.contains(&id);
+                                    let collapsed = self.home_nav_collapsed_groups.contains(&id);
+                                    let last = last_sibling.get(&tree.parent_ids[&id]) == Some(&id);
+                                    let count = counts.get(&id).copied().unwrap_or_default();
+                                    let color =
+                                        if self.home_group_filter == HomeGroupFilter::Group(id) {
+                                            palette.accent
+                                        } else {
+                                            environment_colors(&group.name, palette.is_dark)
+                                                .map_or(palette.text_muted, |colors| colors.edge)
+                                        };
+                                    let toggle_label = format!(
+                                        "{} {}",
+                                        if collapsed {
+                                            tr(lang, "Expand subgroups", "展开子分组")
+                                        } else {
+                                            tr(lang, "Collapse subgroups", "收起子分组")
+                                        },
+                                        group.name
+                                    );
+                                    h_flex()
+                                        .id(SharedString::from(format!("home-nav-group-row-{id}")))
+                                        .w_full()
+                                        .h(row_h)
+                                        .min_w_0()
+                                        .items_center()
+                                        .on_drag(GroupDrag { group_id: id }, move |_, _, _, cx| {
+                                            cx.new(|_| {
+                                                DragPreview::new(group_preview_label.clone())
+                                            })
+                                        })
+                                        .can_drop(move |dragged: &dyn std::any::Any, _, _| {
+                                            dragged.downcast_ref::<GroupDrag>().is_some_and(
+                                                |drag| !drop_path.contains(&drag.group_id),
+                                            ) || dragged.downcast_ref::<HostDrag>().is_some()
+                                        })
+                                        .drag_over::<GroupDrag>(move |style, _, _, _| {
+                                            style.bg(palette.accent_soft)
+                                        })
+                                        .drag_over::<HostDrag>(move |style, _, _, _| {
+                                            style.bg(palette.accent_soft)
+                                        })
+                                        .on_drop(cx.listener(
+                                            move |this, drag: &GroupDrag, _, cx| {
+                                                this.move_host_group(drag.group_id, Some(id), cx);
+                                            },
+                                        ))
+                                        .on_drop(cx.listener(
+                                            move |this, drag: &HostDrag, _, cx| {
+                                                this.move_host_to_group(drag.host_id, Some(id), cx);
+                                            },
+                                        ))
+                                        .on_mouse_down(
+                                            MouseButton::Right,
+                                            cx.listener(
+                                                move |this, ev: &MouseDownEvent, window, cx| {
+                                                    this.active_context_menu =
+                                                        Some(ActiveContextMenu::HostGroup {
+                                                            group_id: id,
+                                                            position: ev.position,
+                                                        });
+                                                    this.context_menu_selected = 0;
+                                                    window.focus(&this.focus_handle, cx);
+                                                    cx.stop_propagation();
+                                                    cx.notify();
+                                                },
+                                            ),
+                                        )
+                                        .children((0..depth).map(|level| {
+                                            let direct = level + 1 == depth;
+                                            let ancestor = groups
+                                                .iter()
+                                                .find(|item| item.meta.id == path[level]);
+                                            let continues = ancestor.is_some_and(|ancestor| {
+                                                last_sibling
+                                                    .get(&tree.parent_ids[&ancestor.meta.id])
+                                                    != Some(&ancestor.meta.id)
+                                            });
+                                            div()
+                                                .relative()
+                                                .w(px(HOST_GROUP_INDENT_PX))
+                                                .h_full()
+                                                .flex_shrink_0()
+                                                .when(direct || continues, |guide| {
+                                                    guide.child(
+                                                        div()
+                                                            .absolute()
+                                                            .left(px(HOST_GROUP_INDENT_PX / 2.0))
+                                                            .top_0()
+                                                            .w(px(HOST_GROUP_GUIDE_PX))
+                                                            .h(px(if direct && last {
+                                                                row_h_px / 2.0
+                                                            } else {
+                                                                row_h_px
+                                                            }))
+                                                            .bg(palette.border_hairline),
+                                                    )
+                                                })
+                                                .when(direct, |guide| {
+                                                    guide.child(
+                                                        div()
+                                                            .absolute()
+                                                            .left(px(HOST_GROUP_INDENT_PX / 2.0))
+                                                            .top(px(row_h_px / 2.0))
+                                                            .w(px(HOST_GROUP_INDENT_PX / 2.0))
+                                                            .h(px(HOST_GROUP_GUIDE_PX))
+                                                            .bg(palette.border_hairline),
+                                                    )
+                                                })
+                                        }))
+                                        .child(if has_children {
+                                            Button::new(SharedString::from(format!(
+                                                "home-nav-toggle-{id}"
+                                            )))
+                                            .ghost()
+                                            .xsmall()
+                                            .size(px(HOST_GROUP_INDENT_PX))
+                                            .p_0()
+                                            .icon(if collapsed {
+                                                IconName::ChevronRight
+                                            } else {
+                                                IconName::ChevronDown
+                                            })
+                                            .accessibility_label(toggle_label.clone())
+                                            .tooltip(toggle_label)
+                                            .tab_stop(true)
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                if !this.home_nav_collapsed_groups.remove(&id) {
+                                                    this.home_nav_collapsed_groups.insert(id);
+                                                }
+                                                cx.notify();
+                                            }))
+                                            .into_any_element()
+                                        } else {
+                                            div()
+                                                .w(px(HOST_GROUP_INDENT_PX))
+                                                .flex_shrink_0()
+                                                .into_any_element()
+                                        })
+                                        .child(
+                                            div().flex_1().min_w_0().child(source(
+                                                format!("home-src-group-{id}").into(),
+                                                HomeGroupFilter::Group(id),
+                                                group.name.clone(),
+                                                Icon::new(if has_children && !collapsed {
+                                                    IconName::FolderOpen
+                                                } else {
+                                                    IconName::Folder
+                                                })
+                                                .xsmall()
+                                                .text_color(color)
+                                                .into_any_element(),
+                                                Some(count),
+                                                0.0,
+                                                cx,
+                                            )),
+                                        )
+                                        .test_support()
+                                }),
+                        )
+                        .test_support(),
+                )
+            })
+            .test_support()
+    }
+
+    fn move_host_group(
+        &mut self,
+        group_id: uuid::Uuid,
+        parent_id: Option<uuid::Uuid>,
+        cx: &mut Context<Self>,
+    ) {
+        match self.vault.move_group(group_id, parent_id) {
+            Ok(_) => {
+                if let Some(parent) = parent_id {
+                    self.home_nav_collapsed_groups.remove(&parent);
+                    self.collapsed_groups.remove(&parent);
+                }
+                cx.notify();
+            }
+            Err(error) => {
+                self.toast_message = Some(error.to_string());
+                cx.notify();
+            }
+        }
+    }
+
+    pub(super) fn host_group_action(
+        &mut self,
+        id: uuid::Uuid,
+        action: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.active_context_menu = None;
+        let group = self
+            .vault
+            .list_groups()
+            .ok()
+            .and_then(|groups| groups.into_iter().find(|group| group.meta.id == id));
+        let Some(group) = group else {
+            self.toast_message =
+                Some(tr(self.lang(), "Group no longer exists", "分组已不存在").into());
+            cx.notify();
+            return;
+        };
+        match action {
+            0 => self.open_group_editor_in(Some(id), window, cx),
+            1 => self.open_group_rename(group, window, cx),
+            2 => {
+                self.active_modal = Some(ActiveModal::ConfirmDeleteGroup {
+                    group_id: id,
+                    group_name: group.name,
+                });
+                cx.notify();
+            }
+            _ => {}
+        }
+    }
+}

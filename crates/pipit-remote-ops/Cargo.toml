@@ -1,0 +1,19 @@
+[package]
+name = "pipit-remote-ops"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+parking_lot.workspace = true
+pipit-core.workspace = true
+pipit-transport.workspace = true
+russh.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+rand.workspace = true

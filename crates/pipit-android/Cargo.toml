@@ -1,0 +1,15 @@
+[package]
+name = "pipit-android"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+bytes.workspace = true
+image = { workspace = true, features = ["png"] }
+parking_lot.workspace = true
+pipit-core.workspace = true
+pipit-transport.workspace = true
+tempfile = "3.19"
+tokio = { workspace = true, features = ["process"] }
+tokio-util.workspace = true

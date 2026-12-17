@@ -1,0 +1,12 @@
+[package]
+name = "pipit-desktop-gpui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+gpui-kit.workspace = true
+image.workspace = true
+pipit-core.workspace = true
+pipit-desktop.workspace = true
+tokio.workspace = true
