@@ -861,6 +861,21 @@ fn default_plugin_root_uses_the_application_data_directory() {
     assert_ne!(root, PathBuf::new());
 }
 
+#[cfg(not(windows))]
+#[test]
+fn installed_plugins_keep_their_executable_permission() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let (directory, manager) = fixture();
+    install(
+        &manager,
+        &package(directory.path(), ToolId::Putty, "1.0.0"),
+    );
+    let path = manager.usable_path(ToolId::Putty).unwrap();
+    let mode = fs::metadata(path).unwrap().permissions().mode();
+    assert_ne!(mode & 0o111, 0);
+}
+
 #[test]
 fn no_plugin_code_falls_back_to_the_legacy_user_directory() {
     let source = include_str!("../external_plugins.rs");

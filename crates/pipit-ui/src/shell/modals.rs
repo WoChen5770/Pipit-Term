@@ -267,7 +267,7 @@ impl AppShell {
                 }
                 ActiveModal::HostEditor(editor) => editor.clear_test(),
                 ActiveModal::RemoteConfirmation => self.remote_views.cancel_pending(),
-                #[cfg(target_os = "windows")]
+                #[cfg(any(windows, target_os = "macos"))]
                 ActiveModal::ExternalTool(id) => self.cancel_external_tool(*id),
                 ActiveModal::RemoteEditor(id) => self.dismiss_remote_editor(*id),
                 ActiveModal::FileConflict { job, .. } => {
@@ -1467,7 +1467,7 @@ impl AppShell {
                 self.render_recording_consent(*session, *host, viewport, cx)
             }
             ActiveModal::ExternalLink(link) => self.render_external_link(link, viewport, cx),
-            #[cfg(target_os = "windows")]
+            #[cfg(any(windows, target_os = "macos"))]
             ActiveModal::ExternalTool(id) => self.render_external_tool(*id, viewport, cx),
             ActiveModal::Android => self.render_android(viewport, cx),
             ActiveModal::RemoteEditor(id) => self.render_remote_editor(*id, viewport, cx),

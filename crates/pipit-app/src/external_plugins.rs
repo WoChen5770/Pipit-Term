@@ -285,7 +285,7 @@ impl PluginManager {
                 &stage.join("manifest.json"),
                 &serde_json::to_vec(&plugin.manifest).map_err(|_| PluginError::InvalidPackage)?,
             )?;
-            write_new(&stage.join(tool.executable_name()), &plugin.executable)?;
+            write_executable_new(&stage.join(tool.executable_name()), &plugin.executable)?;
             write_json_new(
                 &stage.join(STATE_FILE_NAME),
                 &PluginState {
@@ -969,6 +969,16 @@ fn write_new(path: &Path, bytes: &[u8]) -> Result<(), PluginError> {
         .map_err(map_io_error)?;
     file.write_all(bytes).map_err(map_io_error)?;
     file.sync_all().map_err(map_io_error)
+}
+
+fn write_executable_new(path: &Path, bytes: &[u8]) -> Result<(), PluginError> {
+    write_new(path, bytes)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).map_err(map_io_error)?;
+    }
+    Ok(())
 }
 
 fn write_json_new<T: Serialize>(path: &Path, value: &T) -> Result<(), PluginError> {

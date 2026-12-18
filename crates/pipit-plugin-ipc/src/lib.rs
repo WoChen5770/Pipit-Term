@@ -9,6 +9,8 @@ mod wire;
 
 #[cfg(windows)]
 pub mod windows;
+#[cfg(target_os = "macos")]
+pub mod macos;
 
 pub use layout::{
     APP_EXECUTABLE_NAME, PLUGINS_DIR_NAME, STATE_FILE_NAME, ToolLayout, plugin_root,

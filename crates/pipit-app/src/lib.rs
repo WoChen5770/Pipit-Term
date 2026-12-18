@@ -2,5 +2,5 @@
 
 pub mod external_plugins;
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 pub mod external_handoff;

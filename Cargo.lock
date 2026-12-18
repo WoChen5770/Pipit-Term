@@ -7215,6 +7215,7 @@ name = "pipit-plugin-ipc"
 version = "0.1.1"
 dependencies = [
  "hex",
+ "libc",
  "pipit-core",
  "serde",
  "serde_json",

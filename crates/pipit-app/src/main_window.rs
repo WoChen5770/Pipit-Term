@@ -97,13 +97,13 @@ impl MainWindow {
         })
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     pub(crate) fn activate(cx: &mut App) -> Result<()> {
         let (handle, _) = Self::open(cx)?;
         handle.update(cx, |_, window, _| window.activate_window())
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     pub(crate) fn open_tool(request: pipit_plugin_ipc::HandoffRequest, cx: &mut App) -> Result<()> {
         let (handle, shell) = Self::open(cx)?;
         handle.update(cx, |_, window, cx| {

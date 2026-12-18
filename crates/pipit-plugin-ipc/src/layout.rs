@@ -60,10 +60,21 @@ pub fn tool_layout_from_executable(
         return Err(HandoffError::Unavailable);
     }
     let install_directory = plugins_directory.parent().ok_or(HandoffError::Unavailable)?;
+    #[cfg(target_os = "macos")]
+    let main_executable = {
+        let co_located = install_directory.join(APP_EXECUTABLE_NAME);
+        if co_located.is_file() {
+            co_located
+        } else {
+            crate::macos::discover_main_executable()?
+        }
+    };
+    #[cfg(not(target_os = "macos"))]
+    let main_executable = install_directory.join(APP_EXECUTABLE_NAME);
     Ok(ToolLayout {
         tool_directory: tool_directory.to_path_buf(),
         state_path: tool_directory.join(STATE_FILE_NAME),
-        main_executable: install_directory.join(APP_EXECUTABLE_NAME),
+        main_executable,
     })
 }
 

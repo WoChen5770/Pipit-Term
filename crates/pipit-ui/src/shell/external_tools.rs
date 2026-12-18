@@ -1,4 +1,4 @@
-//! Consent and transient lifetimes for authenticated Windows tool callers.
+//! Consent and transient lifetimes for authenticated local tool callers.
 
 #[cfg(test)]
 mod tests;

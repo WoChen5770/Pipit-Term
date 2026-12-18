@@ -141,7 +141,7 @@ impl AppShell {
         self.ssh_sessions.contains_key(&session)
     }
 
-    #[cfg(target_os = "windows")]
+    #[cfg(any(windows, target_os = "macos"))]
     pub(super) fn launch_external_ssh_session(
         &mut self, title: String, config: SshHostConfig, reply: pipit_plugin_ipc::ToolReply,
         window: &mut Window, cx: &mut Context<Self>,
@@ -230,9 +230,9 @@ impl AppShell {
             .and_then(|live| live.current.as_ref())
             .is_some_and(|current| current.id() == attempt);
         if current { return true; }
-        #[cfg(target_os = "windows")]
+        #[cfg(any(windows, target_os = "macos"))]
         { return self.is_external_sftp_attempt(session, attempt); }
-        #[cfg(not(target_os = "windows"))]
+        #[cfg(not(any(windows, target_os = "macos")))]
         false
     }
 

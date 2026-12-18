@@ -1,24 +1,40 @@
 use super::*;
 use pipit_core::external_tools::{
-    ExternalToolRequest, TOOL_COMMUNICATION_VERSION, TemporaryCredential, ToolResult,
-    ToolResultCode,
+    ExternalToolRequest, TemporaryCredential, ToolResult, ToolResultCode,
+    TOOL_COMMUNICATION_VERSION,
 };
+#[cfg(target_os = "macos")]
+use pipit_plugin_ipc::macos::Endpoint;
+#[cfg(windows)]
 use pipit_plugin_ipc::windows::Endpoint;
 use pipit_plugin_ipc::{
     PeerHello, PeerRole, ServerHello, now_ms, read_frame, write_frame, write_frame_bytes,
 };
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
-use tokio::net::windows::named_pipe::NamedPipeClient;
+#[cfg(target_os = "macos")]
+type TestClient = tokio::net::UnixStream;
+#[cfg(windows)]
+type TestClient = tokio::net::windows::named_pipe::NamedPipeClient;
+
+static TEST_ENDPOINT: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn endpoint_guard() -> std::sync::MutexGuard<'static, ()> {
+    TEST_ENDPOINT
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+}
 
 fn setup(
     capacity: usize,
 ) -> (
+    std::sync::MutexGuard<'static, ()>,
     WorkbenchInstance,
     ServiceConfig,
     mpsc::Receiver<HandoffRequest>,
     mpsc::Receiver<WorkbenchControl>,
 ) {
+    let guard = endpoint_guard();
     let main_path = std::env::current_exe().unwrap();
     let (control_tx, controls) = mpsc::channel(4);
     let config = ServiceConfig {
@@ -32,7 +48,7 @@ fn setup(
         StartOutcome::Primary(instance) => instance,
         StartOutcome::Existing => panic!("fresh installation already owns a workspace"),
     };
-    (instance, config, inbox, controls)
+    (guard, instance, config, inbox, controls)
 }
 
 fn request(tool: ToolId) -> ExternalToolRequest {
@@ -48,13 +64,23 @@ fn request(tool: ToolId) -> ExternalToolRequest {
     .unwrap()
 }
 
-async fn connect(config: &ServiceConfig) -> NamedPipeClient {
+#[cfg(windows)]
+async fn try_open(endpoint: &Endpoint) -> Option<TestClient> {
+    endpoint.open_client().ok()
+}
+
+#[cfg(target_os = "macos")]
+async fn try_open(endpoint: &Endpoint) -> Option<TestClient> {
+    endpoint.open_client().await.ok()
+}
+
+async fn connect(config: &ServiceConfig) -> TestClient {
     let endpoint = Endpoint::new(&config.main_path).unwrap();
     let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
     loop {
-        if let Ok(pipe) = endpoint.open_client() {
-            endpoint.verify_server(&pipe).unwrap();
-            return pipe;
+        if let Some(client) = try_open(&endpoint).await {
+            endpoint.verify_server(&client).unwrap();
+            return client;
         }
         assert!(
             tokio::time::Instant::now() < deadline,
@@ -64,7 +90,7 @@ async fn connect(config: &ServiceConfig) -> NamedPipeClient {
     }
 }
 
-async fn submit(config: &ServiceConfig, request: &ExternalToolRequest) -> NamedPipeClient {
+async fn submit(config: &ServiceConfig, request: &ExternalToolRequest) -> TestClient {
     let mut pipe = connect(config).await;
     write_frame(
         &mut pipe,
@@ -87,7 +113,7 @@ async fn submit(config: &ServiceConfig, request: &ExternalToolRequest) -> NamedP
     pipe
 }
 
-async fn result(pipe: &mut NamedPipeClient) -> ToolResult {
+async fn result(pipe: &mut TestClient) -> ToolResult {
     tokio::time::timeout(Duration::from_secs(2), read_frame(pipe, 1024))
         .await
         .unwrap()
@@ -96,7 +122,7 @@ async fn result(pipe: &mut NamedPipeClient) -> ToolResult {
 
 #[tokio::test]
 async fn callers_share_one_endpoint_but_confirmation_and_results_are_isolated() {
-    let (_instance, config, mut inbox, _controls) = setup(4);
+    let (_guard, _instance, config, mut inbox, _controls) = setup(4);
     let first = request(ToolId::Putty);
     let second = request(ToolId::Winscp);
     let mut first_pipe = submit(&config, &first).await;
@@ -125,7 +151,7 @@ async fn callers_share_one_endpoint_but_confirmation_and_results_are_isolated() 
 
 #[tokio::test]
 async fn queue_overflow_and_duplicate_messages_never_create_extra_ui_requests() {
-    let (_instance, config, mut inbox, _controls) = setup(1);
+    let (_guard, _instance, config, mut inbox, _controls) = setup(1);
     let first = request(ToolId::Putty);
     let mut first_pipe = submit(&config, &first).await;
     while inbox.is_empty() {
@@ -149,7 +175,7 @@ async fn queue_overflow_and_duplicate_messages_never_create_extra_ui_requests() 
 
 #[tokio::test]
 async fn expired_and_disconnected_callers_revoke_their_own_pending_request() {
-    let (_instance, config, mut inbox, _controls) = setup(4);
+    let (_guard, _instance, config, mut inbox, _controls) = setup(4);
     let mut expiring = request(ToolId::Putty);
     expiring.expires_at_ms = now_ms() + 100;
     let mut expiring_pipe = submit(&config, &expiring).await;
@@ -175,7 +201,7 @@ async fn expired_and_disconnected_callers_revoke_their_own_pending_request() {
 
 #[tokio::test]
 async fn unsupported_protocol_is_rejected_before_the_secret_frame() {
-    let (_instance, config, inbox, _controls) = setup(1);
+    let (_guard, _instance, config, inbox, _controls) = setup(1);
     let mut pipe = connect(&config).await;
     write_frame(
         &mut pipe,
@@ -194,7 +220,7 @@ async fn unsupported_protocol_is_rejected_before_the_secret_frame() {
 
 #[tokio::test]
 async fn normal_urls_use_the_app_control_path_and_keep_password_rejection() {
-    let (_instance, config, inbox, mut controls) = setup(1);
+    let (_guard, _instance, config, inbox, mut controls) = setup(1);
     let url = "ssh://ops:simulated-password@gateway.invalid:2222";
     forward_control(&config, WorkbenchControl::OpenUrl(url.into()))
         .await
@@ -207,8 +233,8 @@ async fn normal_urls_use_the_app_control_path_and_keep_password_rejection() {
 }
 
 #[tokio::test]
-async fn another_windows_thread_observes_the_primary_instance_lock() {
-    let (_instance, config, _inbox, _controls) = setup(1);
+async fn another_thread_observes_the_primary_instance_lock() {
+    let (_guard, _instance, config, _inbox, _controls) = setup(1);
     let runtime = tokio::runtime::Handle::current();
     let (inbox, _receiver) = mpsc::channel(1);
     let existing = std::thread::spawn(move || {
@@ -227,6 +253,7 @@ async fn disconnected_session_keeps_its_plugin_lease_until_ui_releases_it() {
             self.0.fetch_add(1, Ordering::SeqCst);
         }
     }
+    let _guard = endpoint_guard();
     let released = Arc::new(AtomicUsize::new(0));
     let main_path = std::env::current_exe().unwrap();
     let (control_tx, _controls) = mpsc::channel(1);
@@ -257,6 +284,7 @@ async fn disconnected_session_keeps_its_plugin_lease_until_ui_releases_it() {
 
 #[tokio::test]
 async fn disabled_plugin_is_rejected_without_entering_the_queue_or_holding_a_lease() {
+    let _guard = endpoint_guard();
     let main_path = std::env::current_exe().unwrap();
     let (control_tx, _controls) = mpsc::channel(1);
     let config = ServiceConfig {
@@ -264,7 +292,7 @@ async fn disabled_plugin_is_rejected_without_entering_the_queue_or_holding_a_lea
         control_tx,
         verify_plugin: Arc::new(|_| Err(ToolResultCode::PluginUnavailable)),
     };
-    let (sender, mut inbox) = mpsc::channel(4);
+    let (sender, inbox) = mpsc::channel(4);
     let _instance =
         match start(&tokio::runtime::Handle::current(), config.clone(), sender).unwrap() {
             StartOutcome::Primary(instance) => instance,
@@ -280,7 +308,7 @@ async fn disabled_plugin_is_rejected_without_entering_the_queue_or_holding_a_lea
 
 #[tokio::test]
 async fn same_user_callers_are_queued_without_plugin_path_or_binding_registration() {
-    let (_instance, config, mut inbox, _controls) = setup(1);
+    let (_guard, _instance, config, mut inbox, _controls) = setup(1);
     let request = request(ToolId::Putty);
     let _pipe = submit(&config, &request).await;
     let queued = inbox.recv().await.unwrap();

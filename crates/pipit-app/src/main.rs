@@ -21,7 +21,7 @@ use pipit_vault::{VaultService, default_vault_path};
 use tracing::info;
 
 use main_window::MainWindow;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 use pipit_app::external_handoff::{self, ServiceConfig, StartOutcome, WorkbenchControl};
 use pipit_app::external_plugins::PluginManager;
 
@@ -51,15 +51,15 @@ fn main() {
     let startup_url = (args.next().as_deref() == Some(std::ffi::OsStr::new("--open-url")))
         .then(|| args.next().and_then(|value| value.into_string().ok())).flatten();
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     let (tool_tx, mut tool_rx) = tokio::sync::mpsc::channel(8);
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     let (control_tx, mut control_rx) = tokio::sync::mpsc::channel(8);
     let plugins = Arc::new(PluginManager::configured().unwrap_or_else(|error| {
         eprintln!("Could not initialize plugin management: {error}");
         std::process::exit(1);
     }));
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     let workbench_instance = {
         let main_path = std::env::current_exe().expect("could not locate the application");
         let verifier_manager = Arc::clone(&plugins);
@@ -67,8 +67,8 @@ fn main() {
             main_path,
             control_tx,
             verify_plugin: Arc::new(move |tool| {
-                use pipit_core::external_plugin_service::PluginError;
                 use pipit_core::external_tools::ToolResultCode;
+                use pipit_app::external_plugins::PluginError;
                 verifier_manager
                     .begin_use(tool)
                     .map(|lease| Box::new(lease) as Box<dyn Send>)
@@ -337,7 +337,7 @@ fn main() {
             }
         })
         .detach();
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         cx.spawn(async move |cx| {
             while let Some(request) = tool_rx.recv().await {
                 let reply = request.reply.clone();
@@ -346,7 +346,7 @@ fn main() {
                 }
             }
         }).detach();
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         cx.spawn(async move |cx| {
             while let Some(control) = control_rx.recv().await {
                 let _ = cx.update(|cx| match control {
@@ -358,7 +358,7 @@ fn main() {
         cx.activate(true);
     });
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     drop(workbench_instance);
     drop(tokio_rt);
 }

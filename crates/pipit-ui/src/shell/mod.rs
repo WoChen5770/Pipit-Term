@@ -5,7 +5,7 @@ mod credential_fill;
 mod drawers;
 pub(crate) mod editor_window;
 mod external_links;
-#[cfg(target_os = "windows")]
+#[cfg(any(windows, target_os = "macos"))]
 mod external_tools;
 mod file_transfers;
 mod file_workspace;
@@ -236,7 +236,7 @@ pub(crate) enum ShellAsyncMessage {
         reply: oneshot::Sender<Option<AuthPromptResponse>>,
     },
     SshLive(ssh_sessions::SshEvent),
-    #[cfg(target_os = "windows")]
+    #[cfg(any(windows, target_os = "macos"))]
     ExternalTool(external_tools::ExternalToolEvent),
     SshTestProgress(SshProgress),
     SshTestFinished {
@@ -345,7 +345,7 @@ pub(crate) enum ActiveContextMenu {
 /// Active modal dialog overlay displayed on top of `AppShell`.
 pub(crate) enum ActiveModal {
     ExternalLink(pipit_core::ExternalConnection),
-    #[cfg(target_os = "windows")]
+    #[cfg(any(windows, target_os = "macos"))]
     ExternalTool(Uuid),
     Android,
     RemoteConfirmation,
@@ -774,7 +774,7 @@ pub struct AppShell {
     pub(crate) active_modal: Option<ActiveModal>,
     closing_modal: Option<ActiveModal>,
     external_links: std::collections::VecDeque<pipit_core::ExternalConnection>,
-    #[cfg(target_os = "windows")]
+    #[cfg(any(windows, target_os = "macos"))]
     external_tools: external_tools::ExternalToolsState,
     android: Option<android::AndroidWorkspace>,
     pub(crate) active_context_menu: Option<ActiveContextMenu>,
@@ -1048,7 +1048,7 @@ impl AppShell {
                 if this
                     .update_in(cx, |shell, window, cx| {
                         if let Some(event) = &event {
-                            #[cfg(target_os = "windows")]
+                            #[cfg(any(windows, target_os = "macos"))]
                             shell.handle_external_tool_session_event(event, cx);
                             shell.activity.handle(event);
                             shell.handle_history_session_event(event, cx);
@@ -1603,7 +1603,7 @@ impl AppShell {
             active_modal: None,
             closing_modal: None,
             external_links: Default::default(),
-            #[cfg(target_os = "windows")]
+            #[cfg(any(windows, target_os = "macos"))]
             external_tools: Default::default(),
             android: None,
             active_context_menu: None,
@@ -2866,7 +2866,7 @@ impl AppShell {
                 self.sync_status = status;
                 cx.notify();
             }
-            #[cfg(target_os = "windows")]
+            #[cfg(any(windows, target_os = "macos"))]
             ShellAsyncMessage::ExternalTool(event) => self.handle_external_tool_event(event, window, cx),
         }
     }
@@ -4881,7 +4881,7 @@ impl Render for AppShell {
             root = root.children(self.note_dialog(window, cx));
         }
         self.present_external_link(window, cx);
-        #[cfg(target_os = "windows")]
+        #[cfg(any(windows, target_os = "macos"))]
         self.present_external_tool(window, cx);
         let modal_active = self.active_modal.is_some();
         let modal_sample = motion::presence(
