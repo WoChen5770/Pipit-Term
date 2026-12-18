@@ -1621,6 +1621,7 @@ impl AppShell {
                 .map(|host| host.meta.id)
                 .collect(),
             tr(self.lang(), "Select all hosts", "选择所有主机").into(),
+            None,
             cx,
         )
     }
@@ -1630,6 +1631,7 @@ impl AppShell {
         id: SharedString,
         mut ids: Vec<Uuid>,
         label: String,
+        hover_reveal: Option<SharedString>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let palette = UiSemanticPalette::current(cx);
@@ -1668,7 +1670,7 @@ impl AppShell {
                         CheckState::Mixed => Toggled::Mixed,
                         CheckState::Checked => Toggled::True,
                     })
-                    .focus_visible(move |style| style.border_color(palette.accent))
+                    .focus_visible(move |style| style.border_color(palette.accent).opacity(1.0))
                     .tooltip(move |window, cx| Tooltip::new(help.clone()).build(window, cx))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         cx.stop_propagation();
@@ -1704,6 +1706,11 @@ impl AppShell {
                     }))
             })
             .when(!summary.enabled(), |checkbox| checkbox.opacity(0.45))
+            .when_some(hover_reveal, |checkbox, group| {
+                checkbox
+                    .opacity(0.0)
+                    .group_hover(group, |style| style.opacity(1.0))
+            })
             .test_support()
             .into_any_element()
     }
@@ -1773,11 +1780,19 @@ impl AppShell {
                 InventoryEntry::DirectHeader { group_id, .. } => {
                     let stats = &projection.groups[group_id];
                     let drop_group_id = *group_id;
+                    let targets = projection.targets(SelectionTarget::Direct(drop_group_id));
+                    let hover_group =
+                        SharedString::from(format!("home-direct-hover-{drop_group_id}"));
+                    let hover_reveal = (selection_summary(&targets, &self.home_selected_hosts)
+                        .state
+                        == CheckState::Unchecked)
+                        .then(|| hover_group.clone());
                     root = root.child(
                         h_flex()
                             .id(SharedString::from(format!(
                                 "home-direct-heading-{group_id}"
                             )))
+                            .group(hover_group)
                             .w_full()
                             .min_w_0()
                             .h(px(if compact { 34.0 } else { 30.0 }))
@@ -1792,8 +1807,9 @@ impl AppShell {
                             .child(div().w(px(HOST_LIST_CHECK_TRACK_PX)).flex_shrink_0().child(
                                 self.render_inventory_checkbox(
                                     format!("home-direct-select-{group_id}").into(),
-                                    projection.targets(SelectionTarget::Direct(*group_id)),
+                                    targets,
                                     tr(lang, "Select direct hosts", "选择直属主机").into(),
+                                    hover_reveal,
                                     cx,
                                 ),
                             ))
@@ -1855,6 +1871,12 @@ impl AppShell {
                         stats.subtree_count,
                         tr(lang, "hosts", "台")
                     );
+                    let targets = projection.targets(SelectionTarget::Group(id));
+                    let hover_group = SharedString::from(format!("home-folder-hover-{id}"));
+                    let hover_reveal = (selection_summary(&targets, &self.home_selected_hosts)
+                        .state
+                        == CheckState::Unchecked)
+                        .then(|| hover_group.clone());
                     let mut label = h_flex().min_w_0().flex_1().items_center().gap(px(SPACE_2));
                     if !compact && labels.len() > 1 {
                         label = label
@@ -1993,6 +2015,7 @@ impl AppShell {
                     root = root.child(
                         h_flex()
                             .id(SharedString::from(format!("home-folder-heading-{id}")))
+                            .group(hover_group)
                             .w_full()
                             .min_w_0()
                             .items_center()
@@ -2013,8 +2036,9 @@ impl AppShell {
                             .child(div().w(px(HOST_LIST_CHECK_TRACK_PX)).flex_shrink_0().child(
                                 self.render_inventory_checkbox(
                                     format!("home-folder-select-{id}").into(),
-                                    projection.targets(SelectionTarget::Group(id)),
+                                    targets,
                                     format!("{} {full_path}", tr(lang, "Select group", "选择分组")),
+                                    hover_reveal,
                                     cx,
                                 ),
                             ))
@@ -2451,11 +2475,13 @@ impl AppShell {
                         .aria_label(tr(lang, "Active session", "有活动会话")),
                 )
             });
+        let row_hover_group = SharedString::from(format!("inventory-hover-{key}"));
         let check = (!id.is_nil()).then(|| {
             self.render_inventory_checkbox(
                 format!("host-select-{key}").into(),
                 vec![id],
                 format!("{} {identity_label}", tr(lang, "Select host", "选择主机")),
+                (!selected).then(|| row_hover_group.clone()),
                 cx,
             )
         });
@@ -2545,7 +2571,7 @@ impl AppShell {
                 "home-{}-{key}",
                 if compact { "row" } else { "card" }
             )))
-            .group(SharedString::from(format!("inventory-hover-{key}")))
+            .group(row_hover_group)
             .focusable()
             .tab_stop(true)
             .role(Role::Group)

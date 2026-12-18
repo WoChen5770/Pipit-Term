@@ -1,9 +1,35 @@
 //! Bundled icon assets drawn with a slightly heavier stroke so small icons stay crisp.
 
 use std::borrow::Cow;
+use std::sync::{Arc, OnceLock};
 
 use gpui_kit::assets::AllAssets;
-use gpui_kit::{AssetSource, Result, SharedString};
+use gpui_kit::{AssetSource, RenderImage, Result, SharedString};
+
+const APP_LOGO_PNG: &[u8] = include_bytes!("../../../assets/icons/pipit-term-1024.png");
+static APP_LOGO_IMAGE: OnceLock<Arc<RenderImage>> = OnceLock::new();
+
+pub(crate) fn app_logo_image() -> Arc<RenderImage> {
+    APP_LOGO_IMAGE
+        .get_or_init(|| {
+            let image = image::load_from_memory_with_format(APP_LOGO_PNG, image::ImageFormat::Png)
+                .expect("bundled Pipit Term logo must decode")
+                .into_rgba8();
+            let resized =
+                image::imageops::resize(&image, 64, 64, image::imageops::FilterType::Lanczos3);
+            let (width, height) = resized.dimensions();
+            let mut pixels = resized.into_raw();
+            for pixel in pixels.chunks_exact_mut(4) {
+                pixel.swap(0, 2);
+            }
+            let frame = image::Frame::new(
+                image::RgbaImage::from_raw(width, height, pixels)
+                    .expect("resized logo must keep its pixel buffer"),
+            );
+            Arc::new(RenderImage::new(vec![frame]))
+        })
+        .clone()
+}
 
 /// Lucide draws with a 2-unit stroke on a 24-unit canvas. Below roughly 18px that stroke lands
 /// near one logical pixel and reads as a faint line. This source serves the bundled catalog with
@@ -60,5 +86,17 @@ mod tests {
             .replace("stroke-width=\"2\"", "stroke-width=\"2.25\"");
         assert_ne!(crisp.as_ref(), icon.as_ref());
         assert_eq!(crisp.as_ref(), expected.as_bytes());
+    }
+
+    #[test]
+    fn app_logo_is_embedded_as_a_colored_raster() {
+        let image = app_logo_image();
+        let pixels = image.as_bytes(0).expect("logo must contain one frame");
+        assert_eq!(pixels.len(), 64 * 64 * 4);
+        assert!(
+            pixels
+                .chunks_exact(4)
+                .any(|pixel| pixel[3] > 0 && pixel[0].abs_diff(pixel[1]) > 12)
+        );
     }
 }

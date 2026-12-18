@@ -3,7 +3,7 @@ use std::collections::{HashMap, HashSet};
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::dock::DockPlacement;
 use gpui_kit::component::input::{InputEvent, InputState};
-use gpui_kit::component::{Icon, IconName, Sizable, h_flex};
+use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use pipit_core::{
@@ -55,6 +55,18 @@ pub(super) fn session_host_address(meta: &SessionMetadata) -> Option<&str> {
         .map_or(endpoint, |(host, _)| host)
         .trim_matches(['[', ']']);
     (!hostname.is_empty()).then_some(hostname)
+}
+
+fn session_tab_ip(meta: &SessionMetadata) -> Option<&str> {
+    let has_custom_title = meta
+        .tab_title
+        .as_deref()
+        .map(str::trim)
+        .is_some_and(|title| !title.is_empty());
+    if has_custom_title {
+        return None;
+    }
+    session_host_address(meta).filter(|address| address.parse::<std::net::IpAddr>().is_ok())
 }
 
 pub(super) fn settings_tab_open_position(
@@ -128,19 +140,89 @@ fn reorder_top_tabs<T>(
     true
 }
 
-fn format_session_tab_title(name: &str, address: &str) -> String {
+fn session_tab_title_parts(name: &str, address: &str) -> (String, Option<String>) {
     let name = name.trim();
     if name.is_empty() || name.eq_ignore_ascii_case(address) {
-        return address.to_owned();
+        return (address.to_owned(), None);
     }
-    if !address.is_empty()
-        && name
-            .to_ascii_lowercase()
-            .contains(&format!("({})", address.to_ascii_lowercase()))
-    {
-        return name.to_owned();
+    let name = if !address.is_empty() {
+        let address = format!("({})", address.to_ascii_lowercase());
+        let lower = name.to_ascii_lowercase();
+        lower.find(&address).map_or_else(
+            || name.to_owned(),
+            |start| {
+                let end = start + address.len();
+                format!("{}{}", &name[..start], &name[end..])
+                    .trim()
+                    .to_owned()
+            },
+        )
+    } else {
+        name.to_owned()
+    };
+    let name = name.trim();
+    if name.is_empty() || name.eq_ignore_ascii_case(address) {
+        return (address.to_owned(), None);
     }
-    format!("{name} ({address})")
+    (address.to_owned(), Some(name.to_owned()))
+}
+
+fn format_session_tab_title(name: &str, address: &str) -> String {
+    let (address, name) = session_tab_title_parts(name, address);
+    match name {
+        Some(name) => format!("{address} ({name})"),
+        None => address,
+    }
+}
+
+fn measure_tab_text(
+    window: &Window,
+    font_family: &SharedString,
+    font_size: Pixels,
+    weight: FontWeight,
+    text: &str,
+) -> Pixels {
+    let text = text.replace('\n', " ").replace('\r', " ");
+    let font = Font {
+        family: font_family.clone(),
+        weight,
+        ..Default::default()
+    };
+    let run = TextRun {
+        len: text.len(),
+        font,
+        ..Default::default()
+    };
+    window
+        .text_system()
+        .shape_line(text.into(), font_size, &[run], None)
+        .width()
+}
+
+fn session_tab_chrome_width(
+    has_host_icon: bool,
+    pane_count: usize,
+    has_keyboard_badge: bool,
+) -> Pixels {
+    let mut width = 16.0 + 2.0;
+    let mut gaps = 0usize;
+    if has_host_icon {
+        width += 14.0;
+        gaps += 1;
+    }
+    width += 6.0;
+    gaps += 1;
+    if pane_count > 1 {
+        width += 20.0;
+        gaps += 1;
+    }
+    if has_keyboard_badge {
+        width += 43.0;
+        gaps += 1;
+    }
+    width += 16.0;
+    gaps += 1;
+    px(width + gaps as f32 * 5.0)
 }
 
 #[derive(Clone, Copy)]
@@ -251,10 +333,12 @@ impl AppShell {
     pub(super) fn render_horizontal_tabs(
         &self,
         narrow: bool,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let p = UiSemanticPalette::current(cx);
         let lang = self.lang();
+        let tab_font_family = cx.theme().font_family.clone();
         let mut strip = h_flex()
             .id("workspace-tab-strip")
             .flex_1()
@@ -303,8 +387,15 @@ impl AppShell {
             );
             let dot = self.session_tab_dot(&meta, p);
             let host_icon = self.session_tab_host_icon(&meta);
+            let ip_parts = self.session_tab_ip_parts(&meta);
             let title = self.session_tab_title(&meta);
             let drag_preview_label = title.clone();
+            let tab_text_size = p.font_item();
+            let tab_text_weight = if active {
+                FontWeight::SEMIBOLD
+            } else {
+                FontWeight::MEDIUM
+            };
             let hover_group = SharedString::from(format!("top-tab-hover-{sid}"));
             let rename = self
                 .rename_tab
@@ -312,13 +403,37 @@ impl AppShell {
                 .filter(|rename| rename.session_id == sid);
             let keyboard_badge = (badge_index < 9 && !narrow && rename.is_none())
                 .then(|| format!("{}{}", shortcut_label("⌘", "Alt+"), badge_index + 1));
+            let ip_layout = ip_parts.is_some() && rename.is_none();
+            let ip_tab_basis = if ip_layout {
+                let label = match &ip_parts {
+                    Some((ip, Some(name))) => format!("{ip} ({name})"),
+                    Some((ip, None)) => ip.clone(),
+                    None => unreachable!(),
+                };
+                let label_width = measure_tab_text(
+                    window,
+                    &tab_font_family,
+                    tab_text_size,
+                    tab_text_weight,
+                    &label,
+                );
+                label_width
+                    + session_tab_chrome_width(
+                        host_icon.is_some(),
+                        pane_count,
+                        keyboard_badge.is_some(),
+                    )
+                    + px(2.0)
+            } else {
+                px(0.0)
+            };
 
             strip = strip.child(
                 h_flex()
                     .id(SharedString::from(format!("top-tab-{sid}")))
                     .aria_label(title.clone())
                     .group(hover_group.clone())
-                    .flex_1()
+                    .flex_initial()
                     .min_w(px(if narrow {
                         if pane_count > 1 { 84.0 } else { 72.0 }
                     } else if pane_count > 1 {
@@ -326,7 +441,10 @@ impl AppShell {
                     } else {
                         96.0
                     }))
-                    .max_w(px(if narrow { 144.0 } else { 192.0 }))
+                    .when(ip_layout, |tab| tab.flex_basis(ip_tab_basis))
+                    .when(!ip_layout, |tab| {
+                        tab.flex_1().max_w(px(if narrow { 144.0 } else { 192.0 }))
+                    })
                     .h_full()
                     .px(px(8.0))
                     .gap(px(5.0))
@@ -413,22 +531,78 @@ impl AppShell {
                         )
                     })
                     .when(rename.is_none(), |row| {
-                        row.child(div().flex_shrink_0().size(px(6.0)).rounded_full().bg(dot))
-                            .child(
+                        let title_id = SharedString::from(format!("top-tab-title-{sid}"));
+                        let title_content = if let Some((ip, name)) = ip_parts {
+                            if let Some(name) = name {
+                                let full = format!("{ip} ({name})");
+                                let full_width = measure_tab_text(
+                                    window,
+                                    &tab_font_family,
+                                    tab_text_size,
+                                    tab_text_weight,
+                                    &full,
+                                );
+                                let full_label_id =
+                                    SharedString::from(format!("top-tab-title-full-{sid}"));
+                                let ip_label_id =
+                                    SharedString::from(format!("top-tab-title-ip-{sid}"));
                                 div()
+                                    .id(title_id)
                                     .flex_1()
                                     .min_w_0()
+                                    .h_full()
+                                    .child(container_query(move |size, _, _| {
+                                        let (label_id, text) = if size.width >= full_width {
+                                            (full_label_id, full)
+                                        } else {
+                                            (ip_label_id, ip)
+                                        };
+                                        div()
+                                            .id(label_id)
+                                            .size_full()
+                                            .min_w_0()
+                                            .overflow_hidden()
+                                            .whitespace_nowrap()
+                                            .truncate()
+                                            .text_size(tab_text_size)
+                                            .font_weight(tab_text_weight)
+                                            .child(text)
+                                            .test_support()
+                                    }))
+                                    .test_support()
+                                    .into_any_element()
+                            } else {
+                                div()
+                                    .id(title_id)
+                                    .flex_1()
+                                    .min_w_0()
+                                    .h_full()
                                     .overflow_hidden()
                                     .whitespace_nowrap()
                                     .truncate()
-                                    .text_size(p.font_item())
-                                    .font_weight(if active {
-                                        FontWeight::SEMIBOLD
-                                    } else {
-                                        FontWeight::MEDIUM
-                                    })
-                                    .child(title),
-                            )
+                                    .text_size(tab_text_size)
+                                    .font_weight(tab_text_weight)
+                                    .child(ip)
+                                    .test_support()
+                                    .into_any_element()
+                            }
+                        } else {
+                            div()
+                                .id(title_id)
+                                .flex_1()
+                                .min_w_0()
+                                .h_full()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .truncate()
+                                .text_size(tab_text_size)
+                                .font_weight(tab_text_weight)
+                                .child(title)
+                                .test_support()
+                                .into_any_element()
+                        };
+                        row.child(div().flex_shrink_0().size(px(6.0)).rounded_full().bg(dot))
+                            .child(title_content)
                     })
                     .when_some(rename, |row, rename| {
                         row.child(div().flex_1().min_w_0().child(
@@ -662,6 +836,19 @@ impl AppShell {
             .and_then(|id| self.vault.with_host(id, |host| host.name.clone()).ok())
             .unwrap_or_else(|| meta.title.clone());
         format_session_tab_title(&name, address)
+    }
+
+    fn session_tab_ip_parts(&self, meta: &SessionMetadata) -> Option<(String, Option<String>)> {
+        let address = session_tab_ip(meta)?;
+        let destination = meta.destination.as_ref()?;
+        if destination.temporary_ssh {
+            return Some((address.to_owned(), None));
+        }
+        let name = destination
+            .host_profile_id
+            .and_then(|id| self.vault.with_host(id, |host| host.name.clone()).ok())
+            .unwrap_or_else(|| meta.title.clone());
+        Some(session_tab_title_parts(&name, address))
     }
 
     pub(super) fn profile_tab_color(&self, target: &SessionDestination) -> Option<RgbColor> {
@@ -950,18 +1137,18 @@ mod tests {
     }
 
     #[test]
-    fn host_tab_title_puts_name_before_parenthesized_address() {
+    fn host_tab_title_puts_address_before_parenthesized_name() {
         assert_eq!(
             format_session_tab_title("OpenWrt H01", "192.168.123.5"),
-            "OpenWrt H01 (192.168.123.5)"
+            "192.168.123.5 (OpenWrt H01)"
         );
         assert_eq!(
             format_session_tab_title("  OpenWrt H01  ", "192.168.123.5"),
-            "OpenWrt H01 (192.168.123.5)"
+            "192.168.123.5 (OpenWrt H01)"
         );
         assert_eq!(
             format_session_tab_title("Ubuntu", "2001:db8::1"),
-            "Ubuntu (2001:db8::1)"
+            "2001:db8::1 (Ubuntu)"
         );
     }
 
@@ -977,7 +1164,7 @@ mod tests {
         );
         assert_eq!(
             format_session_tab_title("OpenWrt H01 (192.168.123.5)", "192.168.123.5"),
-            "OpenWrt H01 (192.168.123.5)"
+            "192.168.123.5 (OpenWrt H01)"
         );
     }
 
@@ -1432,6 +1619,126 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn ip_tabs_drop_the_name_before_truncating_the_address(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let directory = tempfile::tempdir().unwrap();
+        let settings = Arc::new(SettingsStore::open(directory.path().join("settings.json")));
+        let vault = Arc::new(VaultService::open(&directory.path().join("vault.db")).unwrap());
+        vault.initialize("test password").unwrap();
+        let address = "2001:db8:85a3::8a2e:370:7334";
+        let host = vault
+            .save_host(HostProfile {
+                meta: VaultRecordMeta::new(Uuid::nil()),
+                name: "OpenWrt H01".into(),
+                group_id: None,
+                tags: Vec::new(),
+                protocol: ProtocolConfig::Ssh(SshHostConfig::new(address, 22, "root")),
+                notes: None,
+                appearance: Default::default(),
+            })
+            .unwrap();
+        let registry = Arc::new(SessionRegistry::new());
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let (handle, shell) = cx.update(|cx| {
+            let bounds = Bounds::centered(None, size(px(1280.0), px(820.0)), cx);
+            let mut options = gpui_kit::component::TitleBar::window_options();
+            options.window_bounds = Some(WindowBounds::Windowed(bounds));
+            gpui_kit::open_window(options, cx, |window, cx| {
+                cx.new(|cx| {
+                    AppShell::new(
+                        registry.clone(),
+                        vault.clone(),
+                        settings.clone(),
+                        Arc::new(RwLock::new(ThemeRegistry::new())),
+                        runtime.handle().clone(),
+                        window,
+                        cx,
+                    )
+                })
+            })
+            .unwrap()
+        });
+        let full_title = format!("{address} (OpenWrt H01)");
+        let mut meta =
+            SessionMetadata::new_terminal(SessionId::new(), format!("root@{address}: ~"), "SSH");
+        meta.destination = Some(SessionDestination {
+            host_profile_id: Some(host.meta.id),
+            address: format!("root@[{address}]:22"),
+            temporary_ssh: false,
+        });
+        let id = registry
+            .register_terminal(meta, Arc::new(OfflineTransport), None)
+            .unwrap();
+
+        cx.update_window(handle, |_, window, cx| {
+            shell.update(cx, |shell, cx| {
+                let dock = shell.create_dock_area(window, cx);
+                shell.push_session_tab(crate::shell::SessionTab {
+                    id,
+                    dock_area: dock.clone(),
+                    sessions: vec![id],
+                    active_session: id,
+                });
+                shell.active_session = Some(id);
+                shell.dock_area = dock;
+                cx.notify();
+            });
+            window.render_frame(cx);
+
+            let tab = window.find(SharedString::from(format!("top-tab-{id}")));
+            let title = window.find(SharedString::from(format!("top-tab-title-{id}")));
+            assert_eq!(tab.label(), Some(full_title.as_str()));
+            let full_label_id = SharedString::from(format!("top-tab-title-full-{id}"));
+            let ip_label_id = SharedString::from(format!("top-tab-title-ip-{id}"));
+            assert!(
+                window
+                    .try_find(full_label_id)
+                    .is_some_and(|label| label.visible()),
+                "the full IP and name should fit at this width: tab={:?}, title={:?}, ip={:?}",
+                tab.bounds(),
+                title.bounds(),
+                window.find(ip_label_id.clone()).bounds()
+            );
+            assert!(window.try_find(ip_label_id).is_none());
+            assert!(
+                tab.bounds().size.width > px(240.0),
+                "IP tab must use the available width before truncating: {:?}",
+                tab.bounds()
+            );
+            assert!(
+                title.bounds().size.width > px(200.0),
+                "IP tab title must receive enough width for the name when it fits: {:?}",
+                title.bounds()
+            );
+
+            let mut long_name_host = vault.get_host(host.meta.id).unwrap();
+            long_name_host.name = "A very long host display name ".repeat(8);
+            vault.save_host(long_name_host).unwrap();
+            shell.update(cx, |_, cx| cx.notify());
+            window.render_frame(cx);
+
+            assert!(
+                window
+                    .try_find(SharedString::from(format!("top-tab-title-full-{id}")))
+                    .is_none(),
+                "the trailing name must disappear before the IP is truncated"
+            );
+            let ip_title = window.find(SharedString::from(format!("top-tab-title-ip-{id}")));
+            assert!(ip_title.visible());
+            assert!(
+                ip_title.bounds().size.width > px(160.0),
+                "the full IP must remain visible after the name is hidden: {:?}",
+                ip_title.bounds()
+            );
+            window.remove_window();
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
     fn saved_host_tab_shows_host_system_icon(cx: &mut TestAppContext) {
         cx.update(gpui_kit::init);
         let directory = tempfile::tempdir().unwrap();
@@ -1576,7 +1883,7 @@ mod tests {
             });
             assert_eq!(
                 shell.read(cx).session_tab_title(&meta),
-                "Ubuntu-HK (192.168.123.5)"
+                "192.168.123.5 (Ubuntu-HK)"
             );
             meta.tab_title = Some("自定义名称".into());
             assert_eq!(shell.read(cx).session_tab_title(&meta), "自定义名称");

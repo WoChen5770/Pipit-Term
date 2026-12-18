@@ -468,6 +468,17 @@ fn nested_groups_and_compact_host_rows(cx: &mut TestAppContext) {
                 .center()
                 .x
         );
+        let parent_select = hosts_inventory::id("home-folder-select", parent.meta.id);
+        assert!(!window.find(parent_select.clone()).visible());
+        window.hover(
+            hosts_inventory::id("home-folder-heading", parent.meta.id),
+            cx,
+        );
+        window.render_frame(cx);
+        assert!(window.find(parent_select.clone()).visible());
+        window.pointer_move(point(px(2.0), px(2.0)), None, cx);
+        window.render_frame(cx);
+        assert!(!window.find(parent_select).visible());
         let parent_container = window
             .find(hosts_inventory::id("home-folder-heading", parent.meta.id))
             .bounds();
@@ -500,7 +511,7 @@ fn nested_groups_and_compact_host_rows(cx: &mut TestAppContext) {
                 .try_find(SharedString::from(format!("host-metric-value-{id}-3")))
                 .is_none()
         );
-        window.click(element("host-select"), cx);
+        click_content(window, element("host-select"), cx);
         assert!(window.find("inventory-move-to-group").visible());
         window.click("inventory-clear-selection", cx);
 
@@ -635,7 +646,7 @@ fn nested_groups_and_compact_host_rows(cx: &mut TestAppContext) {
         assert!(check.bottom() <= metrics.top());
         assert!(metrics.bottom() <= actions.top());
         assert!(actions.right() <= card.right());
-        window.click(element("host-select"), cx);
+        click_content(window, element("host-select"), cx);
         assert!(window.find("inventory-move-to-group").visible());
         window.remove_window();
     })
@@ -731,7 +742,10 @@ fn hosts_resource_navigation_layout_and_sessions_at_minimum_width(cx: &mut TestA
             window.find("hosts-hub-navigation").bounds().size.width,
             px(212.0)
         );
-        assert_eq!(window.find("tab-pinned-home").label(), Some("Workbench"));
+        assert_eq!(
+            window.find("tab-pinned-home").label(),
+            Some("Pipit Term Workbench")
+        );
         assert!(window.find("rail-vault").visible());
         assert!(window.find("rail-settings").visible());
         for removed in [
@@ -1829,6 +1843,13 @@ fn inventory_t07_three_state_subtree_selection_survives_fold_and_view(cx: &mut T
                 id("home-folder-select", fixture.group("replicas")),
                 cx,
             );
+            window.pointer_move(point(px(2.0), px(2.0)), None, cx);
+            window.render_frame(cx);
+            assert!(
+                window
+                    .find(id("home-folder-select", fixture.group("replicas")))
+                    .visible()
+            );
             assert_batch(window, 2);
             assert_selected(window, mode, &fixture.subtree("replicas"));
             assert_check(
@@ -1902,7 +1923,12 @@ fn inventory_t08_direct_and_filtered_move_commands_use_exact_uuids(cx: &mut Test
         let harness = InventoryHarness::new(cx, mode);
         harness.update(cx, |fixture, _, window, cx| {
             click_nav(window, fixture.group("prod"), cx);
-            window.click(id("home-direct-select", fixture.group("prod")), cx);
+            let direct_select = id("home-direct-select", fixture.group("prod"));
+            assert!(!window.find(direct_select.clone()).visible());
+            window.hover(id("home-direct-heading", fixture.group("prod")), cx);
+            window.render_frame(cx);
+            assert!(window.find(direct_select.clone()).visible());
+            window.click(direct_select, cx);
             assert_batch(window, 3);
             assert_selected(window, mode, &fixture.direct("prod"));
             let button = window.find("inventory-move-to-group");
@@ -2520,12 +2546,6 @@ fn inventory_t13_same_name_address_profiles_keep_copy_selection_and_menu_identit
             }
             if mode == HostsViewMode::CardGrid {
                 for index in [3, 9] {
-                    reveal(
-                        window,
-                        id("host-select", fixture.host(index)),
-                        "home-gallery-scroll",
-                        cx,
-                    );
                     click_content(window, id("host-select", fixture.host(index)), cx);
                     assert_selected(
                         window,

@@ -596,6 +596,16 @@ pub fn reveal(
     cx: &mut App,
 ) {
     let target = target.into();
+    scroll_into_view(window, target.clone(), scroller, cx);
+    let element = window.find(target.clone());
+    assert!(
+        element.visible(),
+        "{target:?} is hidden despite its center being in {scroller}: {}",
+        click_diagnostics(window, target.clone())
+    );
+}
+
+fn scroll_into_view(window: &mut Window, target: ElementId, scroller: &'static str, cx: &mut App) {
     for _ in 0..64 {
         window.render_frame(cx);
         let element = window
@@ -609,11 +619,6 @@ pub fn reveal(
             && center.y >= clip.top()
             && center.y < clip.bottom()
         {
-            assert!(
-                element.visible(),
-                "{target:?} is hidden despite its center being in {scroller}: {}",
-                click_diagnostics(window, target.clone())
-            );
             return;
         }
         assert!(
@@ -654,7 +659,23 @@ fn scroll_clip(window: &Window, scroller: &'static str) -> Bounds<gpui_kit::Pixe
 
 pub fn click_content(window: &mut Window, target: impl Into<ElementId>, cx: &mut App) {
     let target = target.into();
-    reveal(window, target.clone(), "home-gallery-scroll", cx);
+    scroll_into_view(window, target.clone(), "home-gallery-scroll", cx);
+    let element = window.find(target.clone());
+    if !element.visible() && element.role() == Some(Role::CheckBox) {
+        let hover_target = element.path().iter().rev().nth(1).cloned();
+        assert!(
+            hover_target.is_some(),
+            "hidden checkbox {target:?} has no parent row to hover"
+        );
+        window.hover(hover_target.unwrap(), cx);
+        window.render_frame(cx);
+    }
+    let element = window.find(target.clone());
+    assert!(
+        element.visible(),
+        "{target:?} is hidden despite its center being in home-gallery-scroll: {}",
+        click_diagnostics(window, target.clone())
+    );
     window.click(target, cx);
     window.render_frame(cx);
 }

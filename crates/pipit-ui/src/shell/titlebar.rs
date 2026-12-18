@@ -2,16 +2,21 @@
 
 use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::{IconName, Sizable, TitleBar, h_flex};
+use gpui_kit::component::{Sizable, TitleBar, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::design_tokens::TOP_TAB_BAR_HEIGHT_PX;
 use crate::i18n::tr;
+use crate::icon_assets::app_logo_image;
+use crate::motion;
 use crate::ui_theme::UiSemanticPalette;
 
+use super::AppShell;
 use super::drawers::RightRailTool;
-use super::{ActiveWorkspaceView, AppShell};
+
+const BRAND_LOGO_SIZE_PX: f32 = 22.0;
+const BRAND_LOGO_HOVER_SIZE_PX: f32 = 24.0;
 
 #[derive(Clone, Copy)]
 pub(super) enum WorkspaceTool {
@@ -98,11 +103,26 @@ impl AppShell {
         }
     }
 
-    pub(crate) fn render_titlebar(&self, narrow: bool, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(crate) fn render_titlebar(
+        &self,
+        narrow: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let p = UiSemanticPalette::current(cx);
         let lang = self.lang();
-        let on_home = self.active_view == ActiveWorkspaceView::HostsHome;
-        let reduced = crate::motion::reduced_motion(self.settings.reduce_motion, cx);
+        let reduced = motion::reduced_motion(self.settings.reduce_motion, cx);
+        let logo_size = motion::animate_f32(
+            "brand-logo-hover-size",
+            if self.brand_logo_hovered {
+                BRAND_LOGO_HOVER_SIZE_PX
+            } else {
+                BRAND_LOGO_SIZE_PX
+            },
+            reduced,
+            window,
+            cx,
+        );
         let command_jobs_active = self.is_right_tool_selected(RightRailTool::CommandJobs);
         let command_jobs_badge = if self.command_control.has_background_hosts() {
             Some((p.danger_dot, true))
@@ -128,17 +148,40 @@ impl AppShell {
                     .gap(px(4.0))
                     .pr(px(10.0))
                     .child(
-                        workspace_pill("tab-pinned-home", on_home, p)
-                            .occlude()
-                            .icon(IconName::LayoutDashboard)
-                            .label(tr(lang, "Workbench", "工作台"))
-                            .on_click(
-                                cx.listener(|this, _, window, cx| {
-                                    this.focus_hosts_home(window, cx)
-                                }),
+                        div()
+                            .id("brand-logo-hover-target")
+                            .size(px(BRAND_LOGO_SIZE_PX))
+                            .flex()
+                            .flex_shrink_0()
+                            .items_center()
+                            .justify_center()
+                            .hover_listener_mode(HoverListenerMode::InputModalityIndependent)
+                            .on_hover(cx.listener(|this, hovered, _, cx| {
+                                if this.brand_logo_hovered != *hovered {
+                                    this.brand_logo_hovered = *hovered;
+                                    cx.notify();
+                                }
+                            }))
+                            .child(
+                                brand_button("tab-pinned-home", logo_size, p)
+                                    .occlude()
+                                    .child(
+                                        img(app_logo_image())
+                                            .size(px(logo_size))
+                                            .object_fit(ObjectFit::Contain),
+                                    )
+                                    .accessibility_label(tr(
+                                        lang,
+                                        "Pipit Term Workbench",
+                                        "Pipit Term 工作台",
+                                    ))
+                                    .tooltip(tr(lang, "Workbench", "工作台"))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.focus_hosts_home(window, cx)
+                                    })),
                             ),
                     )
-                    .child(self.render_horizontal_tabs(narrow, cx)),
+                    .child(self.render_horizontal_tabs(narrow, window, cx)),
             )
             .child(
                 div()
@@ -202,12 +245,12 @@ fn chrome_button(id: &'static str, p: UiSemanticPalette) -> Button {
         .tab_stop(true)
 }
 
-fn workspace_pill(id: &'static str, active: bool, p: UiSemanticPalette) -> Button {
-    chrome_button(id, p)
-        .w_auto()
-        .max_w(px(110.0))
-        .px(px(9.0))
-        .when(active, |button| {
-            button.bg(p.bg_3).border_1().border_color(p.border_subtle)
-        })
+fn brand_button(id: &'static str, size: f32, p: UiSemanticPalette) -> Button {
+    Button::new(id)
+        .text()
+        .size(px(size))
+        .flex_shrink_0()
+        .p_0()
+        .rounded(p.radius_badge())
+        .tab_stop(true)
 }

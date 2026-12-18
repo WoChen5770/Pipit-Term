@@ -725,6 +725,7 @@ pub struct AppShell {
     pub(crate) vault_auth_attempt: Option<(VaultUnlockAttempt, VaultPasswordEntry)>,
     pub(crate) vault_lock_screen: bool,
     last_user_pointer: Option<Point<Pixels>>,
+    pub(crate) brand_logo_hovered: bool,
     pub(crate) recent_host_ids: Vec<Uuid>,
     pub(crate) recent_host_times_ms: HashMap<Uuid, u64>,
     host_probes: HashSet<Uuid>,
@@ -1551,6 +1552,7 @@ impl AppShell {
             vault_auth_attempt: None,
             vault_lock_screen: initially_locked,
             last_user_pointer: None,
+            brand_logo_hovered: false,
             recent_host_ids: Vec::new(),
             recent_host_times_ms: HashMap::new(),
             host_probes: HashSet::new(),
@@ -4735,7 +4737,7 @@ impl Render for AppShell {
             .on_action(cx.listener(Self::on_zoom_out))
             .on_action(cx.listener(Self::on_zoom_reset))
             .on_action(cx.listener(Self::on_quit))
-            .child(self.render_titlebar(viewport.width < px(800.0), cx))
+            .child(self.render_titlebar(viewport.width < px(800.0), window, cx))
             .child(workspace);
 
         let toast_active = self.toast_message.is_some();
