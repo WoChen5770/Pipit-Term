@@ -18,7 +18,6 @@ members = [
     "crates/pipit-android",
     "crates/pipit-updater",
 ]
-exclude = ["plugins/tool-adapters"]
 
 [workspace.package]
 version = "0.1.1"
