@@ -1,7 +1,7 @@
 //! The Windows workbench endpoint. Authentication precedes secret-bearing frames.
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use pipit_core::external_tools::{ToolId, ToolResultCode};
@@ -10,15 +10,14 @@ use pipit_plugin_ipc::{HandoffError, HandoffRequest};
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
-pub type PluginVerifier =
-    dyn Fn(ToolId, &Path) -> Result<Box<dyn Send>, HandoffError> + Send + Sync;
+pub type PluginChecker =
+    dyn Fn(ToolId) -> Result<Box<dyn Send>, ToolResultCode> + Send + Sync;
 
 #[derive(Clone)]
 pub struct ServiceConfig {
     pub main_path: PathBuf,
-    pub installation_id: Uuid,
-    /// Check the registered executable signature/path/binding and hold a use lease.
-    pub verify_plugin: Arc<PluginVerifier>,
+    /// Check the enabled state and hold a use lease for pending/active sessions.
+    pub verify_plugin: Arc<PluginChecker>,
     pub control_tx: mpsc::Sender<WorkbenchControl>,
 }
 
@@ -127,7 +126,7 @@ mod platform {
         config: ServiceConfig,
         inbox: mpsc::Sender<HandoffRequest>,
     ) -> Result<StartOutcome, HandoffError> {
-        let endpoint = Endpoint::new(&config.main_path, config.installation_id)?;
+        let endpoint = Endpoint::new(&config.main_path)?;
         let Some(instance) = endpoint.acquire_instance()? else {
             return Ok(StartOutcome::Existing);
         };
@@ -206,26 +205,9 @@ mod platform {
             .await;
             return Err(error);
         }
-        let lease: Option<Box<dyn Send>> = match hello.role {
-            PeerRole::Workbench => {
-                if !same_path(&peer.path, &endpoint.main_path) {
-                    return Err(HandoffError::Identity);
-                }
-                None
-            }
-            PeerRole::Tool(tool) => {
-                let verifier = Arc::clone(&config.verify_plugin);
-                let path = peer.path.clone();
-                let lease = tokio::time::timeout(
-                    HANDSHAKE_TIMEOUT,
-                    tokio::task::spawn_blocking(move || verifier(tool, &path)),
-                )
-                .await
-                .map_err(|_| HandoffError::Timeout)?
-                .map_err(|_| HandoffError::UntrustedPlugin)??;
-                Some(lease)
-            }
-        };
+        if hello.role == PeerRole::Workbench && !same_path(&peer.path, &endpoint.main_path) {
+            return Err(HandoffError::Identity);
+        }
         // The launcher sends a credential-bearing request only after this acknowledgement.
         write_frame(
             &mut pipe,
@@ -285,6 +267,24 @@ mod platform {
         };
         // Drop and zeroize the encoded secret immediately after producing the one-use model.
         drop(bytes);
+        let lease = {
+            let verifier = Arc::clone(&config.verify_plugin);
+            let tool = request.tool_id;
+            match tokio::time::timeout(
+                HANDSHAKE_TIMEOUT,
+                tokio::task::spawn_blocking(move || verifier(tool)),
+            )
+            .await
+            .map_err(|_| HandoffError::Timeout)?
+            .map_err(|_| HandoffError::Unavailable)?
+            {
+                Ok(lease) => lease,
+                Err(code) => {
+                    return write_frame(&mut pipe, &ToolResult::new(request.request_id, code))
+                        .await;
+                }
+            }
+        };
         let _reservation =
             match deduplicator.reserve(request.request_id, request.expires_at_ms, now_ms()) {
                 Ok(reservation) => reservation,
@@ -294,9 +294,7 @@ mod platform {
                 }
             };
         let reply = ToolReply::new(request.request_id, request.expires_at_ms);
-        if let Some(lease) = lease {
-            reply.hold_use_lease(lease);
-        }
+        reply.hold_use_lease(lease);
         let delivered = HandoffRequest {
             request,
             reply: reply.clone(),
@@ -336,7 +334,7 @@ mod platform {
         control: WorkbenchControl,
     ) -> Result<(), HandoffError> {
         control.validate()?;
-        let endpoint = Endpoint::new(&config.main_path, config.installation_id)?;
+        let endpoint = Endpoint::new(&config.main_path)?;
         let deadline = tokio::time::Instant::now() + HANDSHAKE_TIMEOUT;
         let mut pipe = loop {
             if let Ok(pipe) = endpoint.open_client() {

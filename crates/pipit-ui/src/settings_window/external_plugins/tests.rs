@@ -11,26 +11,20 @@ use parking_lot::RwLock;
 use pipit_core::external_plugin_service::{
     ExternalPluginService, PluginError, PluginInfo, PluginPreview, PluginStatus,
 };
-use pipit_core::external_tools::{
-    PLUGIN_FORMAT_VERSION, PluginManifest, TOOL_COMMUNICATION_VERSION, ToolId,
-};
+use pipit_core::external_tools::{PLUGIN_FORMAT_VERSION, PluginManifest, ToolId};
 use pipit_core::{AppLanguage, SettingsStore};
 use pipit_vault::VaultService;
 
 use super::{PendingAction, PluginPanelGlobal, register_external_plugin_service};
-use crate::settings_window::{SettingsSection, SettingsWindow};
+use crate::settings_window::{SettingsNavGroup, SettingsSection, SettingsWindow};
 use crate::themes::ThemeRegistry;
 
-fn bound_app_path() -> PathBuf {
-    PathBuf::from(r"C:\Users\测试 用户\Pipit Term\pipit-term.exe")
+fn install_root() -> PathBuf {
+    PathBuf::from(r"C:\Users\测试 用户\Pipit Term\plugins")
 }
 
 fn path_for(tool: ToolId) -> PathBuf {
-    PathBuf::from(format!(
-        r"C:\Users\测试 用户\AppData\Local\Pipit Term\plugins\{}\{}",
-        tool.as_str(),
-        tool.executable_name()
-    ))
+    install_root().join(tool.as_str()).join(tool.executable_name())
 }
 
 fn row(tool: ToolId, status: PluginStatus, version: Option<&str>) -> PluginInfo {
@@ -39,7 +33,6 @@ fn row(tool: ToolId, status: PluginStatus, version: Option<&str>) -> PluginInfo 
         version: version.map(str::to_owned),
         status,
         executable: path_for(tool),
-        bound_app: Some(bound_app_path()),
     }
 }
 
@@ -56,12 +49,7 @@ fn manifest(tool: ToolId, version: &str) -> PluginManifest {
         tool_id: tool,
         version: version.to_owned(),
         purpose: tool.protocol(),
-        platform: "windows".into(),
-        architecture: std::env::consts::ARCH.into(),
-        app_version_range: ">=0.1.0, <1.0.0".into(),
-        communication_version: TOOL_COMMUNICATION_VERSION,
         executable: tool.executable_name().into(),
-        sha256: "0".repeat(64),
     }
 }
 
@@ -70,9 +58,7 @@ struct MockState {
     preview_tool: ToolId,
     preview_version: String,
     preview_error: Option<PluginError>,
-    install_error: Option<PluginError>,
     remove_error: Option<PluginError>,
-    rebind_error: Option<PluginError>,
     calls: Vec<String>,
 }
 
@@ -88,9 +74,7 @@ impl MockService {
                 preview_tool: ToolId::Putty,
                 preview_version: "1.0.0".into(),
                 preview_error: None,
-                install_error: None,
                 remove_error: None,
-                rebind_error: None,
                 calls: Vec::new(),
             }),
         }
@@ -103,8 +87,8 @@ impl MockService {
         state.preview_error = error;
     }
 
-    fn set_install_error(&self, error: Option<PluginError>) {
-        self.state.lock().unwrap().install_error = error;
+    fn set_remove_error(&self, error: Option<PluginError>) {
+        self.state.lock().unwrap().remove_error = error;
     }
 
     fn calls(&self) -> Vec<String> {
@@ -127,9 +111,12 @@ impl ExternalPluginService for MockService {
         if let Some(error) = state.preview_error {
             return Err(error);
         }
+        let tool = state.preview_tool;
+        let manifest = manifest(tool, &state.preview_version);
         Ok(PluginPreview {
-            manifest: manifest(state.preview_tool, &state.preview_version),
+            manifest,
             source: path.to_owned(),
+            destination: path_for(tool),
         })
     }
 
@@ -141,14 +128,32 @@ impl ExternalPluginService for MockService {
             tool.as_str(),
             preview.manifest.version
         ));
-        if let Some(error) = state.install_error {
-            return Err(error);
-        }
         if let Some(row) = state.rows.iter_mut().find(|row| row.tool == tool) {
-            row.status = PluginStatus::Ready;
+            if !matches!(row.status, PluginStatus::Disabled) {
+                row.status = PluginStatus::Enabled;
+            }
             row.version = Some(preview.manifest.version.clone());
             row.executable = path_for(tool);
-            row.bound_app = Some(bound_app_path());
+        }
+        Ok(())
+    }
+
+    fn set_enabled(&self, tool: ToolId, enabled: bool) -> Result<(), PluginError> {
+        let mut state = self.state.lock().unwrap();
+        state.calls.push(format!(
+            "{}:{}",
+            if enabled { "enable" } else { "disable" },
+            tool.as_str()
+        ));
+        if let Some(row) = state.rows.iter_mut().find(|row| row.tool == tool) {
+            if matches!(row.status, PluginStatus::Enabled | PluginStatus::Disabled | PluginStatus::InUse)
+            {
+                row.status = if enabled {
+                    PluginStatus::Enabled
+                } else {
+                    PluginStatus::Disabled
+                };
+            }
         }
         Ok(())
     }
@@ -162,20 +167,7 @@ impl ExternalPluginService for MockService {
         if let Some(row) = state.rows.iter_mut().find(|row| row.tool == tool) {
             row.status = PluginStatus::NotInstalled;
             row.version = None;
-            row.bound_app = None;
-        }
-        Ok(())
-    }
-
-    fn rebind(&self, tool: ToolId) -> Result<(), PluginError> {
-        let mut state = self.state.lock().unwrap();
-        state.calls.push(format!("rebind:{}", tool.as_str()));
-        if let Some(error) = state.rebind_error {
-            return Err(error);
-        }
-        if let Some(row) = state.rows.iter_mut().find(|row| row.tool == tool) {
-            row.status = PluginStatus::Ready;
-            row.bound_app = Some(bound_app_path());
+            row.executable = path_for(tool);
         }
         Ok(())
     }
@@ -187,11 +179,11 @@ impl ExternalPluginService for MockService {
             .rows
             .iter()
             .find(|row| row.tool == tool)
-            .ok_or(PluginError::NotInstalled)?;
-        if row.status == PluginStatus::Ready {
+            .ok_or(PluginError::Missing)?;
+        if matches!(row.status, PluginStatus::Enabled | PluginStatus::Disabled) {
             Ok(row.executable.clone())
         } else {
-            Err(PluginError::NotInstalled)
+            Err(PluginError::Missing)
         }
     }
 }
@@ -218,6 +210,7 @@ fn open_settings(
     language: AppLanguage,
     service: Arc<MockService>,
 ) -> SettingsFixture {
+    cx.background_executor.allow_parking();
     cx.update(gpui_kit::init);
     let directory = tempfile::tempdir().unwrap();
     let settings_store = Arc::new(SettingsStore::open(directory.path().join("settings.json")));
@@ -300,56 +293,69 @@ async fn wait_error(cx: &mut TestAppContext, window: AnyWindowHandle, expected: 
     .await;
 }
 
+fn maybe(window: &gpui_kit::Window, id: impl Into<gpui_kit::ElementId>) -> bool {
+    window.try_find(id).is_some()
+}
+
 #[gpui_kit::test]
-async fn panel_groups_tools_and_enables_only_verified_actions(cx: &mut TestAppContext) {
+async fn panel_groups_tools_and_enables_only_applicable_actions(cx: &mut TestAppContext) {
     let mut rows = all_not_installed();
-    let mut xshell = row(ToolId::Xshell, PluginStatus::Ready, Some("1.0.0"));
-    xshell.executable = PathBuf::from(format!(r"\\?\{}", path_for(ToolId::Xshell).display()));
-    rows[0] = xshell;
-    rows[1] = row(ToolId::Putty, PluginStatus::BindingChanged, Some("1.0.0"));
+    rows[0] = row(ToolId::Xshell, PluginStatus::Enabled, Some("1.0.0"));
+    rows[1] = row(ToolId::Putty, PluginStatus::Disabled, Some("1.0.0"));
     rows[2] = row(ToolId::Winscp, PluginStatus::Missing, Some("1.0.0"));
-    rows[3] = row(ToolId::Filezilla, PluginStatus::Incompatible, Some("1.0.0"));
-    rows[4] = row(ToolId::Xftp, PluginStatus::Busy, Some("1.0.0"));
+    rows[3] = row(ToolId::Filezilla, PluginStatus::InUse, Some("1.0.0"));
+    rows[4] = row(ToolId::Xftp, PluginStatus::NotInstalled, None);
     let service = Arc::new(MockService::new(rows));
     let fixture = open_settings(cx, AppLanguage::En, service.clone());
     wait_rows(cx, fixture.window, 5).await;
 
     cx.update_window(fixture.window, |_, window, cx| {
         window.render_frame(cx);
-        assert_eq!(
-            window.find("plugin-import").label(),
-            Some("Import / upgrade plugin")
-        );
-        assert_eq!(
-            window.find("plugin-refresh").label(),
-            Some("Refresh status")
-        );
-        assert_eq!(
-            window.find(("plugin-download", 0usize)).label(),
-            Some("GitHub download")
-        );
-        assert!(!is_disabled(window, ("plugin-copy-path", 0usize)));
-        assert!(!is_disabled(window, ("plugin-reveal", 0usize)));
-        assert!(is_disabled(window, ("plugin-copy-path", 1usize)));
-        assert!(is_disabled(window, ("plugin-reveal", 1usize)));
-        assert!(is_disabled(window, ("plugin-copy-path", 2usize)));
-        assert!(is_disabled(window, ("plugin-copy-path", 3usize)));
-        assert!(is_disabled(window, ("plugin-copy-path", 4usize)));
-        assert_eq!(
-            window.find(("plugin-rebind", 1usize)).label(),
-            Some("Bind current application")
-        );
-        assert!(!is_disabled(window, ("plugin-remove", 0usize)));
-        assert!(is_disabled(window, ("plugin-remove", 4usize)));
-
+        assert_eq!(window.find("plugin-management-title").label(), Some("Plugin Management"));
+        assert_eq!(window.find("plugin-import").label(), Some("Import plugin"));
+        assert!(!maybe(window, "plugin-download"));
+        assert!(!maybe(window, "plugin-refresh"));
         assert_eq!(window.find("plugin-group-ssh").label(), Some("SSH"));
         assert_eq!(window.find("plugin-group-sftp").label(), Some("SFTP"));
+        assert!(!maybe(window, "plugin-empty"));
+        // Enabled: copy, reveal, disable, upgrade, remove.
+        assert!(!is_disabled(window, ("plugin-copy-path", 0usize)));
+        assert!(!is_disabled(window, ("plugin-reveal", 0usize)));
+        assert_eq!(window.find(("plugin-disable", 0usize)).label(), Some("Disable"));
+        assert!(!maybe(window, ("plugin-enable", 0usize)));
+        assert_eq!(window.find(("plugin-upgrade", 0usize)).label(), Some("Upgrade"));
+        assert_eq!(window.find(("plugin-remove", 0usize)).label(), Some("Remove"));
+
+        // Disabled: copy and reveal remain available, enable replaces disable.
+        assert!(!is_disabled(window, ("plugin-copy-path", 1usize)));
+        assert!(!is_disabled(window, ("plugin-reveal", 1usize)));
+        assert_eq!(window.find(("plugin-enable", 1usize)).label(), Some("Enable"));
+        assert!(!maybe(window, ("plugin-disable", 1usize)));
+        assert_eq!(window.find(("plugin-upgrade", 1usize)).label(), Some("Upgrade"));
+        assert_eq!(window.find(("plugin-remove", 1usize)).label(), Some("Remove"));
+
+        // Missing: copy, reveal and replace are disabled; remove remains.
+        assert!(is_disabled(window, ("plugin-copy-path", 2usize)));
+        assert!(is_disabled(window, ("plugin-reveal", 2usize)));
+        assert!(!maybe(window, ("plugin-upgrade", 2usize)));
+        assert_eq!(window.find(("plugin-remove", 2usize)).label(), Some("Remove"));
+
+        // In use: copy, reveal, upgrade and remove are blocked; disable remains.
+        assert!(is_disabled(window, ("plugin-copy-path", 3usize)));
+        assert!(is_disabled(window, ("plugin-reveal", 3usize)));
+        assert!(!maybe(window, ("plugin-upgrade", 3usize)));
+        assert!(!maybe(window, ("plugin-remove", 3usize)));
+        assert_eq!(window.find(("plugin-disable", 3usize)).label(), Some("Disable"));
+
+        // Not imported: no card is rendered for this tool.
+        assert!(!maybe(window, ("plugin-tool", 4usize)));
+        assert!(!maybe(window, ("plugin-copy-path", 4usize)));
+
         for (index, expected) in [
-            (0usize, ["Xshell", "1.0.0", "Available"]),
-            (1, ["PuTTY", "1.0.0", "Application moved — confirm binding"]),
-            (2, ["WinSCP", "1.0.0", "Missing file — reimport"]),
-            (3, ["FileZilla", "1.0.0", "Incompatible — update plugin"]),
-            (4, ["Xftp", "1.0.0", "In use — close sessions to retry"]),
+            (0usize, ["Xshell", "1.0.0", "Enabled"]),
+            (1, ["PuTTY", "1.0.0", "Disabled"]),
+            (2, ["WinSCP", "1.0.0", "Files missing"]),
+            (3, ["FileZilla", "1.0.0", "In use"]),
         ] {
             let label = window
                 .find(("plugin-tool", index))
@@ -357,22 +363,14 @@ async fn panel_groups_tools_and_enables_only_verified_actions(cx: &mut TestAppCo
                 .unwrap_or_default()
                 .to_owned();
             for part in expected {
-                assert!(
-                    label.contains(part),
-                    "expected {part:?} in tool card label: {label}"
-                );
+                assert!(label.contains(part), "expected {part:?} in tool card label: {label}");
             }
         }
-        window.click(("plugin-download", 0usize), cx);
     })
     .unwrap();
-    assert_eq!(
-        cx.opened_url().as_deref(),
-        Some("https://github.com/WoChen5770/Pipit-TTY/releases?q=plugin-xshell-v&expanded=true")
-    );
     cx.update_window(fixture.window, |_, window, cx| {
         window.render_frame(cx);
-        window.click(("plugin-copy-path", 0usize), cx);
+        window.click(("plugin-copy-path", 1usize), cx);
     })
     .unwrap();
     wait_idle(cx, fixture.window).await;
@@ -380,24 +378,140 @@ async fn panel_groups_tools_and_enables_only_verified_actions(cx: &mut TestAppCo
         cx.read_from_clipboard()
             .and_then(|item| item.text())
             .as_deref(),
-        Some(path_for(ToolId::Xshell).to_string_lossy().as_ref())
+        Some(path_for(ToolId::Putty).to_string_lossy().as_ref())
     );
     fixture.close(cx);
 }
 
 #[gpui_kit::test]
-async fn import_preview_upgrade_and_remove_keep_the_absolute_path(cx: &mut TestAppContext) {
+async fn empty_state_hides_unimported_tools_until_one_is_imported(cx: &mut TestAppContext) {
+    let service = Arc::new(MockService::new(all_not_installed()));
+    let fixture = open_settings(cx, AppLanguage::En, service.clone());
+    wait_rows(cx, fixture.window, 5).await;
+    cx.update_window(fixture.window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("plugin-empty").label(),
+            Some("No plugins imported yet.")
+        );
+        for index in 0usize..5 {
+            assert!(!maybe(window, ("plugin-tool", index)));
+        }
+        assert!(!maybe(window, "plugin-group-ssh"));
+        assert!(!maybe(window, "plugin-group-sftp"));
+        assert!(!is_disabled(window, "plugin-import"));
+        assert!(!maybe(window, "plugin-download"));
+        assert!(!maybe(window, "plugin-refresh"));
+    })
+    .unwrap();
+
+    let package = fixture.directory.path().join("putty.pipit-plugin");
+    std::fs::write(&package, b"fixture package").unwrap();
+    service.set_preview(ToolId::Putty, "1.0.0", None);
+    cx.update_window(fixture.window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("plugin-import", cx);
+    })
+    .unwrap();
+    assert!(cx.did_prompt_for_paths());
+    cx.simulate_path_prompt_response({
+        let package = package.clone();
+        move |_| Some(vec![package])
+    });
+    wait_pending(cx, fixture.window).await;
+    cx.update_window(fixture.window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("plugin-action-confirm", cx);
+    })
+    .unwrap();
+    wait_idle(cx, fixture.window).await;
+    cx.update_window(fixture.window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(!maybe(window, "plugin-empty"));
+        assert!(!maybe(window, ("plugin-tool", 0usize)));
+        assert!(!maybe(window, "plugin-group-sftp"));
+        assert_eq!(window.find("plugin-group-ssh").label(), Some("SSH"));
+        let label = window
+            .find(("plugin-tool", 1usize))
+            .label()
+            .unwrap_or_default()
+            .to_owned();
+        for part in ["PuTTY", "1.0.0", "Enabled"] {
+            assert!(label.contains(part), "expected {part:?} in tool card label: {label}");
+        }
+    })
+    .unwrap();
+    assert_eq!(service.rows()[1].status, PluginStatus::Enabled);
+    assert_eq!(service.rows()[0].status, PluginStatus::NotInstalled);
+    fixture.close(cx);
+}
+
+#[gpui_kit::test]
+async fn import_confirmation_twice_upgraded_path_and_state_stay_consistent(cx: &mut TestAppContext) {
     let service = Arc::new(MockService::new(all_not_installed()));
     let fixture = open_settings(cx, AppLanguage::En, service.clone());
     wait_rows(cx, fixture.window, 5).await;
     let package = fixture.directory.path().join("putty.pipit-plugin");
     std::fs::write(&package, b"fixture package").unwrap();
 
-    for (version, expected_installs) in [("1.0.0", 1), ("1.1.0", 2), ("1.2.0", 3)] {
+    service.set_preview(ToolId::Putty, "1.0.0", None);
+    cx.update_window(fixture.window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("plugin-import", cx);
+    })
+    .unwrap();
+    assert!(cx.did_prompt_for_paths());
+    cx.simulate_path_prompt_response({
+        let package = package.clone();
+        move |_| Some(vec![package])
+    });
+    wait_pending(cx, fixture.window).await;
+    cx.update(|cx| {
+        let panel = cx.global::<PluginPanelGlobal>().0.read(cx);
+        let Some(PendingAction::Import(preview)) = panel.pending.as_ref() else {
+            panic!("expected an import preview confirmation");
+        };
+        assert_eq!(preview.manifest.tool_id, ToolId::Putty);
+        assert_eq!(preview.manifest.version, "1.0.0");
+        assert!(
+            service
+                .calls()
+                .iter()
+                .all(|call| !call.starts_with("install:"))
+        );
+    });
+    cx.update_window(fixture.window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("plugin-confirmation").label(),
+            Some("Import or upgrade this plugin?")
+        );
+        assert_eq!(
+            window.find("plugin-action-confirm").label(),
+            Some("Confirm import / upgrade")
+        );
+        window.click("plugin-action-confirm", cx);
+    })
+    .unwrap();
+    wait_idle(cx, fixture.window).await;
+    let path = path_for(ToolId::Putty);
+    assert_eq!(service.rows()[1].status, PluginStatus::Enabled);
+    assert_eq!(service.rows()[1].executable, path);
+
+    // Disable first so the two upgrades can prove state and path preservation.
+    cx.update_window(fixture.window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click(("plugin-disable", 1usize), cx);
+    })
+    .unwrap();
+    wait_idle(cx, fixture.window).await;
+    assert_eq!(service.rows()[1].status, PluginStatus::Disabled);
+
+    for (version, expected_installs) in [("1.1.0", 2), ("1.2.0", 3)] {
         service.set_preview(ToolId::Putty, version, None);
         cx.update_window(fixture.window, |_, window, cx| {
             window.render_frame(cx);
-            window.click("plugin-import", cx);
+            window.click(("plugin-upgrade", 1usize), cx);
         })
         .unwrap();
         assert!(cx.did_prompt_for_paths());
@@ -406,49 +520,18 @@ async fn import_preview_upgrade_and_remove_keep_the_absolute_path(cx: &mut TestA
             move |_| Some(vec![package])
         });
         wait_pending(cx, fixture.window).await;
-        cx.update(|cx| {
-            let panel = cx.global::<PluginPanelGlobal>().0.read(cx);
-            let Some(PendingAction::Import(preview)) = panel.pending.as_ref() else {
-                panic!("expected an import preview confirmation");
-            };
-            assert_eq!(preview.manifest.tool_id, ToolId::Putty);
-            assert_eq!(preview.manifest.version, version);
-        });
         cx.update_window(fixture.window, |_, window, cx| {
             window.render_frame(cx);
-            assert!(window.find("plugin-action-confirm").visible());
-            assert_eq!(
-                window.find("plugin-confirmation").label(),
-                Some("Install this verified plugin?")
-            );
-            assert_eq!(
-                window.find("plugin-action-confirm").label(),
-                Some("Confirm installation / upgrade")
-            );
-            assert_eq!(
-                service
-                    .calls()
-                    .iter()
-                    .filter(|call| call.starts_with("install:putty:"))
-                    .count(),
-                expected_installs - 1,
-                "installation must wait for explicit confirmation"
-            );
             window.click("plugin-action-confirm", cx);
         })
         .unwrap();
         wait_idle(cx, fixture.window).await;
-        cx.update_window(fixture.window, |_, window, cx| {
-            window.render_frame(cx);
-            assert!(window.try_find("plugin-action-confirm").is_none());
-            assert!(!is_disabled(window, ("plugin-copy-path", 1usize)));
-            assert!(window.find(("plugin-remove", 1usize)).visible());
-        })
-        .unwrap();
-        let calls = service.calls();
-        assert!(calls.contains(&format!("install:putty:{version}")));
+        assert_eq!(service.rows()[1].status, PluginStatus::Disabled);
+        assert_eq!(service.rows()[1].executable, path);
+        assert_eq!(service.rows()[1].version.as_deref(), Some(version));
         assert_eq!(
-            calls
+            service
+                .calls()
                 .iter()
                 .filter(|call| call.starts_with("install:putty:"))
                 .count(),
@@ -462,13 +545,20 @@ async fn import_preview_upgrade_and_remove_keep_the_absolute_path(cx: &mut TestA
     })
     .unwrap();
     wait_idle(cx, fixture.window).await;
-    let expected_path = path_for(ToolId::Putty).to_string_lossy().into_owned();
     assert_eq!(
         cx.read_from_clipboard().and_then(|item| item.text()),
-        Some(expected_path.clone())
+        Some(path.to_string_lossy().into_owned())
     );
-    assert_eq!(service.rows()[1].executable, PathBuf::from(&expected_path));
-    assert_eq!(service.rows()[1].version.as_deref(), Some("1.2.0"));
+
+    cx.update_window(fixture.window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click(("plugin-enable", 1usize), cx);
+    })
+    .unwrap();
+    wait_idle(cx, fixture.window).await;
+    assert_eq!(service.rows()[1].status, PluginStatus::Enabled);
+    assert_eq!(service.rows()[1].executable, path);
+    assert!(service.calls().contains(&"enable:putty".to_owned()));
 
     cx.update_window(fixture.window, |_, window, cx| {
         window.render_frame(cx);
@@ -485,38 +575,34 @@ async fn import_preview_upgrade_and_remove_keep_the_absolute_path(cx: &mut TestA
     });
     cx.update_window(fixture.window, |_, window, cx| {
         window.render_frame(cx);
-        assert!(window.find("plugin-action-confirm").visible());
         assert_eq!(
             window.find("plugin-confirmation").label(),
             Some("Remove this plugin?")
-        );
-        assert_eq!(
-            window.find("plugin-action-confirm").label(),
-            Some("Confirm removal")
         );
         window.click("plugin-action-confirm", cx);
     })
     .unwrap();
     wait_idle(cx, fixture.window).await;
+    assert_eq!(service.rows()[1].status, PluginStatus::NotInstalled);
+    assert_eq!(service.rows()[1].version, None);
+    assert!(service.calls().contains(&"remove:putty".to_owned()));
     cx.update_window(fixture.window, |_, window, cx| {
         window.render_frame(cx);
-        assert!(window.try_find("plugin-action-confirm").is_none());
-        assert!(window.try_find(("plugin-remove", 1usize)).is_none());
-        assert!(is_disabled(window, ("plugin-copy-path", 1usize)));
+        assert_eq!(
+            window.find("plugin-empty").label(),
+            Some("No plugins imported yet.")
+        );
     })
     .unwrap();
-    let calls = service.calls();
-    assert!(calls.contains(&"remove:putty".to_owned()));
-    assert_eq!(service.rows()[1].status, PluginStatus::NotInstalled);
-    assert!(service.rows()[1].version.is_none());
-    assert_eq!(service.rows()[0].status, PluginStatus::NotInstalled);
     fixture.close(cx);
 }
 
 #[gpui_kit::test]
-async fn rebind_and_localized_errors_are_confirmed_before_mutation(cx: &mut TestAppContext) {
+async fn localized_errors_use_plugin_management_wording_without_legacy_actions(
+    cx: &mut TestAppContext,
+) {
     let mut rows = all_not_installed();
-    rows[1] = row(ToolId::Putty, PluginStatus::BindingChanged, Some("1.0.0"));
+    rows[1] = row(ToolId::Putty, PluginStatus::Enabled, Some("1.0.0"));
     let service = Arc::new(MockService::new(rows));
     let fixture = open_settings(cx, AppLanguage::ZhCn, service.clone());
     wait_rows(cx, fixture.window, 5).await;
@@ -524,98 +610,26 @@ async fn rebind_and_localized_errors_are_confirmed_before_mutation(cx: &mut Test
     cx.update_window(fixture.window, |_, window, cx| {
         window.render_frame(cx);
         assert_eq!(
-            window.find("plugin-import").label(),
-            Some("导入 / 升级插件")
+            window.find("plugin-management-title").label(),
+            Some("插件管理")
         );
-        assert_eq!(window.find("plugin-refresh").label(), Some("刷新状态"));
+        assert_eq!(window.find("plugin-import").label(), Some("导入插件"));
         assert_eq!(
-            window.find(("plugin-download", 1usize)).label(),
-            Some("GitHub 下载")
+            window.find(("plugin-disable", 1usize)).label(),
+            Some("停用")
         );
-        assert_eq!(
-            window.find(("plugin-rebind", 1usize)).label(),
-            Some("绑定当前主程序")
-        );
-        assert!(service.calls().is_empty());
-        window.click(("plugin-rebind", 1usize), cx);
-    })
-    .unwrap();
-    wait_pending(cx, fixture.window).await;
-    cx.update(|cx| {
-        let panel = cx.global::<PluginPanelGlobal>().0.read(cx);
-        assert!(matches!(
-            panel.pending,
-            Some(PendingAction::Rebind(ToolId::Putty))
-        ));
-    });
-    cx.update_window(fixture.window, |_, window, cx| {
-        window.render_frame(cx);
-        assert!(window.find("plugin-action-confirm").visible());
-        assert_eq!(
-            window.find("plugin-confirmation").label(),
-            Some("将此插件绑定到当前主程序？")
-        );
-        assert_eq!(
-            window.find("plugin-action-confirm").label(),
-            Some("确认绑定")
-        );
-        assert!(
-            service.calls().is_empty(),
-            "rebind must wait for explicit confirmation"
-        );
-        window.click("plugin-action-confirm", cx);
-    })
-    .unwrap();
-    wait_idle(cx, fixture.window).await;
-    assert!(service.calls().contains(&"rebind:putty".to_owned()));
-    assert_eq!(service.rows()[1].status, PluginStatus::Ready);
-    cx.update_window(fixture.window, |_, window, cx| {
-        window.render_frame(cx);
-        assert!(window.try_find(("plugin-rebind", 1usize)).is_none());
-        assert!(!is_disabled(window, ("plugin-copy-path", 1usize)));
+        assert!(!maybe(window, "plugin-empty"));
+        for legacy in ["plugin-rebind", "signature", "binding"] {
+            assert!(window.try_find(legacy).is_none());
+        }
     })
     .unwrap();
 
-    service.set_preview(ToolId::Xshell, "1.0.0", Some(PluginError::InvalidSignature));
-    let package = fixture.directory.path().join("invalid.pipit-plugin");
-    std::fs::write(&package, b"fixture package").unwrap();
+    service.set_remove_error(Some(PluginError::Busy));
     cx.update_window(fixture.window, |_, window, cx| {
-        window.click("plugin-import", cx);
+        window.click(("plugin-remove", 1usize), cx);
     })
     .unwrap();
-    assert!(cx.did_prompt_for_paths());
-    cx.simulate_path_prompt_response({
-        let package = package.clone();
-        move |_| Some(vec![package])
-    });
-    wait_error(cx, fixture.window, PluginError::InvalidSignature).await;
-    cx.update_window(fixture.window, |_, window, cx| {
-        window.render_frame(cx);
-        assert!(window.find("plugin-error").visible());
-        assert_eq!(
-            window.find("plugin-error").label(),
-            Some("插件签名无效，请重新下载官方插件包。")
-        );
-        assert!(
-            service
-                .calls()
-                .iter()
-                .all(|call| !call.starts_with("install:"))
-        );
-    })
-    .unwrap();
-
-    service.set_preview(ToolId::Xshell, "1.0.0", None);
-    service.set_install_error(Some(PluginError::Busy));
-    cx.update_window(fixture.window, |_, window, cx| {
-        window.click("plugin-import", cx);
-    })
-    .unwrap();
-    assert!(cx.did_prompt_for_paths());
-    cx.simulate_path_prompt_response({
-        let package = package.clone();
-        move |_| Some(vec![package])
-    });
     wait_pending(cx, fixture.window).await;
     cx.update_window(fixture.window, |_, window, cx| {
         window.render_frame(cx);
@@ -629,9 +643,60 @@ async fn rebind_and_localized_errors_are_confirmed_before_mutation(cx: &mut Test
             window.find("plugin-error").label(),
             Some("插件使用中，请关闭相关会话后重试。")
         );
-        assert!(is_disabled(window, ("plugin-copy-path", 0usize)));
     })
     .unwrap();
-    assert_eq!(service.rows()[0].status, PluginStatus::NotInstalled);
+    service.set_remove_error(None);
+
+    for (error, expected) in [
+        (
+            PluginError::InvalidPackage,
+            "插件包结构无效或已损坏，请重新下载后重试。",
+        ),
+        (
+            PluginError::PermissionDenied,
+            "无法写入插件目录，请检查目录权限或改用可写位置。",
+        ),
+        (PluginError::Missing, "插件文件或状态缺失，请重新导入。"),
+        (
+            PluginError::UnsafePath,
+            "插件包含有不安全路径或文件类型，或目标目录存在其他文件，已拒绝导入。",
+        ),
+    ] {
+        service.set_preview(ToolId::Xshell, "1.0.0", Some(error));
+        let package = fixture.directory.path().join("invalid.pipit-plugin");
+        std::fs::write(&package, b"fixture").unwrap();
+        cx.update_window(fixture.window, |_, window, cx| {
+            window.render_frame(cx);
+            window.click("plugin-import", cx);
+        })
+        .unwrap();
+        assert!(cx.did_prompt_for_paths());
+        cx.simulate_path_prompt_response({
+            let package = package.clone();
+            move |_| Some(vec![package])
+        });
+        wait_error(cx, fixture.window, error).await;
+        cx.update_window(fixture.window, |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(window.find("plugin-error").label(), Some(expected));
+            for forbidden in ["签名", "验证", "兼容", "绑定"] {
+                assert!(!expected.contains(forbidden));
+            }
+        })
+        .unwrap();
+    }
     fixture.close(cx);
+}
+
+#[test]
+fn plugin_management_section_is_available_on_every_platform() {
+    assert!(SettingsSection::ALL.contains(&SettingsSection::ExternalTools));
+    assert_eq!(
+        SettingsSection::ExternalTools.nav_group(),
+        SettingsNavGroup::AiSystem
+    );
+    assert_eq!(
+        SettingsSection::SshNetwork.nav_group(),
+        SettingsNavGroup::ConnectionData
+    );
 }

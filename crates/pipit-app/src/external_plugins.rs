@@ -1,65 +1,61 @@
-//! Offline, fail-closed installation of independently signed tool launchers.
-//! Package bytes are verified before writing anything to an installation.
+//! Local installation and lifecycle management for external tool plugins.
+//!
+//! Packages are simple containers: structure and decompression safety checks
+//! apply, but publisher identity, signatures, digests and version compatibility
+//! are not part of the admission decision.
 
 use std::collections::HashSet;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
-use pipit_core::external_tools::{PluginManifest, TOOL_COMMUNICATION_VERSION, ToolId};
-use pipit_plugin_ipc::{BINDING_SCHEMA_VERSION, PluginBinding};
+use pipit_core::external_tools::{PluginManifest, ToolId};
+use pipit_plugin_ipc::{
+    MAX_STATE_BYTES, PLUGIN_STATE_SCHEMA_VERSION, PluginState, STATE_FILE_NAME, tool_directory,
+    tool_executable_path,
+};
+#[cfg(windows)]
+use pipit_plugin_ipc::plugin_root;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
-pub const PLUGIN_SIGNING_CONTEXT: &[u8] = b"Pipit Term plugin manifest v1\0";
-pub const OFFICIAL_PLUGIN_DOWNLOADS: &str =
-    "https://github.com/WoChen5770/Pipit-TTY/releases?q=plugin-&expanded=true";
 const MAX_PACKAGE: u64 = 64 * 1024 * 1024;
 const MAX_EXECUTABLE: u64 = 32 * 1024 * 1024;
 const MAX_MANIFEST: u64 = 16 * 1024;
 const MAX_SIGNATURE: u64 = 1024;
-const REGISTERED_FILES: [&str; 3] = ["manifest.json", "manifest.sig", "binding.json"];
+const KNOWN_FILES: [&str; 4] = ["manifest.json", "state.json", "manifest.sig", "binding.json"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum PluginError {
-    #[error("This build has no configured plugin signing key.")]
-    Unconfigured,
-    #[error("The plugin package format or file list is invalid.")]
+    #[error("The plugin package format is invalid or damaged.")]
     InvalidPackage,
     #[error("The plugin package exceeds the supported size.")]
     SizeLimit,
-    #[error("The plugin signature is invalid. Download the official package again.")]
-    Signature,
-    #[error("The plugin executable does not match its signed SHA-256.")]
-    Integrity,
-    #[error("The plugin does not support this platform, architecture or application version.")]
-    Incompatible,
-    #[error("The plugin path contains a link, reparse point or an unsafe component.")]
+    #[error("The plugin contains an unsafe path or file type, or the destination directory contains other files.")]
     UnsafePath,
+    #[error("The plugin directory is not writable.")]
+    PermissionDenied,
+    #[error("The tool plugin is disabled. Enable it in Plugin Management.")]
+    Disabled,
     #[error("The plugin is in use. Close its sessions and retry.")]
     Busy,
-    #[error("The plugin executable or registration is missing. Import it again.")]
+    #[error("The plugin files or state are missing. Import it again.")]
     Missing,
-    #[error("The plugin is bound to another application path. Confirm a new binding.")]
-    NeedsRebind,
-    #[error("The plugin transaction could not be recovered. Keep the existing files and retry.")]
+    #[error("The previous plugin update could not be recovered. Keep the existing files and retry.")]
     Recovery,
-    #[error("The plugin files could not be read or replaced. Check permissions and retry.")]
+    #[error("The plugin files could not be read or replaced. Check access and retry.")]
     Io,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PluginStatus {
     NotInstalled,
-    Available,
-    Busy,
+    Enabled,
+    Disabled,
     Missing,
-    Untrusted,
-    Incompatible,
-    NeedsRebind,
-    RecoveryRequired,
+    InUse,
 }
 
 #[derive(Debug, Clone)]
@@ -68,19 +64,16 @@ pub struct PluginInfo {
     pub status: PluginStatus,
     pub version: Option<String>,
     pub executable: PathBuf,
-    pub bound_app: Option<PathBuf>,
 }
 
-pub struct VerifiedPlugin {
+pub struct PackagePlugin {
     pub manifest: PluginManifest,
-    manifest_bytes: Vec<u8>,
-    signature: Vec<u8>,
     executable: Vec<u8>,
 }
 
-impl std::fmt::Debug for VerifiedPlugin {
+impl std::fmt::Debug for PackagePlugin {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("VerifiedPlugin")
+        f.debug_struct("PackagePlugin")
             .field("manifest", &self.manifest)
             .finish_non_exhaustive()
     }
@@ -90,7 +83,7 @@ impl std::fmt::Debug for VerifiedPlugin {
 pub struct InstalledPlugin {
     pub manifest: PluginManifest,
     pub executable_path: PathBuf,
-    pub binding: PluginBinding,
+    pub state: PluginState,
 }
 
 #[derive(Clone)]
@@ -100,19 +93,6 @@ pub struct PluginManager {
 
 struct ManagerInner {
     root: PathBuf,
-    app_path: PathBuf,
-    app_version: String,
-    architecture: String,
-    public_key: Option<String>,
-    installation_id: Uuid,
-}
-
-#[derive(Debug, Serialize, Deserialize, Default)]
-#[serde(deny_unknown_fields)]
-struct Registrations {
-    applications: Vec<PluginBinding>,
-    #[serde(default)]
-    plugins: Vec<ToolId>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -135,75 +115,40 @@ struct MutationGuard {
 
 impl PluginManager {
     pub fn configured() -> Result<Self, PluginError> {
-        let local = std::env::var_os("LOCALAPPDATA").ok_or(PluginError::UnsafePath)?;
-        Self::new(
-            PathBuf::from(local).join("Pipit Term").join("plugins"),
-            std::env::current_exe().map_err(|_| PluginError::Io)?,
-            pipit_updater::build_version().into(),
-            std::env::consts::ARCH.into(),
-            option_env!("PIPIT_PLUGIN_ED25519_KEY")
-                .filter(|key| !key.trim().is_empty())
-                .map(str::to_owned),
-        )
+        Self::new(Self::configured_root()?)
     }
 
-    /// Explicit trust injection supports test packages without trusting them in
-    /// shipped builds. Creating a manager never downloads or installs a tool.
-    pub fn new(
-        root: PathBuf,
-        app_path: PathBuf,
-        app_version: String,
-        architecture: String,
-        public_key: Option<String>,
-    ) -> Result<Self, PluginError> {
-        ensure_no_links(&root)?;
-        fs::create_dir_all(&root).map_err(|_| PluginError::Io)?;
-        make_private_directory(&root)?;
-        let root = checked_canonical(&root)?;
-        let app_path = checked_canonical(&app_path)?;
-        if !app_path.is_file() {
-            return Err(PluginError::NeedsRebind);
-        }
-        let _registration_lock = registration_lock(&root.join(".registration.lock"))?;
-        let registration_path = root.join("registration.json");
-        let mut registrations: Registrations = if registration_path.exists() {
-            read_json(&registration_path, MAX_MANIFEST)?
-        } else {
-            Registrations::default()
-        };
-        let installation_id = if let Some(binding) = registrations
-            .applications
-            .iter()
-            .find(|binding| binding.app_path == app_path)
+    fn configured_root() -> Result<PathBuf, PluginError> {
+        #[cfg(windows)]
         {
-            binding.installation_id
-        } else {
-            let id = Uuid::new_v4();
-            registrations.applications.push(PluginBinding {
-                schema_version: BINDING_SCHEMA_VERSION,
-                app_path: app_path.clone(),
-                installation_id: id,
-                app_version: app_version.clone(),
-            });
-            atomic_json(&registration_path, &registrations)?;
-            id
-        };
+            let app = std::env::current_exe().map_err(|_| PluginError::Io)?;
+            plugin_root(&app).map_err(|_| PluginError::UnsafePath)
+        }
+        #[cfg(not(windows))]
+        {
+            dirs::data_local_dir()
+                .map(|directory| {
+                    directory
+                        .join("PipitTTY")
+                        .join(pipit_plugin_ipc::PLUGINS_DIR_NAME)
+                })
+                .ok_or(PluginError::UnsafePath)
+        }
+    }
+
+    /// Creating a manager never downloads, creates or installs any plugin.
+    /// The root is created lazily on import so a read-only installation can
+    /// still launch and report a clear permission error on mutation.
+    pub fn new(root: PathBuf) -> Result<Self, PluginError> {
+        let (root, exists) = normalize_root(&root)?;
         let manager = Self {
-            inner: Arc::new(ManagerInner {
-                root,
-                app_path,
-                app_version,
-                architecture,
-                public_key,
-                installation_id,
-            }),
+            inner: Arc::new(ManagerInner { root }),
         };
-        drop(_registration_lock);
-        for tool in ToolId::ALL {
-            if manager.transaction_path(tool).exists() {
-                // One busy or damaged plugin does not block the other tools.
-                // Failed recovery remains visible in that plugin's status.
-                let _ = manager.recover(tool);
+        if exists {
+            for tool in ToolId::ALL {
+                if manager.transaction_path(tool).exists() {
+                    let _ = manager.recover(tool);
+                }
             }
         }
         Ok(manager)
@@ -213,30 +158,16 @@ impl PluginManager {
         &self.inner.root
     }
 
-    pub fn app_path(&self) -> &Path {
-        &self.inner.app_path
-    }
-
-    pub fn installation_id(&self) -> Uuid {
-        self.inner.installation_id
-    }
-
     pub fn executable_path(&self, tool: ToolId) -> PathBuf {
-        self.tool_dir(tool).join(tool.executable_name())
+        tool_executable_path(&self.inner.root, tool)
     }
 
-    pub fn preview_package(&self, path: &Path) -> Result<VerifiedPlugin, PluginError> {
-        let key = self
-            .inner
-            .public_key
-            .as_deref()
-            .ok_or(PluginError::Unconfigured)?;
-        let file = File::open(path).map_err(|_| PluginError::Io)?;
+    pub fn preview_package(&self, path: &Path) -> Result<PackagePlugin, PluginError> {
+        let file = File::open(path).map_err(map_io_error)?;
         package_preflight(&file)?;
         let mut archive = zip::ZipArchive::new(file).map_err(|_| PluginError::InvalidPackage)?;
         let mut names = HashSet::new();
         let mut manifest_bytes = None;
-        let mut signature = None;
         let mut executable = None;
         for index in 0..archive.len() {
             let mut entry = archive
@@ -244,7 +175,7 @@ impl PluginManager {
                 .map_err(|_| PluginError::InvalidPackage)?;
             let name = entry.name().to_owned();
             let lower = name.to_ascii_lowercase();
-            let executable_tool = ToolId::ALL
+            let known_executable = ToolId::ALL
                 .into_iter()
                 .find(|tool| tool.executable_name() == name);
             if !names.insert(lower)
@@ -257,7 +188,8 @@ impl PluginManager {
                     let kind = mode & 0o170000;
                     kind != 0 && kind != 0o100000
                 })
-                || (name != "manifest.json" && name != "manifest.sig" && executable_tool.is_none())
+                || !matches!(name.as_str(), "manifest.json" | "manifest.sig")
+                    && known_executable.is_none()
             {
                 return Err(PluginError::InvalidPackage);
             }
@@ -284,84 +216,60 @@ impl PluginManager {
             }
             match name.as_str() {
                 "manifest.json" => manifest_bytes = Some(bytes),
-                "manifest.sig" => signature = Some(bytes),
-                _ => executable = Some((name, bytes)),
+                "manifest.sig" => {}
+                _ => {
+                    if executable.is_some() {
+                        return Err(PluginError::InvalidPackage);
+                    }
+                    executable = Some((name, bytes));
+                }
             }
         }
         let manifest_bytes = manifest_bytes.ok_or(PluginError::InvalidPackage)?;
-        let signature = signature.ok_or(PluginError::InvalidPackage)?;
-        verify_manifest(key, &manifest_bytes, &signature)?;
         let manifest: PluginManifest =
             serde_json::from_slice(&manifest_bytes).map_err(|_| PluginError::InvalidPackage)?;
         manifest
-            .validate_for(
-                "windows",
-                &self.inner.architecture,
-                &self.inner.app_version,
-                TOOL_COMMUNICATION_VERSION,
-            )
-            .map_err(|_| PluginError::Incompatible)?;
+            .validate()
+            .map_err(|_| PluginError::InvalidPackage)?;
         let (name, executable) = executable.ok_or(PluginError::InvalidPackage)?;
-        if name != manifest.executable {
+        if name != manifest.executable || executable.is_empty() {
             return Err(PluginError::InvalidPackage);
         }
-        verify_digest(&manifest, &executable)?;
-        Ok(VerifiedPlugin {
+        Ok(PackagePlugin {
             manifest,
-            manifest_bytes,
-            signature,
             executable,
         })
     }
 
-    /// Called only after the UI has shown this verified manifest and obtained
+    /// Called only after the UI has shown the package metadata and obtained
     /// installation/upgrade consent. The old version survives failed changes.
-    pub fn install(&self, plugin: VerifiedPlugin) -> Result<(), PluginError> {
-        let tool = plugin.manifest.tool_id;
-        let _mutation = self.mutation_lock(tool)?;
-        self.recover_locked(tool)?;
+    pub fn install(&self, plugin: PackagePlugin) -> Result<(), PluginError> {
         plugin
             .manifest
-            .validate_for(
-                "windows",
-                &self.inner.architecture,
-                &self.inner.app_version,
-                TOOL_COMMUNICATION_VERSION,
-            )
-            .map_err(|_| PluginError::Incompatible)?;
-        let key = self
-            .inner
-            .public_key
-            .as_deref()
-            .ok_or(PluginError::Unconfigured)?;
-        verify_manifest(key, &plugin.manifest_bytes, &plugin.signature)?;
-        let signed_manifest: PluginManifest = serde_json::from_slice(&plugin.manifest_bytes)
+            .validate()
             .map_err(|_| PluginError::InvalidPackage)?;
-        if serde_json::to_vec(&signed_manifest).map_err(|_| PluginError::InvalidPackage)?
-            != serde_json::to_vec(&plugin.manifest).map_err(|_| PluginError::InvalidPackage)?
+        if plugin.executable.is_empty()
+            || plugin.executable.len() as u64 > MAX_EXECUTABLE
         {
-            return Err(PluginError::InvalidPackage);
+            return Err(PluginError::SizeLimit);
         }
-        verify_digest(&plugin.manifest, &plugin.executable)?;
+        let tool = plugin.manifest.tool_id;
+        self.ensure_root_exists()?;
+        let _mutation = self.mutation_lock(tool)?;
+        let _state = self.state_lock(tool)?;
+        self.recover_locked(tool)?;
         let destination = self.tool_dir(tool);
-        ensure_no_links(&destination)?;
         if destination.exists() {
-            if !self.tool_registered(tool)? {
-                return Err(PluginError::Missing);
+            ensure_no_links(&destination)?;
+            if !destination.is_dir() {
+                return Err(PluginError::UnsafePath);
             }
-            ensure_registered_entries_only(&destination, tool)?;
-            // Reimport repairs a missing/corrupt executable, but never changes
-            // the signed tool identity or an existing application binding.
-            self.read_manifest_at(tool, &destination)?;
-            // Do not silently change a binding when upgrading a plugin.
-            let existing: PluginBinding =
-                read_json(&destination.join("binding.json"), MAX_MANIFEST)?;
-            if existing.app_path != self.inner.app_path
-                || existing.installation_id != self.inner.installation_id
-            {
-                return Err(PluginError::NeedsRebind);
-            }
+            ensure_known_entries_only(&destination, tool)?;
         }
+        let existing_enabled = self
+            .read_state_at(&destination)
+            .map(|state| state.enabled)
+            .unwrap_or(true);
         let nonce = Uuid::new_v4();
         let transaction = Transaction {
             schema_version: 1,
@@ -371,194 +279,217 @@ impl PluginManager {
         };
         let stage = self.transaction_dir(&transaction.stage, tool, "stage")?;
         let backup = self.transaction_dir(&transaction.backup, tool, "backup")?;
-        fs::create_dir(&stage).map_err(|_| PluginError::Io)?;
-        make_private_directory(&stage)?;
+        fs::create_dir(&stage).map_err(map_io_error)?;
         let prepared = (|| {
-            write_new(&stage.join("manifest.json"), &plugin.manifest_bytes)?;
-            write_new(&stage.join("manifest.sig"), &plugin.signature)?;
+            write_new(
+                &stage.join("manifest.json"),
+                &serde_json::to_vec(&plugin.manifest).map_err(|_| PluginError::InvalidPackage)?,
+            )?;
             write_new(&stage.join(tool.executable_name()), &plugin.executable)?;
-            write_json_new(&stage.join("binding.json"), &self.current_binding())?;
-            self.read_installed_at(tool, &stage, true)?;
+            write_json_new(
+                &stage.join(STATE_FILE_NAME),
+                &PluginState {
+                    schema_version: PLUGIN_STATE_SCHEMA_VERSION,
+                    enabled: existing_enabled,
+                },
+            )?;
+            self.read_installed_at(tool, &stage)?;
             atomic_json(&self.transaction_path(tool), &transaction)
         })();
         if let Err(error) = prepared {
-            let _ = remove_registered_dir(&stage, tool);
+            let _ = remove_known_dir(&stage, tool);
             return Err(error);
         }
         if destination.exists() && fs::rename(&destination, &backup).is_err() {
-            let _ = remove_registered_dir(&stage, tool);
+            let _ = remove_known_dir(&stage, tool);
             let _ = fs::remove_file(self.transaction_path(tool));
             return Err(PluginError::Busy);
         }
         if fs::rename(&stage, &destination).is_err() {
-            if backup.exists() {
-                let _ = fs::rename(&backup, &destination);
+            let restored = !backup.exists() || fs::rename(&backup, &destination).is_ok();
+            let _ = remove_known_dir(&stage, tool);
+            if !restored {
+                return Err(PluginError::Recovery);
             }
-            let _ = remove_registered_dir(&stage, tool);
             let _ = fs::remove_file(self.transaction_path(tool));
             return Err(PluginError::Io);
         }
-        if self.read_installed_at(tool, &destination, true).is_err() {
-            let _ = remove_registered_dir(&destination, tool);
-            if backup.exists() {
-                let _ = fs::rename(&backup, &destination);
+        if self.read_installed_at(tool, &destination).is_err() {
+            let _ = remove_known_dir(&destination, tool);
+            if backup.exists() && fs::rename(&backup, &destination).is_err() {
+                return Err(PluginError::Recovery);
             }
-            return Err(PluginError::Integrity);
+            let _ = fs::remove_file(self.transaction_path(tool));
+            return Err(PluginError::Recovery);
         }
-        self.register_tool(tool, true)?;
         if backup.exists() {
-            remove_registered_dir(&backup, tool)?;
+            remove_known_dir(&backup, tool)?;
         }
-        fs::remove_file(self.transaction_path(tool)).map_err(|_| PluginError::Io)?;
+        fs::remove_file(self.transaction_path(tool)).map_err(map_io_error)?;
         Ok(())
     }
 
     pub fn verify_installed(&self, tool: ToolId) -> Result<InstalledPlugin, PluginError> {
-        if !self.tool_registered(tool)? {
-            return Err(PluginError::Missing);
-        }
-        self.read_installed_at(tool, &self.tool_dir(tool), true)
+        self.read_installed_at(tool, &self.tool_dir(tool))
     }
 
+    /// Installed and readable regardless of the enabled flag; UI actions that
+    /// require an enabled plugin use `begin_use`.
     pub fn usable_path(&self, tool: ToolId) -> Result<PathBuf, PluginError> {
         Ok(self.verify_installed(tool)?.executable_path)
     }
 
     pub fn begin_use(&self, tool: ToolId) -> Result<PluginUseGuard, PluginError> {
         let lease = self.use_lock(tool)?;
-        self.verify_installed(tool)?;
+        let installed = self.verify_installed(tool)?;
+        if !installed.state.enabled {
+            return Err(PluginError::Disabled);
+        }
         Ok(PluginUseGuard { _lease: lease })
     }
 
-    pub fn acquire_usage(&self, tool: ToolId) -> Result<PluginUseGuard, PluginError> {
-        self.begin_use(tool)
-    }
-
-    pub fn remove(&self, tool: ToolId) -> Result<(), PluginError> {
-        let _mutation = self.mutation_lock(tool)?;
-        self.recover_locked(tool)?;
-        let directory = self.tool_dir(tool);
-        if !directory.exists() {
-            self.register_tool(tool, false)?;
+    pub fn set_enabled(&self, tool: ToolId, enabled: bool) -> Result<(), PluginError> {
+        if self.transaction_path(tool).exists() {
+            self.recover(tool)?;
+        }
+        self.verify_installed(tool)?;
+        let _state = self.state_lock(tool)?;
+        let installed = self.verify_installed(tool)?;
+        if installed.state.enabled == enabled {
             return Ok(());
         }
-        if !self.tool_registered(tool)? {
-            return Err(PluginError::Missing);
-        }
-        remove_registered_dir(&directory, tool)?;
-        self.register_tool(tool, false)
-    }
-
-    /// Explicit rebind for a moved portable installation. Never done by list,
-    /// launch, import preview or an automatic upgrade.
-    pub fn rebind(&self, tool: ToolId) -> Result<(), PluginError> {
-        let _mutation = self.mutation_lock(tool)?;
-        self.recover_locked(tool)?;
-        if !self.tool_registered(tool)? {
-            return Err(PluginError::Missing);
-        }
-        self.read_installed_at(tool, &self.tool_dir(tool), false)?
-            .manifest
-            .validate_for(
-                "windows",
-                &self.inner.architecture,
-                &self.inner.app_version,
-                TOOL_COMMUNICATION_VERSION,
-            )
-            .map_err(|_| PluginError::Incompatible)?;
-        atomic_json(
-            &self.tool_dir(tool).join("binding.json"),
-            &self.current_binding(),
+        atomic_json_in(
+            &self.inner.root,
+            &self.tool_dir(tool).join(STATE_FILE_NAME),
+            &PluginState {
+                schema_version: PLUGIN_STATE_SCHEMA_VERSION,
+                enabled,
+            },
         )
     }
 
-    pub fn recover(&self, tool: ToolId) -> Result<(), PluginError> {
+    pub fn remove(&self, tool: ToolId) -> Result<(), PluginError> {
+        let directory = self.tool_dir(tool);
+        if !directory.exists() && !self.transaction_path(tool).exists() {
+            return Ok(());
+        }
         let _mutation = self.mutation_lock(tool)?;
+        let _state = self.state_lock(tool)?;
+        self.recover_locked(tool)?;
+        let directory = self.tool_dir(tool);
+        if !directory.exists() {
+            return Ok(());
+        }
+        ensure_no_links(&directory)?;
+        if !directory.is_dir() {
+            return Err(PluginError::UnsafePath);
+        }
+        remove_known_dir(&directory, tool)
+    }
+
+    pub fn recover(&self, tool: ToolId) -> Result<(), PluginError> {
+        if !self.transaction_path(tool).exists() {
+            return Ok(());
+        }
+        let _mutation = self.mutation_lock(tool)?;
+        let _state = self.state_lock(tool)?;
         self.recover_locked(tool)
     }
 
     pub fn list(&self) -> Vec<PluginInfo> {
         ToolId::ALL
             .into_iter()
-            .map(|tool| {
-                let directory = self.tool_dir(tool);
-                let binding: Option<PluginBinding> =
-                    read_json(&directory.join("binding.json"), MAX_MANIFEST).ok();
-                let installed = self.verify_installed(tool);
-                let version = self
-                    .read_installed_at(tool, &directory, false)
-                    .ok()
-                    .map(|installed| installed.manifest.version);
-                let status = if self.transaction_path(tool).exists() {
-                    PluginStatus::RecoveryRequired
-                } else if self
-                    .tool_registered(tool)
-                    .is_ok_and(|registered| !registered)
-                {
-                    PluginStatus::NotInstalled
-                } else {
-                    match installed {
-                        Ok(_) => {
-                            if self.mutation_lock(tool).is_err() {
-                                PluginStatus::Busy
-                            } else {
-                                PluginStatus::Available
-                            }
-                        }
-                        Err(PluginError::Missing) if !directory.exists() => {
-                            PluginStatus::NotInstalled
-                        }
-                        Err(PluginError::Missing) => PluginStatus::Missing,
-                        Err(PluginError::Incompatible) => PluginStatus::Incompatible,
-                        Err(PluginError::NeedsRebind) => PluginStatus::NeedsRebind,
-                        Err(PluginError::Busy) => PluginStatus::Busy,
-                        Err(_) => PluginStatus::Untrusted,
-                    }
-                };
-                PluginInfo {
-                    tool,
-                    status,
-                    version,
-                    executable: self.executable_path(tool),
-                    bound_app: binding.map(|b| b.app_path),
-                }
-            })
+            .map(|tool| self.info_for(tool))
             .collect()
     }
 
-    fn current_binding(&self) -> PluginBinding {
-        PluginBinding {
-            schema_version: BINDING_SCHEMA_VERSION,
-            app_path: self.inner.app_path.clone(),
-            installation_id: self.inner.installation_id,
-            app_version: self.inner.app_version.clone(),
+    fn info_for(&self, tool: ToolId) -> PluginInfo {
+        let directory = self.tool_dir(tool);
+        let executable = self.executable_path(tool);
+        let not_installed = PluginInfo {
+            tool,
+            status: PluginStatus::NotInstalled,
+            version: None,
+            executable: executable.clone(),
+        };
+        let metadata = match fs::symlink_metadata(&directory) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return not_installed,
+            Err(_) => {
+                return PluginInfo {
+                    tool,
+                    status: PluginStatus::Missing,
+                    version: None,
+                    executable,
+                };
+            }
+        };
+        if metadata.file_type().is_symlink() || !metadata.is_dir() {
+            return PluginInfo {
+                tool,
+                status: PluginStatus::Missing,
+                version: None,
+                executable,
+            };
+        }
+        let manifest = self.read_manifest_at(tool, &directory).ok();
+        let state = self.read_state_at(&directory).ok();
+        let executable_ok = self.check_executable_at(&executable).is_ok();
+        if manifest.is_none() && state.is_none() && !executable_ok {
+            return not_installed;
+        }
+        let version = manifest.as_ref().map(|manifest| manifest.version.clone());
+        if manifest.is_none()
+            || state.is_none()
+            || !executable_ok
+            || self.transaction_path(tool).exists()
+        {
+            return PluginInfo {
+                tool,
+                status: PluginStatus::Missing,
+                version,
+                executable,
+            };
+        }
+        let state = state.expect("checked above");
+        let status = if !state.enabled {
+            PluginStatus::Disabled
+        } else if self.in_use(tool) {
+            PluginStatus::InUse
+        } else {
+            PluginStatus::Enabled
+        };
+        PluginInfo {
+            tool,
+            status,
+            version,
+            executable,
         }
     }
 
-    fn tool_registered(&self, tool: ToolId) -> Result<bool, PluginError> {
-        let registrations: Registrations =
-            read_json(&self.inner.root.join("registration.json"), MAX_MANIFEST)?;
-        Ok(registrations.plugins.contains(&tool))
+    fn in_use(&self, tool: ToolId) -> bool {
+        match open_lease(&self.lease_path(tool), true) {
+            Ok(_guard) => false,
+            Err(PluginError::Busy) => true,
+            Err(_) => false,
+        }
     }
 
-    fn register_tool(&self, tool: ToolId, installed: bool) -> Result<(), PluginError> {
-        let _lock = registration_lock(&self.inner.root.join(".registration.lock"))?;
-        let path = self.inner.root.join("registration.json");
-        let mut registrations: Registrations = read_json(&path, MAX_MANIFEST)?;
-        if installed && !registrations.plugins.contains(&tool) {
-            registrations.plugins.push(tool);
+    fn ensure_root_exists(&self) -> Result<(), PluginError> {
+        if !self.inner.root.exists() {
+            fs::create_dir_all(&self.inner.root).map_err(map_io_error)?;
         }
-        if !installed {
-            registrations
-                .plugins
-                .retain(|registered| *registered != tool);
+        ensure_no_links(&self.inner.root)?;
+        if !self.inner.root.is_dir() {
+            return Err(PluginError::UnsafePath);
         }
-        atomic_json(&path, &registrations)
+        Ok(())
     }
 
     fn tool_dir(&self, tool: ToolId) -> PathBuf {
-        self.inner.root.join(tool.as_str())
+        tool_directory(&self.inner.root, tool)
     }
+
     fn transaction_path(&self, tool: ToolId) -> PathBuf {
         self.inner
             .root
@@ -583,7 +514,6 @@ impl PluginManager {
         &self,
         tool: ToolId,
         directory: &Path,
-        require_current: bool,
     ) -> Result<InstalledPlugin, PluginError> {
         ensure_no_links(directory)?;
         if !directory.is_dir() {
@@ -591,35 +521,12 @@ impl PluginManager {
         }
         let manifest = self.read_manifest_at(tool, directory)?;
         let executable_path = directory.join(&manifest.executable);
-        let bytes = read_limited(&executable_path, MAX_EXECUTABLE)?;
-        verify_digest(&manifest, &bytes)?;
-        let binding: PluginBinding = read_json(&directory.join("binding.json"), MAX_MANIFEST)?;
-        if binding.schema_version != BINDING_SCHEMA_VERSION
-            || binding.installation_id.is_nil()
-            || !binding.app_path.is_absolute()
-        {
-            return Err(PluginError::InvalidPackage);
-        }
-        if require_current {
-            manifest
-                .validate_for(
-                    "windows",
-                    &self.inner.architecture,
-                    &self.inner.app_version,
-                    TOOL_COMMUNICATION_VERSION,
-                )
-                .map_err(|_| PluginError::Incompatible)?;
-            if binding.app_path != self.inner.app_path
-                || binding.installation_id != self.inner.installation_id
-            {
-                return Err(PluginError::NeedsRebind);
-            }
-            checked_canonical(&binding.app_path).map_err(|_| PluginError::NeedsRebind)?;
-        }
+        self.check_executable_at(&executable_path)?;
+        let state = self.read_state_at(directory)?;
         Ok(InstalledPlugin {
             manifest,
             executable_path,
-            binding,
+            state,
         })
     }
 
@@ -628,23 +535,47 @@ impl PluginManager {
         tool: ToolId,
         directory: &Path,
     ) -> Result<PluginManifest, PluginError> {
-        let key = self
-            .inner
-            .public_key
-            .as_deref()
-            .ok_or(PluginError::Unconfigured)?;
-        let manifest_bytes = read_limited(&directory.join("manifest.json"), MAX_MANIFEST)?;
-        let signature = read_limited(&directory.join("manifest.sig"), MAX_SIGNATURE)?;
-        verify_manifest(key, &manifest_bytes, &signature)?;
+        let bytes = read_limited(&directory.join("manifest.json"), MAX_MANIFEST)?;
         let manifest: PluginManifest =
-            serde_json::from_slice(&manifest_bytes).map_err(|_| PluginError::InvalidPackage)?;
-        manifest
-            .validate()
-            .map_err(|_| PluginError::InvalidPackage)?;
+            serde_json::from_slice(&bytes).map_err(|_| PluginError::Missing)?;
+        manifest.validate().map_err(|_| PluginError::Missing)?;
         if manifest.tool_id != tool || manifest.executable != tool.executable_name() {
-            return Err(PluginError::InvalidPackage);
+            return Err(PluginError::Missing);
         }
         Ok(manifest)
+    }
+
+    fn read_state_at(&self, directory: &Path) -> Result<PluginState, PluginError> {
+        let bytes = match read_limited(&directory.join(STATE_FILE_NAME), MAX_STATE_BYTES) {
+            Ok(bytes) => bytes,
+            Err(PluginError::PermissionDenied) => return Err(PluginError::PermissionDenied),
+            Err(PluginError::Busy) => return Err(PluginError::Busy),
+            Err(_) => return Err(PluginError::Missing),
+        };
+        let state: PluginState =
+            serde_json::from_slice(&bytes).map_err(|_| PluginError::Missing)?;
+        if state.schema_version != PLUGIN_STATE_SCHEMA_VERSION {
+            return Err(PluginError::Missing);
+        }
+        Ok(state)
+    }
+
+    fn check_executable_at(&self, executable: &Path) -> Result<(), PluginError> {
+        ensure_no_links(executable)?;
+        let metadata = fs::symlink_metadata(executable).map_err(|error| {
+            if error.kind() == std::io::ErrorKind::NotFound {
+                PluginError::Missing
+            } else {
+                map_io_error(error)
+            }
+        })?;
+        if !metadata.is_file() || metadata.len() == 0 {
+            return Err(PluginError::Missing);
+        }
+        if metadata.len() > MAX_EXECUTABLE {
+            return Err(PluginError::SizeLimit);
+        }
+        Ok(())
     }
 
     fn recover_locked(&self, tool: ToolId) -> Result<(), PluginError> {
@@ -660,69 +591,138 @@ impl PluginManager {
         let backup = self.transaction_dir(&transaction.backup, tool, "backup")?;
         let destination = self.tool_dir(tool);
         ensure_no_links(&destination)?;
-        // Prefer a complete signed current version; otherwise restore only a
-        // complete signed backup. An interrupted first install is discarded.
-        if self.read_installed_at(tool, &destination, false).is_ok() {
-            self.register_tool(tool, true)?;
+        if self.read_installed_at(tool, &destination).is_ok() {
             if backup.exists() {
-                remove_registered_dir(&backup, tool)?;
+                remove_known_dir(&backup, tool)?;
             }
-        } else if self.read_installed_at(tool, &backup, false).is_ok() {
+            if stage.exists() {
+                remove_known_dir(&stage, tool)?;
+            }
+        } else if self.read_installed_at(tool, &backup).is_ok() {
             if destination.exists() {
-                remove_registered_dir(&destination, tool)?;
+                remove_known_dir(&destination, tool)?;
             }
             fs::rename(&backup, &destination).map_err(|_| PluginError::Recovery)?;
-            self.register_tool(tool, true)?;
-        } else if self.read_installed_at(tool, &stage, false).is_ok() {
-            // A repair may have had no complete old executable. Its confirmed,
-            // fully verified staged replacement is then the recoverable version.
+            if stage.exists() {
+                remove_known_dir(&stage, tool)?;
+            }
+        } else if self.read_installed_at(tool, &stage).is_ok() {
             if destination.exists() {
-                remove_registered_dir(&destination, tool)?;
+                remove_known_dir(&destination, tool)?;
             }
             fs::rename(&stage, &destination).map_err(|_| PluginError::Recovery)?;
-            self.register_tool(tool, true)?;
             if backup.exists() {
-                remove_registered_dir(&backup, tool)?;
+                remove_known_dir(&backup, tool)?;
             }
-        } else if destination.exists() || backup.exists() {
+        } else if destination.exists() || backup.exists() || stage.exists() {
             return Err(PluginError::Recovery);
         }
-        if stage.exists() {
-            remove_registered_dir(&stage, tool)?;
-        }
-        fs::remove_file(transaction_path).map_err(|_| PluginError::Recovery)?;
+        fs::remove_file(transaction_path).map_err(map_io_error)?;
         Ok(())
     }
 
     fn lease_path(&self, tool: ToolId) -> PathBuf {
         self.inner.root.join(format!(".use-{}.lock", tool.as_str()))
     }
+
+    fn state_lock_path(&self, tool: ToolId) -> PathBuf {
+        self.inner
+            .root
+            .join(format!(".state-{}.lock", tool.as_str()))
+    }
+
     fn use_lock(&self, tool: ToolId) -> Result<File, PluginError> {
         open_lease(&self.lease_path(tool), false)
     }
+
     fn mutation_lock(&self, tool: ToolId) -> Result<MutationGuard, PluginError> {
         Ok(MutationGuard {
             _lease: open_lease(&self.lease_path(tool), true)?,
         })
     }
+
+    fn state_lock(&self, tool: ToolId) -> Result<File, PluginError> {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            match open_lease(&self.state_lock_path(tool), true) {
+                Ok(file) => return Ok(file),
+                Err(PluginError::Busy) if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Err(error) => return Err(error),
+            }
+        }
+    }
+}
+
+fn normalize_root(root: &Path) -> Result<(PathBuf, bool), PluginError> {
+    if !root.is_absolute() {
+        return Err(PluginError::UnsafePath);
+    }
+    if root
+        .components()
+        .any(|part| matches!(part, Component::ParentDir | Component::CurDir))
+    {
+        return Err(PluginError::UnsafePath);
+    }
+    let mut missing = Vec::new();
+    let mut cursor = root;
+    let existing = loop {
+        match fs::symlink_metadata(cursor) {
+            Ok(metadata) => {
+                if metadata.file_type().is_symlink() || !metadata.is_dir() {
+                    return Err(PluginError::UnsafePath);
+                }
+                let canonical = fs::canonicalize(cursor).map_err(map_io_error)?;
+                ensure_no_links(&canonical)?;
+                break canonical;
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                let name = cursor.file_name().ok_or(PluginError::UnsafePath)?;
+                #[cfg(windows)]
+                if name.to_string_lossy().contains(':') {
+                    return Err(PluginError::UnsafePath);
+                }
+                missing.push(name.to_os_string());
+                cursor = cursor.parent().ok_or(PluginError::UnsafePath)?;
+            }
+            Err(error) => return Err(map_io_error(error)),
+        }
+    };
+    let existed = missing.is_empty();
+    let mut normalized = existing;
+    for part in missing.into_iter().rev() {
+        normalized.push(part);
+    }
+    Ok((normalized, existed))
 }
 
 fn open_lease(path: &Path, exclusive: bool) -> Result<File, PluginError> {
     ensure_no_links(path)?;
     let mut options = OpenOptions::new();
     options.read(true).write(true).create(true).truncate(false);
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::OpenOptionsExt;
-        // Shared usage leases coexist; an exclusive mutation conflicts with
-        // every usage lease. The kernel releases all leases after a crash.
-        options.share_mode(if exclusive {
-            0
-        } else {
-            0x00000001 | 0x00000002
-        });
-    }
-    let file = options.open(path).map_err(|_| PluginError::Busy)?;
+    apply_lease_sharing(&mut options, exclusive);
+    let file = match options.open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
+            // An administrator may install plugins in a read-only directory.
+            // Existing lock files stay readable so other users can hold leases.
+            let mut fallback = OpenOptions::new();
+            fallback.read(true);
+            apply_lease_sharing(&mut fallback, exclusive);
+            fallback.open(path).map_err(|error| {
+                if is_file_busy(&error) {
+                    PluginError::Busy
+                } else if error.kind() == std::io::ErrorKind::NotFound {
+                    PluginError::PermissionDenied
+                } else {
+                    map_io_error(error)
+                }
+            })?
+        }
+        Err(error) if is_file_busy(&error) => return Err(PluginError::Busy),
+        Err(error) => return Err(map_io_error(error)),
+    };
     #[cfg(not(windows))]
     {
         let result = if exclusive {
@@ -735,62 +735,20 @@ fn open_lease(path: &Path, exclusive: bool) -> Result<File, PluginError> {
     Ok(file)
 }
 
-fn registration_lock(path: &Path) -> Result<File, PluginError> {
-    // Startup and different plugins may briefly share the registration file.
-    // Wait for that internal transaction without changing plugin busy semantics.
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
-    loop {
-        match open_lease(path, true) {
-            Ok(file) => return Ok(file),
-            Err(PluginError::Busy) if std::time::Instant::now() < deadline => {
-                std::thread::sleep(std::time::Duration::from_millis(10));
-            }
-            Err(error) => return Err(error),
-        }
-    }
+#[cfg(windows)]
+fn apply_lease_sharing(options: &mut OpenOptions, exclusive: bool) {
+    use std::os::windows::fs::OpenOptionsExt;
+    options.share_mode(if exclusive { 0 } else { 0x00000001 | 0x00000002 });
 }
 
-fn verify_manifest(key: &str, bytes: &[u8], signature: &[u8]) -> Result<(), PluginError> {
-    let signature = std::str::from_utf8(signature).map_err(|_| PluginError::Signature)?;
-    let mut signed = PLUGIN_SIGNING_CONTEXT.to_vec();
-    signed.extend_from_slice(bytes);
-    pipit_updater::verify_detached_ed25519(key, signature, &signed)
-        .map_err(|_| PluginError::Signature)
-}
-
-fn verify_digest(manifest: &PluginManifest, bytes: &[u8]) -> Result<(), PluginError> {
-    let actual = format!("{:x}", Sha256::digest(bytes));
-    if actual != manifest.sha256.to_ascii_lowercase() || bytes.is_empty() {
-        return Err(PluginError::Integrity);
-    }
-    if bytes.len() < 64 || &bytes[..2] != b"MZ" {
-        return Err(PluginError::InvalidPackage);
-    }
-    let pe_at = u32::from_le_bytes(
-        bytes[60..64]
-            .try_into()
-            .map_err(|_| PluginError::InvalidPackage)?,
-    ) as usize;
-    let pe = bytes
-        .get(pe_at..pe_at.checked_add(6).ok_or(PluginError::InvalidPackage)?)
-        .ok_or(PluginError::InvalidPackage)?;
-    if &pe[..4] != b"PE\0\0" {
-        return Err(PluginError::InvalidPackage);
-    }
-    let machine = u16::from_le_bytes([pe[4], pe[5]]);
-    if !matches!(
-        (manifest.architecture.as_str(), machine),
-        ("x86_64", 0x8664) | ("aarch64", 0xaa64)
-    ) {
-        return Err(PluginError::Incompatible);
-    }
-    Ok(())
-}
+#[cfg(not(windows))]
+fn apply_lease_sharing(_options: &mut OpenOptions, _exclusive: bool) {}
 
 // Reject oversized or unusually complex central directories before ZipArchive
-// allocates metadata. Official packages have three flat entries and no comment.
+// allocates metadata. New packages have two raw entries; legacy packages may
+// also contain manifest.sig, which is ignored.
 fn package_preflight(file: &File) -> Result<(), PluginError> {
-    let len = file.metadata().map_err(|_| PluginError::Io)?.len();
+    let len = file.metadata().map_err(map_io_error)?.len();
     if !(22..=MAX_PACKAGE).contains(&len) {
         return Err(if len > MAX_PACKAGE {
             PluginError::SizeLimit
@@ -798,7 +756,7 @@ fn package_preflight(file: &File) -> Result<(), PluginError> {
             PluginError::InvalidPackage
         });
     }
-    let mut file = file.try_clone().map_err(|_| PluginError::Io)?;
+    let mut file = file.try_clone().map_err(map_io_error)?;
     file.seek(SeekFrom::End(-22))
         .map_err(|_| PluginError::InvalidPackage)?;
     let mut end = [0u8; 22];
@@ -806,18 +764,19 @@ fn package_preflight(file: &File) -> Result<(), PluginError> {
         .map_err(|_| PluginError::InvalidPackage)?;
     let u16_at = |at| u16::from_le_bytes([end[at], end[at + 1]]);
     let u32_at = |at| u32::from_le_bytes([end[at], end[at + 1], end[at + 2], end[at + 3]]);
+    let entries = u16_at(10) as usize;
     if &end[..4] != b"PK\x05\x06"
         || u16_at(4) != 0
         || u16_at(6) != 0
-        || u16_at(8) != 3
-        || u16_at(10) != 3
+        || u16_at(8) as usize != entries
+        || !(2..=3).contains(&entries)
         || u16_at(20) != 0
     {
         return Err(PluginError::InvalidPackage);
     }
     let central_len = u32_at(12) as u64;
     let central_at = u32_at(16) as u64;
-    if central_len > 2048 || central_at.checked_add(central_len) != Some(len - 22) {
+    if central_len > 4096 || central_at.checked_add(central_len) != Some(len - 22) {
         return Err(PluginError::InvalidPackage);
     }
     file.seek(SeekFrom::Start(central_at))
@@ -827,7 +786,7 @@ fn package_preflight(file: &File) -> Result<(), PluginError> {
         .map_err(|_| PluginError::InvalidPackage)?;
     let mut at = 0;
     let mut raw_names = HashSet::new();
-    for _ in 0..3 {
+    for _ in 0..entries {
         if at + 46 > central.len() || &central[at..at + 4] != b"PK\x01\x02" {
             return Err(PluginError::InvalidPackage);
         }
@@ -844,8 +803,6 @@ fn package_preflight(file: &File) -> Result<(), PluginError> {
         if read_u16(8) & 1 != 0 {
             return Err(PluginError::InvalidPackage);
         }
-        // DOS directory and Windows reparse attributes cannot describe a
-        // registered ordinary executable, manifest or detached signature.
         if read_u32(38) & (0x10 | 0x400) != 0 {
             return Err(PluginError::InvalidPackage);
         }
@@ -854,7 +811,8 @@ fn package_preflight(file: &File) -> Result<(), PluginError> {
             return Err(PluginError::InvalidPackage);
         }
         let central_name = &central[at + 46..at + 46 + read_u16(28)];
-        if !raw_names.insert(central_name.to_vec())
+        let lower = central_name.to_ascii_lowercase();
+        if !raw_names.insert(lower)
             || (central_name != b"manifest.json"
                 && central_name != b"manifest.sig"
                 && !ToolId::ALL
@@ -912,8 +870,6 @@ fn ensure_no_links(path: &Path) -> Result<(), PluginError> {
     let mut prefix = PathBuf::new();
     for part in path.components() {
         prefix.push(part.as_os_str());
-        // A drive/device prefix alone (notably \\?\C:) is not an openable
-        // path. Inspect it after its RootDir has been appended.
         if matches!(part, Component::Prefix(_)) {
             continue;
         }
@@ -927,6 +883,9 @@ fn ensure_no_links(path: &Path) -> Result<(), PluginError> {
             Ok(metadata) => metadata,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
             Err(error) if is_file_busy(&error) => return Err(PluginError::Busy),
+            Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
+                return Err(PluginError::PermissionDenied);
+            }
             Err(_) => return Err(PluginError::Io),
         };
         if metadata.file_type().is_symlink() {
@@ -943,23 +902,6 @@ fn ensure_no_links(path: &Path) -> Result<(), PluginError> {
     Ok(())
 }
 
-fn make_private_directory(path: &Path) -> Result<(), PluginError> {
-    #[cfg(windows)]
-    pipit_plugin_ipc::windows::apply_private_directory_acl(path).map_err(|_| PluginError::Io)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(path, fs::Permissions::from_mode(0o700))
-            .map_err(|_| PluginError::Io)?;
-    }
-    Ok(())
-}
-
-fn checked_canonical(path: &Path) -> Result<PathBuf, PluginError> {
-    ensure_no_links(path)?;
-    fs::canonicalize(path).map_err(|_| PluginError::Missing)
-}
-
 fn read_limited(path: &Path, limit: u64) -> Result<Vec<u8>, PluginError> {
     ensure_no_links(path)?;
     let file = File::open(path).map_err(|error| {
@@ -968,26 +910,39 @@ fn read_limited(path: &Path, limit: u64) -> Result<Vec<u8>, PluginError> {
         } else {
             match error.kind() {
                 std::io::ErrorKind::NotFound => PluginError::Missing,
-                std::io::ErrorKind::PermissionDenied => PluginError::Busy,
+                std::io::ErrorKind::PermissionDenied => PluginError::PermissionDenied,
                 _ => PluginError::Io,
             }
         }
     })?;
-    let metadata = file.metadata().map_err(|_| PluginError::Io)?;
+    let metadata = file.metadata().map_err(map_io_error)?;
     if metadata.len() > limit {
         return Err(PluginError::SizeLimit);
     }
-    if !metadata.is_file() {
-        return Err(PluginError::InvalidPackage);
+    if !metadata.is_file() || metadata.len() == 0 {
+        return Err(PluginError::Missing);
     }
     let mut bytes = Vec::new();
     file.take(limit + 1)
         .read_to_end(&mut bytes)
-        .map_err(|_| PluginError::Io)?;
+        .map_err(map_io_error)?;
     if bytes.len() as u64 > limit {
         return Err(PluginError::SizeLimit);
     }
     Ok(bytes)
+}
+
+fn map_io_error(error: std::io::Error) -> PluginError {
+    if is_file_busy(&error) {
+        return PluginError::Busy;
+    }
+    match error.kind() {
+        std::io::ErrorKind::NotFound => PluginError::Missing,
+        std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::ReadOnlyFilesystem => {
+            PluginError::PermissionDenied
+        }
+        _ => PluginError::Io,
+    }
 }
 
 fn is_file_busy(error: &std::io::Error) -> bool {
@@ -1011,9 +966,9 @@ fn write_new(path: &Path, bytes: &[u8]) -> Result<(), PluginError> {
         .write(true)
         .create_new(true)
         .open(path)
-        .map_err(|_| PluginError::Io)?;
-    file.write_all(bytes).map_err(|_| PluginError::Io)?;
-    file.sync_all().map_err(|_| PluginError::Io)
+        .map_err(map_io_error)?;
+    file.write_all(bytes).map_err(map_io_error)?;
+    file.sync_all().map_err(map_io_error)
 }
 
 fn write_json_new<T: Serialize>(path: &Path, value: &T) -> Result<(), PluginError> {
@@ -1024,40 +979,59 @@ fn write_json_new<T: Serialize>(path: &Path, value: &T) -> Result<(), PluginErro
 }
 
 fn atomic_json<T: Serialize>(path: &Path, value: &T) -> Result<(), PluginError> {
+    let temporary_dir = path.parent().ok_or(PluginError::UnsafePath)?;
+    atomic_json_in(temporary_dir, path, value)
+}
+
+fn atomic_json_in<T: Serialize>(
+    temporary_dir: &Path,
+    path: &Path,
+    value: &T,
+) -> Result<(), PluginError> {
     ensure_no_links(path)?;
-    let temporary = path.with_file_name(format!(".json-{}.tmp", Uuid::new_v4()));
-    write_json_new(&temporary, value)?;
-    // Windows std::fs::rename replaces an existing file atomically.
-    if let Err(_error) = fs::rename(&temporary, path) {
+    ensure_no_links(temporary_dir)?;
+    let temporary = temporary_dir.join(format!(".json-{}.tmp", Uuid::new_v4()));
+    if let Err(error) = write_json_new(&temporary, value) {
+        let _ = fs::remove_file(&temporary);
+        return Err(error);
+    }
+    if fs::rename(&temporary, path).is_err() {
         let _ = fs::remove_file(&temporary);
         return Err(PluginError::Io);
     }
     Ok(())
 }
 
-fn remove_registered_dir(directory: &Path, tool: ToolId) -> Result<(), PluginError> {
+fn remove_known_dir(directory: &Path, tool: ToolId) -> Result<(), PluginError> {
+    if !directory.exists() {
+        return Ok(());
+    }
     ensure_no_links(directory)?;
-    // A locked executable is checked before deleting its registration.
-    for name in std::iter::once(tool.executable_name()).chain(REGISTERED_FILES) {
+    if !directory.is_dir() {
+        return Err(PluginError::UnsafePath);
+    }
+    for name in std::iter::once(tool.executable_name()).chain(KNOWN_FILES) {
         let path = directory.join(name);
         ensure_no_links(&path)?;
-        if path.exists() {
-            fs::remove_file(path).map_err(|_| PluginError::Busy)?;
+        match fs::remove_file(&path) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(map_io_error(error)),
         }
     }
-    // Unknown files remain untouched; never recursively delete a plugin path.
     match fs::remove_dir(directory) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::DirectoryNotEmpty => Ok(()),
-        Err(_) => Err(PluginError::Io),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(map_io_error(error)),
     }
 }
 
-fn ensure_registered_entries_only(directory: &Path, tool: ToolId) -> Result<(), PluginError> {
-    for entry in fs::read_dir(directory).map_err(|_| PluginError::Io)? {
-        let entry = entry.map_err(|_| PluginError::Io)?;
+fn ensure_known_entries_only(directory: &Path, tool: ToolId) -> Result<(), PluginError> {
+    for entry in fs::read_dir(directory).map_err(map_io_error)? {
+        let entry = entry.map_err(map_io_error)?;
         let name = entry.file_name();
-        if !REGISTERED_FILES
+        if !KNOWN_FILES
             .into_iter()
             .chain(std::iter::once(tool.executable_name()))
             .any(|allowed| name == std::ffi::OsStr::new(allowed))
@@ -1065,7 +1039,7 @@ fn ensure_registered_entries_only(directory: &Path, tool: ToolId) -> Result<(), 
             return Err(PluginError::UnsafePath);
         }
         ensure_no_links(&entry.path())?;
-        if !entry.file_type().map_err(|_| PluginError::Io)?.is_file() {
+        if !entry.file_type().map_err(map_io_error)?.is_file() {
             return Err(PluginError::UnsafePath);
         }
     }
@@ -1081,22 +1055,12 @@ impl pipit_core::external_plugin_service::ExternalPluginService for PluginManage
                 tool: info.tool,
                 version: info.version,
                 executable: info.executable,
-                bound_app: info.bound_app,
                 status: match info.status {
                     PluginStatus::NotInstalled => Status::NotInstalled,
-                    PluginStatus::Available => Status::Ready,
-                    PluginStatus::Busy => Status::Busy,
+                    PluginStatus::Enabled => Status::Enabled,
+                    PluginStatus::Disabled => Status::Disabled,
                     PluginStatus::Missing => Status::Missing,
-                    PluginStatus::Untrusted => {
-                        if self.inner.public_key.is_none() {
-                            Status::Unconfigured
-                        } else {
-                            Status::Invalid
-                        }
-                    }
-                    PluginStatus::Incompatible => Status::Incompatible,
-                    PluginStatus::NeedsRebind => Status::BindingChanged,
-                    PluginStatus::RecoveryRequired => Status::Invalid,
+                    PluginStatus::InUse => Status::InUse,
                 },
             })
             .collect()
@@ -1109,10 +1073,12 @@ impl pipit_core::external_plugin_service::ExternalPluginService for PluginManage
         pipit_core::external_plugin_service::PluginPreview,
         pipit_core::external_plugin_service::PluginError,
     > {
-        let verified = PluginManager::preview_package(self, source).map_err(service_error)?;
+        let package = PluginManager::preview_package(self, source).map_err(service_error)?;
+        let destination = self.executable_path(package.manifest.tool_id);
         Ok(pipit_core::external_plugin_service::PluginPreview {
-            manifest: verified.manifest,
+            manifest: package.manifest,
             source: source.to_owned(),
+            destination,
         })
     }
 
@@ -1121,22 +1087,27 @@ impl pipit_core::external_plugin_service::ExternalPluginService for PluginManage
         preview: &pipit_core::external_plugin_service::PluginPreview,
     ) -> Result<(), pipit_core::external_plugin_service::PluginError> {
         use pipit_core::external_plugin_service::PluginError as Error;
-        let verified =
-            PluginManager::preview_package(self, &preview.source).map_err(service_error)?;
-        if serde_json::to_vec(&verified.manifest).map_err(|_| Error::InvalidPackage)?
-            != serde_json::to_vec(&preview.manifest).map_err(|_| Error::InvalidPackage)?
+        let package = PluginManager::preview_package(self, &preview.source).map_err(service_error)?;
+        if package.manifest != preview.manifest
+            || package.manifest.tool_id.executable_name() != preview.manifest.executable
         {
             return Err(Error::InvalidPackage);
         }
-        PluginManager::install(self, verified).map_err(service_error)
+        PluginManager::install(self, package).map_err(service_error)
+    }
+
+    fn set_enabled(
+        &self,
+        tool: ToolId,
+        enabled: bool,
+    ) -> Result<(), pipit_core::external_plugin_service::PluginError> {
+        PluginManager::set_enabled(self, tool, enabled).map_err(service_error)
     }
 
     fn remove(&self, tool: ToolId) -> Result<(), pipit_core::external_plugin_service::PluginError> {
         PluginManager::remove(self, tool).map_err(service_error)
     }
-    fn rebind(&self, tool: ToolId) -> Result<(), pipit_core::external_plugin_service::PluginError> {
-        PluginManager::rebind(self, tool).map_err(service_error)
-    }
+
     fn usable_path(
         &self,
         tool: ToolId,
@@ -1148,17 +1119,15 @@ impl pipit_core::external_plugin_service::ExternalPluginService for PluginManage
 fn service_error(error: PluginError) -> pipit_core::external_plugin_service::PluginError {
     use pipit_core::external_plugin_service::PluginError as Error;
     match error {
-        PluginError::Unconfigured => Error::Unconfigured,
         PluginError::InvalidPackage => Error::InvalidPackage,
         PluginError::SizeLimit => Error::SizeLimit,
-        PluginError::Signature => Error::InvalidSignature,
-        PluginError::Integrity => Error::Integrity,
-        PluginError::Incompatible => Error::Incompatible,
         PluginError::UnsafePath => Error::UnsafePath,
+        PluginError::PermissionDenied => Error::PermissionDenied,
+        PluginError::Disabled => Error::Disabled,
         PluginError::Busy => Error::Busy,
-        PluginError::Missing => Error::NotInstalled,
-        PluginError::NeedsRebind => Error::BindingChanged,
-        PluginError::Recovery | PluginError::Io => Error::Io,
+        PluginError::Missing => Error::Missing,
+        PluginError::Recovery => Error::Recovery,
+        PluginError::Io => Error::Io,
     }
 }
 

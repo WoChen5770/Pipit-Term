@@ -75,13 +75,12 @@ mod tests {
                 SettingsIcon::Highlighting,
                 SettingsIcon::Interaction,
                 SettingsIcon::Network,
-                #[cfg(target_os = "windows")]
-                SettingsIcon::ExternalLink,
                 SettingsIcon::Vault,
                 SettingsIcon::Cloud,
                 SettingsIcon::History,
                 SettingsIcon::Ai,
                 SettingsIcon::Mcp,
+                SettingsIcon::ExternalLink,
                 SettingsIcon::Keyboard,
             ],
         );

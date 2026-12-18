@@ -7,7 +7,7 @@
 use std::fmt;
 use std::net::Ipv6Addr;
 
-use semver::{Version, VersionReq};
+use semver::Version;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 use zeroize::{Zeroize, Zeroizing};
@@ -67,22 +67,25 @@ impl ToolId {
     }
 
     pub const fn executable_name(self) -> &'static str {
-        match self {
-            Self::Xshell => "pipit-xshell.exe",
-            Self::Putty => "pipit-putty.exe",
-            Self::Winscp => "pipit-winscp.exe",
-            Self::Filezilla => "pipit-filezilla.exe",
-            Self::Xftp => "pipit-xftp.exe",
+        #[cfg(windows)]
+        {
+            match self {
+                Self::Xshell => "pipit-xshell.exe",
+                Self::Putty => "pipit-putty.exe",
+                Self::Winscp => "pipit-winscp.exe",
+                Self::Filezilla => "pipit-filezilla.exe",
+                Self::Xftp => "pipit-xftp.exe",
+            }
         }
-    }
-
-    pub const fn unix_executable_name(self) -> &'static str {
-        match self {
-            Self::Xshell => "pipit-xshell",
-            Self::Putty => "pipit-putty",
-            Self::Winscp => "pipit-winscp",
-            Self::Filezilla => "pipit-filezilla",
-            Self::Xftp => "pipit-xftp",
+        #[cfg(not(windows))]
+        {
+            match self {
+                Self::Xshell => "pipit-xshell",
+                Self::Putty => "pipit-putty",
+                Self::Winscp => "pipit-winscp",
+                Self::Filezilla => "pipit-filezilla",
+                Self::Xftp => "pipit-xftp",
+            }
         }
     }
 
@@ -120,21 +123,15 @@ impl ToolProtocol {
     }
 }
 
-/// Signed package metadata. The signature covers the original manifest bytes,
-/// rather than a reserialization of this type.
+/// Display metadata shipped inside a plugin package. Legacy fields from older
+/// packages are ignored during decoding and never gate installation.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct PluginManifest {
     pub format_version: u32,
     pub tool_id: ToolId,
     pub version: String,
     pub purpose: ToolProtocol,
-    pub platform: String,
-    pub architecture: String,
-    pub app_version_range: String,
-    pub communication_version: u32,
     pub executable: String,
-    pub sha256: String,
 }
 
 impl PluginManifest {
@@ -142,67 +139,19 @@ impl PluginManifest {
         if self.format_version != PLUGIN_FORMAT_VERSION {
             return Err(ExternalToolValidationError::UnsupportedFormat);
         }
-        if self.communication_version != TOOL_COMMUNICATION_VERSION {
-            return Err(ExternalToolValidationError::UnsupportedCommunicationVersion);
-        }
         if self.purpose != self.tool_id.protocol() {
             return Err(ExternalToolValidationError::ProtocolMismatch);
         }
         if self.version.len() > 64
             || self.version.trim() != self.version
             || Version::parse(&self.version).is_err()
-            || self.app_version_range.len() > 128
-            || self.app_version_range.trim() != self.app_version_range
-            || VersionReq::parse(&self.app_version_range).is_err()
         {
             return Err(ExternalToolValidationError::InvalidVersion);
         }
-        let expected_executable = match self.platform.as_str() {
-            "windows" => self.tool_id.executable_name(),
-            "macos" => self.tool_id.unix_executable_name(),
-            _ => return Err(ExternalToolValidationError::UnsupportedPlatform),
-        };
-        if !matches!(self.architecture.as_str(), "x86_64" | "aarch64") {
-            return Err(ExternalToolValidationError::UnsupportedArchitecture);
-        }
-        if self.executable != expected_executable {
+        if self.executable != self.tool_id.executable_name() {
             return Err(ExternalToolValidationError::InvalidExecutable);
         }
-        if self.sha256.len() != 64 || !self.sha256.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-            return Err(ExternalToolValidationError::InvalidDigest);
-        }
         Ok(())
-    }
-
-    pub fn validate_for(
-        &self,
-        platform: &str,
-        architecture: &str,
-        app_version: &str,
-        communication_version: u32,
-    ) -> Result<(), ExternalToolValidationError> {
-        self.validate()?;
-        if self.platform != platform {
-            return Err(ExternalToolValidationError::UnsupportedPlatform);
-        }
-        if self.architecture != architecture {
-            return Err(ExternalToolValidationError::UnsupportedArchitecture);
-        }
-        if self.communication_version != communication_version {
-            return Err(ExternalToolValidationError::UnsupportedCommunicationVersion);
-        }
-        if !self.is_compatible(app_version) {
-            return Err(ExternalToolValidationError::IncompatibleAppVersion);
-        }
-        Ok(())
-    }
-
-    pub fn is_compatible(&self, app_version: &str) -> bool {
-        self.validate().is_ok()
-            && Version::parse(app_version)
-                .ok()
-                .zip(VersionReq::parse(&self.app_version_range).ok())
-                .is_some_and(|(version, requirement)| requirement.matches(&version))
     }
 }
 
@@ -492,6 +441,7 @@ pub enum ToolResultCode {
     Completed,
     Cancelled,
     Rejected,
+    PluginUnavailable,
     InvalidRequest,
     DeliveryFailed,
     Expired,
@@ -516,6 +466,9 @@ impl ToolResultCode {
             Self::Completed => "The tool session ended normally",
             Self::Cancelled => "The tool request was cancelled",
             Self::Rejected => "The tool request was rejected",
+            Self::PluginUnavailable => {
+                "The tool plugin is disabled or unavailable. Enable or reimport it in Plugin Management."
+            }
             Self::InvalidRequest => "The tool request is invalid",
             Self::DeliveryFailed => "The tool request could not be delivered securely",
             Self::Expired => "The tool request expired",
@@ -568,18 +521,10 @@ pub enum ExternalToolValidationError {
     UnsupportedCommunicationVersion,
     #[error("Tool purpose does not match its declared protocol")]
     ProtocolMismatch,
-    #[error("Invalid plugin version or application version range")]
+    #[error("Invalid plugin version")]
     InvalidVersion,
-    #[error("The plugin does not support this application version")]
-    IncompatibleAppVersion,
-    #[error("The plugin platform is not supported")]
-    UnsupportedPlatform,
-    #[error("The plugin architecture is not supported")]
-    UnsupportedArchitecture,
     #[error("Invalid plugin executable name")]
     InvalidExecutable,
-    #[error("Invalid plugin executable digest")]
-    InvalidDigest,
     #[error("Invalid tool request identifier")]
     InvalidRequestId,
     #[error("Invalid tool connection endpoint")]
@@ -610,12 +555,7 @@ mod tests {
             tool_id,
             version: "1.2.3".into(),
             purpose: tool_id.protocol(),
-            platform: "windows".into(),
-            architecture: "x86_64".into(),
-            app_version_range: ">=0.1.0, <0.2.0".into(),
-            communication_version: TOOL_COMMUNICATION_VERSION,
             executable: tool_id.executable_name().into(),
-            sha256: "ab".repeat(32),
         }
     }
 
@@ -642,7 +582,11 @@ mod tests {
             );
             assert_eq!(
                 tool.executable_name(),
-                format!("pipit-{}.exe", tool.as_str())
+                if cfg!(windows) {
+                    format!("pipit-{}.exe", tool.as_str())
+                } else {
+                    format!("pipit-{}", tool.as_str())
+                }
             );
             assert!(manifest(tool).validate().is_ok());
         }
@@ -653,27 +597,18 @@ mod tests {
     }
 
     #[test]
-    fn manifest_checks_semver_ranges_and_full_environment() {
+    fn manifest_checks_display_metadata_and_ignores_legacy_fields() {
         let manifest = manifest(ToolId::Winscp);
-        assert!(
+        assert!(manifest.validate().is_ok());
+        let mut legacy = serde_json::to_value(&manifest).unwrap();
+        legacy["platform"] = "windows".into();
+        legacy["architecture"] = "x86_64".into();
+        legacy["app_version_range"] = ">=0.1.0, <0.2.0".into();
+        legacy["communication_version"] = 1.into();
+        legacy["sha256"] = "ab".repeat(32).into();
+        assert_eq!(
+            serde_json::from_value::<PluginManifest>(legacy).unwrap(),
             manifest
-                .validate_for("windows", "x86_64", "0.1.9", 1)
-                .is_ok()
-        );
-        assert!(!manifest.is_compatible("0.2.0"));
-        assert!(!manifest.is_compatible("0.1.9-beta.1"));
-        assert!(!manifest.is_compatible("not-a-version"));
-        assert_eq!(
-            manifest.validate_for("macos", "x86_64", "0.1.0", 1),
-            Err(ExternalToolValidationError::UnsupportedPlatform)
-        );
-        assert_eq!(
-            manifest.validate_for("windows", "aarch64", "0.1.0", 1),
-            Err(ExternalToolValidationError::UnsupportedArchitecture)
-        );
-        assert_eq!(
-            manifest.validate_for("windows", "x86_64", "0.1.0", 2),
-            Err(ExternalToolValidationError::UnsupportedCommunicationVersion)
         );
     }
 
@@ -700,12 +635,6 @@ mod tests {
             Err(ExternalToolValidationError::ProtocolMismatch)
         );
         changed = original.clone();
-        changed.sha256 = "gg".repeat(32);
-        assert_eq!(
-            changed.validate(),
-            Err(ExternalToolValidationError::InvalidDigest)
-        );
-        changed = original.clone();
         changed.format_version += 1;
         assert_eq!(
             changed.validate(),
@@ -716,22 +645,6 @@ mod tests {
         assert_eq!(
             changed.validate(),
             Err(ExternalToolValidationError::InvalidVersion)
-        );
-        let mut json = serde_json::to_value(original).unwrap();
-        json["install_script"] = "run.cmd".into();
-        assert!(serde_json::from_value::<PluginManifest>(json).is_err());
-    }
-
-    #[test]
-    fn manifest_preserves_cross_platform_contract_without_windows_paths() {
-        let mut manifest = manifest(ToolId::Xftp);
-        manifest.platform = "macos".into();
-        manifest.architecture = "aarch64".into();
-        manifest.executable = ToolId::Xftp.unix_executable_name().into();
-        assert!(
-            manifest
-                .validate_for("macos", "aarch64", "0.1.0", 1)
-                .is_ok()
         );
     }
 

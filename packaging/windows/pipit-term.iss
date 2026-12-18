@@ -129,11 +129,20 @@ end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
-  VaultDir, SettingsDir: String;
+  VaultDir, SettingsDir, PluginsDir: String;
   Failed: Boolean;
 begin
   if (CurUninstallStep <> usPostUninstall) or UninstallSilent then
     Exit;
+
+  { Automatic uninstall during an upgrade is silent, so this only clears
+    application-managed plugins on an interactive full uninstall. }
+  PluginsDir := ExpandConstant('{app}\plugins');
+  if DirExists(PluginsDir) then
+  begin
+    if not DelTree(PluginsDir, True, True, True) then
+      Log('Could not delete ' + PluginsDir);
+  end;
 
   VaultDir := ExpandConstant('{localappdata}\PipitTTY');
   SettingsDir := ExpandConstant('{userappdata}\pipit');

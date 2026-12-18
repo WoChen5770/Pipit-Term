@@ -8,13 +8,10 @@ use crate::external_tools::{PluginManifest, ToolId};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PluginStatus {
     NotInstalled,
-    Ready,
+    Enabled,
+    Disabled,
     Missing,
-    Invalid,
-    Incompatible,
-    Busy,
-    BindingChanged,
-    Unconfigured,
+    InUse,
 }
 
 #[derive(Debug, Clone)]
@@ -23,52 +20,46 @@ pub struct PluginInfo {
     pub version: Option<String>,
     pub status: PluginStatus,
     pub executable: PathBuf,
-    pub bound_app: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone)]
 pub struct PluginPreview {
     pub manifest: PluginManifest,
     pub source: PathBuf,
+    pub destination: PathBuf,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PluginError {
-    Unconfigured,
     InvalidPackage,
-    InvalidSignature,
-    Integrity,
-    Incompatible,
-    UnsafePath,
     SizeLimit,
+    UnsafePath,
+    PermissionDenied,
+    Disabled,
     Busy,
-    NotInstalled,
-    BindingChanged,
+    Missing,
+    Recovery,
     Io,
 }
 
 impl fmt::Display for PluginError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
-            Self::Unconfigured => "This build has no configured plugin signing key.",
-            Self::InvalidPackage => "The plugin package format is invalid.",
-            Self::InvalidSignature => {
-                "The plugin signature is invalid. Download the official package again."
-            }
-            Self::Integrity => "The plugin executable does not match its signed manifest.",
-            Self::Incompatible => {
-                "The plugin does not support this platform, architecture, or application version."
-            }
-            Self::UnsafePath => {
-                "The plugin contains an unsafe path or its installation directory is redirected."
-            }
+            Self::InvalidPackage => "The plugin package format is invalid or damaged.",
             Self::SizeLimit => "The plugin package exceeds the supported size.",
-            Self::Busy => "The plugin is in use. Close its sessions and retry.",
-            Self::NotInstalled => "The plugin is not installed. Import its official package first.",
-            Self::BindingChanged => {
-                "The bound application has moved or changed. Confirm a new binding in Settings."
+            Self::UnsafePath => {
+                "The plugin contains an unsafe path or file type, or the destination directory contains other files."
             }
-            Self::Io => "The plugin files could not be read or replaced. Check access and retry.",
+            Self::PermissionDenied => "The plugin directory is not writable.",
+            Self::Disabled => "The tool plugin is disabled. Enable it in Plugin Management.",
+            Self::Busy => "The plugin is in use. Close its sessions and retry.",
+            Self::Missing => "The plugin files or state are missing. Import it again.",
+            Self::Recovery => {
+                "The previous plugin update could not be recovered. Keep the existing files and retry."
+            }
+            Self::Io => {
+                "The plugin files could not be read or replaced. Check access and retry."
+            }
         })
     }
 }
@@ -82,7 +73,7 @@ pub trait ExternalPluginService: Send + Sync {
     fn preview_package(&self, path: &Path) -> Result<PluginPreview, PluginError>;
     /// Reverify the source and compare it to the preview before installing.
     fn install(&self, preview: &PluginPreview) -> Result<(), PluginError>;
+    fn set_enabled(&self, tool: ToolId, enabled: bool) -> Result<(), PluginError>;
     fn remove(&self, tool: ToolId) -> Result<(), PluginError>;
-    fn rebind(&self, tool: ToolId) -> Result<(), PluginError>;
     fn usable_path(&self, tool: ToolId) -> Result<PathBuf, PluginError>;
 }

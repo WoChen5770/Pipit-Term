@@ -54,7 +54,6 @@ jobs:
         shell: pwsh
         env:
           PIPIT_VERSION: ${{ steps.ver.outputs.version }}
-          PIPIT_PLUGIN_ED25519_KEY: ${{ vars.PIPIT_PLUGIN_ED25519_KEY }}
         run: ./scripts/package-windows.ps1
 
       - name: Upload Windows installer and portable artifacts

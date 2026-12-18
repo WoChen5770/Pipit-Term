@@ -23,7 +23,6 @@ use tracing::info;
 use main_window::MainWindow;
 #[cfg(windows)]
 use pipit_app::external_handoff::{self, ServiceConfig, StartOutcome, WorkbenchControl};
-#[cfg(windows)]
 use pipit_app::external_plugins::PluginManager;
 
 fn main() {
@@ -56,29 +55,29 @@ fn main() {
     let (tool_tx, mut tool_rx) = tokio::sync::mpsc::channel(8);
     #[cfg(windows)]
     let (control_tx, mut control_rx) = tokio::sync::mpsc::channel(8);
-    #[cfg(windows)]
-    let plugins = Some(Arc::new(PluginManager::configured().unwrap_or_else(|error| {
-        eprintln!("Could not initialize external tool services: {error}");
+    let plugins = Arc::new(PluginManager::configured().unwrap_or_else(|error| {
+        eprintln!("Could not initialize plugin management: {error}");
         std::process::exit(1);
-    })));
+    }));
     #[cfg(windows)]
-    let workbench_instance = if let Some(manager) = &plugins {
-        use pipit_plugin_ipc::HandoffError;
-        use pipit_plugin_ipc::windows::same_path;
+    let workbench_instance = {
         let main_path = std::env::current_exe().expect("could not locate the application");
-        let installation_id = manager.installation_id();
-        let verifier_manager = manager.clone();
-        let expected_main = main_path.clone();
+        let verifier_manager = Arc::clone(&plugins);
         let config = ServiceConfig {
-            main_path, installation_id, control_tx,
-            verify_plugin: Arc::new(move |tool, peer_path| {
-                let lease = verifier_manager.begin_use(tool).map_err(|_| HandoffError::UntrustedPlugin)?;
-                let installed = verifier_manager.verify_installed(tool).map_err(|_| HandoffError::UntrustedPlugin)?;
-                if !same_path(&installed.executable_path, peer_path)
-                    || !same_path(&installed.binding.app_path, &expected_main)
-                    || installed.binding.installation_id != installation_id
-                { return Err(HandoffError::Identity); }
-                Ok(Box::new(lease))
+            main_path,
+            control_tx,
+            verify_plugin: Arc::new(move |tool| {
+                use pipit_core::external_plugin_service::PluginError;
+                use pipit_core::external_tools::ToolResultCode;
+                verifier_manager
+                    .begin_use(tool)
+                    .map(|lease| Box::new(lease) as Box<dyn Send>)
+                    .map_err(|error| match error {
+                        PluginError::Disabled | PluginError::Missing => {
+                            ToolResultCode::PluginUnavailable
+                        }
+                        _ => ToolResultCode::Rejected,
+                    })
             }),
         };
         match external_handoff::start(&tokio_handle, config.clone(), tool_tx) {
@@ -96,7 +95,7 @@ fn main() {
                 std::process::exit(1);
             },
         }
-    } else { None };
+    };
 
     let registry = Arc::new(SessionRegistry::new());
     let vault_path = default_vault_path();
@@ -125,8 +124,7 @@ fn main() {
     app.run(move |cx| {
         gpui_kit::init(cx);
         pipit_ui::register_terminal_fonts(cx);
-        #[cfg(windows)]
-        if let Some(manager) = plugins { pipit_ui::register_external_plugin_service(manager, cx); }
+        pipit_ui::register_external_plugin_service(plugins, cx);
 
         let initial_settings = settings_store.snapshot();
         let initial_lang = initial_settings.language.resolve();

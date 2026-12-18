@@ -1,8 +1,9 @@
 use super::*;
 use pipit_core::external_tools::{
     ExternalToolRequest, TOOL_COMMUNICATION_VERSION, TemporaryCredential, ToolResult,
+    ToolResultCode,
 };
-use pipit_plugin_ipc::windows::{Endpoint, same_path};
+use pipit_plugin_ipc::windows::Endpoint;
 use pipit_plugin_ipc::{
     PeerHello, PeerRole, ServerHello, now_ms, read_frame, write_frame, write_frame_bytes,
 };
@@ -19,19 +20,11 @@ fn setup(
     mpsc::Receiver<WorkbenchControl>,
 ) {
     let main_path = std::env::current_exe().unwrap();
-    let expected = main_path.clone();
     let (control_tx, controls) = mpsc::channel(4);
     let config = ServiceConfig {
         main_path,
-        installation_id: Uuid::new_v4(),
         control_tx,
-        verify_plugin: Arc::new(move |_, peer| {
-            if same_path(peer, &expected) {
-                Ok(Box::new(()))
-            } else {
-                Err(HandoffError::UntrustedPlugin)
-            }
-        }),
+        verify_plugin: Arc::new(|_| Ok(Box::new(()))),
     };
     let (sender, inbox) = mpsc::channel(capacity);
     let instance = match start(&tokio::runtime::Handle::current(), config.clone(), sender).unwrap()
@@ -56,7 +49,7 @@ fn request(tool: ToolId) -> ExternalToolRequest {
 }
 
 async fn connect(config: &ServiceConfig) -> NamedPipeClient {
-    let endpoint = Endpoint::new(&config.main_path, config.installation_id).unwrap();
+    let endpoint = Endpoint::new(&config.main_path).unwrap();
     let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
     loop {
         if let Ok(pipe) = endpoint.open_client() {
@@ -240,9 +233,8 @@ async fn disconnected_session_keeps_its_plugin_lease_until_ui_releases_it() {
     let counter = released.clone();
     let config = ServiceConfig {
         main_path,
-        installation_id: Uuid::new_v4(),
         control_tx,
-        verify_plugin: Arc::new(move |_, _| Ok(Box::new(Lease(counter.clone())))),
+        verify_plugin: Arc::new(move |_| Ok(Box::new(Lease(counter.clone())))),
     };
     let (sender, mut inbox) = mpsc::channel(1);
     let StartOutcome::Primary(_instance) =
@@ -261,4 +253,37 @@ async fn disconnected_session_keeps_its_plugin_lease_until_ui_releases_it() {
     drop(ui);
     tokio::task::yield_now().await;
     assert_eq!(released.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn disabled_plugin_is_rejected_without_entering_the_queue_or_holding_a_lease() {
+    let main_path = std::env::current_exe().unwrap();
+    let (control_tx, _controls) = mpsc::channel(1);
+    let config = ServiceConfig {
+        main_path,
+        control_tx,
+        verify_plugin: Arc::new(|_| Err(ToolResultCode::PluginUnavailable)),
+    };
+    let (sender, mut inbox) = mpsc::channel(4);
+    let _instance =
+        match start(&tokio::runtime::Handle::current(), config.clone(), sender).unwrap() {
+            StartOutcome::Primary(instance) => instance,
+            StartOutcome::Existing => panic!("fresh installation already owns a workspace"),
+        };
+    let mut pipe = submit(&config, &request(ToolId::Putty)).await;
+    assert_eq!(
+        result(&mut pipe).await.code,
+        ToolResultCode::PluginUnavailable
+    );
+    assert!(inbox.is_empty());
+}
+
+#[tokio::test]
+async fn same_user_callers_are_queued_without_plugin_path_or_binding_registration() {
+    let (_instance, config, mut inbox, _controls) = setup(1);
+    let request = request(ToolId::Putty);
+    let _pipe = submit(&config, &request).await;
+    let queued = inbox.recv().await.unwrap();
+    assert_eq!(queued.request.request_id, request.request_id);
+    assert!(!queued.reply.snapshot().confirmed);
 }

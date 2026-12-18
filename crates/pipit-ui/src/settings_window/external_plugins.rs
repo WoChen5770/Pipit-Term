@@ -1,4 +1,5 @@
-//! Windows-only, explicitly confirmed installation of external tool adapters.
+//! Explicitly confirmed installation and lifecycle management for external tool
+//! plugins.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -40,7 +41,6 @@ pub fn register_external_plugin_service(service: Arc<dyn ExternalPluginService>,
 enum PendingAction {
     Import(PluginPreview),
     Remove(ToolId),
-    Rebind(ToolId),
 }
 
 pub(crate) struct ExternalPluginsPanel {
@@ -93,7 +93,7 @@ impl ExternalPluginsPanel {
             return;
         }
         let Some(service) = self.service.clone() else {
-            self.error = Some(PluginError::Unconfigured);
+            self.error = Some(PluginError::Io);
             cx.notify();
             return;
         };
@@ -146,8 +146,8 @@ impl ExternalPluginsPanel {
             prompt: Some(
                 tr(
                     self.settings.snapshot().language.resolve(),
-                    "Select a signed .pipit-plugin package",
-                    "选择已签名的 .pipit-plugin 插件包",
+                    "Select a .pipit-plugin package",
+                    "选择 .pipit-plugin 插件包",
                 )
                 .into(),
             ),
@@ -179,8 +179,18 @@ impl ExternalPluginsPanel {
                 match action {
                     PendingAction::Import(preview) => service.install(&preview)?,
                     PendingAction::Remove(tool) => service.remove(tool)?,
-                    PendingAction::Rebind(tool) => service.rebind(tool)?,
                 }
+                Ok(service.list())
+            },
+            |panel, rows, _| panel.rows = rows,
+            cx,
+        );
+    }
+
+    fn set_enabled(&mut self, tool: ToolId, enabled: bool, cx: &mut Context<Self>) {
+        self.work(
+            move |service| {
+                service.set_enabled(tool, enabled)?;
                 Ok(service.list())
             },
             |panel, rows, _| panel.rows = rows,
@@ -211,19 +221,17 @@ impl ExternalPluginsPanel {
         let action = self.pending.as_ref()?;
         let (title, detail, button) = match action {
             PendingAction::Import(preview) => (
-                tr(lang, "Install this verified plugin?", "安装此已验证插件？"),
+                tr(lang, "Import or upgrade this plugin?", "导入或升级此插件？"),
                 format!(
-                    "{} · {} · {}\n{}: {}",
+                    "{} · {}\n{}: {}\n{}: {}",
                     preview.manifest.tool_id.display_name(),
                     preview.manifest.version,
+                    tr(lang, "Purpose", "用途"),
                     protocol_label(preview.manifest.purpose),
-                    tr(lang, "Bind to application", "绑定到主程序"),
-                    std::env::current_exe()
-                        .ok()
-                        .map(|path| display_path(&path))
-                        .unwrap_or_default()
+                    tr(lang, "Install path", "安装路径"),
+                    display_path(&preview.destination)
                 ),
-                tr(lang, "Confirm installation / upgrade", "确认安装 / 升级"),
+                tr(lang, "Confirm import / upgrade", "确认导入 / 升级"),
             ),
             PendingAction::Remove(tool) => (
                 tr(lang, "Remove this plugin?", "移除此插件？"),
@@ -237,22 +245,6 @@ impl ExternalPluginsPanel {
                     )
                 ),
                 tr(lang, "Confirm removal", "确认移除"),
-            ),
-            PendingAction::Rebind(tool) => (
-                tr(
-                    lang,
-                    "Bind this plugin to the current application?",
-                    "将此插件绑定到当前主程序？",
-                ),
-                format!(
-                    "{} — {}",
-                    tool.display_name(),
-                    std::env::current_exe()
-                        .ok()
-                        .map(|path| display_path(&path))
-                        .unwrap_or_default()
-                ),
-                tr(lang, "Confirm binding", "确认绑定"),
             ),
         };
         Some(
@@ -299,53 +291,139 @@ impl ExternalPluginsPanel {
 
     fn render_tool(
         &self,
-        tool: ToolId,
+        info: &PluginInfo,
         lang: ResolvedLanguage,
         palette: &UiSemanticPalette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let index = ToolId::ALL.iter().position(|entry| *entry == tool).unwrap();
-        let info = self.rows.iter().find(|row| row.tool == tool);
-        let status = info.map_or(PluginStatus::NotInstalled, |row| row.status);
-        let usable = status == PluginStatus::Ready;
-        let installed = !matches!(
-            status,
-            PluginStatus::NotInstalled | PluginStatus::Unconfigured
-        );
-        let version = info.and_then(|row| row.version.as_deref()).unwrap_or("—");
-        v_flex().id(("plugin-tool", index)).role(Role::Group)
-            .aria_label(format!("{} · {version} · {}", tool.display_name(), status_label(status, lang)))
-            .test_support().gap_2().p_3().rounded_md()
-            .bg(palette.card).border_1().border_color(palette.border_subtle)
-            .child(h_flex().justify_between().gap_2()
-                .child(div().font_weight(FontWeight::SEMIBOLD).child(tool.display_name()))
-                .child(div().text_sm().text_color(palette.text_muted)
-                    .child(format!("{} · {version}", status_label(status, lang)))))
-            .child(div().text_sm().text_color(palette.text_muted).child(tr(lang,
-                "Keep this client type in your bastion and replace only its program path.",
-                "在堡垒机中保留该客户端类型，只替换程序路径。")))
-            .when_some(info, |view, row| view
-                .child(div().text_xs().child(display_path(&row.executable)))
-                .when_some(row.bound_app.as_ref(), |view, path| view.child(div().text_xs().text_color(palette.text_muted)
-                    .child(format!("{}: {}", tr(lang, "Bound application", "已绑定主程序"), display_path(path))))))
-            .child(h_flex().flex_wrap().gap_2()
-                .child(Button::new(("plugin-download", index)).small().ghost()
-                    .label(tr(lang, "GitHub download", "GitHub 下载"))
-                    .on_click(move |_, _, cx| cx.open_url(&format!(
-                        "https://github.com/WoChen5770/Pipit-TTY/releases?q=plugin-{}-v&expanded=true", tool.as_str()))))
-                .child(Button::new(("plugin-copy-path", index)).small().ghost()
-                    .label(tr(lang, "Copy path", "复制路径")).disabled(self.busy || !usable)
-                    .on_click(cx.listener(move |panel, _, _, cx| panel.use_path(tool, false, cx))))
-                .child(Button::new(("plugin-reveal", index)).small().ghost()
-                    .label(tr(lang, "Reveal file", "定位文件")).disabled(self.busy || !usable)
-                    .on_click(cx.listener(move |panel, _, _, cx| panel.use_path(tool, true, cx))))
-                .when(status == PluginStatus::BindingChanged, |view| view.child(
-                    Button::new(("plugin-rebind", index)).small().ghost()
-                        .label(tr(lang, "Bind current application", "绑定当前主程序")).disabled(self.busy)
-                        .on_click(cx.listener(move |panel, _, _, cx| { panel.pending = Some(PendingAction::Rebind(tool)); cx.notify(); }))))
-                .when(installed, |view| view.child(Button::new(("plugin-remove", index)).small().ghost()
-                    .label(tr(lang, "Remove", "移除")).disabled(self.busy || status == PluginStatus::Busy)
-                    .on_click(cx.listener(move |panel, _, _, cx| { panel.pending = Some(PendingAction::Remove(tool)); cx.notify(); })))))
+        let tool = info.tool;
+        let index = ToolId::ALL
+            .iter()
+            .position(|entry| *entry == tool)
+            .unwrap_or(0);
+        let status = info.status;
+        let can_copy_or_reveal = matches!(status, PluginStatus::Enabled | PluginStatus::Disabled);
+        let can_replace = matches!(status, PluginStatus::Enabled | PluginStatus::Disabled);
+        let can_disable = matches!(status, PluginStatus::Enabled | PluginStatus::InUse);
+        let can_enable = status == PluginStatus::Disabled;
+        let can_remove = status != PluginStatus::InUse;
+        let version = info.version.as_deref().unwrap_or("—");
+        v_flex()
+            .id(("plugin-tool", index))
+            .role(Role::Group)
+            .aria_label(format!(
+                "{} · {version} · {}",
+                tool.display_name(),
+                status_label(status, lang)
+            ))
+            .test_support()
+            .gap_2()
+            .p_3()
+            .rounded_md()
+            .bg(palette.card)
+            .border_1()
+            .border_color(palette.border_subtle)
+            .child(
+                h_flex()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(tool.display_name()),
+                    )
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(palette.text_muted)
+                            .child(format!("{} · {version}", status_label(status, lang))),
+                    ),
+            )
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(palette.text_muted)
+                    .child(tr(
+                        lang,
+                        "Keep this client type in your bastion and replace only its program path.",
+                        "在堡垒机中保留该客户端类型，只替换程序路径。",
+                    )),
+            )
+            .child(div().text_xs().child(display_path(&info.executable)))
+            .child(
+                h_flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(
+                        Button::new(("plugin-copy-path", index))
+                            .small()
+                            .ghost()
+                            .label(tr(lang, "Copy path", "复制路径"))
+                            .disabled(self.busy || !can_copy_or_reveal)
+                            .on_click(cx.listener(move |panel, _, _, cx| {
+                                panel.use_path(tool, false, cx)
+                            })),
+                    )
+                    .child(
+                        Button::new(("plugin-reveal", index))
+                            .small()
+                            .ghost()
+                            .label(tr(lang, "Reveal file", "定位文件"))
+                            .disabled(self.busy || !can_copy_or_reveal)
+                            .on_click(cx.listener(move |panel, _, _, cx| {
+                                panel.use_path(tool, true, cx)
+                            })),
+                    )
+                    .when(can_enable, |view| {
+                        view.child(
+                            Button::new(("plugin-enable", index))
+                                .small()
+                                .ghost()
+                                .label(tr(lang, "Enable", "启用"))
+                                .disabled(self.busy)
+                                .on_click(cx.listener(move |panel, _, _, cx| {
+                                    panel.set_enabled(tool, true, cx)
+                                })),
+                        )
+                    })
+                    .when(can_disable, |view| {
+                        view.child(
+                            Button::new(("plugin-disable", index))
+                                .small()
+                                .ghost()
+                                .label(tr(lang, "Disable", "停用"))
+                                .disabled(self.busy)
+                                .on_click(cx.listener(move |panel, _, _, cx| {
+                                    panel.set_enabled(tool, false, cx)
+                                })),
+                        )
+                    })
+                    .when(can_replace, |view| {
+                        view.child(
+                            Button::new(("plugin-upgrade", index))
+                                .small()
+                                .ghost()
+                                .label(tr(lang, "Upgrade", "升级"))
+                                .disabled(self.busy)
+                                .on_click(cx.listener(|panel, _, window, cx| {
+                                    panel.choose_package(window, cx)
+                                })),
+                        )
+                    })
+                    .when(can_remove, |view| {
+                        view.child(
+                            Button::new(("plugin-remove", index))
+                                .small()
+                                .ghost()
+                                .label(tr(lang, "Remove", "移除"))
+                                .disabled(self.busy)
+                                .on_click(cx.listener(move |panel, _, _, cx| {
+                                    panel.pending = Some(PendingAction::Remove(tool));
+                                    cx.notify();
+                                })),
+                        )
+                    }),
+            )
             .into_any_element()
     }
 }
@@ -365,27 +443,14 @@ fn protocol_label(protocol: ToolProtocol) -> &'static str {
 fn status_label(status: PluginStatus, lang: ResolvedLanguage) -> &'static str {
     match status {
         PluginStatus::NotInstalled => tr(lang, "Not installed", "未安装"),
-        PluginStatus::Ready => tr(lang, "Available", "可用"),
-        PluginStatus::Missing => tr(lang, "Missing file — reimport", "文件缺失，请重新导入"),
-        PluginStatus::Invalid => tr(
-            lang,
-            "Verification failed — reimport",
-            "校验失败，请重新导入",
-        ),
-        PluginStatus::Incompatible => {
-            tr(lang, "Incompatible — update plugin", "不兼容，请更新插件")
-        }
-        PluginStatus::Busy => tr(
+        PluginStatus::Enabled => tr(lang, "Enabled", "已启用"),
+        PluginStatus::Disabled => tr(lang, "Disabled", "已停用"),
+        PluginStatus::Missing => tr(lang, "Files missing — reimport", "文件缺失，请重新导入"),
+        PluginStatus::InUse => tr(
             lang,
             "In use — close sessions to retry",
             "使用中，关闭会话后重试",
         ),
-        PluginStatus::BindingChanged => tr(
-            lang,
-            "Application moved — confirm binding",
-            "主程序已移动，请确认绑定",
-        ),
-        PluginStatus::Unconfigured => tr(lang, "Signing key not configured", "未配置签名公钥"),
     }
 }
 
@@ -394,16 +459,20 @@ fn error_label(error: PluginError, lang: ResolvedLanguage) -> String {
         return error.to_string();
     }
     match error {
-        PluginError::Unconfigured => "当前构建未配置插件签名公钥，无法导入。",
-        PluginError::InvalidPackage => "插件包格式无效，请选择官方 .pipit-plugin 文件。",
-        PluginError::InvalidSignature => "插件签名无效，请重新下载官方插件包。",
-        PluginError::Integrity => "程序摘要与签名清单不符，请重新下载。",
-        PluginError::Incompatible => "此插件不支持当前系统、架构或主程序版本，请更新插件。",
-        PluginError::UnsafePath => "包内路径不安全或安装目录被重定向，已拒绝导入。",
-        PluginError::SizeLimit => "插件包超过支持的大小，已拒绝导入。",
+        PluginError::InvalidPackage => "插件包结构无效或已损坏，请重新下载后重试。",
+        PluginError::SizeLimit => "插件包超过支持的大小限制。",
+        PluginError::UnsafePath => {
+            "插件包含有不安全路径或文件类型，或目标目录存在其他文件，已拒绝导入。"
+        }
+        PluginError::PermissionDenied => {
+            "无法写入插件目录，请检查目录权限或改用可写位置。"
+        }
+        PluginError::Disabled => "该插件已停用，请在插件管理中启用。",
         PluginError::Busy => "插件使用中，请关闭相关会话后重试。",
-        PluginError::NotInstalled => "插件未安装，请先导入官方插件包。",
-        PluginError::BindingChanged => "已绑定的主程序已移动或改变，请确认绑定到当前主程序。",
+        PluginError::Missing => "插件文件或状态缺失，请重新导入。",
+        PluginError::Recovery => {
+            "插件更新未完成，已保留原有文件，请关闭占用程序后重试。"
+        }
         PluginError::Io => "无法读取或替换插件文件，请检查文件访问权限后重试。",
     }
     .to_owned()
@@ -413,20 +482,46 @@ impl Render for ExternalPluginsPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let lang = self.settings.snapshot().language.resolve();
         let palette = UiSemanticPalette::current(cx);
-        let mut view = v_flex().id("external-tool-adapters").w_full().min_w_0().gap_3()
+        let mut view = v_flex()
+            .id("external-tool-adapters")
+            .w_full()
+            .min_w_0()
+            .gap_3()
             .text_color(palette.text_primary)
-            .child(div().text_lg().font_weight(FontWeight::SEMIBOLD)
-                .child(tr(lang, "External Tool Adapters", "外部工具兼容")))
-            .child(div().text_sm().text_color(palette.text_muted).child(tr(lang,
-                "Download the required signed plugin from GitHub, then import it locally. Each call requires an unlocked workspace and confirmation.",
-                "从 GitHub 下载所需的签名插件，再从本地导入。每次调用都需要解锁工作台并确认目标。")))
-            .child(h_flex().gap_2()
-                .child(Button::new("plugin-import").small().primary()
-                    .label(tr(lang, "Import / upgrade plugin", "导入 / 升级插件")).disabled(self.busy || self.service.is_none())
-                    .on_click(cx.listener(|panel, _, window, cx| panel.choose_package(window, cx))))
-                .child(Button::new("plugin-refresh").small().ghost()
-                    .label(tr(lang, "Refresh status", "刷新状态")).disabled(self.busy || self.service.is_none())
-                    .on_click(cx.listener(|panel, _, _, cx| panel.refresh(cx)))));
+            .child(
+                div()
+                    .id("plugin-management-title")
+                    .role(Role::Heading)
+                    .aria_label(tr(lang, "Plugin Management", "插件管理"))
+                    .text_lg()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .test_support()
+                    .child(tr(lang, "Plugin Management", "插件管理")),
+            )
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(palette.text_muted)
+                    .child(tr(
+                        lang,
+                        "Import .pipit-plugin packages from GitHub or local files and manage each tool's enabled state in the plugin directory. Every call requires an unlocked workspace and confirmation.",
+                        "从 GitHub 或本地文件导入 .pipit-plugin 包，在插件目录中管理各工具的启用状态。每次调用都需要解锁工作台并确认目标。",
+                    )),
+            )
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(
+                        Button::new("plugin-import")
+                            .small()
+                            .primary()
+                            .label(tr(lang, "Import plugin", "导入插件"))
+                            .disabled(self.busy || self.service.is_none())
+                            .on_click(cx.listener(|panel, _, window, cx| {
+                                panel.choose_package(window, cx)
+                            })),
+                    ),
+            );
         if let Some(error) = self.error {
             let label = error_label(error, lang);
             view = view.child(
@@ -442,25 +537,69 @@ impl Render for ExternalPluginsPanel {
         if let Some(confirmation) = self.render_confirmation(lang, &palette, cx) {
             view = view.child(confirmation);
         }
-        for protocol in [ToolProtocol::Ssh, ToolProtocol::Sftp] {
-            let label = protocol_label(protocol);
+        let installed: Vec<PluginInfo> = ToolId::ALL
+            .into_iter()
+            .filter_map(|tool| {
+                self.rows
+                    .iter()
+                    .find(|row| row.tool == tool && row.status != PluginStatus::NotInstalled)
+                    .cloned()
+            })
+            .collect();
+        if installed.is_empty() {
             view = view.child(
-                div()
-                    .id(match protocol {
-                        ToolProtocol::Ssh => "plugin-group-ssh",
-                        ToolProtocol::Sftp => "plugin-group-sftp",
-                    })
-                    .role(Role::Heading)
-                    .aria_label(label)
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(label)
-                    .test_support(),
+                v_flex()
+                    .id("plugin-empty")
+                    .role(Role::Status)
+                    .aria_label(tr(lang, "No plugins imported yet.", "尚未导入任何插件。"))
+                    .test_support()
+                    .gap_2()
+                    .p_3()
+                    .rounded_md()
+                    .bg(palette.card)
+                    .border_1()
+                    .border_color(palette.border_subtle)
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(tr(lang, "No plugins imported yet.", "尚未导入任何插件。")),
+                    )
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(palette.text_muted)
+                            .child(tr(
+                                lang,
+                                "Use Import plugin to add an adapter. Imported plugins appear here.",
+                                "点击“导入插件”添加适配器，导入后会显示在这里。",
+                            )),
+                    ),
             );
-            for tool in ToolId::ALL
-                .into_iter()
-                .filter(|tool| tool.protocol() == protocol)
-            {
-                view = view.child(self.render_tool(tool, lang, &palette, cx));
+        } else {
+            for protocol in [ToolProtocol::Ssh, ToolProtocol::Sftp] {
+                let tools: Vec<&PluginInfo> = installed
+                    .iter()
+                    .filter(|row| row.tool.protocol() == protocol)
+                    .collect();
+                if tools.is_empty() {
+                    continue;
+                }
+                let label = protocol_label(protocol);
+                view = view.child(
+                    div()
+                        .id(match protocol {
+                            ToolProtocol::Ssh => "plugin-group-ssh",
+                            ToolProtocol::Sftp => "plugin-group-sftp",
+                        })
+                        .role(Role::Heading)
+                        .aria_label(label)
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(label)
+                        .test_support(),
+                );
+                for info in tools {
+                    view = view.child(self.render_tool(info, lang, &palette, cx));
+                }
             }
         }
         let _ = window;

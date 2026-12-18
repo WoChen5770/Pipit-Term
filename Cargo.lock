@@ -7112,9 +7112,7 @@ dependencies = [
 name = "pipit-app"
 version = "0.1.1"
 dependencies = [
- "base64 0.22.1",
  "dirs 6.0.0",
- "ed25519-dalek 2.2.0",
  "gpui-kit",
  "parking_lot",
  "pipit-core",
@@ -7122,10 +7120,8 @@ dependencies = [
  "pipit-ui",
  "pipit-updater",
  "pipit-vault",
- "semver",
  "serde",
  "serde_json",
- "sha2 0.10.9",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
@@ -7218,8 +7214,6 @@ dependencies = [
 name = "pipit-plugin-ipc"
 version = "0.1.1"
 dependencies = [
- "base64 0.22.1",
- "ed25519-dalek 2.2.0",
  "hex",
  "pipit-core",
  "serde",

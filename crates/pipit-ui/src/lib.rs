@@ -20,7 +20,6 @@ pub use icon_assets::CrispIconAssets;
 pub use pipit_terminal_gpui::fonts::register_terminal_fonts;
 pub use session_panel::{SessionPanel, SessionPanelEvent};
 pub use settings_window::{SettingsSection, SettingsWindow, SettingsWindowManager};
-#[cfg(target_os = "windows")]
 pub use settings_window::external_plugins::register_external_plugin_service;
 pub use shell::AppShell;
 pub use shell::editor_window::EditorWindowManager;

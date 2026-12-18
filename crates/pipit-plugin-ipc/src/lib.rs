@@ -1,17 +1,22 @@
 //! Protected local handoff shared by the desktop app and independently built tools.
 //! No command line or request payload is logged or written to disk by this crate.
 
-mod binding;
+mod layout;
+mod path;
 mod reply;
+mod state;
 mod wire;
 
 #[cfg(windows)]
 pub mod windows;
 
-pub use binding::{
-    BINDING_SCHEMA_VERSION, PluginBinding, VerifiedPluginBinding, read_verified_binding,
+pub use layout::{
+    APP_EXECUTABLE_NAME, PLUGINS_DIR_NAME, STATE_FILE_NAME, ToolLayout, plugin_root,
+    tool_directory, tool_executable_path, tool_layout_from_executable, tool_state_path,
 };
+pub use path::ensure_plain_path;
 pub use reply::{HandoffRequest, ToolReply, ToolReplyState};
+pub use state::{MAX_STATE_BYTES, PLUGIN_STATE_SCHEMA_VERSION, PluginState, read_plugin_state};
 pub use wire::{
     MAX_CONTROL_BYTES, PeerHello, PeerRole, ServerHello, WorkbenchControl, read_frame,
     read_frame_bytes, write_frame, write_frame_bytes,
@@ -24,12 +29,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 pub enum HandoffError {
     #[error("The local workspace is unavailable.")]
     Unavailable,
+    #[error("The tool plugin is disabled or unavailable. Enable or reimport it in Plugin Management.")]
+    PluginUnavailable,
     #[error("The local workspace identity could not be verified.")]
     Identity,
-    #[error("This tool is not a verified, registered installation.")]
-    UntrustedPlugin,
-    #[error("The bound application is missing or incompatible. Rebind the tool in Settings.")]
-    Binding,
     #[error("The local communication version is incompatible.")]
     ProtocolMismatch,
     #[error("The local request is invalid or exceeds its limit.")]
