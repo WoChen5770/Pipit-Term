@@ -22,7 +22,7 @@
   <img src="https://img.shields.io/badge/Rust-Edition_2024-DEA584?style=flat-square&logo=rust&logoColor=white" alt="Rust Edition 2024" />
   <img src="https://img.shields.io/badge/Platform-macOS_%7C_Windows-334155?style=flat-square&logo=apple&logoColor=white" alt="Platform" />
   <img src="https://img.shields.io/badge/MCP-26_Tools-7C3AED?style=flat-square" alt="MCP 26 Tools" />
-  <a href="Cargo.toml"><img src="https://img.shields.io/badge/License-MIT-22C55E?style=flat-square" alt="MIT License" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-22C55E?style=flat-square" alt="MIT License" /></a>
 </p>
 
 <p>
@@ -481,7 +481,7 @@ Contributions, bug reports, theme submissions, and feature ideas are warmly welc
 
 ## 📄 License & Acknowledgments
 
-Pipit Term is open-source software licensed under the **MIT License** (see [`Cargo.toml`](Cargo.toml)).
+Pipit Term is open-source software licensed under the **MIT License** (see [`LICENSE`](LICENSE)).
 
 Built on the shoulders of the Rust open-source ecosystem, including **GPUI / gpui-kit**, **alacritty_terminal**, **russh**, **IronRDP**, **Argon2**, and the open-source typeface families documented in [`assets/fonts/README.md`](assets/fonts/README.md).
 

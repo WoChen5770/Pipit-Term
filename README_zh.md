@@ -22,7 +22,7 @@
   <img src="https://img.shields.io/badge/Rust-Edition_2024-DEA584?style=flat-square&logo=rust&logoColor=white" alt="Rust Edition 2024" />
   <img src="https://img.shields.io/badge/Platform-macOS_%7C_Windows-334155?style=flat-square&logo=apple&logoColor=white" alt="支持平台" />
   <img src="https://img.shields.io/badge/MCP-26_Tools-7C3AED?style=flat-square" alt="MCP 26 工具" />
-  <a href="Cargo.toml"><img src="https://img.shields.io/badge/License-MIT-22C55E?style=flat-square" alt="MIT 协议" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-22C55E?style=flat-square" alt="MIT 协议" /></a>
 </p>
 
 <p>
@@ -481,7 +481,7 @@ flowchart TB
 
 ## 📄 开源协议与致谢
 
-Pipit Term 基于 **MIT License** 开源（详见 [`Cargo.toml`](Cargo.toml)）。
+Pipit Term 基于 **MIT License** 开源（详见 [`LICENSE`](LICENSE)）。
 
 感谢 Rust 开源生态与众多优秀项目的支撑，包括 **GPUI / gpui-kit**、**alacritty_terminal**、**russh**、**IronRDP**、**Argon2**，以及 [`assets/fonts/README.md`](assets/fonts/README.md) 中收录的开源编程字体项目。
 

@@ -33,7 +33,7 @@ class DistributionContracts(unittest.TestCase):
         self.assertEqual(tags, ["v*"])
         self.assertNotIn("plugin-", on_block)
         self.assertNotIn("PIPIT_PLUGIN_", MAIN_WORKFLOW)
-        self.assertIn("https://github.com/WoChen5770/Pipit-TTY/releases/latest/download/update.json", (ROOT / "crates/pipit-updater/src/lib.rs").read_text(encoding="utf-8-sig"))
+        self.assertIn("https://github.com/WoChen5770/Pipit-Term/releases/latest/download/update.json", (ROOT / "crates/pipit-updater/src/lib.rs").read_text(encoding="utf-8-sig"))
         self.assertIn('option_env!("PIPIT_UPDATE_ED25519_KEY")', (ROOT / "crates/pipit-updater/src/lib.rs").read_text(encoding="utf-8-sig"))
 
     def test_inno_uninstall_cleans_app_plugins_but_upgrade_preserves_them(self):

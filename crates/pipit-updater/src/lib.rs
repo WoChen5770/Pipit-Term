@@ -20,7 +20,7 @@ use tokio::io::AsyncWriteExt;
 pub use install::apply_update_helper;
 
 const OFFICIAL_MANIFEST: &str =
-    "https://github.com/WoChen5770/Pipit-TTY/releases/latest/download/update.json";
+    "https://github.com/WoChen5770/Pipit-Term/releases/latest/download/update.json";
 const MAX_MANIFEST: usize = 256 * 1024;
 const MAX_PACKAGE: u64 = 512 * 1024 * 1024;
 /// Ed25519 artifact signatures authenticate this prefix followed by the 32
