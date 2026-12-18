@@ -5,6 +5,8 @@ mod credential_fill;
 mod drawers;
 pub(crate) mod editor_window;
 mod external_links;
+#[cfg(target_os = "windows")]
+mod external_tools;
 mod file_transfers;
 mod file_workspace;
 mod history_services;
@@ -234,6 +236,8 @@ pub(crate) enum ShellAsyncMessage {
         reply: oneshot::Sender<Option<AuthPromptResponse>>,
     },
     SshLive(ssh_sessions::SshEvent),
+    #[cfg(target_os = "windows")]
+    ExternalTool(external_tools::ExternalToolEvent),
     SshTestProgress(SshProgress),
     SshTestFinished {
         test_id: Uuid,
@@ -341,6 +345,8 @@ pub(crate) enum ActiveContextMenu {
 /// Active modal dialog overlay displayed on top of `AppShell`.
 pub(crate) enum ActiveModal {
     ExternalLink(pipit_core::ExternalConnection),
+    #[cfg(target_os = "windows")]
+    ExternalTool(Uuid),
     Android,
     RemoteConfirmation,
     VaultSetup {
@@ -768,6 +774,8 @@ pub struct AppShell {
     pub(crate) active_modal: Option<ActiveModal>,
     closing_modal: Option<ActiveModal>,
     external_links: std::collections::VecDeque<pipit_core::ExternalConnection>,
+    #[cfg(target_os = "windows")]
+    external_tools: external_tools::ExternalToolsState,
     android: Option<android::AndroidWorkspace>,
     pub(crate) active_context_menu: Option<ActiveContextMenu>,
     last_context_menu: Option<(ActiveContextMenu, usize)>,
@@ -1040,6 +1048,8 @@ impl AppShell {
                 if this
                     .update_in(cx, |shell, window, cx| {
                         if let Some(event) = &event {
+                            #[cfg(target_os = "windows")]
+                            shell.handle_external_tool_session_event(event, cx);
                             shell.activity.handle(event);
                             shell.handle_history_session_event(event, cx);
                         }
@@ -1593,6 +1603,8 @@ impl AppShell {
             active_modal: None,
             closing_modal: None,
             external_links: Default::default(),
+            #[cfg(target_os = "windows")]
+            external_tools: Default::default(),
             android: None,
             active_context_menu: None,
             last_context_menu: None,
@@ -1725,6 +1737,22 @@ impl AppShell {
     ) {
         if self.session_is_locked(anchor_id) {
             self.focus_vault_unlock_entry(window, cx);
+            return;
+        }
+        if self
+            .registry
+            .get(anchor_id)
+            .is_some_and(|session| session.metadata().ephemeral)
+        {
+            self.toast_message = Some(
+                tr(
+                    self.lang(),
+                    "Request a new external-tool authorization to open another session.",
+                    "请重新发起外部工具授权以打开新的会话。",
+                )
+                .into(),
+            );
+            cx.notify();
             return;
         }
         if !self.panels.contains_key(&anchor_id) {
@@ -2838,6 +2866,8 @@ impl AppShell {
                 self.sync_status = status;
                 cx.notify();
             }
+            #[cfg(target_os = "windows")]
+            ShellAsyncMessage::ExternalTool(event) => self.handle_external_tool_event(event, window, cx),
         }
     }
 
@@ -2880,6 +2910,24 @@ impl AppShell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<SessionId> {
+        self.mount_terminal_with_lifetime(title, group, destination, transport, state, false,
+            initial_size, split, window, cx)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn mount_terminal_with_lifetime(
+        &mut self,
+        title: String,
+        group: Option<String>,
+        destination: Option<SessionDestination>,
+        transport: Arc<dyn TerminalTransport>,
+        state: SessionState,
+        ephemeral: bool,
+        initial_size: TerminalSize,
+        split: Option<Placement>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<SessionId> {
         let id = SessionId::new();
         let mut meta = SessionMetadata::new_terminal(id, title, transport.protocol_label());
         meta.group = group;
@@ -2889,6 +2937,7 @@ impl AppShell {
         meta.destination = destination;
         meta.terminal_size = Some(initial_size);
         meta.state = state;
+        meta.ephemeral = ephemeral;
 
         let active_palette = self.themes.read().active().palette.clone();
         let terminal_session = TerminalSession::spawn(
@@ -4832,6 +4881,8 @@ impl Render for AppShell {
             root = root.children(self.note_dialog(window, cx));
         }
         self.present_external_link(window, cx);
+        #[cfg(target_os = "windows")]
+        self.present_external_tool(window, cx);
         let modal_active = self.active_modal.is_some();
         let modal_sample = motion::presence(
             "shell-modal-motion",

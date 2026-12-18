@@ -317,6 +317,13 @@ impl AppShell {
     }
 
     pub(super) fn request_recording(&mut self, session: SessionId, cx: &mut Context<Self>) {
+        if self.registry.get(session).is_some_and(|handle| handle.metadata().ephemeral) {
+            self.toast_message = Some(tr(self.lang(),
+                "External tool sessions cannot be recorded or saved.",
+                "外部工具的临时会话不能录制或保存。").into());
+            cx.notify();
+            return;
+        }
         let Some(terminal) = self
             .registry
             .get(session)

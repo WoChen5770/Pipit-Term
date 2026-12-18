@@ -266,6 +266,14 @@ impl SettingsWindow {
             SettingsSection::SshNetwork => {
                 self.render_ssh_network(is_narrow, cx).into_any_element()
             }
+            #[cfg(target_os = "windows")]
+            SettingsSection::ExternalTools => {
+                super::external_plugins::ExternalPluginsPanel::get_or_init(
+                    self.settings_store.clone(),
+                    self.tokio_handle.clone(),
+                    cx,
+                ).into_any_element()
+            }
             SettingsSection::VaultSecurity => {
                 self.render_vault_security(is_narrow, cx).into_any_element()
             }

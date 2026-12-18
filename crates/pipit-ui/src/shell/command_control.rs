@@ -1698,6 +1698,7 @@ impl AppShell {
                     "kind": match meta.kind {
                         SessionKind::Terminal => "terminal",
                         SessionKind::Desktop => "desktop",
+                        SessionKind::Files => "files",
                     },
                     "state": meta.state.label(),
                     "active": active,

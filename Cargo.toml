@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
     "crates/pipit-core",
+    "crates/pipit-plugin-ipc",
     "crates/pipit-ai",
     "crates/pipit-mcp",
     "crates/pipit-remote-ops",
@@ -17,6 +18,7 @@ members = [
     "crates/pipit-android",
     "crates/pipit-updater",
 ]
+exclude = ["plugins/tool-adapters"]
 
 [workspace.package]
 version = "0.1.1"
@@ -26,6 +28,7 @@ license = "MIT"
 [workspace.dependencies]
 # Internal crates
 pipit-core = { path = "crates/pipit-core" }
+pipit-plugin-ipc = { path = "crates/pipit-plugin-ipc" }
 pipit-ai = { path = "crates/pipit-ai" }
 pipit-mcp = { path = "crates/pipit-mcp" }
 pipit-remote-ops = { path = "crates/pipit-remote-ops" }

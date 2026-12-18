@@ -21,6 +21,10 @@ use pipit_vault::{VaultService, default_vault_path};
 use tracing::info;
 
 use main_window::MainWindow;
+#[cfg(windows)]
+use pipit_app::external_handoff::{self, ServiceConfig, StartOutcome, WorkbenchControl};
+#[cfg(windows)]
+use pipit_app::external_plugins::PluginManager;
 
 fn main() {
     if let Some(result) = pipit_updater::apply_update_helper() {
@@ -44,6 +48,55 @@ fn main() {
         .build()
         .expect("failed to initialize Tokio runtime");
     let tokio_handle = tokio_rt.handle().clone();
+    let mut args = std::env::args_os().skip(1);
+    let startup_url = (args.next().as_deref() == Some(std::ffi::OsStr::new("--open-url")))
+        .then(|| args.next().and_then(|value| value.into_string().ok())).flatten();
+
+    #[cfg(windows)]
+    let (tool_tx, mut tool_rx) = tokio::sync::mpsc::channel(8);
+    #[cfg(windows)]
+    let (control_tx, mut control_rx) = tokio::sync::mpsc::channel(8);
+    #[cfg(windows)]
+    let plugins = Some(Arc::new(PluginManager::configured().unwrap_or_else(|error| {
+        eprintln!("Could not initialize external tool services: {error}");
+        std::process::exit(1);
+    })));
+    #[cfg(windows)]
+    let workbench_instance = if let Some(manager) = &plugins {
+        use pipit_plugin_ipc::HandoffError;
+        use pipit_plugin_ipc::windows::same_path;
+        let main_path = std::env::current_exe().expect("could not locate the application");
+        let installation_id = manager.installation_id();
+        let verifier_manager = manager.clone();
+        let expected_main = main_path.clone();
+        let config = ServiceConfig {
+            main_path, installation_id, control_tx,
+            verify_plugin: Arc::new(move |tool, peer_path| {
+                let lease = verifier_manager.begin_use(tool).map_err(|_| HandoffError::UntrustedPlugin)?;
+                let installed = verifier_manager.verify_installed(tool).map_err(|_| HandoffError::UntrustedPlugin)?;
+                if !same_path(&installed.executable_path, peer_path)
+                    || !same_path(&installed.binding.app_path, &expected_main)
+                    || installed.binding.installation_id != installation_id
+                { return Err(HandoffError::Identity); }
+                Ok(Box::new(lease))
+            }),
+        };
+        match external_handoff::start(&tokio_handle, config.clone(), tool_tx) {
+            Ok(StartOutcome::Primary(instance)) => Some(instance),
+            Ok(StartOutcome::Existing) => {
+                let control = startup_url.clone().map_or(WorkbenchControl::Activate, WorkbenchControl::OpenUrl);
+                if let Err(error) = tokio_rt.block_on(external_handoff::forward_control(&config, control)) {
+                    eprintln!("Could not activate the existing workspace: {error}");
+                    std::process::exit(1);
+                }
+                return;
+            },
+            Err(error) => {
+                eprintln!("External tool handoff is unavailable: {error}");
+                std::process::exit(1);
+            },
+        }
+    } else { None };
 
     let registry = Arc::new(SessionRegistry::new());
     let vault_path = default_vault_path();
@@ -58,10 +111,7 @@ fn main() {
     );
 
     let (url_tx, mut url_rx) = tokio::sync::mpsc::channel::<String>(8);
-    let mut args = std::env::args_os().skip(1);
-    if args.next().as_deref() == Some(std::ffi::OsStr::new("--open-url"))
-        && let Some(url) = args.next().and_then(|value| value.into_string().ok())
-    {
+    if let Some(url) = startup_url {
         let _ = url_tx.try_send(url);
     }
     let app = gpui_kit::application().with_assets(CrispIconAssets);
@@ -75,6 +125,8 @@ fn main() {
     app.run(move |cx| {
         gpui_kit::init(cx);
         pipit_ui::register_terminal_fonts(cx);
+        #[cfg(windows)]
+        if let Some(manager) = plugins { pipit_ui::register_external_plugin_service(manager, cx); }
 
         let initial_settings = settings_store.snapshot();
         let initial_lang = initial_settings.language.resolve();
@@ -287,8 +339,28 @@ fn main() {
             }
         })
         .detach();
+        #[cfg(windows)]
+        cx.spawn(async move |cx| {
+            while let Some(request) = tool_rx.recv().await {
+                let reply = request.reply.clone();
+                if cx.update(|cx| MainWindow::open_tool(request, cx)).is_err() {
+                    reply.finish(pipit_core::external_tools::ToolResultCode::DeliveryFailed, None);
+                }
+            }
+        }).detach();
+        #[cfg(windows)]
+        cx.spawn(async move |cx| {
+            while let Some(control) = control_rx.recv().await {
+                let _ = cx.update(|cx| match control {
+                    WorkbenchControl::Activate => MainWindow::activate(cx),
+                    WorkbenchControl::OpenUrl(url) => MainWindow::open_url(&url, cx),
+                });
+            }
+        }).detach();
         cx.activate(true);
     });
 
+    #[cfg(windows)]
+    drop(workbench_instance);
     drop(tokio_rt);
 }

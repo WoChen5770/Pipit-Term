@@ -181,6 +181,7 @@ impl RemoteViews {
 
 impl AppShell {
     fn remote_connection(&self, session: SessionId) -> Option<SshConnectionHandle> {
+        if self.registry.get(session)?.metadata().ephemeral { return None; }
         (self.registry.get(session)?.metadata().state == SessionState::Running)
             .then(|| self.session_drawers.get(&session)?.ssh_conn.clone())
             .flatten()

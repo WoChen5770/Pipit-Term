@@ -6,6 +6,8 @@ pub mod ai_settings;
 pub mod cloud;
 pub mod deep_link;
 pub mod error;
+pub mod external_plugin_service;
+pub mod external_tools;
 pub use deep_link::{ExternalConnection, LinkProtocol, parse_external_connection};
 pub mod importers;
 pub mod notes;
@@ -31,6 +33,10 @@ pub mod wave4_types;
 pub mod wave5_types;
 
 pub use error::{CoreError, CoreResult};
+pub use external_tools::{
+    ExternalToolRequest, ExternalToolValidationError, PluginManifest, TemporaryCredential, ToolId,
+    ToolProtocol, ToolResult, ToolResultCode,
+};
 pub use importers::{
     ConfigImporter, DuplicatePolicy, ImportReport, ImportWarning, MobaXtermImporter,
     TermiusImporter, WindTermImporter, XshellImporter, decode_text_with_bom, import_hosts_match,
@@ -41,7 +47,7 @@ pub use privacy::{privacy_mask_connection_address, privacy_mask_host, privacy_ma
 pub use quick_connect::{
     AdhocSshTarget, QuickConnectTarget, connection_address, fuzzy_score, parse_temporary_ssh,
 };
-pub use registry::{SessionHandle, SessionPayload, SessionRegistry};
+pub use registry::{FileSessionControl, SessionHandle, SessionPayload, SessionRegistry};
 pub use session::{
     SessionDestination, SessionEvent, SessionId, SessionKind, SessionMetadata, SessionState,
     TerminalSize,

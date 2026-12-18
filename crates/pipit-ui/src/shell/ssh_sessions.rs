@@ -141,6 +141,25 @@ impl AppShell {
         self.ssh_sessions.contains_key(&session)
     }
 
+    #[cfg(target_os = "windows")]
+    pub(super) fn launch_external_ssh_session(
+        &mut self, title: String, config: SshHostConfig, reply: pipit_plugin_ipc::ToolReply,
+        window: &mut Window, cx: &mut Context<Self>,
+    ) -> Option<SessionId> {
+        if reply.is_cancelled() || !self.workspace_ui_unlocked() { return None; }
+        let size = TerminalSize::default();
+        let shell = Arc::new(SshShell::new(size));
+        let destination = SessionDestination {host_profile_id:None,
+            address:connection_address(&config.username, &config.hostname, config.port), temporary_ssh:true};
+        let id = self.mount_terminal_with_lifetime(title, None, Some(destination), shell.clone(),
+            SessionState::Connecting, true, size, None, window, cx)?;
+        self.ssh_sessions.insert(id, LiveSshSession {shell, fallback:None, profile:None, current:None,
+            attached:None, progress:None, route:Vec::new(), failure:None, auto_reconnect:false,
+            backoff:0, scheduled:None, connected_before:false});
+        self.start_live_ssh_with_reply(id, config, true, Some(reply), cx);
+        Some(id)
+    }
+
     pub(super) fn duplicate_live_ssh(
         &mut self,
         id: SessionId,
@@ -206,10 +225,15 @@ impl AppShell {
     }
 
     fn is_current_ssh_attempt(&self, session: SessionId, attempt: Uuid) -> bool {
-        self.ssh_sessions
+        let current = self.ssh_sessions
             .get(&session)
             .and_then(|live| live.current.as_ref())
-            .is_some_and(|current| current.id() == attempt)
+            .is_some_and(|current| current.id() == attempt);
+        if current { return true; }
+        #[cfg(target_os = "windows")]
+        { return self.is_external_sftp_attempt(session, attempt); }
+        #[cfg(not(target_os = "windows"))]
+        false
     }
 
     fn start_live_ssh(
@@ -218,6 +242,13 @@ impl AppShell {
         config: SshHostConfig,
         interactive: bool,
         cx: &mut Context<Self>,
+    ) {
+        self.start_live_ssh_with_reply(session, config, interactive, None, cx);
+    }
+
+    fn start_live_ssh_with_reply(
+        &mut self, session: SessionId, config: SshHostConfig, interactive: bool,
+        external_reply: Option<pipit_plugin_ipc::ToolReply>, cx: &mut Context<Self>,
     ) {
         let plan = self.resolve_ssh_route(config);
         let Some(live) = self.ssh_sessions.get_mut(&session) else {
@@ -277,7 +308,7 @@ impl AppShell {
         });
         let id = attempt.id();
         live.current = Some(attempt.clone());
-        let opts = self.ssh_connect_options(
+        let mut opts = self.ssh_connect_options(
             resolved,
             size,
             PromptSource::Live {
@@ -286,16 +317,31 @@ impl AppShell {
                 interactive,
             },
         );
+        if self.registry.get(session).is_some_and(|handle| handle.metadata().ephemeral) {
+            opts.shell_integration = false;
+        }
         let runtime = self.tokio_handle.clone();
         self.tokio_handle.spawn(async move {
-            let result = SshTransport::connect_on_route(opts, route, &attempt, &runtime)
-                .await
-                .map(Arc::new);
+            let result = {
+                let operation = SshTransport::connect_on_route(opts, route, &attempt, &runtime);
+                tokio::pin!(operation);
+                if let Some(reply) = external_reply {
+                    if reply.is_cancelled() { attempt.cancel(); None } else {
+                        tokio::select! {
+                            biased;
+                            _ = reply.cancelled() => { attempt.cancel(); None },
+                            result = &mut operation => Some(result),
+                        }
+                    }
+                } else { Some(operation.await) }
+            };
+            if let Some(result) = result {
             let _ = tx
                 .send(ShellAsyncMessage::SshLive(SshEvent::Finished(
-                    session, id, result,
+                    session, id, result.map(Arc::new),
                 )))
                 .await;
+            }
         });
         cx.notify();
     }
@@ -319,6 +365,9 @@ impl AppShell {
     }
 
     fn ssh_retry_config(&self, session: SessionId) -> Result<SshHostConfig, CoreError> {
+        if self.registry.get(session).is_some_and(|handle| handle.metadata().ephemeral) {
+            return Err(CoreError::Transport("Request a new external-tool authorization to reconnect this session".into()));
+        }
         let live = self
             .ssh_sessions
             .get(&session)
@@ -501,11 +550,16 @@ impl AppShell {
                     Err(error) => {
                         self.activity.stage(session, error.progress.stage);
                         live.progress = Some(error.progress);
-                        live.failure = Some(error.to_string());
+                        let message = if self.registry.get(session).is_some_and(|handle| handle.metadata().ephemeral) {
+                            use pipit_core::external_tools::ToolResultCode;
+                            if error.progress.stage == SshStage::Authenticate { ToolResultCode::AuthenticationFailed.message() }
+                            else { ToolResultCode::ConnectionFailed.message() }.to_owned()
+                        } else { error.to_string() };
+                        live.failure = Some(message.clone());
                         let _ = self.registry.set_state(
                             session,
                             SessionState::Disconnected {
-                                reason: Some(error.to_string()),
+                                reason: Some(message),
                             },
                         );
                         if live.backoff > 0
@@ -622,10 +676,11 @@ impl AppShell {
         live.attached = Some(attempt);
         live.connected_before = true;
         live.backoff = 0;
+        let ephemeral = self.registry.get(session).is_some_and(|handle| handle.metadata().ephemeral);
         if let Some(drawer) = self.session_drawers.get_mut(&session) {
             drawer.ssh_conn = Some(connection.clone());
             if !had_connected {
-                drawer.sftp_visible = self.settings.auto_open_sftp_on_ssh;
+                drawer.sftp_visible = self.settings.auto_open_sftp_on_ssh && !ephemeral;
             }
         }
         let _ = self.registry.set_state(session, SessionState::Running);
@@ -738,7 +793,7 @@ impl AppShell {
                         shell.cancel_ssh_attempt(id, window, cx)
                     })),
             );
-        } else {
+        } else if !session.ephemeral {
             actions = actions
                 .child(
                     Button::new("ssh-status-retry")

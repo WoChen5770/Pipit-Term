@@ -115,6 +115,7 @@ impl SessionPanel {
                     Some(cx.new(|cx| DesktopView::new(session_id, reg, cx))),
                 )
             }
+            SessionKind::Files => (None, None),
         };
 
         let focus_handle = terminal_view

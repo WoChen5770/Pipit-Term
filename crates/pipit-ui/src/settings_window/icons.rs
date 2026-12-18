@@ -65,7 +65,7 @@ mod tests {
     use crate::settings_window::SettingsSection;
 
     #[test]
-    fn all_twelve_categories_keep_their_semantic_symbols() {
+    fn categories_keep_their_semantic_symbols() {
         assert_eq!(
             SettingsSection::ALL.map(SettingsSection::symbol),
             [
@@ -75,6 +75,8 @@ mod tests {
                 SettingsIcon::Highlighting,
                 SettingsIcon::Interaction,
                 SettingsIcon::Network,
+                #[cfg(target_os = "windows")]
+                SettingsIcon::ExternalLink,
                 SettingsIcon::Vault,
                 SettingsIcon::Cloud,
                 SettingsIcon::History,

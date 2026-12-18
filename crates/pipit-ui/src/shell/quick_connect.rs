@@ -390,7 +390,11 @@ impl AppShell {
     }
 
     pub(super) fn temporary_ssh_profile(&self, id: SessionId) -> Option<HostProfile> {
-        let destination = self.registry.get(id)?.metadata().destination?;
+        let metadata = self.registry.get(id)?.metadata();
+        if metadata.ephemeral {
+            return None;
+        }
+        let destination = metadata.destination?;
         if !destination.temporary_ssh || destination.host_profile_id.is_some() {
             return None;
         }

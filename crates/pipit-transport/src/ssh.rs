@@ -1403,6 +1403,9 @@ fn lookup_openssh_known_hosts(
 
 #[cfg(test)]
 mod tests {
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    mod external_sftp;
+
     use std::collections::HashMap;
     use std::net::SocketAddr;
     use std::sync::atomic::AtomicUsize;
@@ -1441,6 +1444,8 @@ mod tests {
         last_window_size: Arc<Mutex<Option<(u32, u32)>>>,
         forward_to_port: Option<u16>,
         shell_requests: Arc<AtomicUsize>,
+        pty_requests: Arc<AtomicUsize>,
+        exec_requests: Arc<AtomicUsize>,
         keyboard_interactive: Arc<AtomicBool>,
         send_async_channel_notices: Arc<AtomicBool>,
         reject_exec: Arc<AtomicBool>,
@@ -1450,6 +1455,16 @@ mod tests {
         sftp_stalled: Arc<AtomicBool>,
         #[cfg(any(target_os = "macos", target_os = "windows"))]
         sftp_readonly: Arc<AtomicBool>,
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        sftp_only: Arc<AtomicBool>,
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        sftp_subsystems: Arc<AtomicUsize>,
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        sftp_directory_closes: Arc<AtomicUsize>,
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        sftp_file_operations: Arc<AtomicUsize>,
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        sftp_session_ends: Arc<AtomicUsize>,
     }
 
     struct MockSshServer {
@@ -1583,6 +1598,17 @@ mod tests {
                 session.channel_failure(channel)?;
                 return Ok(());
             };
+            if self.state.sftp_only.load(Ordering::Relaxed) {
+                self.state.sftp_subsystems.fetch_add(1, Ordering::SeqCst);
+                self.forwarded_channels.insert(channel);
+                session.channel_success(channel)?;
+                russh_sftp::server::run(
+                    ssh_channel.into_stream(),
+                    external_sftp::SftpOnly::new(self.state.clone()),
+                )
+                .await;
+                return Ok(());
+            }
             if self.state.sftp_stalled.load(Ordering::Relaxed) {
                 self.subsystem_channels.insert(channel, ssh_channel);
                 session.channel_success(channel)?;
@@ -1650,6 +1676,12 @@ mod tests {
             _modes: &[(russh::Pty, u32)],
             session: &mut Session,
         ) -> Result<(), Self::Error> {
+            self.state.pty_requests.fetch_add(1, Ordering::SeqCst);
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            if self.state.sftp_only.load(Ordering::Relaxed) {
+                session.channel_failure(channel)?;
+                return Ok(());
+            }
             *self.state.last_window_size.lock() = Some((col_width, row_height));
             if self
                 .state
@@ -1668,6 +1700,12 @@ mod tests {
             _data: &[u8],
             session: &mut Session,
         ) -> Result<(), Self::Error> {
+            self.state.exec_requests.fetch_add(1, Ordering::SeqCst);
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            if self.state.sftp_only.load(Ordering::Relaxed) {
+                session.channel_failure(channel)?;
+                return Ok(());
+            }
             if self.state.reject_exec.load(Ordering::Relaxed) {
                 session.channel_failure(channel)?;
                 return Ok(());
@@ -1682,6 +1720,11 @@ mod tests {
             session: &mut Session,
         ) -> Result<(), Self::Error> {
             self.state.shell_requests.fetch_add(1, Ordering::SeqCst);
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            if self.state.sftp_only.load(Ordering::Relaxed) {
+                session.channel_failure(channel)?;
+                return Ok(());
+            }
             if self
                 .state
                 .send_async_channel_notices
@@ -1754,6 +1797,8 @@ mod tests {
             last_window_size: Arc::new(Mutex::new(None)),
             forward_to_port,
             shell_requests: Arc::new(AtomicUsize::new(0)),
+            pty_requests: Arc::new(AtomicUsize::new(0)),
+            exec_requests: Arc::new(AtomicUsize::new(0)),
             keyboard_interactive: Arc::new(AtomicBool::new(false)),
             send_async_channel_notices: Arc::new(AtomicBool::new(false)),
             reject_exec: Arc::new(AtomicBool::new(false)),
@@ -1763,6 +1808,16 @@ mod tests {
             sftp_stalled: Arc::new(AtomicBool::new(false)),
             #[cfg(any(target_os = "macos", target_os = "windows"))]
             sftp_readonly: Arc::new(AtomicBool::new(false)),
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            sftp_only: Arc::new(AtomicBool::new(false)),
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            sftp_subsystems: Arc::new(AtomicUsize::new(0)),
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            sftp_directory_closes: Arc::new(AtomicUsize::new(0)),
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            sftp_file_operations: Arc::new(AtomicUsize::new(0)),
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            sftp_session_ends: Arc::new(AtomicUsize::new(0)),
         };
         let mut srv = MockSshServer {
             state: state.clone(),

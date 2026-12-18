@@ -353,6 +353,23 @@ fn decode_ed_key(value: &str) -> Result<VerifyingKey, Error> {
     VerifyingKey::from_bytes(&bytes).map_err(|_| Error::Signature)
 }
 
+/// Verify a detached Ed25519 signature using an explicitly supplied trust key.
+/// Callers provide their own signing context; update signing keys are never
+/// implicitly reused for other artifact types. Both inputs use standard base64.
+pub fn verify_detached_ed25519(
+    public_key: &str,
+    signature: &str,
+    message: &[u8],
+) -> Result<(), Error> {
+    let key = decode_ed_key(public_key)?;
+    let bytes = STANDARD
+        .decode(signature.trim())
+        .map_err(|_| Error::Signature)?;
+    let signature = EdSignature::from_slice(&bytes).map_err(|_| Error::Signature)?;
+    key.verify_strict(message, &signature)
+        .map_err(|_| Error::Signature)
+}
+
 fn parse_manifest(keys: &Keys, envelope: &[u8]) -> Result<Manifest, Error> {
     if envelope.len() > MAX_MANIFEST {
         return Err(Error::InvalidManifest);

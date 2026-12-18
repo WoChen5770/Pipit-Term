@@ -9,6 +9,11 @@ use crate::error::{CoreError, CoreResult};
 use crate::session::{SessionEvent, SessionId, SessionKind, SessionMetadata, SessionState};
 use crate::transport::{DesktopSessionHandle, TerminalTransport};
 
+/// Registry-owned lifetime of a file workspace; it cannot execute terminal input.
+pub trait FileSessionControl: Send + Sync {
+    fn close(&self) -> CoreResult<()>;
+}
+
 /// Session family payload owned by `SessionRegistry`.
 #[derive(Clone)]
 pub enum SessionPayload {
@@ -21,6 +26,9 @@ pub enum SessionPayload {
     Desktop {
         handle: DesktopSessionHandle,
     },
+    Files {
+        control: Arc<dyn FileSessionControl>,
+    },
 }
 
 impl SessionPayload {
@@ -28,13 +36,14 @@ impl SessionPayload {
         match self {
             Self::Terminal { .. } => SessionKind::Terminal,
             Self::Desktop { .. } => SessionKind::Desktop,
+            Self::Files { .. } => SessionKind::Files,
         }
     }
 
     pub fn transport(&self) -> Option<Arc<dyn TerminalTransport>> {
         match self {
             Self::Terminal { transport, .. } => Some(Arc::clone(transport)),
-            Self::Desktop { .. } => None,
+            Self::Desktop { .. } | Self::Files { .. } => None,
         }
     }
 
@@ -50,7 +59,7 @@ impl SessionPayload {
     pub fn desktop_handle(&self) -> Option<DesktopSessionHandle> {
         match self {
             Self::Desktop { handle } => Some(handle.clone()),
-            Self::Terminal { .. } => None,
+            Self::Terminal { .. } | Self::Files { .. } => None,
         }
     }
 
@@ -58,6 +67,7 @@ impl SessionPayload {
         match self {
             Self::Terminal { transport, .. } => transport.close(),
             Self::Desktop { handle } => handle.close(),
+            Self::Files { control } => control.close(),
         }
     }
 }
@@ -180,6 +190,14 @@ impl SessionRegistry {
         handle: DesktopSessionHandle,
     ) -> CoreResult<SessionId> {
         self.register(metadata, SessionPayload::Desktop { handle })
+    }
+
+    pub fn register_files(
+        &self,
+        metadata: SessionMetadata,
+        control: Arc<dyn FileSessionControl>,
+    ) -> CoreResult<SessionId> {
+        self.register(metadata, SessionPayload::Files { control })
     }
 
     /// Resolve a live session handle by `SessionId` without taking ownership.

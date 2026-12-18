@@ -12,6 +12,7 @@ gpui-kit.workspace = true
 image = { workspace = true, features = ["png", "jpeg", "webp"] }
 parking_lot.workspace = true
 pipit-core.workspace = true
+pipit-plugin-ipc.workspace = true
 pipit-updater.workspace = true
 pipit-android.workspace = true
 pipit-ai.workspace = true
@@ -39,3 +40,6 @@ zeroize.workspace = true
 [dev-dependencies]
 gpui-kit = { workspace = true, features = ["test-support"] }
 rusqlite.workspace = true
+russh.workspace = true
+russh-sftp.workspace = true
+rand.workspace = true

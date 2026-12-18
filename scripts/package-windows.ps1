@@ -98,6 +98,9 @@ $ArtifactPrefix = "Pipit-Term-$Version-windows-x86_64"
 $BinPath = Join-Path $RootDir "target\release\$BinName.exe"
 $McpBinPath = Join-Path $RootDir "target\release\pipit-mcp.exe"
 
+# Main installers, portable archives and updater installers never bundle plugins.
+& (Join-Path $PSScriptRoot "check-main-package-contents.ps1")
+
 if (-not $SkipInstaller) {
     $ISCC = Find-InnoCompiler
     $ChineseMessages = Find-ChineseMessages $ISCC
@@ -154,5 +157,6 @@ if (-not $SkipPortable) {
     $zipPath = Join-Path $DistDir "$ArtifactPrefix-portable.zip"
     Write-Host "==> Creating the portable ZIP..."
     Compress-Archive -LiteralPath $payload -DestinationPath $zipPath -CompressionLevel Optimal -Force
+    & (Join-Path $PSScriptRoot "check-main-package-contents.ps1") -PortableZip $zipPath
     Write-Checksum $zipPath
 }

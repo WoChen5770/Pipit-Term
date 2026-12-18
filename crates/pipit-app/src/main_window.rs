@@ -97,6 +97,20 @@ impl MainWindow {
         })
     }
 
+    #[cfg(windows)]
+    pub(crate) fn activate(cx: &mut App) -> Result<()> {
+        let (handle, _) = Self::open(cx)?;
+        handle.update(cx, |_, window, _| window.activate_window())
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn open_tool(request: pipit_plugin_ipc::HandoffRequest, cx: &mut App) -> Result<()> {
+        let (handle, shell) = Self::open(cx)?;
+        handle.update(cx, |_, window, cx| {
+            shell.update(cx, |shell, cx| shell.queue_external_tool(request, window, cx))
+        })
+    }
+
     fn window_closed(cx: &mut App, id: WindowId) {
         let main = cx.global_mut::<Self>();
         let Some((handle, shell)) = &main.window else {

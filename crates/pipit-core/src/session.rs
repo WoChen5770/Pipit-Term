@@ -32,6 +32,8 @@ pub enum SessionKind {
     Terminal,
     /// Graphical framebuffer protocols (RDP via ironrdp, VNC) reserved for Wave 5.
     Desktop,
+    /// Independent file workspace without a byte-stream terminal.
+    Files,
 }
 
 /// Lifecycle state of any registered session.
@@ -110,6 +112,9 @@ pub struct SessionMetadata {
     pub terminal_size: Option<TerminalSize>,
     #[serde(default)]
     pub destination: Option<SessionDestination>,
+    /// Temporary external identities must not enter history or restoration.
+    #[serde(default)]
+    pub ephemeral: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -142,6 +147,7 @@ impl SessionMetadata {
             cwd: None,
             terminal_size: Some(TerminalSize::default()),
             destination: None,
+            ephemeral: false,
         }
     }
 
@@ -162,7 +168,14 @@ impl SessionMetadata {
             cwd: None,
             terminal_size: None,
             destination: None,
+            ephemeral: false,
         }
+    }
+
+    pub fn new_files(id: SessionId, title: impl Into<String>) -> Self {
+        let mut metadata = Self::new_desktop(id, title, "SFTP");
+        metadata.kind = SessionKind::Files;
+        metadata
     }
 }
 

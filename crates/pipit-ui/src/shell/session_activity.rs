@@ -152,6 +152,7 @@ pub(super) struct SessionActivity {
     protocol: Option<String>,
     failures_only: bool,
     selected: HashSet<Uuid>,
+    ephemeral: HashSet<SessionId>,
 }
 
 impl SessionActivity {
@@ -190,10 +191,25 @@ impl SessionActivity {
             protocol: None,
             failures_only: false,
             selected: HashSet::new(),
+            ephemeral: HashSet::new(),
         }
     }
 
     pub(super) fn handle(&mut self, event: &SessionEvent) {
+        if let SessionEvent::Registered(metadata) = event
+            && metadata.ephemeral
+        {
+            self.ephemeral.insert(metadata.id);
+            return;
+        }
+        let id = match event {
+            SessionEvent::Registered(metadata) | SessionEvent::MetadataUpdated(metadata) => metadata.id,
+            SessionEvent::StateChanged { id, .. } | SessionEvent::Closed { id } => *id,
+        };
+        if self.ephemeral.contains(&id) {
+            if matches!(event, SessionEvent::Closed { .. }) { self.ephemeral.remove(&id); }
+            return;
+        }
         match event {
             SessionEvent::Registered(metadata) => {
                 self.identities.insert(

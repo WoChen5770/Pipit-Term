@@ -6,6 +6,8 @@ mod remote_monitoring;
 mod search;
 mod typography;
 mod updates;
+#[cfg(target_os = "windows")]
+pub(crate) mod external_plugins;
 
 use std::path::Path;
 use std::sync::Arc;
@@ -126,7 +128,7 @@ impl SettingsNavGroup {
     }
 }
 
-/// Top-level categories in the standalone native Preferences window (12 focused sections).
+/// Focused categories in the standalone native Preferences window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SettingsSection {
     General,
@@ -135,6 +137,8 @@ pub enum SettingsSection {
     Highlighting,
     Interaction,
     SshNetwork,
+    #[cfg(target_os = "windows")]
+    ExternalTools,
     VaultSecurity,
     Cloud,
     SessionHistory,
@@ -144,6 +148,24 @@ pub enum SettingsSection {
 }
 
 impl SettingsSection {
+    #[cfg(target_os = "windows")]
+    pub const ALL: [Self; 13] = [
+        Self::General,
+        Self::Appearance,
+        Self::Terminal,
+        Self::Highlighting,
+        Self::Interaction,
+        Self::SshNetwork,
+        Self::ExternalTools,
+        Self::VaultSecurity,
+        Self::Cloud,
+        Self::SessionHistory,
+        Self::Ai,
+        Self::Mcp,
+        Self::KeybindingsAbout,
+    ];
+
+    #[cfg(not(target_os = "windows"))]
     pub const ALL: [Self; 12] = [
         // General & Appearance
         Self::General,
@@ -172,6 +194,8 @@ impl SettingsSection {
             Self::SshNetwork | Self::VaultSecurity | Self::Cloud | Self::SessionHistory => {
                 SettingsNavGroup::ConnectionData
             }
+            #[cfg(target_os = "windows")]
+            Self::ExternalTools => SettingsNavGroup::ConnectionData,
             Self::Ai | Self::Mcp | Self::KeybindingsAbout => SettingsNavGroup::AiSystem,
         }
     }
@@ -184,6 +208,8 @@ impl SettingsSection {
             Self::Highlighting => tr(lang, "Keyword Highlighting", "关键词高亮"),
             Self::Interaction => tr(lang, "Interaction", "交互与命令助手"),
             Self::SshNetwork => tr(lang, "SSH, SFTP & Monitoring", "SSH 与监控"),
+            #[cfg(target_os = "windows")]
+            Self::ExternalTools => tr(lang, "External Tool Adapters", "外部工具兼容"),
             Self::VaultSecurity => tr(lang, "Vault & Security", "安全与保险库"),
             Self::Cloud => tr(lang, "Data & Cloud Sync", "数据与云同步"),
             Self::SessionHistory => tr(lang, "Session History & Recording", "会话历史与录制"),
@@ -201,6 +227,8 @@ impl SettingsSection {
             Self::Highlighting => "highlighting",
             Self::Interaction => "interaction",
             Self::SshNetwork => "ssh",
+            #[cfg(target_os = "windows")]
+            Self::ExternalTools => "external-tools",
             Self::VaultSecurity => "vault",
             Self::Cloud => "cloud",
             Self::SessionHistory => "history",
@@ -218,6 +246,8 @@ impl SettingsSection {
             Self::Highlighting => SettingsIcon::Highlighting,
             Self::Interaction => SettingsIcon::Interaction,
             Self::SshNetwork => SettingsIcon::Network,
+            #[cfg(target_os = "windows")]
+            Self::ExternalTools => SettingsIcon::ExternalLink,
             Self::VaultSecurity => SettingsIcon::Vault,
             Self::Cloud => SettingsIcon::Cloud,
             Self::SessionHistory => SettingsIcon::History,
@@ -251,6 +281,8 @@ impl SettingsSection {
             Self::SshNetwork => {
                 "ssh network keepalive reconnect sftp auto open auto upload editor remote monitor docker podman cpu memory disk processes ports gpu npu poll interval 网络 心跳 重连 编辑器 远程监控 采样 轮询 频率"
             }
+            #[cfg(target_os = "windows")]
+            Self::ExternalTools => "external tools plugins xshell putty winscp filezilla xftp bastion offline import signature 外部工具 兼容 插件 堡垒机 离线 导入 签名 路径",
             Self::VaultSecurity => {
                 "vault security workspace lock auto lock timeout sleep wake biometric touch id windows hello master password known hosts fingerprint revoke 保险库 安全 工作台锁定 自动锁定 休眠 生物识别 主密码 指纹 主机密钥"
             }
@@ -507,6 +539,8 @@ impl SettingsWindowManager {
         cx: &mut App,
     ) {
         updates::UpdatePanel::init(settings_store.clone(), tokio_handle.clone(), cx);
+        #[cfg(target_os = "windows")]
+        external_plugins::ExternalPluginsPanel::init(settings_store.clone(), tokio_handle.clone(), cx);
         cx.set_global(Self {
             handle: None,
             view: None,

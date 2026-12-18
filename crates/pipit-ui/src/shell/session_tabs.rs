@@ -987,20 +987,24 @@ impl AppShell {
         let local = session
             .transport()
             .is_some_and(|transport| transport.local_shell_program().is_some());
-        if local || stored || self.is_live_ssh(id) {
+        let ephemeral = metadata.ephemeral;
+        if local || stored || (self.is_live_ssh(id) && !ephemeral) {
             actions.push(SessionTabAction::Duplicate);
         }
         if metadata.destination.is_some() {
             actions.push(SessionTabAction::CopyAddress);
         }
-        if self.is_live_ssh(id) && !matches!(metadata.state, SessionState::Connecting) {
+        if self.is_live_ssh(id)
+            && !ephemeral
+            && !matches!(metadata.state, SessionState::Connecting)
+        {
             actions.push(SessionTabAction::Reconnect);
         }
-        actions.extend([
-            SessionTabAction::Color,
-            SessionTabAction::SplitRight,
-            SessionTabAction::SplitDown,
-        ]);
+        actions.push(SessionTabAction::Color);
+        if !ephemeral {
+            actions.push(SessionTabAction::SplitRight);
+            actions.push(SessionTabAction::SplitDown);
+        }
         actions.push(if self.dock_area.read(cx).zoomed_group().is_some() {
             SessionTabAction::Restore
         } else {
