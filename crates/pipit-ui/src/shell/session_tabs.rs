@@ -387,7 +387,7 @@ impl AppShell {
             );
             let dot = self.session_tab_dot(&meta, p);
             let host_icon = self.session_tab_host_icon(&meta);
-            let ip_parts = self.session_tab_ip_parts(&meta);
+            let ip_label = session_tab_ip(&meta).map(str::to_owned);
             let title = self.session_tab_title(&meta);
             let drag_preview_label = title.clone();
             let tab_text_size = p.font_item();
@@ -403,19 +403,14 @@ impl AppShell {
                 .filter(|rename| rename.session_id == sid);
             let keyboard_badge = (badge_index < 9 && !narrow && rename.is_none())
                 .then(|| format!("{}{}", shortcut_label("⌘", "Alt+"), badge_index + 1));
-            let ip_layout = ip_parts.is_some() && rename.is_none();
-            let ip_tab_basis = if ip_layout {
-                let label = match &ip_parts {
-                    Some((ip, Some(name))) => format!("{ip} ({name})"),
-                    Some((ip, None)) => ip.clone(),
-                    None => unreachable!(),
-                };
+            let ip_layout = ip_label.is_some() && rename.is_none();
+            let ip_tab_basis = if let Some(ip) = ip_label.as_deref().filter(|_| ip_layout) {
                 let label_width = measure_tab_text(
                     window,
                     &tab_font_family,
                     tab_text_size,
                     tab_text_weight,
-                    &label,
+                    ip,
                 );
                 label_width
                     + session_tab_chrome_width(
@@ -532,66 +527,24 @@ impl AppShell {
                     })
                     .when(rename.is_none(), |row| {
                         let title_id = SharedString::from(format!("top-tab-title-{sid}"));
-                        let title_content = if let Some((ip, name)) = ip_parts {
-                            if let Some(name) = name {
-                                let full = format!("{ip} ({name})");
-                                let full_width = measure_tab_text(
-                                    window,
-                                    &tab_font_family,
-                                    tab_text_size,
-                                    tab_text_weight,
-                                    &full,
-                                );
-                                let full_label_id =
-                                    SharedString::from(format!("top-tab-title-full-{sid}"));
-                                let ip_label_id =
-                                    SharedString::from(format!("top-tab-title-ip-{sid}"));
-                                div()
-                                    .id(title_id)
-                                    .flex_1()
-                                    .min_w_0()
-                                    .h_full()
-                                    .child(container_query(move |size, _, _| {
-                                        let (label_id, text) = if size.width >= full_width {
-                                            (full_label_id, full)
-                                        } else {
-                                            (ip_label_id, ip)
-                                        };
-                                        div()
-                                            .id(label_id)
-                                            .size_full()
-                                            .min_w_0()
-                                            .overflow_hidden()
-                                            .whitespace_nowrap()
-                                            .truncate()
-                                            .text_size(tab_text_size)
-                                            .font_weight(tab_text_weight)
-                                            .child(text)
-                                            .test_support()
-                                    }))
-                                    .test_support()
-                                    .into_any_element()
-                            } else {
-                                div()
-                                    .id(title_id)
-                                    .flex_1()
-                                    .min_w_0()
-                                    .h_full()
-                                    .overflow_hidden()
-                                    .whitespace_nowrap()
-                                    .truncate()
-                                    .text_size(tab_text_size)
-                                    .font_weight(tab_text_weight)
-                                    .child(ip)
-                                    .test_support()
-                                    .into_any_element()
-                            }
+                        let title_content = if let Some(ip) = ip_label {
+                            div()
+                                .id(title_id)
+                                .flex_1()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .truncate()
+                                .text_size(tab_text_size)
+                                .font_weight(tab_text_weight)
+                                .child(ip)
+                                .test_support()
+                                .into_any_element()
                         } else {
                             div()
                                 .id(title_id)
                                 .flex_1()
                                 .min_w_0()
-                                .h_full()
                                 .overflow_hidden()
                                 .whitespace_nowrap()
                                 .truncate()
@@ -836,19 +789,6 @@ impl AppShell {
             .and_then(|id| self.vault.with_host(id, |host| host.name.clone()).ok())
             .unwrap_or_else(|| meta.title.clone());
         format_session_tab_title(&name, address)
-    }
-
-    fn session_tab_ip_parts(&self, meta: &SessionMetadata) -> Option<(String, Option<String>)> {
-        let address = session_tab_ip(meta)?;
-        let destination = meta.destination.as_ref()?;
-        if destination.temporary_ssh {
-            return Some((address.to_owned(), None));
-        }
-        let name = destination
-            .host_profile_id
-            .and_then(|id| self.vault.with_host(id, |host| host.name.clone()).ok())
-            .unwrap_or_else(|| meta.title.clone());
-        Some(session_tab_title_parts(&name, address))
     }
 
     pub(super) fn profile_tab_color(&self, target: &SessionDestination) -> Option<RgbColor> {
@@ -1610,8 +1550,39 @@ mod tests {
                 assert!(window.try_find("window-controls").is_some());
                 assert!(window.try_find("close").is_none());
             }
+            #[cfg(target_os = "macos")]
+            {
+                let close = window.find("mac-window-close");
+                let minimize = window.find("mac-window-minimize");
+                let zoom = window.find("mac-window-zoom");
+                assert!(close.visible());
+                assert!(minimize.visible());
+                assert!(zoom.visible());
+                assert!(close.bounds().left() >= px(0.0));
+                assert!(close.bounds().right() <= minimize.bounds().left());
+                assert!(minimize.bounds().right() <= zoom.bounds().left());
+                assert!(zoom.bounds().right() <= px(80.0));
+                let brand_center = window.find("tab-pinned-home").bounds().center();
+                assert!(
+                    (zoom.bounds().center().y - brand_center.y).abs() <= px(1.0),
+                    "window controls and brand logo must share the title bar center line"
+                );
+            }
             let first_tab = window.find(SharedString::from(format!("top-tab-{}", ids[0])));
             assert!(first_tab.visible(), "the first tab must remain visible");
+            let first_title = window.find(SharedString::from(format!(
+                "top-tab-title-{}",
+                ids[0]
+            )));
+            assert!(
+                first_title.bounds().size.height < first_tab.bounds().size.height,
+                "tab text must use its natural line height instead of filling the bar"
+            );
+            assert!(
+                (first_title.bounds().center().y - first_tab.bounds().center().y).abs()
+                    <= px(1.0),
+                "tab text must be vertically centered in the tab"
+            );
             let pinned_home = window.find("tab-pinned-home");
             assert!(
                 pinned_home.bounds().right() <= command_jobs.bounds().left(),
@@ -1623,7 +1594,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn ip_tabs_drop_the_name_before_truncating_the_address(cx: &mut TestAppContext) {
+    fn ip_tabs_show_only_the_address_and_ignore_the_host_name(cx: &mut TestAppContext) {
         cx.update(gpui_kit::init);
         let directory = tempfile::tempdir().unwrap();
         let settings = Arc::new(SettingsStore::open(directory.path().join("settings.json")));
@@ -1693,30 +1664,24 @@ mod tests {
             window.render_frame(cx);
 
             let tab = window.find(SharedString::from(format!("top-tab-{id}")));
-            let title = window.find(SharedString::from(format!("top-tab-title-{id}")));
+            let title_id = SharedString::from(format!("top-tab-title-{id}"));
+            let title = window.find(title_id.clone());
             assert_eq!(tab.label(), Some(full_title.as_str()));
-            let full_label_id = SharedString::from(format!("top-tab-title-full-{id}"));
-            let ip_label_id = SharedString::from(format!("top-tab-title-ip-{id}"));
+            let old_full_label_id = SharedString::from(format!("top-tab-title-full-{id}"));
             assert!(
                 window
-                    .try_find(full_label_id)
-                    .is_some_and(|label| label.visible()),
-                "the full IP and name should fit at this width: tab={:?}, title={:?}, ip={:?}",
-                tab.bounds(),
-                title.bounds(),
-                window.find(ip_label_id.clone()).bounds()
+                    .try_find(old_full_label_id)
+                    .is_none(),
+                "the host name must not be rendered in the tab"
             );
-            assert!(window.try_find(ip_label_id).is_none());
+            assert!(title.visible());
             assert!(
-                tab.bounds().size.width > px(240.0),
-                "IP tab must use the available width before truncating: {:?}",
-                tab.bounds()
-            );
-            assert!(
-                title.bounds().size.width > px(200.0),
-                "IP tab title must receive enough width for the name when it fits: {:?}",
+                title.bounds().size.width > px(160.0),
+                "the full IP must remain visible: {:?}",
                 title.bounds()
             );
+            let initial_tab_width = tab.bounds().size.width;
+            let initial_title_width = title.bounds().size.width;
 
             let mut long_name_host = vault.get_host(host.meta.id).unwrap();
             long_name_host.name = "A very long host display name ".repeat(8);
@@ -1724,18 +1689,23 @@ mod tests {
             shell.update(cx, |_, cx| cx.notify());
             window.render_frame(cx);
 
+            let tab = window.find(SharedString::from(format!("top-tab-{id}")));
+            let title = window.find(title_id);
             assert!(
                 window
                     .try_find(SharedString::from(format!("top-tab-title-full-{id}")))
                     .is_none(),
-                "the trailing name must disappear before the IP is truncated"
+                "changing the host name must not add a name label"
             );
-            let ip_title = window.find(SharedString::from(format!("top-tab-title-ip-{id}")));
-            assert!(ip_title.visible());
-            assert!(
-                ip_title.bounds().size.width > px(160.0),
-                "the full IP must remain visible after the name is hidden: {:?}",
-                ip_title.bounds()
+            assert_eq!(
+                tab.bounds().size.width,
+                initial_tab_width,
+                "host name changes must not affect tab width"
+            );
+            assert_eq!(
+                title.bounds().size.width,
+                initial_title_width,
+                "host name changes must not affect the visible IP width"
             );
             window.remove_window();
         })

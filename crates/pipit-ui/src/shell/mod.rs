@@ -922,6 +922,12 @@ impl AppShell {
         });
 
         let mut subscriptions = Vec::new();
+        #[cfg(target_os = "macos")]
+        {
+            crate::mac_window_controls::install(window);
+            subscriptions.push(cx.observe_window_activation(window, |_, _, cx| cx.notify()));
+            subscriptions.push(cx.observe_window_bounds(window, |_, _, cx| cx.notify()));
+        }
         let filter_sub = cx.subscribe(&host_filter_input, |this, _, ev: &InputEvent, cx| {
             if matches!(ev, InputEvent::Change) {
                 this.active_context_menu = None;

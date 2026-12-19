@@ -9,6 +9,8 @@ use gpui_kit::*;
 use crate::design_tokens::TOP_TAB_BAR_HEIGHT_PX;
 use crate::i18n::tr;
 use crate::icon_assets::app_logo_image;
+#[cfg(target_os = "macos")]
+use crate::mac_window_controls::{self, WindowChromeState};
 use crate::motion;
 use crate::ui_theme::UiSemanticPalette;
 
@@ -17,6 +19,7 @@ use super::drawers::RightRailTool;
 
 const BRAND_LOGO_SIZE_PX: f32 = 22.0;
 const BRAND_LOGO_HOVER_SIZE_PX: f32 = 24.0;
+const BRAND_LOGO_RIGHT_GAP_PX: f32 = 8.0;
 
 #[derive(Clone, Copy)]
 pub(super) enum WorkspaceTool {
@@ -133,11 +136,23 @@ impl AppShell {
         } else {
             None
         };
+        #[cfg(target_os = "macos")]
+        let mac_controls = Some(
+            mac_window_controls::render(
+                lang,
+                WindowChromeState::current(window, p.is_dark),
+                |_, window, _| window.remove_window(),
+            )
+            .into_any_element(),
+        );
+        #[cfg(not(target_os = "macos"))]
+        let mac_controls: Option<AnyElement> = None;
         TitleBar::new()
             .h(px(TOP_TAB_BAR_HEIGHT_PX))
             .bg(p.title_bar)
             .border_b_1()
             .border_color(p.border_hairline)
+            .when(cfg!(target_os = "macos"), |bar| bar.pl(px(0.0)))
             .child(
                 h_flex()
                     .flex_1()
@@ -147,10 +162,12 @@ impl AppShell {
                     .overflow_hidden()
                     .gap(px(4.0))
                     .pr(px(10.0))
+                    .when_some(mac_controls, |row, controls| row.child(controls))
                     .child(
                         div()
                             .id("brand-logo-hover-target")
                             .size(px(BRAND_LOGO_SIZE_PX))
+                            .mr(px(BRAND_LOGO_RIGHT_GAP_PX))
                             .flex()
                             .flex_shrink_0()
                             .items_center()

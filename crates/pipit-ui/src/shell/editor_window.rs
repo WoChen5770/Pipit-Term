@@ -308,6 +308,16 @@ impl EditorWindow {
             _tasks: Vec::new(),
             _subscriptions: Vec::new(),
         };
+        #[cfg(target_os = "macos")]
+        {
+            crate::mac_window_controls::install(window);
+            editor
+                ._subscriptions
+                .push(cx.observe_window_activation(window, |_, _, cx| cx.notify()));
+            editor
+                ._subscriptions
+                .push(cx.observe_window_bounds(window, |_, _, cx| cx.notify()));
+        }
         editor.open_file(initial, window, cx);
 
         let message_task = cx.spawn_in(window, async move |this, cx| {
@@ -639,6 +649,12 @@ impl EditorWindow {
         } else {
             EditorWindowManager::forget(cx);
             true
+        }
+    }
+
+    fn close_from_titlebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.should_close_window(window, cx) {
+            self.close_window_now(window, cx);
         }
     }
 
@@ -1113,24 +1129,50 @@ impl EditorWindow {
         }
     }
 
-    fn render_title_bar(&self, cx: &App) -> AnyElement {
+    fn render_title_bar(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let palette = UiSemanticPalette::current(cx);
         let lang = self.lang();
+        #[cfg(target_os = "macos")]
+        let bar = TitleBar::new()
+            .bg(palette.canvas)
+            .border_b_0()
+            .pl(px(0.0))
+            .pr(px(crate::mac_window_controls::CONTROLS_WIDTH_PX));
+        #[cfg(not(target_os = "macos"))]
         let bar = TitleBar::new().bg(palette.canvas).border_b_0();
         #[cfg(target_os = "macos")]
-        let bar = bar.pr(px(80.0));
+        let leading_controls = Some(
+            crate::mac_window_controls::render(
+                lang,
+                crate::mac_window_controls::WindowChromeState::current(
+                    window,
+                    palette.is_dark,
+                ),
+                cx.listener(|this, _, window, cx| this.close_from_titlebar(window, cx)),
+            )
+            .into_any_element(),
+        );
+        #[cfg(not(target_os = "macos"))]
+        let leading_controls: Option<AnyElement> = None;
         bar.child(
             h_flex()
-                .flex_1()
+                .w_full()
                 .h_full()
                 .items_center()
-                .justify_center()
+                .when_some(leading_controls, |row, controls| row.child(controls))
                 .child(
-                    div()
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_size(palette.font_item())
-                        .text_color(palette.text_primary)
-                        .child(tr(lang, "Pipit Editor", "Pipit 编辑器")),
+                    h_flex()
+                        .flex_1()
+                        .h_full()
+                        .items_center()
+                        .justify_center()
+                        .child(
+                            div()
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_size(palette.font_item())
+                                .text_color(palette.text_primary)
+                                .child(tr(lang, "Pipit Editor", "Pipit 编辑器")),
+                        ),
                 ),
         )
         .into_any_element()
@@ -1802,7 +1844,7 @@ impl EditorWindow {
 }
 
 impl Render for EditorWindow {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = UiSemanticPalette::current(cx);
         let mut root = v_flex()
             .id("pipit-editor-window")
@@ -1819,7 +1861,7 @@ impl Render for EditorWindow {
             .on_action(cx.listener(Self::on_toggle_search))
             .on_action(cx.listener(Self::on_save_file))
             .on_action(cx.listener(Self::on_quit))
-            .child(self.render_title_bar(cx));
+            .child(self.render_title_bar(window, cx));
 
         if self.locked {
             return root

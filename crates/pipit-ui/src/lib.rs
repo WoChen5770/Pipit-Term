@@ -5,6 +5,8 @@ pub(crate) mod cloud_sync;
 pub mod design_tokens;
 pub mod i18n;
 mod icon_assets;
+#[cfg(target_os = "macos")]
+mod mac_window_controls;
 mod motion;
 pub mod session_panel;
 pub mod settings_window;

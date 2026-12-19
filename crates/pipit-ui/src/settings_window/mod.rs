@@ -720,6 +720,10 @@ impl SettingsWindow {
     ) -> Self {
         let settings = (*settings_store.snapshot()).clone();
         let lang = settings.language.resolve();
+        #[cfg(target_os = "macos")]
+        if !embedded {
+            crate::mac_window_controls::install(window);
+        }
 
         let search_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder(tr(
@@ -1108,6 +1112,12 @@ impl SettingsWindow {
 
         // Clear singleton handle only when a standalone Preferences window is closed or released.
         if !embedded {
+            #[cfg(target_os = "macos")]
+            {
+                subscriptions
+                    .push(cx.observe_window_activation(window, |_, _, cx| cx.notify()));
+                subscriptions.push(cx.observe_window_bounds(window, |_, _, cx| cx.notify()));
+            }
             window.on_window_should_close(cx, |_, cx| {
                 if cx.has_global::<SettingsWindowManager>() {
                     let mgr = cx.global_mut::<SettingsWindowManager>();
@@ -2262,7 +2272,22 @@ impl Render for SettingsWindow {
                         .bg(sidebar_bg)
                         .border_r_1()
                         .border_color(border)
-                        .child(TitleBar::new().bg(sidebar_bg).border_b_0())
+                        .child(
+                            TitleBar::new()
+                                .bg(sidebar_bg)
+                                .border_b_0()
+                                .pl(px(0.0))
+                                .child(crate::mac_window_controls::render(
+                                    lang,
+                                    crate::mac_window_controls::WindowChromeState::current(
+                                        window,
+                                        palette.is_dark,
+                                    ),
+                                    cx.listener(|this, _, window, cx| {
+                                        this.close_window(window, cx)
+                                    }),
+                                )),
+                        )
                         .child(
                             v_flex()
                                 .flex_1()
