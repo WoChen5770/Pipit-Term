@@ -49,13 +49,21 @@ impl AppShell {
         let palette = UiSemanticPalette::current(cx);
         let row_h = palette.style.rail_row_h();
         let reduced = motion::reduced_motion(self.settings.reduce_motion, cx);
+        let expanded_w = EXPANDED_NAV_RAIL_WIDTH_PX * palette.style.font_scale.max(1.0);
         let target_w = if expanded {
-            EXPANDED_NAV_RAIL_WIDTH_PX
+            expanded_w
         } else {
             ICON_RAIL_WIDTH_PX
         };
         let animated_w =
             motion::animate_f32("workspace-sidebar-width", target_w, reduced, window, cx);
+        let label_opacity = if expanded {
+            ((animated_w - ICON_RAIL_WIDTH_PX) / (expanded_w - ICON_RAIL_WIDTH_PX).max(1.0))
+                .clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let active_icon_fg = palette.accent_ink(palette.sidebar.blend(palette.active_pill));
         let lang = self.lang();
         let vault_status = self.displayed_vault_status();
         let vault_label = if self.vault_lock_screen && self.vault.status() == VaultStatus::Unlocked
@@ -64,7 +72,7 @@ impl AppShell {
         } else {
             vault_status_label(lang, vault_status)
         };
-        let settings_label = tr(lang, "Preferences", "偏好设置");
+        let settings_label = tr(lang, "Settings", "偏好设置");
         let on_hosts_view = self.active_view == ActiveWorkspaceView::HostsHome
             && !self.file_workspace_visible()
             && !self.notes.library
@@ -75,7 +83,7 @@ impl AppShell {
 
         let new_tab_tooltip = format!(
             "{} ({})",
-            tr(lang, "New Local Terminal", "新建本地终端"),
+            tr(lang, "New Terminal", "新建本地终端"),
             shortcut_label("⌘T", "Ctrl+Shift+T"),
         );
         let vault_tooltip = format!("{vault_label} ({})", shortcut_label("⌘⇧L", "Ctrl+Shift+L"));
@@ -89,6 +97,12 @@ impl AppShell {
              active: bool,
              on_click: Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>| {
                 let hover_bg = palette.hover;
+                let hover_fg = palette.text_primary;
+                let resolved_tooltip = if expanded {
+                    tooltip_text
+                } else {
+                    Some(tooltip_text.unwrap_or_else(|| label.to_owned()))
+                };
                 let row_btn = h_flex()
                     .id(id)
                     .role(Role::Button)
@@ -101,25 +115,26 @@ impl AppShell {
                     .rounded(palette.radius_control())
                     .cursor_pointer()
                     .bg(if active {
-                        palette.accent_soft
+                        palette.active_pill
                     } else {
                         transparent_black()
                     })
-                    .text_color(palette.text_primary)
-                    .hover(move |st| if active { st } else { st.bg(hover_bg) })
-                    .on_click(move |ev, window, cx| on_click(ev, window, cx))
-                    .when_some(
-                        if expanded {
-                            None
+                    .text_color(if active {
+                        palette.active_pill_fg
+                    } else {
+                        palette.text_secondary
+                    })
+                    .hover(move |st| {
+                        if active {
+                            st
                         } else {
-                            Some(tooltip_text.unwrap_or_else(|| label.to_owned()))
-                        },
-                        |btn, tip| {
-                            btn.tooltip(move |window, cx| {
-                                Tooltip::new(tip.clone()).build(window, cx)
-                            })
-                        },
-                    )
+                            st.bg(hover_bg).text_color(hover_fg)
+                        }
+                    })
+                    .on_click(move |ev, window, cx| on_click(ev, window, cx))
+                    .when_some(resolved_tooltip, |btn, tip| {
+                        btn.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                    })
                     .child(
                         div()
                             .w(px(RAIL_ICON_SLOT_WIDTH_PX))
@@ -128,29 +143,25 @@ impl AppShell {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .text_color(if active {
-                                palette.accent
-                            } else {
-                                palette.text_primary
-                            })
-                            .child(icon.size(px(18.0))),
+                            .when(active, |slot| slot.text_color(active_icon_fg))
+                            .child(icon.size(px(16.0))),
                     )
                     .when(expanded, |btn| {
                         btn.child(
-                            div().flex_1().min_w_0().pr(px(10.0)).child(
-                                truncate_text(label)
-                                    .text_size(palette.font_item())
-                                    .font_weight(if active {
-                                        FontWeight::SEMIBOLD
-                                    } else {
-                                        FontWeight::MEDIUM
-                                    })
-                                    .text_color(if active {
-                                        palette.text_primary
-                                    } else {
-                                        palette.text_secondary
-                                    }),
-                            ),
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .pr(px(8.0))
+                                .opacity(label_opacity)
+                                .child(
+                                    truncate_text(label)
+                                        .text_size(palette.font_item())
+                                        .font_weight(if active {
+                                            FontWeight::SEMIBOLD
+                                        } else {
+                                            FontWeight::MEDIUM
+                                        }),
+                                ),
                         )
                     });
 
@@ -164,8 +175,8 @@ impl AppShell {
                             div()
                                 .absolute()
                                 .left_0()
-                                .top(px(10.0))
-                                .bottom(px(10.0))
+                                .top((row_h - px(16.0)) / 2.0)
+                                .h(px(16.0))
                                 .w(px(3.0))
                                 .rounded_r(palette.radius_indicator())
                                 .bg(palette.accent),
@@ -206,9 +217,9 @@ impl AppShell {
             .min_h_0()
             .flex_shrink_0()
             .overflow_hidden()
-            .py(px(10.0))
+            .py(px(8.0))
             .gap(px(4.0))
-            .bg(palette.bg_1)
+            .bg(palette.sidebar)
             .border_r_1()
             .border_color(palette.border_hairline)
             .child(nav_item(
@@ -224,7 +235,7 @@ impl AppShell {
             .child(nav_item(
                 "rail-recent",
                 Icon::new(LucideIcon::Clock),
-                tr(lang, "Recent Connections", "最近连接"),
+                tr(lang, "Recent", "最近连接"),
                 None,
                 recent_active,
                 Box::new(cx.listener(|this, _, window, cx| {
@@ -265,7 +276,7 @@ impl AppShell {
             .child(nav_item(
                 "rail-new-tab",
                 Icon::new(IconName::Plus),
-                tr(lang, "New Local Terminal", "新建本地终端"),
+                tr(lang, "New Terminal", "新建本地终端"),
                 Some(new_tab_tooltip),
                 false,
                 Box::new(cx.listener(|this, _, window, cx| {
@@ -327,7 +338,7 @@ fn rail_divider(palette: &UiSemanticPalette) -> Div {
     div()
         .w_full()
         .flex_shrink_0()
-        .px(px(12.0))
+        .px(px(8.0))
         .py(px(4.0))
         .child(div().w_full().h(px(1.0)).bg(palette.border_hairline))
 }

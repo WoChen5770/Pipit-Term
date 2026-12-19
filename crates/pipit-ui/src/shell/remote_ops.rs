@@ -2,8 +2,9 @@ use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
 
-use gpui_kit::base::{Disableable, Selectable, StyledExt};
-use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::base::{Disableable, Selectable};
+use gpui_kit::component::button::ButtonVariants;
+use pipit_ui_controls::Button;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::{Icon, IconName, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -18,11 +19,11 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use super::{ActiveModal, AppShell, drawers::RightRailTool};
-use crate::design_tokens::{FONT_CAPTION_PX, FONT_MICRO_PX, SPACE_1, SPACE_2};
+use crate::design_tokens::{SPACE_1, SPACE_2};
 use crate::i18n::tr;
 use crate::ui_kit::{
-    StatusChip, modal_shell, segmented_option, segmented_shell, small_input, status_chip,
-    strip_ansi_escapes, surface_card,
+    StatusChip, modal_header_title, modal_shell, segmented_option, segmented_shell, small_input,
+    status_chip, strip_ansi_escapes, surface_card, truncate_text,
 };
 use crate::ui_theme::UiSemanticPalette;
 
@@ -126,8 +127,9 @@ enum ActionKind {
 
 pub(super) struct RemoteViews {
     pub monitors: MonitorRegistry,
-    filter: Entity<InputState>,
+    pub(super) filter: Entity<InputState>,
     _filter_events: Subscription,
+    reset_filter: bool,
     polling: Option<Poll>,
     data_target: Option<(OpsKind, SessionId, bool)>,
     data: Option<Data>,
@@ -141,8 +143,14 @@ pub(super) struct RemoteViews {
 }
 
 impl RemoteViews {
-    pub fn new(window: &mut Window, cx: &mut Context<AppShell>) -> Self {
-        let filter = cx.new(|cx| InputState::new(window, cx));
+    pub fn new(
+        lang: pipit_core::ResolvedLanguage,
+        window: &mut Window,
+        cx: &mut Context<AppShell>,
+    ) -> Self {
+        let filter = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(tr(lang, "Filter…", "筛选…"))
+        });
         let filter_events = cx.subscribe(&filter, |_, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
                 cx.notify();
@@ -152,6 +160,7 @@ impl RemoteViews {
             monitors: MonitorRegistry::default(),
             filter,
             _filter_events: filter_events,
+            reset_filter: false,
             polling: None,
             data_target: None,
             data: None,
@@ -166,12 +175,20 @@ impl RemoteViews {
     }
 
     pub fn reset_ops_view(&mut self) {
+        self.reset_filter = true;
         self.polling = None;
         self.data_target = None;
         self.data = None;
         self.selected = None;
         self.pending = None;
         self.container_group_filter = ContainerGroupFilter::All;
+    }
+
+    // Tool switches do not always have a Window; clear the input before its next frame.
+    pub(super) fn sync_filter(&mut self, window: &mut Window, cx: &mut Context<AppShell>) {
+        if std::mem::take(&mut self.reset_filter) {
+            self.filter.update(cx, |input, cx| input.set_value("", window, cx));
+        }
     }
 
     pub fn cancel_pending(&mut self) {
@@ -467,11 +484,19 @@ impl AppShell {
                 .inspect_container(engine, &container.id, &stop)
                 .await
         });
+        let lang = self.lang();
         cx.spawn(async move |this, cx| {
             let detail = match task.await {
                 Ok(Ok(data)) => Detail::Container(data),
                 Ok(Err(error)) => Detail::Error(error.to_string()),
-                Err(_) => Detail::Error("Container inspection was interrupted".into()),
+                Err(_) => Detail::Error(
+                    tr(
+                        lang,
+                        "Container inspection was interrupted",
+                        "容器详情查询已中断",
+                    )
+                    .into(),
+                ),
             };
             let _ = this.update(cx, |this, cx| this.update_remote_detail(id, detail, cx));
         })
@@ -496,11 +521,19 @@ impl AppShell {
                 .await;
             (process, data)
         });
+        let lang = self.lang();
         cx.spawn(async move |this, cx| {
             let detail = match task.await {
                 Ok((process, Ok(data))) => Detail::Process(process, data),
                 Ok((_, Err(error))) => Detail::Error(error.to_string()),
-                Err(_) => Detail::Error("Process inspection was interrupted".into()),
+                Err(_) => Detail::Error(
+                    tr(
+                        lang,
+                        "Process inspection was interrupted",
+                        "进程详情查询已中断",
+                    )
+                    .into(),
+                ),
             };
             let _ = this.update(cx, |this, cx| this.update_remote_detail(id, detail, cx));
         })
@@ -626,9 +659,10 @@ impl AppShell {
                                 address: format!("{} · {title}", target.address),
                                 temporary_ssh: false,
                             });
+                        let group_label = tr(this.lang(), "Containers", "容器").into();
                         this.mount_terminal_transport(
                             title,
-                            Some("Containers".into()),
+                            Some(group_label),
                             destination,
                             Arc::new(transport),
                             size,
@@ -769,16 +803,21 @@ impl AppShell {
                         .gap(px(4.0))
                         .child(
                             div()
-                                .text_xs()
+                                .text_size(palette.font_caption())
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(palette.text_primary)
                                 .child(tr(lang, "SSH Session Required", "需要 SSH 会话")),
                         )
-                        .child(div().text_xs().text_color(palette.text_muted).child(tr(
-                            lang,
-                            "Connect to an active SSH host to inspect remote resources.",
-                            "请先连接一个活跃的 SSH 主机以查看远端资源。",
-                        ))),
+                        .child(
+                            div()
+                                .text_size(palette.font_caption())
+                                .text_color(palette.text_muted)
+                                .child(tr(
+                                    lang,
+                                    "Connect to an active SSH host to inspect remote resources.",
+                                    "请先连接一个活跃的 SSH 主机以查看远端资源。",
+                                )),
+                        ),
                 )
                 .into_any_element();
         }
@@ -796,7 +835,7 @@ impl AppShell {
             OpsKind::Processes => "remote-processes-refresh",
         })
         .ghost()
-        .xsmall()
+        .small()
         .icon(IconName::RefreshCw)
         .tooltip(tr(lang, "Refresh", "刷新"))
         .on_click(cx.listener(|this, _, window, cx| {
@@ -818,7 +857,7 @@ impl AppShell {
                         .into_any_element()
                     }
                     _ => div()
-                        .text_size(px(FONT_MICRO_PX))
+                        .text_size(palette.font_micro())
                         .text_color(palette.text_muted)
                         .child(tr(lang, "Docker / Podman", "Docker / Podman"))
                         .into_any_element(),
@@ -854,6 +893,7 @@ impl AppShell {
                                     |this, _, window, cx| {
                                         if this.remote_views.ports {
                                             this.remote_views.ports = false;
+                                            this.remote_views.filter.update(cx, |input, cx| input.set_value("", window, cx));
                                             this.sync_remote_ops(window.is_visible(), cx);
                                             cx.notify();
                                         }
@@ -871,6 +911,7 @@ impl AppShell {
                                     |this, _, window, cx| {
                                         if !this.remote_views.ports {
                                             this.remote_views.ports = true;
+                                            this.remote_views.filter.update(cx, |input, cx| input.set_value("", window, cx));
                                             this.sync_remote_ops(window.is_visible(), cx);
                                             cx.notify();
                                         }
@@ -891,11 +932,12 @@ impl AppShell {
                 .items_center()
                 .justify_center()
                 .gap(px(6.0))
-                .child(div().text_xs().text_color(palette.text_muted).child(tr(
-                    lang,
-                    "Collecting remote data…",
-                    "正在读取远端数据…",
-                )))
+                .child(
+                    div()
+                        .text_size(palette.font_caption())
+                        .text_color(palette.text_muted)
+                        .child(tr(lang, "Collecting remote data…", "正在读取远端数据…")),
+                )
                 .into_any_element(),
             Some(Data::Error(error)) => surface_card(&palette)
                 .w_full()
@@ -906,14 +948,14 @@ impl AppShell {
                 .bg(palette.danger_bg)
                 .child(
                     div()
-                        .text_xs()
+                        .text_size(palette.font_caption())
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(palette.danger_fg)
                         .child(tr(lang, "Collection Failed", "数据采集失败")),
                 )
                 .child(
                     div()
-                        .text_xs()
+                        .text_size(palette.font_caption())
                         .text_color(palette.danger_fg)
                         .child(error.clone()),
                 )
@@ -945,10 +987,15 @@ impl AppShell {
                     .gap(px(SPACE_2))
                     .child(top_controls)
                     .child(
-                        div()
-                            .w_full()
-                            .min_w_0()
-                            .child(small_input(&self.remote_views.filter)),
+                        div().w_full().min_w_0().child(
+                            small_input(&self.remote_views.filter)
+                                .prefix(
+                                    Icon::new(IconName::Search)
+                                        .xsmall()
+                                        .text_color(palette.text_muted),
+                                )
+                                .cleanable(true),
+                        ),
                     ),
             )
             .child(
@@ -1000,8 +1047,12 @@ impl AppShell {
         if filtered.is_empty() {
             return div()
                 .w_full()
-                .py(px(14.0))
-                .text_xs()
+                .py(px(16.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_center()
+                .text_size(palette.font_caption())
                 .text_color(palette.text_muted)
                 .child(tr(lang, "No listening ports found.", "未发现监听端口。"))
                 .into_any_element();
@@ -1012,6 +1063,7 @@ impl AppShell {
             .min_w_0()
             .gap(px(6.0))
             .children(filtered.into_iter().map(|(proto, address, name, pid)| {
+                let proto_ink = palette.accent_ink(palette.bg_2.blend(palette.accent_soft));
                 ops_row(&palette)
                     .child(
                         h_flex()
@@ -1026,10 +1078,10 @@ impl AppShell {
                                     .py(px(1.0))
                                     .rounded(palette.radius_badge())
                                     .bg(palette.accent_soft)
-                                    .text_size(px(FONT_MICRO_PX))
+                                    .text_size(palette.font_micro())
                                     .font_family(crate::actions::ui_mono_font())
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(palette.accent)
+                                    .text_color(proto_ink)
                                     .child(proto),
                             )
                             .child(
@@ -1040,7 +1092,7 @@ impl AppShell {
                                     .whitespace_nowrap()
                                     .truncate()
                                     .font_family(crate::actions::ui_mono_font())
-                                    .text_size(px(FONT_CAPTION_PX))
+                                    .text_size(palette.font_caption())
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(palette.text_primary)
                                     .child(address),
@@ -1060,7 +1112,7 @@ impl AppShell {
                                     .overflow_hidden()
                                     .whitespace_nowrap()
                                     .truncate()
-                                    .text_size(px(FONT_MICRO_PX))
+                                    .text_size(palette.font_micro())
                                     .text_color(palette.text_secondary)
                                     .child(name),
                             )
@@ -1069,7 +1121,7 @@ impl AppShell {
                                     div()
                                         .flex_shrink_0()
                                         .font_family(crate::actions::ui_mono_font())
-                                        .text_size(px(FONT_MICRO_PX))
+                                        .text_size(palette.font_micro())
                                         .text_color(palette.text_muted)
                                         .child(pid),
                                 )
@@ -1091,7 +1143,7 @@ impl AppShell {
         let Availability::Ready(engine, _version) = status else {
             let (state, tone, text) = match status {
                 Availability::Missing => (
-                    tr(lang, "NOT INSTALLED", "未安装"),
+                    tr(lang, "Not Installed", "未安装"),
                     StatusChip::Warn,
                     tr(
                         lang,
@@ -1100,7 +1152,7 @@ impl AppShell {
                     ),
                 ),
                 Availability::PermissionDenied => (
-                    tr(lang, "PERMISSION", "权限不足"),
+                    tr(lang, "Permission Denied", "权限不足"),
                     StatusChip::Warn,
                     tr(
                         lang,
@@ -1109,7 +1161,7 @@ impl AppShell {
                     ),
                 ),
                 Availability::Unavailable => (
-                    tr(lang, "UNREACHABLE", "不可达"),
+                    tr(lang, "Unreachable", "不可达"),
                     StatusChip::Error,
                     tr(
                         lang,
@@ -1141,14 +1193,19 @@ impl AppShell {
                                 .flex_1()
                                 .min_w_0()
                                 .truncate()
-                                .text_xs()
+                                .text_size(palette.font_caption())
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(palette.text_primary)
                                 .child(tr(lang, "Engine unavailable", "容器引擎不可用")),
                         )
                         .child(status_chip(state, tone, &palette)),
                 )
-                .child(div().text_xs().text_color(palette.text_muted).child(text))
+                .child(
+                    div()
+                        .text_size(palette.font_caption())
+                        .text_color(palette.text_muted)
+                        .child(text),
+                )
                 .into_any_element();
         };
         let engine = *engine;
@@ -1174,10 +1231,13 @@ impl AppShell {
                 )
                 .flex_1()
                 .justify_center()
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.remote_views.container_tab = index;
-                    this.remote_views.selected = None;
-                    cx.notify();
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    if this.remote_views.container_tab != index {
+                        this.remote_views.container_tab = index;
+                        this.remote_views.selected = None;
+                        this.remote_views.filter.update(cx, |input, cx| input.set_value("", window, cx));
+                        cx.notify();
+                    }
                 }))
             }),
         );
@@ -1230,8 +1290,13 @@ impl AppShell {
                 return out
                     .child(
                         div()
-                            .py(px(12.0))
-                            .text_xs()
+                            .w_full()
+                            .py(px(16.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_center()
+                            .text_size(palette.font_caption())
                             .text_color(palette.text_muted)
                             .child(tr(lang, "No matching images.", "没有匹配的镜像。")),
                     )
@@ -1240,14 +1305,11 @@ impl AppShell {
             return out
                 .children(filtered.into_iter().map(|row| {
                     ops_row(&palette).child(
-                        div()
+                        truncate_text(row.clone())
                             .w_full()
-                            .min_w_0()
-                            .overflow_hidden()
                             .font_family(crate::actions::ui_mono_font())
-                            .text_size(px(FONT_MICRO_PX))
-                            .text_color(palette.text_primary)
-                            .child(row.clone()),
+                            .text_size(palette.font_micro())
+                            .text_color(palette.text_primary),
                     )
                 }))
                 .into_any_element();
@@ -1303,14 +1365,18 @@ impl AppShell {
                         .enumerate()
                         .map(|(ix, (group, label))| {
                             let is_active = group == active_group;
+                            let active_ink =
+                                palette.accent_ink(palette.card.blend(palette.accent_soft));
+                            let hover_bg = palette.hover;
                             div()
                                 .id(("container-group-filter", ix))
                                 .px(px(7.0))
                                 .py(px(2.0))
                                 .rounded(palette.radius_badge())
                                 .border_1()
+                                .whitespace_nowrap()
                                 .cursor_pointer()
-                                .text_size(px(FONT_MICRO_PX))
+                                .text_size(palette.font_micro())
                                 .font_weight(if is_active {
                                     FontWeight::SEMIBOLD
                                 } else {
@@ -1327,10 +1393,11 @@ impl AppShell {
                                     palette.border_subtle
                                 })
                                 .text_color(if is_active {
-                                    palette.accent
+                                    active_ink
                                 } else {
                                     palette.text_secondary
                                 })
+                                .when(!is_active, |el| el.hover(move |s| s.bg(hover_bg)))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.remote_views.container_group_filter = group.clone();
                                     cx.notify();
@@ -1376,7 +1443,7 @@ impl AppShell {
                 out = out.child(
                     div()
                         .pt(px(2.0))
-                        .text_size(px(FONT_MICRO_PX))
+                        .text_size(palette.font_micro())
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(palette.text_muted)
                         .truncate()
@@ -1485,8 +1552,7 @@ impl AppShell {
                             ContainerAction::Remove => IconName::Delete,
                             _ => IconName::Ellipsis,
                         };
-                        Button::new(("container-action", index * 4 + op))
-                            .ghost()
+                        let btn = Button::new(("container-action", index * 4 + op))
                             .xsmall()
                             .icon(icon)
                             .tooltip(tr(lang, verb.label(), verb.label_zh()))
@@ -1498,7 +1564,12 @@ impl AppShell {
                                     ActionKind::Container(engine, Some(id.clone()), verb),
                                     cx,
                                 );
-                            }))
+                            }));
+                        if matches!(verb, ContainerAction::Remove) {
+                            btn.danger()
+                        } else {
+                            btn.ghost()
+                        }
                     }),
                 ));
 
@@ -1518,7 +1589,7 @@ impl AppShell {
                                     .overflow_hidden()
                                     .whitespace_nowrap()
                                     .truncate()
-                                    .text_size(px(FONT_CAPTION_PX))
+                                    .text_size(palette.font_caption())
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(palette.text_primary)
                                     .child(item.name.clone()),
@@ -1533,7 +1604,7 @@ impl AppShell {
                             .whitespace_nowrap()
                             .truncate()
                             .font_family(crate::actions::ui_mono_font())
-                            .text_size(px(FONT_MICRO_PX))
+                            .text_size(palette.font_micro())
                             .text_color(palette.text_muted)
                             .child(item.image.clone()),
                     )
@@ -1544,7 +1615,7 @@ impl AppShell {
                                 .min_w_0()
                                 .truncate()
                                 .font_family(crate::actions::ui_mono_font())
-                                .text_size(px(FONT_MICRO_PX))
+                                .text_size(palette.font_micro())
                                 .text_color(palette.text_secondary)
                                 .child(format!("CPU {} · {}", usage.cpu, usage.memory)),
                         )
@@ -1560,8 +1631,13 @@ impl AppShell {
         if previous.is_none() {
             out = out.child(
                 div()
-                    .py(px(12.0))
-                    .text_xs()
+                    .w_full()
+                    .py(px(16.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_center()
+                    .text_size(palette.font_caption())
                     .text_color(palette.text_muted)
                     .child(tr(lang, "No matching containers.", "没有匹配的容器。")),
             );
@@ -1627,8 +1703,13 @@ impl AppShell {
             return list
                 .child(
                     div()
-                        .py(px(12.0))
-                        .text_xs()
+                        .w_full()
+                        .py(px(16.0))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_center()
+                        .text_size(palette.font_caption())
                         .text_color(palette.text_muted)
                         .child(tr(lang, "No matching processes.", "没有匹配的进程。")),
                 )
@@ -1652,8 +1733,8 @@ impl AppShell {
                                 .px(px(5.))
                                 .py(px(1.))
                                 .rounded(palette.radius_badge())
-                                .bg(palette.bg_3)
-                                .text_size(px(FONT_MICRO_PX))
+                                .bg(palette.bg_4)
+                                .text_size(palette.font_micro())
                                 .font_family(crate::actions::ui_mono_font())
                                 .text_color(palette.text_muted)
                                 .child(format!("{}", process.pid)),
@@ -1665,14 +1746,14 @@ impl AppShell {
                                 .overflow_hidden()
                                 .whitespace_nowrap()
                                 .truncate()
-                                .text_size(px(FONT_CAPTION_PX))
+                                .text_size(palette.font_caption())
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(palette.text_primary)
                                 .child(process.name.clone()),
                         )
                         .when(hot, |row| {
                             row.child(status_chip(
-                                tr(lang, "HOT", "高负载"),
+                                tr(lang, "Hot", "高负载"),
                                 StatusChip::Warn,
                                 &palette,
                             ))
@@ -1693,7 +1774,7 @@ impl AppShell {
                                 .whitespace_nowrap()
                                 .truncate()
                                 .font_family(crate::actions::ui_mono_font())
-                                .text_size(px(FONT_MICRO_PX))
+                                .text_size(palette.font_micro())
                                 .text_color(palette.text_secondary)
                                 .child(format!(
                                     "CPU {:.1}% · {} MiB · {}",
@@ -1791,7 +1872,7 @@ impl AppShell {
                                     SelectionMode::Logs => IconName::FileText,
                                 })
                                 .size(px(13.0))
-                                .text_color(palette.accent),
+                                .text_color(palette.accent_ink(palette.card)),
                             )
                             .child(
                                 div()
@@ -1800,7 +1881,7 @@ impl AppShell {
                                     .overflow_hidden()
                                     .whitespace_nowrap()
                                     .truncate()
-                                    .text_xs()
+                                    .text_size(palette.font_caption())
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(palette.text_primary)
                                     .child(header_title),
@@ -1837,15 +1918,21 @@ impl AppShell {
             )
             .child(div().w_full().h(px(1.0)).bg(palette.border_hairline));
 
+        let code_bg = if palette.is_dark {
+            palette.term_bg
+        } else {
+            palette.bg_2
+        };
         let environment = match &selected.detail {
             Detail::Loading => {
                 return Some(
                     block
-                        .child(div().text_xs().text_color(palette.text_muted).child(tr(
-                            lang,
-                            "Loading…",
-                            "正在加载…",
-                        )))
+                        .child(
+                            div()
+                                .text_size(palette.font_caption())
+                                .text_color(palette.text_muted)
+                                .child(tr(lang, "Loading…", "正在加载…")),
+                        )
                         .into_any_element(),
                 );
             }
@@ -1854,7 +1941,7 @@ impl AppShell {
                     block
                         .child(
                             div()
-                                .text_xs()
+                                .text_size(palette.font_caption())
                                 .text_color(palette.danger_fg)
                                 .child(error.clone()),
                         )
@@ -1870,7 +1957,7 @@ impl AppShell {
                             .items_center()
                             .child(
                                 div()
-                                    .text_size(px(FONT_MICRO_PX))
+                                    .text_size(palette.font_micro())
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(palette.text_muted)
                                     .child(format!(
@@ -1881,7 +1968,7 @@ impl AppShell {
                             )
                             .child(
                                 div()
-                                    .text_size(px(FONT_MICRO_PX))
+                                    .text_size(palette.font_micro())
                                     .text_color(palette.text_muted)
                                     .child(tr(lang, "Click row to copy", "点击行复制")),
                             ),
@@ -1896,12 +1983,12 @@ impl AppShell {
                             .overflow_x_scroll()
                             .p(px(6.0))
                             .rounded(palette.radius_control())
-                            .bg(palette.bg_2)
+                            .bg(code_bg)
                             .gap(px(3.0))
                             .when(detail.mounts.is_empty(), |box_el| {
                                 box_el.child(
                                     div()
-                                        .text_size(px(FONT_MICRO_PX))
+                                        .text_size(palette.font_micro())
                                         .text_color(palette.text_muted)
                                         .child(tr(lang, "(none)", "（无挂载）")),
                                 )
@@ -1914,10 +2001,10 @@ impl AppShell {
                                     .py(px(2.0))
                                     .rounded(palette.radius_badge())
                                     .cursor_pointer()
-                                    .hover(|el| el.bg(palette.bg_3))
+                                    .hover(|el| el.bg(palette.hover))
                                     .whitespace_nowrap()
                                     .font_family(crate::actions::ui_mono_font())
-                                    .text_size(px(FONT_MICRO_PX))
+                                    .text_size(palette.font_micro())
                                     .text_color(palette.text_secondary)
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.copy_remote_text(copy_row.clone(), cx);
@@ -1938,11 +2025,11 @@ impl AppShell {
                             .overflow_x_scroll()
                             .p(px(6.0))
                             .rounded(palette.radius_control())
-                            .bg(palette.bg_2)
+                            .bg(code_bg)
                             .cursor_pointer()
-                            .hover(|el| el.bg(palette.bg_3))
+                            .hover(|el| el.bg(palette.hover))
                             .font_family(crate::actions::ui_mono_font())
-                            .text_size(px(FONT_MICRO_PX))
+                            .text_size(palette.font_micro())
                             .text_color(palette.text_primary)
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.copy_remote_text(copy_cmd.clone(), cx);
@@ -1958,9 +2045,8 @@ impl AppShell {
                                     let cmd =
                                         ActionKind::Signal(process.clone(), detail.clone(), signal);
                                     let label = selected.title.clone();
-                                    Button::new(("process-signal", index))
+                                    let btn = Button::new(("process-signal", index))
                                         .xsmall()
-                                        .outline()
                                         .label(signal.label())
                                         .disabled(self.remote_views.action_in_flight)
                                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -1970,7 +2056,12 @@ impl AppShell {
                                                 cmd.clone(),
                                                 cx,
                                             );
-                                        }))
+                                        }));
+                                    if matches!(signal, Signal::Kill) {
+                                        btn.danger()
+                                    } else {
+                                        btn.outline()
+                                    }
                                 }),
                         ),
                     );
@@ -1991,9 +2082,9 @@ impl AppShell {
                             .gap(px(SPACE_1))
                             .child(status_chip(
                                 if logs.following {
-                                    tr(lang, "FOLLOWING", "实时跟随")
+                                    tr(lang, "Following", "实时跟随")
                                 } else {
-                                    tr(lang, "PAUSED", "已停止跟随")
+                                    tr(lang, "Paused", "已停止跟随")
                                 },
                                 if logs.following {
                                     StatusChip::Ok
@@ -2004,7 +2095,7 @@ impl AppShell {
                             ))
                             .child(
                                 div()
-                                    .text_size(px(FONT_MICRO_PX))
+                                    .text_size(palette.font_micro())
                                     .text_color(palette.text_muted)
                                     .child(format!(
                                         "{} {} {}",
@@ -2026,8 +2117,8 @@ impl AppShell {
                         .overflow_x_scroll()
                         .p(px(6.0))
                         .rounded(palette.radius_control())
-                        .bg(palette.bg_2)
-                        .text_size(px(FONT_MICRO_PX))
+                        .bg(code_bg)
+                        .text_size(palette.font_micro())
                         .text_color(palette.text_secondary)
                         .font_family(crate::actions::ui_mono_font())
                         .child(if filtered.is_empty() {
@@ -2105,7 +2196,7 @@ impl AppShell {
                                             "{} ({target})",
                                             tr(lang, "Load More", "加载更多")
                                         ),
-                                        None => tr(lang, "Max (2000)", "已达上限 (2000)").into(),
+                                        None => tr(lang, "Max (2000)", "已达上限").into(),
                                     })
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         if let Some(target) = next_lines {
@@ -2127,10 +2218,11 @@ impl AppShell {
             }
         };
         if let Some(environment) = environment {
+            let reveal_env = selected.reveal_environment;
             block = block
                 .child(
                     div()
-                        .text_size(px(FONT_MICRO_PX))
+                        .text_size(palette.font_micro())
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(palette.text_muted)
                         .child(format!(
@@ -2149,18 +2241,18 @@ impl AppShell {
                         .overflow_x_scroll()
                         .p(px(6.0))
                         .rounded(palette.radius_control())
-                        .bg(palette.bg_2)
+                        .bg(code_bg)
                         .gap(px(3.0))
                         .when(environment.is_empty(), |box_el| {
                             box_el.child(
                                 div()
-                                    .text_size(px(FONT_MICRO_PX))
+                                    .text_size(palette.font_micro())
                                     .text_color(palette.text_muted)
                                     .child(tr(lang, "(none)", "（无环境变量）")),
                             )
                         })
                         .children(environment.iter().enumerate().map(|(ix, line)| {
-                            let text = if selected.reveal_environment {
+                            let text = if reveal_env {
                                 line.clone()
                             } else {
                                 format!(
@@ -2175,13 +2267,25 @@ impl AppShell {
                                 .py(px(2.0))
                                 .rounded(palette.radius_badge())
                                 .cursor_pointer()
-                                .hover(|el| el.bg(palette.bg_3))
+                                .hover(|el| el.bg(palette.hover))
                                 .whitespace_nowrap()
                                 .font_family(crate::actions::ui_mono_font())
-                                .text_size(px(FONT_MICRO_PX))
+                                .text_size(palette.font_micro())
                                 .text_color(palette.text_secondary)
                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.copy_remote_text(copy_line.clone(), cx);
+                                    if reveal_env {
+                                        this.copy_remote_text(copy_line.clone(), cx);
+                                    } else {
+                                        this.toast_message = Some(
+                                            tr(
+                                                this.lang(),
+                                                "Reveal environment values before copying",
+                                                "请先显示环境变量明文再复制",
+                                            )
+                                            .into(),
+                                        );
+                                        cx.notify();
+                                    }
                                 }))
                                 .child(text)
                         })),
@@ -2203,9 +2307,9 @@ impl AppShell {
                                     IconName::Eye
                                 })
                                 .label(if selected.reveal_environment {
-                                    tr(lang, "Hide environment values", "隐藏环境变量值")
+                                    tr(lang, "Hide environment values", "隐藏数值")
                                 } else {
-                                    tr(lang, "Reveal environment values", "显示环境变量值")
+                                    tr(lang, "Reveal environment values", "显示数值")
                                 })
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     if let Some(selected) = &mut this.remote_views.selected {
@@ -2218,7 +2322,7 @@ impl AppShell {
         } else {
             block = block.child(
                 div()
-                    .text_size(px(FONT_MICRO_PX))
+                    .text_size(palette.font_micro())
                     .text_color(palette.text_muted)
                     .child(tr(
                         lang,
@@ -2286,26 +2390,42 @@ impl AppShell {
             .unwrap_or_default();
         let heading = v_flex()
             .gap_1()
-            .child(div().font_semibold().child(verb))
-            .child(div().text_sm().child(host));
+            .child(modal_header_title(verb, &palette))
+            .child(
+                div()
+                    .font_family(crate::actions::ui_mono_font())
+                    .text_size(palette.font_caption())
+                    .text_color(palette.text_muted)
+                    .child(host),
+            );
         let body = v_flex()
             .gap_2()
-            .child(div().text_sm().child(confirm_prompt))
+            .child(
+                div()
+                    .text_size(palette.font_body())
+                    .text_color(palette.text_primary)
+                    .child(confirm_prompt),
+            )
             .when(!pending.target.is_empty(), |el| {
                 el.child(
                     div()
-                        .text_xs()
+                        .text_size(palette.font_caption())
                         .font_family(crate::actions::ui_mono_font())
                         .text_color(palette.text_muted)
                         .child(pending.target.clone()),
                 )
             })
             .when(dangerous, |el| {
-                el.child(div().text_xs().text_color(palette.danger_fg).child(tr(
-                    lang,
-                    "This operation can interrupt services or remove data.",
-                    "此操作可能中断服务或删除数据。",
-                )))
+                el.child(
+                    div()
+                        .text_size(palette.font_caption())
+                        .text_color(palette.danger_fg)
+                        .child(tr(
+                            lang,
+                            "This operation can interrupt services or remove data.",
+                            "此操作可能中断服务或删除数据。",
+                        )),
+                )
             });
         let confirm_btn = {
             let btn = Button::new("remote-action-apply")
@@ -2319,9 +2439,11 @@ impl AppShell {
             }
         };
         let actions = h_flex()
+            .justify_end()
             .gap_2()
             .child(
                 Button::new("remote-action-cancel")
+                    .ghost()
                     .small()
                     .label(tr(lang, "Cancel", "取消"))
                     .on_click(cx.listener(|this, _, window, cx| this.dismiss_modal(window, cx))),
@@ -2375,7 +2497,7 @@ impl AppShell {
                             .w_full()
                             .min_w_0()
                             .truncate()
-                            .text_size(px(FONT_CAPTION_PX))
+                            .text_size(palette.font_caption())
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(palette.text_primary)
                             .child(format!("{kind} {} · {}", device.id, device.model)),
@@ -2386,7 +2508,7 @@ impl AppShell {
                             .min_w_0()
                             .truncate()
                             .font_family(crate::actions::ui_mono_font())
-                            .text_size(px(FONT_MICRO_PX))
+                            .text_size(palette.font_micro())
                             .text_color(palette.text_secondary)
                             .child(format!(
                                 "{} {mem} · {} · {} · {}",
@@ -2401,28 +2523,73 @@ impl AppShell {
     }
 }
 
-/// Compact sidebar card row with hairline border and subtle hover feedback.
+/// Compact sidebar card row with hairline border.
 fn ops_row(palette: &UiSemanticPalette) -> Div {
-    surface_card(palette)
+    v_flex()
         .w_full()
         .min_w_0()
         .overflow_hidden()
         .p(px(8.0))
         .gap(px(4.0))
         .rounded(palette.radius_control())
+        .bg(palette.bg_2)
         .border_1()
         .border_color(palette.border_subtle)
-        .hover(move |row| row.bg(palette.bg_3))
 }
 
 /// Map a container lifecycle state to a localized semantic chip label and tone.
 fn container_state(state: &str, lang: pipit_core::ResolvedLanguage) -> (&'static str, StatusChip) {
     match state.trim().to_ascii_lowercase().as_str() {
-        "running" | "up" => (tr(lang, "RUNNING", "运行中"), StatusChip::Ok),
-        "exited" | "stopped" | "created" => (tr(lang, "STOPPED", "已停止"), StatusChip::Neutral),
-        "restarting" | "starting" => (tr(lang, "RESTARTING", "重启中"), StatusChip::Warn),
-        "paused" => (tr(lang, "PAUSED", "已暂停"), StatusChip::Warn),
-        "dead" | "removing" => (tr(lang, "DEAD", "异常"), StatusChip::Error),
-        _ => (tr(lang, "UNKNOWN", "未知"), StatusChip::Neutral),
+        "running" | "up" => (tr(lang, "Running", "运行中"), StatusChip::Ok),
+        "exited" | "stopped" | "created" => (tr(lang, "Stopped", "已停止"), StatusChip::Neutral),
+        "restarting" | "starting" => (tr(lang, "Restarting", "重启中"), StatusChip::Warn),
+        "paused" => (tr(lang, "Paused", "已暂停"), StatusChip::Warn),
+        "dead" | "removing" => (tr(lang, "Dead", "异常"), StatusChip::Error),
+        _ => (tr(lang, "Unknown", "未知"), StatusChip::Neutral),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{AppShell, RightRailTool};
+    use gpui_kit::{AppContext, TestAppContext, WindowOptions};
+    use gpui_kit::test::TestWindowExt;
+    use parking_lot::RwLock;
+    use pipit_core::{SessionRegistry, SettingsStore};
+    use pipit_vault::VaultService;
+    use std::sync::Arc;
+
+    #[gpui_kit::test]
+    fn switching_remote_tools_clears_the_filter_before_the_next_frame(cx: &mut TestAppContext) {
+        cx.background_executor.allow_parking();
+        cx.update(gpui_kit::init);
+        let directory = tempfile::tempdir().unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let (handle, shell) = cx.update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                cx.new(|cx| AppShell::new(
+                    Arc::new(SessionRegistry::new()),
+                    Arc::new(VaultService::open(&directory.path().join("vault.db")).unwrap()),
+                    Arc::new(SettingsStore::open(directory.path().join("settings.json"))),
+                    Arc::new(RwLock::new(crate::themes::ThemeRegistry::new())),
+                    runtime.handle().clone(), window, cx,
+                ))
+            }).unwrap()
+        });
+        cx.update_window(handle, |_, window, cx| {
+            shell.update(cx, |shell, cx| {
+                shell.remote_views.filter.update(cx, |input, cx| input.set_value("nginx", window, cx));
+                shell.toggle_right_tool(Some(RightRailTool::Containers), cx);
+            });
+            window.render_frame(cx);
+            assert!(shell.read(cx).remote_views.filter.read(cx).value().is_empty());
+            shell.update(cx, |shell, cx| {
+                shell.remote_views.filter.update(cx, |input, cx| input.set_value("redis", window, cx));
+                shell.toggle_right_tool(Some(RightRailTool::Processes), cx);
+            });
+            window.render_frame(cx);
+            assert!(shell.read(cx).remote_views.filter.read(cx).value().is_empty());
+            window.remove_window();
+        }).unwrap();
     }
 }

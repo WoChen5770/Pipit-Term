@@ -7,16 +7,17 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::button::ButtonVariants;
+use pipit_ui_controls::Button;
 use gpui_kit::component::dock::{DockPlacement, PanelHandle, PanelId};
-use gpui_kit::component::{Sizable, h_flex, v_flex};
+use gpui_kit::component::{Icon, IconName, Sizable, h_flex, v_flex};
 use gpui_kit::*;
 use pipit_core::external_tools::{
     ExternalToolRequest, TemporaryCredential, ToolProtocol, ToolResultCode,
 };
 use pipit_core::{
-    AuthMethod, CoreResult, FileSessionControl, SessionDestination, SessionEvent, SessionId,
-    SessionMetadata, SessionState, SshHostConfig, TerminalSize,
+    AuthMethod, CoreResult, FileSessionControl, ResolvedLanguage, SessionDestination, SessionEvent,
+    SessionId, SessionMetadata, SessionState, SshHostConfig, TerminalSize,
 };
 use pipit_plugin_ipc::{HandoffRequest, ToolReply, now_ms};
 use pipit_transport::{
@@ -27,9 +28,84 @@ use uuid::Uuid;
 use super::drawers::SessionDrawerState;
 use super::ssh_sessions::PromptSource;
 use super::{ActiveModal, ActiveWorkspaceView, AppShell, SessionTab, ShellAsyncMessage};
+use crate::actions::ui_mono_font;
+use crate::design_tokens::{MODAL_WIDTH_MD_PX, SPACE_2, SPACE_3};
 use crate::i18n::tr;
+use crate::ui_kit::{
+    inset_group_card, inset_group_divider, modal_header_title, modal_shell, protocol_badge,
+};
 use crate::ui_theme::UiSemanticPalette;
 use crate::{SessionPanel, SessionPanelEvent};
+
+fn localized_tool_result(lang: ResolvedLanguage, code: ToolResultCode) -> &'static str {
+    match code {
+        ToolResultCode::Completed => tr(
+            lang,
+            "The tool session ended normally.",
+            "外部工具会话已正常结束。",
+        ),
+        ToolResultCode::Cancelled => tr(
+            lang,
+            "The tool request was cancelled.",
+            "外部工具请求已取消。",
+        ),
+        ToolResultCode::Rejected => tr(
+            lang,
+            "The tool request was rejected.",
+            "外部工具请求已被拒绝。",
+        ),
+        ToolResultCode::PluginUnavailable => tr(
+            lang,
+            "The tool plugin is disabled or unavailable. Enable or reimport it in Plugin Management.",
+            "外部工具插件已停用或不可用，请在插件管理中启用或重新导入。",
+        ),
+        ToolResultCode::InvalidRequest => tr(
+            lang,
+            "The tool request is invalid.",
+            "外部工具请求无效。",
+        ),
+        ToolResultCode::DeliveryFailed => tr(
+            lang,
+            "The tool request could not be delivered securely.",
+            "外部工具请求未能安全传递。",
+        ),
+        ToolResultCode::Expired => tr(
+            lang,
+            "The tool request expired.",
+            "外部工具请求已过期。",
+        ),
+        ToolResultCode::QueueFull => tr(
+            lang,
+            "The workspace request queue is full.",
+            "工作台请求队列已满。",
+        ),
+        ToolResultCode::AuthenticationFailed => tr(
+            lang,
+            "Tool session authentication failed.",
+            "外部工具会话认证失败。",
+        ),
+        ToolResultCode::ConnectionFailed => tr(
+            lang,
+            "The tool session connection failed.",
+            "外部工具会话连接失败。",
+        ),
+        ToolResultCode::CallerDisconnected => tr(
+            lang,
+            "The tool caller disconnected.",
+            "外部工具调用方已断开连接。",
+        ),
+        ToolResultCode::WorkspaceExited => tr(
+            lang,
+            "The workspace exited before the tool session completed.",
+            "工作台在外部工具会话完成前已退出。",
+        ),
+        ToolResultCode::ProtocolMismatch => tr(
+            lang,
+            "The tool communication version is not supported.",
+            "不支持的外部工具通信协议版本。",
+        ),
+    }
+}
 
 const MAX_PENDING_TOOLS: usize = 8;
 
@@ -561,14 +637,15 @@ impl AppShell {
                             }
                             active.reply.finish(code, Some(session.0));
                         }
+                        let message = localized_tool_result(self.lang(), code);
                         let _ = self.registry.set_state(
                             session,
                             SessionState::Disconnected {
-                                reason: Some(code.message().into()),
+                                reason: Some(message.into()),
                             },
                         );
                         if let Some(drawer) = self.session_drawers.get_mut(&session) {
-                            drawer.sftp_error = Some(code.message().into());
+                            drawer.sftp_error = Some(message.into());
                         }
                     }
                 }
@@ -610,7 +687,19 @@ impl AppShell {
             } => (
                 *id,
                 Some(
-                    if reason.as_deref() == Some(ToolResultCode::AuthenticationFailed.message()) {
+                    if reason.as_deref().is_some_and(|text| {
+                        text == ToolResultCode::AuthenticationFailed.message()
+                            || text
+                                == localized_tool_result(
+                                    ResolvedLanguage::En,
+                                    ToolResultCode::AuthenticationFailed,
+                                )
+                            || text
+                                == localized_tool_result(
+                                    ResolvedLanguage::ZhCn,
+                                    ToolResultCode::AuthenticationFailed,
+                                )
+                    }) {
                         ToolResultCode::AuthenticationFailed
                     } else {
                         ToolResultCode::ConnectionFailed
@@ -666,26 +755,146 @@ impl AppShell {
         let request: &ExternalToolRequest = &entry.request;
         let lang = self.lang();
         let palette = UiSemanticPalette::current(cx);
-        div().id("external-tool-confirmation").w(px(460.0).min(viewport.width - px(32.0)))
-            .max_h(viewport.height - px(32.0)).p_4().rounded_lg().bg(palette.popover)
-            .border_1().border_color(palette.border_subtle).text_color(palette.text_primary)
-            .child(v_flex().gap_3()
-                .child(div().font_weight(FontWeight::SEMIBOLD).child(tr(lang, "Connect from an external tool?", "从外部工具发起连接？")))
-                .child(div().text_sm().text_color(palette.text_muted).child(tr(lang,
-                    "Verify this gateway and identity. This one-time session will not be saved or automatically reconnected.",
-                    "请核对网关和身份。此一次性会话不会保存，也不会自动重连。")))
-                .child(v_flex().gap_1().text_sm().children([
-                    format!("{}  {}", tr(lang, "Tool", "工具"), request.tool_id.display_name()),
-                    format!("{}  {}", tr(lang, "Protocol", "协议"), match request.protocol {ToolProtocol::Ssh=>"SSH", ToolProtocol::Sftp=>"SFTP"}),
-                    format!("{}  {}", tr(lang, "Gateway", "网关"), request.hostname),
-                    format!("{}  {}", tr(lang, "Port", "端口"), request.port),
-                    format!("{}  {}", tr(lang, "User", "用户"), request.username),
-                ]))
-                .child(h_flex().justify_end().gap_2()
-                    .child(Button::new("external-tool-cancel").small().ghost().label(tr(lang, "Cancel", "取消"))
-                        .on_click(cx.listener(|shell, _, window, cx| shell.dismiss_modal(window, cx))))
-                    .child(Button::new("external-tool-connect").small().primary().label(tr(lang, "Connect", "连接"))
-                        .on_click(cx.listener(move |shell, _, window, cx| shell.confirm_external_tool(id, window, cx))))))
-            .into_any_element()
+        let username = if request.username.is_empty() {
+            tr(lang, "Unspecified", "未指定")
+        } else {
+            &request.username
+        };
+        let protocol_label = match request.protocol {
+            ToolProtocol::Ssh => "SSH",
+            ToolProtocol::Sftp => "SFTP",
+        };
+        let detail_row = |label: &str, value: AnyElement| {
+            h_flex()
+                .w_full()
+                .min_w_0()
+                .items_center()
+                .justify_between()
+                .gap(px(SPACE_3))
+                .px(px(SPACE_3))
+                .py(px(SPACE_2))
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .text_size(palette.font_caption())
+                        .text_color(palette.text_muted)
+                        .child(label.to_owned()),
+                )
+                .child(value)
+        };
+        let mono_value = |text: String| {
+            div()
+                .min_w_0()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .truncate()
+                .font_family(ui_mono_font())
+                .text_size(palette.font_item())
+                .text_color(palette.text_primary)
+                .child(text)
+                .into_any_element()
+        };
+        let text_value = |text: String| {
+            div()
+                .min_w_0()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .truncate()
+                .text_size(palette.font_item())
+                .text_color(palette.text_primary)
+                .child(text)
+                .into_any_element()
+        };
+        let header = h_flex()
+            .w_full()
+            .min_w_0()
+            .items_center()
+            .gap(px(SPACE_2))
+            .child(
+                Icon::new(IconName::ExternalLink)
+                    .small()
+                    .flex_shrink_0()
+                    .text_color(palette.text_secondary),
+            )
+            .child(modal_header_title(
+                tr(lang, "Connect from an external tool?", "从外部工具发起连接？"),
+                &palette,
+            ));
+        let body = v_flex()
+            .w_full()
+            .min_w_0()
+            .gap(px(SPACE_3))
+            .child(
+                div()
+                    .text_size(palette.font_body())
+                    .line_height(palette.style.line_height(19.0))
+                    .text_color(palette.text_muted)
+                    .child(tr(
+                        lang,
+                        "Verify this gateway and identity. This one-time session will not be saved or automatically reconnected.",
+                        "请核对网关和身份。此一次性会话不会保存，也不会自动重连。",
+                    )),
+            )
+            .child(
+                inset_group_card(&palette)
+                    .child(detail_row(
+                        tr(lang, "Tool", "工具"),
+                        text_value(request.tool_id.display_name().to_owned()),
+                    ))
+                    .child(inset_group_divider(&palette))
+                    .child(detail_row(
+                        tr(lang, "Protocol", "协议"),
+                        protocol_badge(protocol_label, &palette).into_any_element(),
+                    ))
+                    .child(inset_group_divider(&palette))
+                    .child(detail_row(
+                        tr(lang, "Gateway", "网关"),
+                        mono_value(request.hostname.clone()),
+                    ))
+                    .child(inset_group_divider(&palette))
+                    .child(detail_row(
+                        tr(lang, "Port", "端口"),
+                        mono_value(request.port.to_string()),
+                    ))
+                    .child(inset_group_divider(&palette))
+                    .child(detail_row(
+                        tr(lang, "User", "用户"),
+                        mono_value(username.to_owned()),
+                    )),
+            );
+        let footer = h_flex()
+            .w_full()
+            .justify_end()
+            .gap(px(SPACE_2))
+            .child(
+                Button::new("external-tool-cancel")
+                    .small()
+                    .ghost()
+                    .label(tr(lang, "Cancel", "取消"))
+                    .on_click(cx.listener(|shell, _, window, cx| shell.dismiss_modal(window, cx))),
+            )
+            .child(
+                Button::new("external-tool-connect")
+                    .small()
+                    .primary()
+                    .label(tr(lang, "Connect", "连接"))
+                    .on_click(
+                        cx.listener(move |shell, _, window, cx| {
+                            shell.confirm_external_tool(id, window, cx)
+                        }),
+                    ),
+            );
+        modal_shell(
+            "external-tool-scroll",
+            px(MODAL_WIDTH_MD_PX),
+            viewport,
+            &palette,
+            header,
+            body,
+            Some(footer.into_any_element()),
+        )
+        .id("external-tool-confirmation")
+        .text_color(palette.text_primary)
+        .into_any_element()
     }
 }

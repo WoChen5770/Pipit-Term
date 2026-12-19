@@ -1,5 +1,7 @@
-use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::{Disableable, Sizable, h_flex, v_flex};
+use gpui_kit::assets::IconName as LucideIcon;
+use gpui_kit::component::button::ButtonVariants;
+use pipit_ui_controls::Button;
+use gpui_kit::component::{Disableable, Icon, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use pipit_core::{AuthMethod, CoreError, SecretText, SessionId, SessionKind};
@@ -7,9 +9,11 @@ use pipit_terminal::TerminalSession;
 use uuid::Uuid;
 
 use crate::actions::ui_mono_font;
-use crate::design_tokens::{FONT_CAPTION_PX, FONT_ITEM_PX, SPACE_1, SPACE_2, SPACE_3};
+use crate::design_tokens::{SPACE_1, SPACE_2, SPACE_3};
 use crate::i18n::tr;
-use crate::ui_kit::{env_badge, inset_group_card, inset_group_divider, kbd_cap, modal_shell};
+use crate::ui_kit::{
+    env_badge, inset_group_card, inset_group_divider, kbd_cap, modal_shell, protocol_badge,
+};
 use crate::ui_theme::UiSemanticPalette;
 
 use super::drawers::RightRailTool;
@@ -162,8 +166,8 @@ impl AppShell {
                 self.toast_message = Some(
                     tr(
                         self.lang(),
-                        "Credential fill failed. Check the Vault and target session.",
-                        "凭据填充失败，请检查保险库与目标会话。",
+                        "Credential fill failed. Check the workspace and target session.",
+                        "凭据填充失败，请检查工作台与目标会话。",
                     )
                     .to_string(),
                 )
@@ -228,11 +232,14 @@ impl AppShell {
                             .min_w_0()
                             .whitespace_nowrap()
                             .truncate()
-                            .text_sm()
+                            .text_size(palette.font_subtitle())
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(palette.text_primary)
                             .child(tr(lang, "Fill a credential", "填充凭据")),
                     )
+                    .when(!environment.is_empty(), |row| {
+                        row.child(protocol_badge(&environment, &palette))
+                    })
                     .when_some(env_label, |row, label| {
                         row.child(env_badge(&label, &palette))
                     }),
@@ -242,38 +249,38 @@ impl AppShell {
                     .min_w_0()
                     .whitespace_nowrap()
                     .truncate()
-                    .text_size(px(FONT_CAPTION_PX))
+                    .text_size(palette.font_caption())
                     .text_color(palette.text_muted)
                     .child(format!(
                         "{} · {source_line}",
                         tr(lang, "Prompt", "提示来源")
                     )),
-            )
-            .when(!environment.is_empty(), |el| {
-                el.child(
-                    div()
-                        .text_size(px(FONT_CAPTION_PX))
-                        .text_color(palette.text_faint)
-                        .child(environment),
-                )
-            });
-        let mut body = v_flex().w_full().min_w_0().gap(px(SPACE_2)).child(
-            div()
-                .text_size(px(FONT_CAPTION_PX))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(palette.text_secondary)
-                .child(tr(lang, "Vault candidates", "保险库候选项")),
-        );
+            );
+        let mut body = v_flex().w_full().min_w_0().gap(px(SPACE_2));
         if choices.is_empty() {
             body = body.child(
                 v_flex()
                     .w_full()
+                    .py(px(SPACE_3))
+                    .items_center()
+                    .justify_center()
+                    .text_center()
                     .gap(px(SPACE_2))
-                    .child(div().text_sm().text_color(palette.text_muted).child(tr(
-                        lang,
-                        "No saved passwords or OTP items",
-                        "没有已保存的密码或 OTP 条目",
-                    )))
+                    .child(
+                        Icon::new(LucideIcon::KeyRound)
+                            .size(px(22.0))
+                            .text_color(palette.text_faint),
+                    )
+                    .child(
+                        div()
+                            .text_size(palette.font_body())
+                            .text_color(palette.text_muted)
+                            .child(tr(
+                                lang,
+                                "No saved passwords or OTP items",
+                                "没有已保存的密码或 OTP 条目",
+                            )),
+                    )
                     .child(
                         Button::new("credential-fill-manage")
                             .small()
@@ -287,6 +294,13 @@ impl AppShell {
                     ),
             );
         } else {
+            body = body.child(
+                div()
+                    .text_size(palette.font_caption())
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(palette.text_secondary)
+                    .child(tr(lang, "Credential candidates", "凭据候选项")),
+            );
             let rows = choices
                 .into_iter()
                 .enumerate()
@@ -296,7 +310,7 @@ impl AppShell {
                     let (fill, ink) = if active {
                         (palette.accent_soft, palette.text_primary)
                     } else {
-                        (hsla(0.0, 0.0, 0.0, 0.0), palette.text_secondary)
+                        (transparent_black(), palette.text_secondary)
                     };
                     h_flex()
                         .id(("credential-fill-choice", index))
@@ -308,7 +322,7 @@ impl AppShell {
                         .py(px(SPACE_2))
                         .bg(fill)
                         .cursor_pointer()
-                        .hover(move |el| el.bg(palette.hover))
+                        .hover(move |el| if active { el } else { el.bg(palette.hover) })
                         // Numbered candidate marker (`1`, `2`, …).
                         .child(
                             div()
@@ -323,7 +337,7 @@ impl AppShell {
                                 } else {
                                     palette.card_hover
                                 })
-                                .text_size(px(FONT_CAPTION_PX))
+                                .text_size(palette.font_caption())
                                 .font_family(ui_mono_font())
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(if active {
@@ -339,7 +353,7 @@ impl AppShell {
                                 .min_w_0()
                                 .whitespace_nowrap()
                                 .truncate()
-                                .text_size(px(FONT_ITEM_PX))
+                                .text_size(palette.font_item())
                                 .font_weight(if active {
                                     FontWeight::SEMIBOLD
                                 } else {
@@ -375,21 +389,19 @@ impl AppShell {
             h_flex()
                 .w_full()
                 .min_w_0()
-                .items_start()
+                .items_center()
                 .gap(px(SPACE_1))
                 .child(
-                    div()
+                    Icon::new(LucideIcon::ShieldCheck)
+                        .size(px(13.0))
                         .flex_shrink_0()
-                        .size(px(5.0))
-                        .mt(px(5.0))
-                        .rounded_full()
-                        .bg(palette.success_dot),
+                        .text_color(palette.success_fg),
                 )
                 .child(
                     div()
                         .flex_1()
                         .min_w_0()
-                        .text_size(px(FONT_CAPTION_PX))
+                        .text_size(palette.font_caption())
                         .text_color(palette.text_muted)
                         .child(tr(
                             lang,
@@ -406,8 +418,10 @@ impl AppShell {
             .gap(px(SPACE_2))
             .child(
                 div()
-                    .flex_shrink_0()
-                    .text_size(px(FONT_CAPTION_PX))
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(palette.font_caption())
                     .text_color(palette.text_faint)
                     .child(if recording {
                         tr(lang, "Recording pauses during fill", "填充期间将暂停录制")
@@ -434,21 +448,14 @@ impl AppShell {
                             ),
                     )
                     .child(
-                        h_flex()
-                            .flex_shrink_0()
-                            .items_center()
-                            .gap(px(SPACE_1))
-                            .child(
-                                Button::new("credential-fill-confirm")
-                                    .small()
-                                    .primary()
-                                    .disabled(selected.is_none())
-                                    .label(tr(lang, "Fill", "填充"))
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.confirm_credential_fill(window, cx)
-                                    })),
-                            )
-                            .child(kbd_cap("↵", true, &palette)),
+                        Button::new("credential-fill-confirm")
+                            .small()
+                            .primary()
+                            .disabled(selected.is_none())
+                            .label(tr(lang, "Fill", "填充"))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.confirm_credential_fill(window, cx)
+                            })),
                     ),
             );
         modal_shell(

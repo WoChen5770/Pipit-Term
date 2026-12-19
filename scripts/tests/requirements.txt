@@ -1,0 +1,3 @@
+# Python 3.9/3.10 backport of the standard-library TOML reader.
+# Python 3.11+ uses tomllib directly and does not install this dependency.
+tomli>=2,<3; python_version < "3.11"

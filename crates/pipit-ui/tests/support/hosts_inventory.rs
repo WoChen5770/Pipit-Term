@@ -27,9 +27,9 @@ pub const GROUP_KEYS: [&str; 9] = [
     "prod", "web", "data", "replicas", "dev", "build", "lab", "edge", "desk",
 ];
 pub const TOP_LEVEL: [&str; 5] = ["prod", "dev", "lab", "edge", "desk"];
-pub const CARD_HEIGHT: f32 = 156.0;
+pub const CARD_HEIGHT: f32 = 158.0;
 pub const LIST_HEIGHT: f32 = 44.0;
-pub const METRIC_WIDTHS: [f32; 6] = [62.0, 44.0, 46.0, 44.0, 48.0, 184.0];
+pub const METRIC_WIDTHS: [f32; 6] = [62.0, 44.0, 46.0, 44.0, 40.0, 152.0];
 
 pub fn id(prefix: &str, uuid: Uuid) -> SharedString {
     format!("{prefix}-{uuid}").into()

@@ -3,21 +3,25 @@ use std::io::Write;
 use std::path::Path;
 use std::time::Duration;
 
+use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::base::{StyledExt, text::TextView};
-use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::button::ButtonVariants;
+use pipit_ui_controls::Button;
 use gpui_kit::component::input::{Editor, EditorState, InputEvent, InputState};
 use gpui_kit::component::{Icon, IconName, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use pipit_core::{NoteFolder, NoteRecord, SecretText, VaultRecordMeta, VaultStatus};
+use pipit_core::{
+    NoteFolder, NoteRecord, ResolvedLanguage, SecretText, VaultRecordMeta, VaultStatus,
+};
 use uuid::Uuid;
 use zeroize::Zeroize;
 
 use super::library_ui::{self as library, ButtonKind, LibraryMetrics, LibraryPalette};
 use super::{ActiveContextMenu, AppShell};
-use crate::design_tokens::{FONT_CAPTION_PX, SPACE_2, SPACE_3};
+use crate::design_tokens::{SPACE_2, SPACE_3};
 use crate::i18n::tr;
-use crate::ui_kit::truncate_text;
+use crate::ui_kit::{env_badge, surface_card, truncate_text};
 
 struct Draft {
     record: Option<(Uuid, u64)>,
@@ -82,12 +86,12 @@ enum SaveState {
 pub(super) struct Notes {
     pub library: bool,
     pub(super) search: Entity<InputState>,
-    folder_name: Entity<InputState>,
+    pub(super) folder_name: Entity<InputState>,
     folder: Option<Uuid>,
     pinned_only: bool,
     association: AssociationScope,
     tag: Option<String>,
-    host_search: Entity<InputState>,
+    pub(super) host_search: Entity<InputState>,
     host_selection: Option<HashSet<Uuid>>,
     collapsed: HashSet<Uuid>,
     root_collapsed: bool,
@@ -116,11 +120,20 @@ impl Notes {
     pub(super) fn draft_id(&self) -> Option<Uuid> {
         self.draft.as_ref().and_then(|d| d.record).map(|(id, _)| id)
     }
-    pub fn new(window: &mut Window, cx: &mut Context<AppShell>) -> Self {
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder("搜索标题、正文或标签…"));
-        let folder_name =
-            cx.new(|cx| InputState::new(window, cx).placeholder("文件夹名称 / Folder name"));
-        let host_search = cx.new(|cx| InputState::new(window, cx).placeholder("搜索主机名称…"));
+    pub fn new(lang: ResolvedLanguage, window: &mut Window, cx: &mut Context<AppShell>) -> Self {
+        let search = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(tr(
+                lang,
+                "Search title, content, or tags…",
+                "搜索标题、正文或标签…",
+            ))
+        });
+        let folder_name = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(tr(lang, "Folder name", "文件夹名称"))
+        });
+        let host_search = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(tr(lang, "Search host name…", "搜索主机名称…"))
+        });
         let host_query = cx.subscribe(&host_search, |_, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
                 cx.notify();
@@ -227,20 +240,25 @@ impl AppShell {
             tags: tags.clone(),
             body: body.clone(),
         };
+        let lang = self.lang();
         let title = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder("给笔记起一个清晰的标题")
+                .placeholder(tr(lang, "Enter a clear note title", "给笔记起一个清晰的标题"))
                 .default_value(title)
         });
         let tags = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder("用逗号分隔")
+                .placeholder(tr(lang, "Separate tags with commas", "用逗号分隔"))
                 .default_value(tags)
         });
         let body = cx.new(|cx| {
             EditorState::new(window, cx)
                 .line_number(false)
-                .placeholder("## 开始记录\n\n写下步骤、命令或值得记住的经验。")
+                .placeholder(tr(
+                    lang,
+                    "## Start writing\n\nRecord steps, commands, or lessons worth keeping.",
+                    "## 开始记录\n\n写下步骤、命令或值得记住的经验。",
+                ))
                 .language("markdown")
                 .default_value(body)
         });
@@ -595,15 +613,86 @@ impl AppShell {
         let p = LibraryPalette::current(cx).semantic(cx);
         let status = self.vault.status();
         if status != VaultStatus::Unlocked {
-            return Button::new("notes-vault-access")
-                .small()
-                .primary()
-                .label(if status == VaultStatus::Uninitialized {
-                    tr(lang, "Set Master Password", "设置主密码")
-                } else {
-                    tr(lang, "Unlock Workspace", "解锁工作台")
-                })
-                .on_click(cx.listener(|this, _, window, cx| this.open_vault_modal(window, cx)))
+            let uninitialized = status == VaultStatus::Uninitialized;
+            return v_flex()
+                .w_full()
+                .min_w_0()
+                .gap(px(SPACE_2))
+                .child(
+                    surface_card(&p)
+                        .w_full()
+                        .items_center()
+                        .gap(px(SPACE_2))
+                        .p(px(SPACE_3))
+                        .child(
+                            v_flex()
+                                .flex_shrink_0()
+                                .items_center()
+                                .justify_center()
+                                .size(px(48.0))
+                                .rounded(p.radius_card())
+                                .bg(p.accent_soft)
+                                .child(
+                                    Icon::new(if uninitialized {
+                                        LucideIcon::KeyRound
+                                    } else {
+                                        LucideIcon::Lock
+                                    })
+                                    .size(px(20.0))
+                                    .text_color(p.accent_ink(p.card.blend(p.accent_soft))),
+                                ),
+                        )
+                        .child(
+                            v_flex()
+                                .w_full()
+                                .min_w_0()
+                                .items_center()
+                                .text_center()
+                                .gap(px(2.0))
+                                .child(
+                                    div()
+                                        .text_size(p.font_item())
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(p.text_primary)
+                                        .child(if uninitialized {
+                                            tr(lang, "Set Master Password", "设置主密码")
+                                        } else {
+                                            tr(lang, "Workspace locked", "工作台已锁定")
+                                        }),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(p.font_caption())
+                                        .text_color(p.text_muted)
+                                        .child(if uninitialized {
+                                            tr(
+                                                lang,
+                                                "Set a Master Password before viewing or saving notes.",
+                                                "设置主密码后才能查看或保存笔记。",
+                                            )
+                                        } else {
+                                            tr(
+                                                lang,
+                                                "Unlock the workspace to view notes linked to this host.",
+                                                "解锁工作台后即可查看与当前主机关联的笔记。",
+                                            )
+                                        }),
+                                ),
+                        ),
+                )
+                .child(
+                    Button::new("notes-vault-access")
+                        .small()
+                        .primary()
+                        .label(if uninitialized {
+                            tr(lang, "Set Master Password", "设置密码")
+                        } else {
+                            tr(lang, "Unlock Workspace", "解锁")
+                        })
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.open_vault_modal(window, cx)
+                        })),
+                )
                 .into_any_element();
         }
         let mut body = v_flex().w_full().min_w_0().gap(px(SPACE_2)).child(
@@ -625,7 +714,7 @@ impl AppShell {
             return body
                 .child(
                     div()
-                        .text_size(px(FONT_CAPTION_PX))
+                        .text_size(p.font_caption())
                         .text_color(p.text_muted)
                         .child(tr(lang, "No notes yet.", "还没有笔记。")),
                 )
@@ -645,8 +734,20 @@ impl AppShell {
                     .min_w_0()
                     .p(px(SPACE_2))
                     .rounded(p.radius_control())
+                    .border_1()
+                    .border_color(if selected {
+                        p.accent_line
+                    } else {
+                        transparent_black()
+                    })
                     .cursor_pointer()
                     .bg(if selected { p.accent_soft } else { p.card })
+                    .text_color(if selected {
+                        p.accent
+                    } else {
+                        p.text_primary
+                    })
+                    .when(selected, |row| row.font_weight(FontWeight::SEMIBOLD))
                     .hover(move |style| if selected { style } else { style.bg(p.hover) })
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.notes.preview = Some(id);
@@ -679,7 +780,7 @@ impl AppShell {
         id: SharedString,
         label: String,
         count: usize,
-        depth: usize,
+        _depth: usize,
         selected: bool,
         icon: &'static str,
         folder: Option<Option<Uuid>>,
@@ -695,10 +796,9 @@ impl AppShell {
             .w_full()
             .min_w_0()
             .h(p.style.sidebar_row_h())
-            .my(px(1.))
-            .pl(px(10. + depth as f32 * 14.))
-            .pr(px(10.))
-            .gap(px(9.))
+            .pl(px(if folder_id.is_some() { 0. } else { 8. }))
+            .pr(px(8.))
+            .gap(px(8.))
             .items_center()
             .rounded(p.style.radius_control())
             .text_size(p.style.font_item())
@@ -707,25 +807,13 @@ impl AppShell {
             .bg(if selected {
                 p.soft
             } else {
-                hsla(0., 0., 0., 0.)
+                transparent_black()
             })
             .hover(move |s| if selected { s } else { s.bg(p.raised) })
             .cursor_pointer()
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.select_note_folder(folder.flatten(), pinned, cx);
-            }))
-            .when(selected, |r| {
-                r.child(
-                    div()
-                        .absolute()
-                        .left_0()
-                        .top(px(9.))
-                        .bottom(px(9.))
-                        .w(px(2.))
-                        .rounded(p.style.radius_indicator())
-                        .bg(p.accent),
-                )
-            });
+            }));
         if let Some(target) = folder {
             row = row.on_mouse_down(
                 MouseButton::Right,
@@ -742,16 +830,23 @@ impl AppShell {
         }
         if let Some(target) = folder_id {
             let collapsed = self.notes.collapsed.contains(&target);
+            row = row.child(library::folder_guides(
+                target,
+                folders.iter().map(|folder| (folder.meta.id, folder.parent_id)),
+                p,
+            ));
             row = row.child(
                 div()
                     .id(SharedString::from(format!("note-folder-slot-{target}")))
-                    .size(px(14.))
+                    .size(px(24.))
                     .flex_shrink_0()
                     .flex()
                     .items_center()
                     .justify_center()
+                    .rounded(p.style.radius_control())
                     .when(parent, |slot| {
                         slot.cursor_pointer()
+                            .hover(move |slot| slot.bg(p.hover))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 cx.stop_propagation();
                                 if !this.notes.collapsed.remove(&target) {
@@ -772,17 +867,10 @@ impl AppShell {
                     })
                     .test_support(),
             );
-            let index = folders
-                .iter()
-                .position(|f| f.meta.id == target)
-                .unwrap_or(0);
-            let colors = [p.accent, p.mint, p.amber, p.text2];
             row = row.child(
-                div()
-                    .size(px(7.))
-                    .mx(px(4.))
-                    .rounded(p.style.radius_indicator())
-                    .bg(colors[index % 4]),
+                library::folder_icon(&label, parent && !collapsed, selected, p)
+                    .id(SharedString::from(format!("note-folder-icon-{target}")))
+                    .test_support(),
             );
         } else if icon == "tag" {
             row = row.child(
@@ -790,7 +878,7 @@ impl AppShell {
                     .w(px(14.))
                     .text_center()
                     .font_family(library::mono())
-                    .text_size(px(13.))
+                    .text_size(p.style.font_body())
                     .text_color(p.dim)
                     .child("#"),
             );
@@ -899,23 +987,6 @@ impl AppShell {
             )
             .on_click(cx.listener(|this, _, window, cx| this.open_note(None, window, cx)))
         };
-        let folder_action = library::icon_button(
-            "note-folder-create",
-            "plus",
-            tr(lang, "New notebook", "新建笔记本"),
-            false,
-            palette,
-            cx,
-        )
-        .size(px(22.))
-        .tooltip(tr(lang, "New notebook", "新建笔记本"))
-        .on_click(cx.listener(|this, _, window, cx| {
-            this.notes.creating_folder = Some(None);
-            this.notes
-                .folder_name
-                .update(cx, |i, cx| i.set_value("", window, cx));
-            cx.notify();
-        }));
         let mut nav = v_flex()
             .id("note-library-navigation")
             .w(px(metrics.sidebar.max(1.)))
@@ -923,36 +994,17 @@ impl AppShell {
             .min_h_0()
             .flex_shrink_0()
             .overflow_y_scroll()
-            .pt(px(23.))
+            .pt(px(16.))
             .px(px(12.))
             .pb(px(12.))
             .bg(palette.side)
-            .border_r_1()
-            .border_color(palette.line)
             .child(
-                h_flex()
-                    .w_full()
-                    .px(px(9.))
-                    .pb(px(19.))
-                    .gap(px(9.))
-                    .items_center()
-                    .text_size(px(14.))
-                    .font_weight(FontWeight(650.))
-                    .text_color(palette.text)
-                    .child(library::icon("note", 18., palette.accent))
-                    .child(tr(lang, "Notes library", "笔记库"))
-                    .child(div().flex_1())
-                    .child(folder_action),
-            )
-            .child(
-                create("new-note", cx).mx(px(5.)).mb(px(22.)).child(
-                    div()
-                        .ml_auto()
-                        .font_family(library::mono())
-                        .text_size(px(10.))
-                        .opacity(0.6)
-                        .child("⌘ N"),
-                ),
+                crate::ui_kit::workspace_page_title(
+                    tr(lang, "Notes library", "笔记库"),
+                    &palette.semantic(cx),
+                )
+                    .px(px(8.))
+                    .mb(px(16.)),
             );
         let mut scopes = v_flex().mb(px(22.)).child(self.note_nav_row(
             &folders,
@@ -1095,9 +1147,7 @@ impl AppShell {
                 .test_support(),
             );
         }
-        nav = nav
-            .child(tags)
-            .child(library::sidebar_bottom(true, palette));
+        nav = nav.child(tags);
         let scope = if let Some(tag) = &self.notes.tag {
             tag.clone()
         } else if self.notes.pinned_only {
@@ -1141,20 +1191,15 @@ impl AppShell {
                             .flex_1()
                             .text_size(palette.style.font_item())
                             .text_color(palette.text),
-                    )
-                    .child(
-                        library::key("⌘ K", palette)
-                            .py_0()
-                            .text_size(palette.style.font_micro()),
                     ),
             )
             .child(
                 h_flex()
-                    .mt(px(14.))
+                    .mt(px(12.))
                     .gap(px(6.))
                     .items_center()
-                    .text_size(px(10.))
-                    .line_height(px(15.))
+                    .text_size(palette.style.font_micro())
+                    .line_height(palette.style.line_height(16.))
                     .text_color(palette.muted)
                     .child(scope)
                     .child(format!("· {}", notes.len()))
@@ -1173,9 +1218,8 @@ impl AppShell {
                             palette,
                             cx,
                         )
-                        .h(px(15.))
-                        .px_0()
-                        .text_size(px(10.))
+                        .px(px(6.))
+                        .text_size(palette.style.font_micro())
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.notes.sort_by_title = !this.notes.sort_by_title;
                             cx.notify();
@@ -1192,11 +1236,11 @@ impl AppShell {
         if !notes.is_empty() {
             rows = rows.child(
                 div()
-                    .pt(px(5.))
+                    .pt(px(4.))
                     .pb(px(8.))
-                    .px(px(9.))
-                    .text_size(px(9.))
-                    .line_height(px(13.5))
+                    .px(px(8.))
+                    .text_size(palette.style.font_micro())
+                    .line_height(palette.style.line_height(15.))
                     .text_color(palette.dim)
                     .child(if query.is_empty() {
                         tr(lang, "Documents and records", "文档与记录")
@@ -1275,12 +1319,12 @@ impl AppShell {
                     .border_color(if selected {
                         palette.accent_line
                     } else {
-                        hsla(0., 0., 0., 0.)
+                        transparent_black()
                     })
                     .bg(if selected {
                         palette.soft
                     } else {
-                        hsla(0., 0., 0., 0.)
+                        transparent_black()
                     })
                     .cursor_pointer()
                     .hover(move |s| if selected { s } else { s.bg(palette.panel) })
@@ -1290,7 +1334,7 @@ impl AppShell {
                     }))
                     .child(
                         h_flex()
-                            .gap(px(7.))
+                            .gap(px(8.))
                             .items_center()
                             .child(
                                 div()
@@ -1307,9 +1351,9 @@ impl AppShell {
                     )
                     .child(
                         div()
-                            .mt(px(6.))
-                            .text_size(px(10.))
-                            .line_height(px(18.))
+                            .mt(px(4.))
+                            .text_size(palette.style.font_caption())
+                            .line_height(palette.style.line_height(18.))
                             .min_h(px(32.))
                             .max_h(px(36.))
                             .overflow_hidden()
@@ -1318,10 +1362,10 @@ impl AppShell {
                     )
                     .child(
                         h_flex()
-                            .mt(px(11.))
+                            .mt(px(10.))
                             .gap(px(6.))
                             .items_center()
-                            .text_size(px(9.))
+                            .text_size(palette.style.font_micro())
                             .text_color(palette.dim)
                             .child(note_time(note.meta.updated_at_ms))
                             .child(div().flex_1())
@@ -1343,7 +1387,6 @@ impl AppShell {
                                     },
                                     palette,
                                 )
-                                .text_size(px(9.))
                                 .px(px(6.))
                                 .py(px(1.)),
                             ),
@@ -1352,21 +1395,44 @@ impl AppShell {
             );
         }
         if notes.is_empty() {
+            let library_empty = all.is_empty();
             rows = rows.child(
                 v_flex()
-                    .py(px(65.))
+                    .py(px(64.))
                     .px(px(20.))
                     .gap(px(10.))
                     .items_center()
                     .text_center()
+                    .text_size(palette.style.font_body())
                     .text_color(palette.muted)
-                    .child(library::icon("search", 30., palette.dim))
-                    .child(tr(lang, "No notes found", "没有找到笔记"))
-                    .child(div().text_size(px(10.)).text_color(palette.dim).child(tr(
-                        lang,
-                        "Try another keyword or category",
-                        "试试其他关键词或分类",
-                    ))),
+                    .child(library::icon(
+                        if library_empty { "note" } else { "search" },
+                        28.,
+                        palette.dim,
+                    ))
+                    .child(if library_empty {
+                        tr(lang, "No notes yet", "还没有笔记")
+                    } else {
+                        tr(lang, "No notes found", "没有找到笔记")
+                    })
+                    .child(
+                        div()
+                            .text_size(palette.style.font_caption())
+                            .text_color(palette.dim)
+                            .child(if library_empty {
+                                tr(
+                                    lang,
+                                    "Use New note in the top-right corner to start your first document.",
+                                    "点击右上角“新建笔记”，开始记录第一份文档。",
+                                )
+                            } else {
+                                tr(
+                                    lang,
+                                    "Try another keyword or category",
+                                    "试试其他关键词或分类",
+                                )
+                            }),
+                    ),
             );
         }
         let list = v_flex()
@@ -1379,22 +1445,6 @@ impl AppShell {
             .border_color(palette.line)
             .child(list_head)
             .child(rows)
-            .child(
-                h_flex()
-                    .h(px(34.))
-                    .flex_shrink_0()
-                    .px(px(16.))
-                    .gap(px(6.))
-                    .items_center()
-                    .border_t_1()
-                    .border_color(palette.line)
-                    .text_size(px(9.))
-                    .text_color(palette.dim)
-                    .child(library::icon("document", 12., palette.dim))
-                    .child(tr(lang, "Markdown documents", "Markdown 文档"))
-                    .child(div().flex_1())
-                    .child(tr(lang, "Full-text search", "支持全文搜索")),
-            )
             .test_support();
         let reduced = crate::motion::reduced_motion(self.settings.reduce_motion, cx);
         let detail_progress = crate::motion::enter_progress(
@@ -1415,21 +1465,9 @@ impl AppShell {
             .opacity(detail_progress)
             .child(self.render_note_document(&folders, metrics, cx));
         let actions = h_flex()
-            .gap(px(7.))
+            .gap(px(8.))
             .items_center()
-            .child(
-                library::button(
-                    "note-header-export",
-                    tr(lang, "Export Markdown", "导出 Markdown"),
-                    Some("export"),
-                    ButtonKind::Ghost,
-                    false,
-                    palette,
-                    cx,
-                )
-                .on_click(cx.listener(|this, _, _, cx| this.export_current_note(cx))),
-            )
-            .child(create("note-header-new", cx));
+            .child(create("new-note", cx));
         h_flex()
             .flex_1()
             .min_w_0()
@@ -1437,8 +1475,8 @@ impl AppShell {
             .min_h_0()
             .bg(palette.bg)
             .text_color(palette.text)
-            .text_size(px(13.))
-            .line_height(px(19.5))
+            .text_size(palette.style.font_body())
+            .line_height(palette.style.line_height(20.))
             .when(metrics.sidebar > 0., |row| row.child(nav.test_support()))
             .child(
                 v_flex()
@@ -1514,9 +1552,9 @@ impl AppShell {
                         .items_center()
                         .justify_center()
                         .gap(px(10.))
-                        .text_size(px(11.))
+                        .text_size(p.style.font_body())
                         .text_color(p.muted)
-                        .child(library::icon("note", 30., p.dim))
+                        .child(library::icon("note", 28., p.dim))
                         .child(tr(
                             lang,
                             "Choose a note to get started",
@@ -1538,8 +1576,6 @@ impl AppShell {
             .px(px(if metrics.sidebar == 0. { 15. } else { 23. }))
             .gap(px(8.))
             .items_center()
-            .border_b_1()
-            .border_color(p.line)
             .child(
                 library::crumb(
                     &[
@@ -1557,7 +1593,7 @@ impl AppShell {
                 .min_w_0()
                 .overflow_hidden()
                 .whitespace_nowrap()
-                .text_size(px(if metrics.sidebar == 0. { 8. } else { 9. })),
+                .text_size(p.style.font_caption()),
             );
         let read_id = if preview {
             "note-read-active"
@@ -1588,7 +1624,6 @@ impl AppShell {
                     p,
                     cx,
                 )
-                .h(px(24.))
                 .px(px(10.))
                 .text_size(p.style.font_caption())
                 .rounded(p.style.radius_control_inner())
@@ -1613,7 +1648,6 @@ impl AppShell {
                     p,
                     cx,
                 )
-                .h(px(24.))
                 .px(px(10.))
                 .text_size(p.style.font_caption())
                 .rounded(p.style.radius_control_inner())
@@ -1633,6 +1667,7 @@ impl AppShell {
                     p,
                     cx,
                 )
+                .tooltip(tr(lang, "Export Markdown", "导出 Markdown"))
                 .on_click(cx.listener(|this, _, _, cx| this.export_current_note(cx))),
             )
             .child(
@@ -1644,6 +1679,7 @@ impl AppShell {
                     p,
                     cx,
                 )
+                .tooltip(tr(lang, "More actions", "更多操作"))
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.notes.menu_open = !this.notes.menu_open;
                     cx.notify();
@@ -1655,7 +1691,7 @@ impl AppShell {
                 div()
                     .px(px(24.))
                     .py(px(8.))
-                    .text_size(px(10.))
+                    .text_size(p.style.font_caption())
                     .text_color(p.red)
                     .bg(p.red.opacity(0.1))
                     .child(error.clone()),
@@ -1680,14 +1716,14 @@ impl AppShell {
                     .w_full()
                     .items_start()
                     .gap(px(16.))
-                    .mb(px(11.))
+                    .mb(px(12.))
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
-                            .text_size(px(26.))
-                            .line_height(px(36.4))
-                            .font_weight(FontWeight(620.))
+                            .text_size(p.style.font_page_title())
+                            .line_height(p.style.line_height(32.))
+                            .font_weight(FontWeight::SEMIBOLD)
                             .text_color(p.text)
                             .child(title),
                     )
@@ -1708,6 +1744,15 @@ impl AppShell {
                             p,
                             cx,
                         )
+                        .tooltip(tr(
+                            lang,
+                            if pinned { "Unpin note" } else { "Pin note" },
+                            if pinned {
+                                "取消置顶"
+                            } else {
+                                "置顶笔记"
+                            },
+                        ))
                         .on_click(cx.listener(|this, _, window, cx| {
                             if let Some(draft) = &mut this.notes.draft {
                                 draft.pinned = !draft.pinned;
@@ -1716,28 +1761,13 @@ impl AppShell {
                         })),
                     ),
             );
-            let mut meta = h_flex()
+            let mut tags = h_flex()
                 .w_full()
                 .flex_wrap()
                 .gap(px(8.))
                 .items_center()
-                .mt(px(10.))
-                .text_size(px(9.))
-                .text_color(p.dim)
-                .child(format!(
-                    "{} {}",
-                    tr(lang, "Updated", "更新于"),
-                    note_time(draft.updated_at_ms.unwrap_or(0))
-                ))
-                .child(div().size(px(2.)).rounded_full().bg(p.dim))
-                .child(format!("{chars} {}", tr(lang, "characters", "字")))
-                .child(div().size(px(2.)).rounded_full().bg(p.dim))
-                .child(format!(
-                    "{} {}",
-                    chars.div_ceil(300).max(1),
-                    tr(lang, "minutes", "分钟")
-                ))
-                .child(div().flex_1());
+                .mb(px(16.));
+            let mut has_tags = false;
             for tag in draft
                 .tags
                 .read(cx)
@@ -1746,51 +1776,23 @@ impl AppShell {
                 .map(str::trim)
                 .filter(|t| !t.is_empty() && !is_pin_tag(t))
             {
-                meta = meta.child(library::badge(tag.to_owned(), "", p).text_size(px(9.)));
+                has_tags = true;
+                tags = tags.child(library::badge(tag.to_owned(), "", p));
             }
             scroll = scroll
-                .child(meta)
-                .child(
-                    div()
-                        .mt(px(20.))
-                        .mb(px(24.))
-                        .child(self.render_note_associations(draft, cx)),
-                )
+                .when(has_tags, |scroll| scroll.child(tags))
                 .child(self.render_note_markdown(
                     "note-preview",
                     draft.record.map(|(id, _)| id),
                     &body,
                     cx,
                 ));
-            detail = detail.child(scroll).child(
-                h_flex()
-                    .h(px(39.))
-                    .flex_shrink_0()
-                    .px(px(25.))
-                    .gap(px(6.))
-                    .items_center()
-                    .border_t_1()
-                    .border_color(p.line)
-                    .text_size(px(9.))
-                    .text_color(p.dim)
-                    .child(library::icon("document", 11., p.dim))
-                    .child("Markdown")
-                    .child(div().flex_1())
-                    .child(if draft.linked_host_ids.is_empty() {
-                        tr(
-                            lang,
-                            "General note · saved independently",
-                            "通用笔记 · 独立保存",
-                        )
-                        .into()
-                    } else {
-                        format!(
-                            "{} {} {}",
-                            tr(lang, "Linked to", "已关联"),
-                            draft.linked_host_ids.len(),
-                            tr(lang, "hosts", "台主机")
-                        )
-                    })
+            detail = detail.child(scroll.test_support()).child(
+                library::action_bar(p)
+                    .test_support()
+                    .min_w_0()
+                    .child(self.render_note_metadata(draft, chars, cx))
+                    .child(self.render_note_associations(draft, cx))
                     .child(
                         library::button(
                             "note-footer-edit",
@@ -1801,7 +1803,6 @@ impl AppShell {
                             p,
                             cx,
                         )
-                        .text_size(px(9.))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.notes.show_preview = false;
                             cx.notify();
@@ -1810,43 +1811,71 @@ impl AppShell {
             );
         } else {
             let format = h_flex()
-                .gap(px(3.))
+                .gap(px(4.))
                 .items_center()
-                .py(px(7.))
-                .border_t_1()
-                .border_b_1()
-                .border_color(p.line)
-                .child(self.note_format_button("note-format-heading", "H₂", "heading", p, cx))
-                .child(self.note_format_button("note-format-bold", "B", "bold", p, cx))
-                .child(self.note_format_button("note-format-code", "</>", "code", p, cx))
-                .child(self.note_format_button("note-format-task", "☑", "task", p, cx))
-                .child(self.note_format_button("note-format-quote", "❝", "quote", p, cx))
+                .py(px(6.))
+                .child(self.note_format_button(
+                    "note-format-heading",
+                    tr(lang, "Heading", "标题"),
+                    "heading",
+                    p,
+                    cx,
+                ))
+                .child(self.note_format_button(
+                    "note-format-bold",
+                    tr(lang, "Bold", "粗体"),
+                    "bold",
+                    p,
+                    cx,
+                ))
+                .child(self.note_format_button(
+                    "note-format-code",
+                    tr(lang, "Code block", "代码块"),
+                    "code",
+                    p,
+                    cx,
+                ))
+                .child(self.note_format_button(
+                    "note-format-task",
+                    tr(lang, "Task list", "待办事项"),
+                    "task",
+                    p,
+                    cx,
+                ))
+                .child(self.note_format_button(
+                    "note-format-quote",
+                    tr(lang, "Quote", "引用"),
+                    "quote",
+                    p,
+                    cx,
+                ))
                 .child(div().flex_1())
-                .child(div().text_size(px(9.)).text_color(p.dim).child("Markdown"));
+                .child(
+                    div()
+                        .text_size(p.style.font_micro())
+                        .text_color(p.dim)
+                        .child("Markdown"),
+                );
             detail = detail.child(
                 v_flex()
                     .flex_1()
                     .min_h_0()
                     .min_w_0()
-                    .pt(px(24.))
-                    .px(px(30.))
+                    .pt(px(metrics.note_y))
+                    .px(px(metrics.note_x))
                     .child(
                         gpui_kit::component::input::Input::new(&draft.title)
                             .appearance(false)
                             .bordered(false)
-                            .h(px(44.))
-                            .px(px(5.))
-                            .py(px(3.))
-                            .text_size(px(25.))
-                            .font_weight(FontWeight(600.))
+                            .h(px(42.))
+                            .px_0()
+                            .py(px(2.))
+                            .text_size(p.style.font_page_title())
+                            .line_height(p.style.line_height(32.))
+                            .font_weight(FontWeight::SEMIBOLD)
                             .text_color(p.text)
-                            .bg(hsla(0., 0., 0., 0.))
-                            .mb(px(14.)),
-                    )
-                    .child(
-                        div()
-                            .mb(px(15.))
-                            .child(self.render_note_associations(draft, cx)),
+                            .bg(transparent_black())
+                            .mb(px(12.)),
                     )
                     .child(format)
                     .child(
@@ -1857,12 +1886,12 @@ impl AppShell {
                             .flex_1()
                             .min_h_0()
                             .font_family(library::mono())
-                            .text_size(px(11.))
-                            .line_height(px(20.9))
+                            .text_size(p.style.font_body())
+                            .line_height(p.style.line_height(22.))
                             .text_color(p.text2)
-                            .bg(hsla(0., 0., 0., 0.))
-                            .pt(px(15.))
-                            .px(px(1.))
+                            .bg(transparent_black())
+                            .pt(px(16.))
+                            .px(px(2.))
                             .pb(px(18.)),
                     ),
             );
@@ -1870,21 +1899,14 @@ impl AppShell {
                 SaveState::Saved => (tr(lang, "Saved", "已保存"), "check"),
                 SaveState::Saving => (tr(lang, "Saving…", "正在保存…"), "clock"),
                 SaveState::Dirty => (tr(lang, "Pending save", "等待保存"), "clock"),
-                SaveState::Failed => (tr(lang, "Save failed · retry", "保存失败 · 重试"), "info"),
+                SaveState::Failed => (tr(lang, "Save failed · retry", "保存失败 · 重试"), "warn"),
             };
-            let mut footer = h_flex()
-                .h(px(39.))
-                .flex_shrink_0()
-                .px(px(25.))
-                .gap(px(6.))
-                .items_center()
-                .border_t_1()
-                .border_color(p.line)
-                .text_size(px(9.))
-                .text_color(p.dim)
+            let mut footer = library::action_bar(p)
+                .test_support()
+                .min_w_0()
                 .child(library::icon(
                     name,
-                    11.,
+                    12.,
                     if self.notes.save_state == SaveState::Failed {
                         p.red
                     } else {
@@ -1893,15 +1915,13 @@ impl AppShell {
                 ))
                 .child(
                     library::button("save-note", status, None, ButtonKind::Ghost, true, p, cx)
-                        .h(px(18.))
-                        .px_0()
-                        .text_size(px(9.))
+                        .px(px(6.))
                         .on_click(
                             cx.listener(|this, _, window, cx| this.save_note_draft(window, cx)),
                         ),
                 )
-                .child(div().flex_1())
-                .child(format!("{chars} {}", tr(lang, "characters", "字")))
+                .child(self.render_note_metadata(draft, chars, cx))
+                .child(self.render_note_associations(draft, cx))
                 .child(
                     library::button(
                         "note-finish-edit",
@@ -1912,7 +1932,6 @@ impl AppShell {
                         p,
                         cx,
                     )
-                    .text_size(px(9.))
                     .on_click(cx.listener(|this, _, _, cx| {
                         if this.can_leave_note(cx) {
                             this.notes.show_preview = true;
@@ -1931,7 +1950,6 @@ impl AppShell {
                         p,
                         cx,
                     )
-                    .text_size(px(9.))
                     .on_click(cx.listener(|this, _, window, cx| {
                         let id = this
                             .notes
@@ -1954,86 +1972,108 @@ impl AppShell {
             detail = detail.child(footer);
         }
         if self.notes.menu_open {
-            detail = detail.child(
-                v_flex()
-                    .absolute()
-                    .right(px(20.))
-                    .top(px(44.))
-                    .w(px(170.))
-                    .p(px(5.))
-                    .rounded(p.style.radius_control())
-                    .bg(p.bg)
-                    .border_1()
-                    .border_color(p.line2)
-                    .shadow_md()
-                    .occlude()
-                    .child(
-                        library::button(
-                            "note-edit-metadata",
-                            tr(lang, "Edit information", "编辑信息"),
-                            Some("edit"),
-                            ButtonKind::Ghost,
-                            true,
-                            p,
-                            cx,
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            if this.can_leave_note(cx) {
+            detail = detail
+                .child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _, _, cx| {
                                 this.notes.menu_open = false;
-                                this.begin_note_dialog();
                                 cx.notify();
-                            }
-                        })),
-                    )
-                    .child(
-                        library::button(
-                            "note-duplicate",
-                            tr(lang, "Create a copy", "创建副本"),
-                            Some("copy"),
-                            ButtonKind::Ghost,
-                            true,
-                            p,
-                            cx,
+                            }),
+                        ),
+                )
+                .child(
+                    v_flex()
+                        .absolute()
+                        .right(px(20.))
+                        .top(px(44.))
+                        .w(px(176.))
+                        .p(px(4.))
+                        .gap(px(2.))
+                        .rounded(p.style.radius_control())
+                        .bg(p.popover)
+                        .border_1()
+                        .border_color(p.line2)
+                        .shadow_lg()
+                        .occlude()
+                        .child(
+                            library::button(
+                                "note-edit-metadata",
+                                tr(lang, "Edit information", "编辑信息"),
+                                Some("edit"),
+                                ButtonKind::Ghost,
+                                true,
+                                p,
+                                cx,
+                            )
+                            .w_full()
+                            .justify_start()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if this.can_leave_note(cx) {
+                                    this.notes.menu_open = false;
+                                    this.begin_note_dialog();
+                                    cx.notify();
+                                }
+                            })),
                         )
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.duplicate_current_note(window, cx)
-                        })),
-                    )
-                    .child(
-                        library::button(
-                            "note-menu-export",
-                            tr(lang, "Export Markdown", "导出 Markdown"),
-                            Some("export"),
-                            ButtonKind::Ghost,
-                            true,
-                            p,
-                            cx,
+                        .child(
+                            library::button(
+                                "note-duplicate",
+                                tr(lang, "Create a copy", "创建副本"),
+                                Some("copy"),
+                                ButtonKind::Ghost,
+                                true,
+                                p,
+                                cx,
+                            )
+                            .w_full()
+                            .justify_start()
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.duplicate_current_note(window, cx)
+                            })),
                         )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.notes.menu_open = false;
-                            this.export_current_note(cx);
-                            cx.notify();
-                        })),
-                    )
-                    .child(
-                        library::button(
-                            "delete-note",
-                            tr(lang, "Delete note", "删除笔记"),
-                            Some("trash"),
-                            ButtonKind::Ghost,
-                            true,
-                            p,
-                            cx,
+                        .child(
+                            library::button(
+                                "note-menu-export",
+                                tr(lang, "Export Markdown", "导出 Markdown"),
+                                Some("export"),
+                                ButtonKind::Ghost,
+                                true,
+                                p,
+                                cx,
+                            )
+                            .w_full()
+                            .justify_start()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.notes.menu_open = false;
+                                this.export_current_note(cx);
+                                cx.notify();
+                            })),
                         )
-                        .text_color(p.red)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.notes.confirm_delete =
-                                this.notes.draft.as_ref().and_then(|d| d.record);
-                            this.notes.menu_open = false;
-                            cx.notify();
-                        })),
-                    ),
-            );
+                        .child(div().my(px(2.)).w_full().h(px(1.)).bg(p.line))
+                        .child(
+                            library::button(
+                                "delete-note",
+                                tr(lang, "Delete note", "删除笔记"),
+                                Some("trash"),
+                                ButtonKind::DangerGhost,
+                                true,
+                                p,
+                                cx,
+                            )
+                            .w_full()
+                            .justify_start()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.notes.confirm_delete =
+                                    this.notes.draft.as_ref().and_then(|d| d.record);
+                                this.notes.menu_open = false;
+                                cx.notify();
+                            })),
+                        ),
+                );
         }
         if self.notes.host_selection.is_some() && !self.notes.metadata_modal {
             detail = detail.child(self.host_drawer(draft, cx));
@@ -2049,22 +2089,19 @@ impl AppShell {
         p: LibraryPalette,
         cx: &mut Context<Self>,
     ) -> Button {
-        library::button(id, label, None, ButtonKind::Ghost, true, p, cx)
-            .h(px(25.))
-            .min_w(px(27.))
-            .px(px(5.))
-            .text_size(px(11.))
-            .font_family(library::mono())
+        library::icon_button(id, kind, label, false, p, cx)
+            .tooltip(label)
             .on_click(cx.listener(move |this, _, window, cx| {
+                let lang = this.lang();
                 if let Some(draft) = &this.notes.draft {
                     let body = draft.body.clone();
                     let selected = body.read(cx).selected_text().to_string();
                     let (before, placeholder, after) = match kind {
-                        "heading" => ("\n## ", "标题", "\n"),
-                        "bold" => ("**", "粗体文字", "**"),
+                        "heading" => ("\n## ", tr(lang, "Heading", "标题"), "\n"),
+                        "bold" => ("**", tr(lang, "bold text", "粗体文字"), "**"),
                         "code" => ("\n```shell\n", "command", "\n```\n"),
-                        "task" => ("\n- [ ] ", "待办事项", "\n"),
-                        _ => ("\n> ", "引用内容", "\n"),
+                        "task" => ("\n- [ ] ", tr(lang, "Task item", "待办事项"), "\n"),
+                        _ => ("\n> ", tr(lang, "Quote", "引用内容"), "\n"),
                     };
                     let insertion = format!(
                         "{before}{}{after}",
@@ -2255,7 +2292,17 @@ impl AppShell {
             .find(|(id, _)| *id == d.folder)
             .map(|x| x.1.clone())
             .unwrap_or_default();
-        let mut folders = v_flex().child(
+        let reduced = crate::motion::reduced_motion(self.settings.reduce_motion, cx);
+        let folder_sample = crate::motion::presence(
+            ("note-folder-dropdown", d.title.entity_id()),
+            self.notes.folder_open,
+            crate::motion::PresenceKind::Menu,
+            reduced,
+            window,
+            cx,
+        );
+        let folder_progress = folder_sample.progress.clamp(0.0, 1.0);
+        let mut folders = v_flex().relative().w_full().min_w_0().child(
             button(
                 "note-folder-select",
                 name,
@@ -2265,24 +2312,39 @@ impl AppShell {
                 p,
                 cx,
             )
+            .w_full()
             .justify_start()
             .on_click(cx.listener(|this, _, _, cx| {
                 this.notes.folder_open = !this.notes.folder_open;
                 cx.notify();
             })),
         );
-        if self.notes.folder_open {
+        if folder_sample.should_render() {
+            let mut choices = v_flex()
+                .id("note-folder-choices")
+                .w_full()
+                .max_h(px(240.))
+                .overflow_y_scroll()
+                .gap(px(2.))
+                .test_support();
             for (i, (id, name)) in options.into_iter().enumerate() {
-                folders = folders.child(
+                let selected = d.folder == id;
+                choices = choices.child(
                     button(
                         ("note-draft-folder", i),
                         name,
                         None,
-                        ButtonKind::Ghost,
+                        if selected {
+                            ButtonKind::Selected
+                        } else {
+                            ButtonKind::Ghost
+                        },
                         true,
                         p,
                         cx,
                     )
+                    .w_full()
+                    .justify_start()
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if let Some(d) = &mut this.notes.draft {
                             d.folder = id;
@@ -2292,6 +2354,28 @@ impl AppShell {
                     })),
                 );
             }
+            folders = folders.child(deferred(
+                div()
+                    .absolute()
+                    .left_0()
+                    .right_0()
+                    .top(
+                        p.style.control_h_primary() + px(6.)
+                            - crate::motion::surface_offset(folder_progress),
+                    )
+                    .opacity(folder_progress)
+                    .p(px(5.))
+                    .rounded(p.style.radius_control())
+                    .bg(p.panel)
+                    .border_1()
+                    .border_color(p.line2)
+                    .shadow_md()
+                    .occlude()
+                    .child(choices)
+                    .when(!self.notes.folder_open, |menu| {
+                        menu.child(crate::motion::exiting_shield())
+                    }),
+            ));
         }
         let form = v_flex()
             .child(field(tr(lang, "Title", "笔记标题"), input(&d.title, p), p))
@@ -2301,13 +2385,13 @@ impl AppShell {
                     .gap(px(13.))
                     .child(field(tr(lang, "Notebook", "笔记本"), folders, p))
                     .child(field(
-                        tr(lang, "Tags · optional", "标签  可选"),
-                        input(&d.tags, p),
+                        tr(lang, "Tags · optional", "标签 · 可选"),
+                        input(&d.tags, p).id("note-draft-tags"),
                         p,
                     )),
             )
             .child(field(
-                tr(lang, "Hosts · optional", "关联主机  可选"),
+                tr(lang, "Hosts · optional", "关联主机 · 可选"),
                 self.host_options(true, cx),
                 p,
             ))
@@ -2405,83 +2489,86 @@ impl AppShell {
             self.notes.host_selection = None;
         }
     }
+    fn render_note_metadata(&self, draft: &Draft, chars: usize, cx: &App) -> AnyElement {
+        let lang = self.lang();
+        let p = LibraryPalette::current(cx);
+        let text = format!(
+            "{} {} · {chars} {} · {} {}",
+            tr(lang, "Updated", "更新于"),
+            note_time(draft.updated_at_ms.unwrap_or(0)),
+            tr(lang, "characters", "字"),
+            chars.div_ceil(300).max(1),
+            tr(lang, "minutes", "分钟")
+        );
+        let tooltip = text.clone();
+        div()
+            .id("note-document-metadata")
+            .flex_1()
+            .min_w_0()
+            .truncate()
+            .text_size(p.style.font_micro())
+            .text_color(p.dim)
+            .aria_label(text.clone())
+            .tooltip(move |window, cx| {
+                gpui_kit::component::tooltip::Tooltip::new(tooltip.clone()).build(window, cx)
+            })
+            .child(text)
+            .test_support()
+            .into_any_element()
+    }
+
     fn render_note_associations(&self, d: &Draft, cx: &mut Context<Self>) -> AnyElement {
         let p = LibraryPalette::current(cx);
         let lang = self.lang();
         let hosts = self.vault.list_hosts().unwrap_or_default();
         let mut ids: Vec<_> = d.linked_host_ids.iter().collect();
         ids.sort();
-        let mut chips = h_flex()
-            .flex_1()
-            .min_w_0()
-            .flex_wrap()
-            .gap(px(6.))
-            .items_center()
-            .text_size(px(10.))
-            .text_color(p.muted)
-            .child(library::icon("link", 14., p.muted))
-            .child(if ids.is_empty() {
-                tr(lang, "General note · no hosts", "通用笔记 · 未关联主机")
-            } else {
-                tr(lang, "Hosts", "关联主机")
-            });
-        for id in ids {
-            let name = hosts
-                .iter()
-                .find(|h| h.meta.id == *id)
-                .map(|h| h.name.clone())
-                .unwrap_or_else(|| tr(lang, "Deleted host", "已删除主机").into());
-            chips = chips.child(
-                div()
-                    .rounded(p.style.radius_badge())
-                    .bg(p.mint_soft)
-                    .text_color(p.mint)
-                    .font_family(library::mono())
-                    .text_size(p.style.font_micro())
-                    .px(px(6.))
-                    .py(px(3.))
-                    .child(name),
-            );
-        }
-        h_flex()
-            .w_full()
-            .min_h(px(46.))
-            .px(px(12.))
-            .py(px(10.))
-            .items_center()
-            .rounded(p.style.radius_card())
-            .bg(p.panel)
-            .border_1()
-            .border_color(p.line)
-            .child(chips)
-            .child(
-                library::button(
-                    "note-associate-hosts",
-                    if d.linked_host_ids.is_empty() {
-                        tr(lang, "Link hosts", "关联主机")
-                    } else {
-                        tr(lang, "Manage", "管理")
-                    },
-                    Some("plus"),
-                    ButtonKind::Ghost,
-                    true,
-                    p,
-                    cx,
-                )
-                .h(px(24.))
-                .text_size(px(10.))
-                .on_click(cx.listener(|this, _, w, cx| {
-                    if let Some(d) = &this.notes.draft {
-                        this.notes.host_selection = Some(d.linked_host_ids.clone());
-                        this.notes.host_linked_mode = !d.linked_host_ids.is_empty();
-                        this.notes
-                            .host_search
-                            .update(cx, |i, cx| i.set_value("", w, cx));
-                        cx.notify();
-                    }
-                })),
-            )
-            .into_any_element()
+        let names: Vec<_> = ids
+            .iter()
+            .map(|id| {
+                hosts
+                    .iter()
+                    .find(|host| host.meta.id == **id)
+                    .map(|host| host.name.clone())
+                    .unwrap_or_else(|| tr(lang, "Deleted host", "已删除主机").into())
+            })
+            .collect();
+        let label = if names.is_empty() {
+            tr(lang, "Link hosts", "关联主机").to_owned()
+        } else {
+            format!("{} · {}", tr(lang, "Hosts", "关联主机"), names.join(", "))
+        };
+        library::button(
+            "note-associate-hosts",
+            "",
+            Some("link"),
+            ButtonKind::Ghost,
+            true,
+            p,
+            cx,
+        )
+        .flex_shrink_0()
+        .px(px(6.))
+        .accessibility_label(label.clone())
+        .tooltip(label.clone())
+        .child(
+            div()
+                .max_w(px(144.))
+                .truncate()
+                .text_size(p.style.font_micro())
+                .child(label),
+        )
+        .on_click(cx.listener(|this, _, window, cx| {
+            if let Some(draft) = &this.notes.draft {
+                this.notes.host_selection = Some(draft.linked_host_ids.clone());
+                this.notes.host_linked_mode = !draft.linked_host_ids.is_empty();
+                this.notes
+                    .host_search
+                    .update(cx, |input, cx| input.set_value("", window, cx));
+                cx.notify();
+            }
+        }))
+        .into_any_element()
     }
     fn host_options(&self, modal: bool, cx: &mut Context<Self>) -> Div {
         let p = LibraryPalette::current(cx);
@@ -2537,8 +2624,8 @@ impl AppShell {
                     )
                     .child(
                         v_flex()
-                            .gap(px(3.))
-                            .text_size(px(11.))
+                            .gap(px(2.))
+                            .text_size(p.style.font_item())
                             .text_color(p.text)
                             .child(title)
                             .child(library::hint(desc, p)),
@@ -2611,7 +2698,8 @@ impl AppShell {
                             .border_1()
                             .border_color(if active { p.primary } else { p.dim })
                             .when(active, |r| {
-                                r.bg(p.primary).child(library::icon("check", 12., p.bg))
+                                r.bg(p.primary)
+                                    .child(library::icon("check", 12., p.primary_fg))
                             }),
                     )
                     .child(library::icon("host", 15., p.muted))
@@ -2626,17 +2714,13 @@ impl AppShell {
                                         .truncate()
                                         .font_family(library::mono())
                                         .text_color(p.dim)
-                                        .text_size(px(9.))
+                                        .text_size(p.style.font_micro())
                                         .child(a),
                                 )
                             }),
                     )
                     .when_some(group, |r, g| {
-                        r.child(library::badge(
-                            g.name.clone(),
-                            if g.name == "Production" { "red" } else { "" },
-                            p,
-                        ))
+                        r.child(env_badge(&g.name, &p.semantic(cx)))
                     })
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if let Some(ids) = &mut this.notes.host_selection
@@ -2683,8 +2767,8 @@ impl AppShell {
         let title = d.title.read(cx).value();
         let header = h_flex()
             .items_start()
-            .pt(px(23.))
-            .pb(px(18.))
+            .pt(px(24.))
+            .pb(px(16.))
             .px(px(20.))
             .border_b_1()
             .border_color(p.line)
@@ -2693,19 +2777,15 @@ impl AppShell {
                     .flex_1()
                     .min_w_0()
                     .gap(px(6.))
-                    .text_size(px(14.))
+                    .text_size(p.style.font_subtitle())
                     .font_semibold()
                     .child(tr(lang, "Link hosts", "关联主机"))
                     .child(library::hint(
-                        &format!(
-                            "{}「{title}」{}",
-                            tr(lang, "Select hosts for ", "为"),
-                            tr(
-                                lang,
-                                " or keep it independent.",
-                                "选择适用的主机。\n也可以保留为通用笔记。"
-                            )
-                        ),
+                        &if lang.is_zh() {
+                            format!("为「{title}」选择适用的主机，也可以保留为通用笔记。")
+                        } else {
+                            format!("Select hosts for \"{title}\", or keep it independent.")
+                        },
                         p,
                     )),
             )
@@ -2718,6 +2798,7 @@ impl AppShell {
                     p,
                     cx,
                 )
+                .tooltip(tr(lang, "Close", "关闭"))
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.notes.host_selection = None;
                     cx.notify();
@@ -2725,24 +2806,24 @@ impl AppShell {
             );
         let footer = h_flex()
             .items_center()
-            .gap(px(7.))
-            .px(px(19.))
-            .py(px(15.))
+            .gap(px(8.))
+            .px(px(20.))
+            .py(px(16.))
             .border_t_1()
             .border_color(p.line)
             .child(
                 div()
                     .flex_1()
-                    .text_size(px(9.))
+                    .text_size(p.style.font_caption())
                     .text_color(p.muted)
                     .child(if n == 0 {
                         tr(lang, "No hosts", "当前不关联主机").to_owned()
+                    } else if lang.is_zh() {
+                        format!("已选择 {n} 台")
+                    } else if n == 1 {
+                        "1 host selected".to_owned()
                     } else {
-                        format!(
-                            "{} {n} {}",
-                            tr(lang, "Selected", "已选择"),
-                            tr(lang, "hosts", "台")
-                        )
+                        format!("{n} hosts selected")
                     }),
             )
             .child(
@@ -2776,7 +2857,7 @@ impl AppShell {
             .absolute()
             .inset_0()
             .occlude()
-            .bg(rgba(0x06090f60))
+            .bg(p.scrim)
             .child(
                 v_flex()
                     .absolute()
@@ -2785,7 +2866,7 @@ impl AppShell {
                     .h_full()
                     .w(px(340.))
                     .max_w_full()
-                    .bg(p.bg)
+                    .bg(p.popover)
                     .border_l_1()
                     .border_color(p.line2)
                     .shadow_lg()
@@ -2796,9 +2877,15 @@ impl AppShell {
                             .min_h_0()
                             .flex_1()
                             .overflow_y_scroll()
-                            .child(self.host_options(false, cx).p(px(19.)))
+                            .child(self.host_options(false, cx).p(px(20.)))
                             .when_some(self.notes.error.clone(), |r, e| {
-                                r.child(div().text_size(px(10.)).text_color(p.red).child(e))
+                                r.child(
+                                    div()
+                                        .px(px(20.))
+                                        .text_size(p.style.font_caption())
+                                        .text_color(p.red)
+                                        .child(e),
+                                )
                             }),
                     )
                     .child(footer),
@@ -2817,8 +2904,8 @@ impl AppShell {
             .w_full()
             .min_w_0()
             .gap(px(16.))
-            .text_size(px(11.))
-            .line_height(px(21.45))
+            .text_size(p.style.font_body())
+            .line_height(p.style.line_height(22.))
             .text_color(p.text2);
         for (index, section) in markdown_sections(text).into_iter().enumerate() {
             match section {
@@ -2841,11 +2928,11 @@ impl AppShell {
                                     StyleRefinement::default()
                                         .text_color(p.text)
                                         .font_weight(FontWeight::SEMIBOLD)
-                                        .text_size(px(match level {
-                                            1 => 23.,
-                                            2 => 16.,
-                                            _ => 12.,
-                                        }))
+                                        .text_size(match level {
+                                            1 => p.style.font_page_title(),
+                                            2 => p.style.font_title(),
+                                            _ => p.style.font_subtitle(),
+                                        })
                                 }),
                         )
                         .markdown_raw_html(false)
@@ -2858,9 +2945,9 @@ impl AppShell {
                     let save = body.clone();
                     let actions = h_flex()
                         .items_center()
-                        .gap(px(3.))
+                        .gap(px(4.))
                         .child(
-                            library::code_button(
+                            library::code_icon_button(
                                 (id, index * 3 + 0),
                                 tr(lang, "Copy", "复制"),
                                 "copy",
@@ -2872,12 +2959,21 @@ impl AppShell {
                                         cx.write_to_clipboard(ClipboardItem::new_string(
                                             copy.clone(),
                                         ));
+                                        this.toast_message = Some(
+                                            tr(
+                                                this.lang(),
+                                                "Code copied to clipboard",
+                                                "代码已复制到剪贴板",
+                                            )
+                                            .into(),
+                                        );
+                                        cx.notify();
                                     }
                                 },
                             )),
                         )
                         .child(
-                            library::code_button(
+                            library::code_icon_button(
                                 (id, index * 3 + 1),
                                 tr(lang, "Fill terminal", "填入终端"),
                                 "term",
@@ -2895,7 +2991,7 @@ impl AppShell {
                             )),
                         )
                         .child(
-                            library::code_button(
+                            library::code_icon_button(
                                 (id, index * 3 + 2),
                                 tr(lang, "Save as snippet", "存为片段"),
                                 "code",
@@ -2909,7 +3005,7 @@ impl AppShell {
                                         this.new_snippet_from_code(
                                             format!(
                                                 "{} {}",
-                                                tr(this.lang(), "Code block", "代码片段"),
+                                                tr(this.lang(), "Code block", "代码块"),
                                                 index + 1
                                             ),
                                             save.clone(),
@@ -2928,6 +3024,7 @@ impl AppShell {
                         },
                         None,
                         actions.into_any_element(),
+                        lang,
                         p,
                     );
                     view = view.child(
@@ -3783,6 +3880,18 @@ mod tests {
         visual.update(|window, cx| {
             window.click("note-toggle-preview", cx);
             assert!(!shell.read(cx).notes.show_preview);
+            let footer = window.find("library-action-bar").bounds();
+            let expected = crate::ui_theme::UiSemanticPalette::current(cx)
+                .style
+                .control_h_primary()
+                + px(16.);
+            assert_eq!(footer.size.height, expected);
+            let metadata = window.find("note-document-metadata").bounds();
+            let hosts = window.find("note-associate-hosts").bounds();
+            assert!(metadata.left() >= footer.left());
+            assert!(metadata.right() <= hosts.left());
+            assert!((metadata.center().y - hosts.center().y).abs() <= px(1.));
+            assert!(hosts.bottom() <= footer.bottom());
             let body = shell.read(cx).notes.draft.as_ref().unwrap().body.clone();
             body.update(cx, |body, cx| {
                 body.set_value("# Updated\n\n**Markdown**", window, cx)
@@ -3790,6 +3899,24 @@ mod tests {
             window.render_frame(cx);
             window.click("note-toggle-preview", cx);
             assert!(shell.read(cx).notes.show_preview);
+            assert_eq!(
+                window.find("library-action-bar").bounds().size.height,
+                expected
+            );
+            let metadata = window.find("note-document-metadata");
+            assert!(metadata.label().unwrap().contains("20"));
+            let hosts = window.find("note-associate-hosts").bounds();
+            assert!(metadata.bounds().right() <= hosts.left());
+            assert!((metadata.bounds().center().y - hosts.center().y).abs() <= px(1.));
+            assert!(window.find("note-document-scroll").bounds().bottom() <= hosts.top());
+            let icon_button_size = crate::ui_theme::UiSemanticPalette::current(cx)
+                .style
+                .control_h_sm();
+            for id in ["export-note", "note-more", "note-toggle-pin"] {
+                let bounds = window.find(id).bounds();
+                assert_eq!(bounds.size.width, icon_button_size);
+                assert_eq!(bounds.size.height, icon_button_size);
+            }
             window.click("note-toggle-pin", cx);
             window.render_frame(cx);
             window.click("note-toggle-preview", cx);
@@ -3960,8 +4087,17 @@ mod tests {
             assert!(all.top() < parent_row.top());
             assert!(parent_row.top() < child_row.top());
             assert!(child_row.bottom() <= pinned.top());
-            assert!(parent_slot.left() > all.left() + px(12.));
-            assert!(child_slot.left() > parent_slot.left() + px(12.));
+            assert_eq!(parent_slot.left(), all.left());
+            assert_eq!(child_slot.left() - parent_slot.left(), px(16.));
+            let parent_icon = window
+                .find(SharedString::from(format!("note-folder-icon-{}", parent.meta.id)))
+                .bounds();
+            let child_icon = window
+                .find(SharedString::from(format!("note-folder-icon-{}", child.meta.id)))
+                .bounds();
+            assert_eq!(parent_icon.size.width, px(16.));
+            assert_eq!(child_icon.left() - parent_icon.left(), px(16.));
+            assert!(window.try_find("note-folder-create").is_none());
 
             let parent_toggle = SharedString::from(format!("note-folder-slot-{}", parent.meta.id));
             let child_row_id = SharedString::from(format!("note-folder-{}", child.meta.id));
@@ -4070,5 +4206,70 @@ mod tests {
             window.remove_window();
         })
         .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn note_folder_dropdown_floats_without_pushing_form(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let settings = Arc::new(SettingsStore::open(directory.path().join("settings.json")));
+        settings
+            .update(|settings| settings.reduce_motion = false)
+            .unwrap();
+        let vault = Arc::new(VaultService::open(&directory.path().join("vault.db")).unwrap());
+        vault.initialize("fixture master password").unwrap();
+        let folder = vault.save_note_folder("Ops", None).unwrap();
+        let (handle, shell) = cx.update(|cx| {
+            let options = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                    point(px(0.), px(0.)),
+                    size(px(1200.), px(720.)),
+                ))),
+                ..Default::default()
+            };
+            gpui_kit::open_window(options, cx, |window, cx| {
+                cx.new(|cx| {
+                    AppShell::new(
+                        Arc::new(SessionRegistry::new()),
+                        vault.clone(),
+                        settings,
+                        Arc::new(RwLock::new(ThemeRegistry::new())),
+                        runtime.handle().clone(),
+                        window,
+                        cx,
+                    )
+                })
+            })
+            .unwrap()
+        });
+        let mut visual = VisualTestContext::from_window(handle, cx);
+        visual.update(|window, cx| {
+            shell.update(cx, |shell, cx| shell.show_notes_library(cx));
+            window.render_frame(cx);
+            window.click("new-note", cx);
+            window.render_frame(cx);
+        });
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(300));
+        cx.run_until_parked();
+        visual.update(|window, cx| {
+            window.render_frame(cx);
+            let tags = window.find("note-draft-tags").bounds();
+            let select = window.find("note-folder-select").bounds();
+            window.click("note-folder-select", cx);
+            let choices = window.find("note-folder-choices").bounds();
+            assert!(choices.top() >= select.bottom());
+            assert_eq!(window.find("note-draft-tags").bounds().top(), tags.top());
+            window.click(("note-draft-folder", 1_usize), cx);
+            let draft = shell.read(cx).notes.draft.as_ref().unwrap();
+            assert_eq!(draft.folder, Some(folder.meta.id));
+            assert!(!shell.read(cx).notes.folder_open);
+        });
+        cx.update_window(handle, |_, window, _| window.remove_window())
+            .unwrap();
     }
 }

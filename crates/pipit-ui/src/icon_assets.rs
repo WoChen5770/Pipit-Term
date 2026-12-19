@@ -16,7 +16,7 @@ pub(crate) fn app_logo_image() -> Arc<RenderImage> {
                 .expect("bundled Pipit Term logo must decode")
                 .into_rgba8();
             let resized =
-                image::imageops::resize(&image, 64, 64, image::imageops::FilterType::Lanczos3);
+                image::imageops::resize(&image, 128, 128, image::imageops::FilterType::Lanczos3);
             let (width, height) = resized.dimensions();
             let mut pixels = resized.into_raw();
             for pixel in pixels.chunks_exact_mut(4) {
@@ -48,17 +48,28 @@ impl AssetSource for CrispIconAssets {
         if !(path.starts_with("icons/") && path.ends_with(".svg")) {
             return Ok(Some(asset));
         }
-        let Some(start) = asset
-            .windows(LUCIDE_STROKE.len())
-            .position(|window| window == LUCIDE_STROKE)
-        else {
-            return Ok(Some(asset));
-        };
         let mut bytes = asset.into_owned();
-        bytes.splice(
-            start..start + LUCIDE_STROKE.len(),
-            CRISP_STROKE.iter().copied(),
-        );
+        let mut cursor = 0;
+        let mut replaced = false;
+        while cursor + LUCIDE_STROKE.len() <= bytes.len() {
+            if let Some(rel) = bytes[cursor..]
+                .windows(LUCIDE_STROKE.len())
+                .position(|window| window == LUCIDE_STROKE)
+            {
+                let start = cursor + rel;
+                bytes.splice(
+                    start..start + LUCIDE_STROKE.len(),
+                    CRISP_STROKE.iter().copied(),
+                );
+                cursor = start + CRISP_STROKE.len();
+                replaced = true;
+            } else {
+                break;
+            }
+        }
+        if !replaced {
+            return Ok(Some(Cow::Owned(bytes)));
+        }
         Ok(Some(Cow::Owned(bytes)))
     }
 
@@ -92,7 +103,7 @@ mod tests {
     fn app_logo_is_embedded_as_a_colored_raster() {
         let image = app_logo_image();
         let pixels = image.as_bytes(0).expect("logo must contain one frame");
-        assert_eq!(pixels.len(), 64 * 64 * 4);
+        assert_eq!(pixels.len(), 128 * 128 * 4);
         assert!(
             pixels
                 .chunks_exact(4)

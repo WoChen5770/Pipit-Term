@@ -48,7 +48,7 @@ pub fn corner_style_label(lang: ResolvedLanguage, opt: CornerStyle) -> &'static 
 
 pub fn appearance_mode_label(lang: ResolvedLanguage, opt: AppearanceMode) -> &'static str {
     match opt {
-        AppearanceMode::System => tr(lang, "System", "跟随系统"),
+        AppearanceMode::System => tr(lang, "Follow System", "跟随系统"),
         AppearanceMode::Dark => tr(lang, "Dark", "深色"),
         AppearanceMode::Light => tr(lang, "Light", "浅色"),
     }
@@ -86,9 +86,9 @@ pub fn right_click_label(lang: ResolvedLanguage, opt: RightClickAction) -> &'sta
 
 pub fn option_as_meta_label(lang: ResolvedLanguage, opt: OptionAsMeta) -> &'static str {
     match opt {
-        OptionAsMeta::None => tr(lang, "None", "默认 (macOS)"),
-        OptionAsMeta::LeftOnly => tr(lang, "Left Only", "仅左 Option"),
-        OptionAsMeta::Both => tr(lang, "Both", "双 Option 键"),
+        OptionAsMeta::None => tr(lang, "Default (macOS)", "默认（macOS）"),
+        OptionAsMeta::LeftOnly => tr(lang, "Left Option", "仅左 Option 键"),
+        OptionAsMeta::Both => tr(lang, "Both Options", "双 Option 键"),
     }
 }
 
@@ -104,8 +104,8 @@ pub fn sync_status_label(lang: ResolvedLanguage, status: &SyncStatus) -> &'stati
     match status {
         SyncStatus::Disabled => tr(lang, "Sync Off", "未开启同步"),
         SyncStatus::Synced => tr(lang, "Synced", "已同步"),
-        SyncStatus::Syncing => tr(lang, "Syncing...", "同步中..."),
-        SyncStatus::Offline(_) => tr(lang, "Offline", "离线"),
+        SyncStatus::Syncing => tr(lang, "Syncing…", "同步中…"),
+        SyncStatus::Offline(_) => tr(lang, "Sync Error", "同步异常"),
         SyncStatus::Conflict(_) => tr(lang, "Sync Conflict", "同步冲突"),
     }
 }

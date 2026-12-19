@@ -1,13 +1,16 @@
+use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::base::Popover;
 use gpui_kit::base::TestSupportExt as _;
-use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::button::ButtonVariants;
+use pipit_ui_controls::Button;
 use gpui_kit::component::color_picker::{ColorPickerEvent, ColorPickerState};
-use gpui_kit::component::input::{InputEvent, InputState};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, IconName, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use pipit_core::{
-    AuthMethod, DesktopScalingMode, HostAppearance, HostProfile, MoshConfig, MoshPredictionPolicy,
+    AuthMethod, DesktopScalingMode, HostAppearance, HostOs, HostProfile, MoshConfig, MoshPredictionPolicy,
     ProtocolConfig, ProxyJumpSpec, RdpConfig, ResolvedLanguage, RgbColor, SecretText, SerialConfig,
     SshHostConfig, SshProxyConfig, TelnetConfig, TerminalSize, TotpConfig, VaultRecordMeta,
     VncConfig,
@@ -17,28 +20,34 @@ use uuid::Uuid;
 
 use crate::actions::{shortcut_label, ui_mono_font};
 use crate::design_tokens::{
-    FONT_CAPTION_PX, SPACE_1, SPACE_2, SPACE_3, SPACE_4, SPACE_5, protocol_badge_colors,
+    SPACE_1, SPACE_2, SPACE_3, SPACE_4, SPACE_6, protocol_badge_colors,
 };
 use crate::i18n::tr;
 use crate::ui_kit::{
-    inset_group_card, inset_group_divider, kbd_cap, segmented_option, segmented_shell, small_input,
-    small_switch,
+    inset_group_card, inset_group_divider, kbd_cap, segmented_option, segmented_shell, small_switch,
 };
 use crate::ui_theme::UiSemanticPalette;
 
 use super::{
     ActiveModal, AppShell, ShellAsyncMessage,
     home_page::{ancestry, group_path_labels},
-    host_color::{host_color_dot, hsla_from_rgb, random_host_color, rgb_color_from_hsla},
+    host_color::{host_color_dot, hsla_from_rgb, rgb_color_from_hsla},
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum EditorDropdown {
+    HostIcon,
     Group,
     Tags,
     ProxyJump,
     Keepalive,
+    SerialDevice,
+    SerialBaud,
 }
+
+const EDITOR_FIELD_MAX_WIDTH: f32 = 296.0;
+const EDITOR_FIELD_WIDE_MAX_WIDTH: f32 = 460.0;
+const EDITOR_FIELD_LABEL_WIDTH: f32 = 96.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum EditorKeepalive {
@@ -205,7 +214,7 @@ impl EditorError {
             Self::Credential => tr(
                 lang,
                 "The existing credential is unavailable. Choose another authentication method.",
-                "原有凭证不可用，请选择其他验证方式。",
+                "原有凭据不可用，请选择其他验证方式。",
             ),
             Self::Proxy => tr(
                 lang,
@@ -279,9 +288,7 @@ fn parse_proxy(value: &str, secret: &str) -> Result<Option<SshProxyConfig>, Edit
     }
     let password = (!secret.is_empty()).then(|| SecretText::new(secret));
     let host = target.hostname;
-    let host_port = address
-        .rsplit_once('@')
-        .map_or(address, |(_, host)| host);
+    let host_port = address.rsplit_once('@').map_or(address, |(_, host)| host);
     let explicit_port = host_port
         .rsplit_once(']')
         .map_or(host_port, |(_, tail)| tail)
@@ -323,6 +330,7 @@ pub(crate) struct HostEditor {
     name: Entity<InputState>,
     notes: Entity<InputState>,
     color: Option<RgbColor>,
+    icon: Option<HostOs>,
     color_picker: Entity<ColorPickerState>,
     host: Entity<InputState>,
     port: Entity<InputState>,
@@ -349,6 +357,13 @@ pub(crate) struct HostEditor {
 }
 
 impl HostEditor {
+    pub(super) fn reset_color(&mut self, window: &mut Window, cx: &mut Context<AppShell>) {
+        self.color = None;
+        self.color_picker.update(cx, |picker, cx| picker.clear_value(window, cx));
+        self.clear_test();
+        cx.notify();
+    }
+
     pub(super) fn clear_test(&mut self) {
         if let Some(HostEditorTest::Running { attempt, .. }) = self.connection_test.take() {
             attempt.cancel();
@@ -422,9 +437,7 @@ impl HostEditor {
             notes: (!notes.trim().is_empty()).then(|| notes.to_string()),
             appearance: HostAppearance {
                 color: self.color,
-                // Keep legacy icon metadata intact, even though the UI now uses
-                // the automatically detected system for all hosts.
-                icon: self.existing.as_ref().and_then(|host| host.appearance.icon),
+                icon: self.icon,
             },
         })
     }
@@ -768,10 +781,7 @@ impl AppShell {
             }
             None => (String::new(), ""),
         };
-        let initial_color = match existing {
-            Some(host) => host.appearance.color,
-            None => Some(random_host_color()),
-        };
+        let initial_color = existing.and_then(|host| host.appearance.color);
         let color_picker = cx.new(|cx| {
             let picker = ColorPickerState::new(window, cx);
             if let Some(color) = initial_color {
@@ -807,7 +817,7 @@ impl AppShell {
                         "未填写时使用串口设备名",
                     )
                 } else {
-                    tr(lang, "Defaults to hostname or IP", "默认为主机名或IP")
+                    tr(lang, "Defaults to hostname or IP", "默认为主机名或 IP")
                 },
                 false,
             ),
@@ -819,6 +829,7 @@ impl AppShell {
                 false,
             ),
             color: initial_color,
+            icon: existing.and_then(|host| host.appearance.icon),
             color_picker: color_picker.clone(),
             host: input(host, "example.net", false),
             port: input(
@@ -1003,6 +1014,7 @@ impl AppShell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let lang = self.lang();
         let (editor, was_prompt) = match self.active_modal.as_mut() {
             Some(ActiveModal::HostEditor(editor)) => (editor, false),
             Some(
@@ -1022,7 +1034,9 @@ impl AppShell {
         }
         editor.connection_test = Some(match result {
             Ok(()) => HostEditorTest::Succeeded,
-            Err(failure) => HostEditorTest::Failed(failure.to_string()),
+            Err(failure) => {
+                HostEditorTest::Failed(super::ssh_sessions::format_ssh_failure(lang, &failure))
+            }
         });
         if was_prompt {
             self.dismiss_modal(window, cx);
@@ -1068,8 +1082,10 @@ impl AppShell {
             Ok(profile) => {
                 if target_changed {
                     self.settings.detected_host_os.remove(&profile.meta.id);
+                    self.settings.detected_host_os_versions.remove(&profile.meta.id);
                     let _ = self.settings_store.update(|settings| {
                         settings.detected_host_os.remove(&profile.meta.id);
+                        settings.detected_host_os_versions.remove(&profile.meta.id);
                     });
                 }
                 self.dismiss_modal(window, cx);
@@ -1119,7 +1135,7 @@ impl AppShell {
                     "未填写时使用串口设备名",
                 )
             } else {
-                tr(lang, "Defaults to hostname or IP", "默认为主机名或IP")
+                tr(lang, "Defaults to hostname or IP", "默认为主机名或 IP")
             };
             input.set_placeholder(placeholder, window, cx);
         });
@@ -1149,7 +1165,7 @@ impl AppShell {
             } => (
                 format!(
                     "{} ({}/{})",
-                    progress.stage.label(),
+                    super::ssh_sessions::ssh_stage_label(lang, progress.stage),
                     progress.hop,
                     progress.total_hops
                 ),
@@ -1166,14 +1182,15 @@ impl AppShell {
                     "SSH 认证已验证。交互终端和 SFTP 尚未测试。",
                 )
                 .to_owned(),
-                palette.success_dot,
+                palette.success_fg,
             ),
             HostEditorTest::Failed(error) => (error.clone(), palette.danger_fg),
         });
         let rail = self.render_host_editor_navigation(editor, &palette, cx);
         let dialog_width = px(680.0).min(viewport.width - px(32.0));
-        let dropdown_width = ((dialog_width - px(66.0)) / 2.0)
-            .max(px(200.0))
+        let dialog_height = px(620.0).min(viewport.height - px(48.0));
+        let dropdown_width = px(EDITOR_FIELD_MAX_WIDTH - EDITOR_FIELD_LABEL_WIDTH - SPACE_1)
+            .max(px(120.0))
             .min((viewport.width - px(16.0)).max(px(1.0)));
         let workspace = self.render_host_editor_workspace(editor, &palette, dropdown_width, cx);
         let title = if editor
@@ -1181,14 +1198,16 @@ impl AppShell {
             .as_ref()
             .is_some_and(|host| !host.meta.id.is_nil())
         {
-            tr(lang, "Edit Connection Profile", "编辑连接配置")
+            tr(lang, "Edit Host", "编辑主机")
         } else {
-            tr(lang, "New Connection Profile", "新建连接配置")
+            tr(lang, "New Host", "新建主机")
         };
 
         v_flex()
+            .id("host-editor-dialog")
+            .test_support()
             .w(dialog_width)
-            .max_h(px(620.0).min(viewport.height - px(48.0)))
+            .h(dialog_height)
             .min_w_0()
             .overflow_hidden()
             .rounded(palette.radius_sheet())
@@ -1204,8 +1223,8 @@ impl AppShell {
                     .min_w_0()
                     .items_center()
                     .gap(px(SPACE_3))
-                    .px(px(SPACE_5))
-                    .py(px(SPACE_4))
+                    .px(px(SPACE_4))
+                    .py(px(SPACE_3))
                     .border_b_1()
                     .border_color(palette.border_hairline)
                     .child(
@@ -1215,7 +1234,7 @@ impl AppShell {
                             .py(px(SPACE_1))
                             .rounded(palette.radius_badge())
                             .bg(protocol_colors.bg)
-                            .text_size(px(FONT_CAPTION_PX))
+                            .text_size(palette.font_caption())
                             .font_family(ui_mono_font())
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(protocol_colors.fg)
@@ -1231,7 +1250,7 @@ impl AppShell {
                                     .min_w_0()
                                     .whitespace_nowrap()
                                     .truncate()
-                                    .text_sm()
+                                    .text_size(palette.font_subtitle())
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(palette.text_primary)
                                     .child(title),
@@ -1241,7 +1260,7 @@ impl AppShell {
                                     .min_w_0()
                                     .whitespace_nowrap()
                                     .truncate()
-                                    .text_size(px(FONT_CAPTION_PX))
+                                    .text_size(palette.font_caption())
                                     .text_color(palette.text_muted)
                                     .child(tr(
                                         lang,
@@ -1255,7 +1274,9 @@ impl AppShell {
                             Button::new("host-editor-close")
                                 .xsmall()
                                 .ghost()
-                                .icon(IconName::Close)
+                                .icon(Icon::new(IconName::Close).size(px(14.0)))
+                                .accessibility_label(tr(lang, "Close", "关闭"))
+                                .tooltip(tr(lang, "Close", "关闭"))
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.dismiss_modal(window, cx)
                                 })),
@@ -1265,6 +1286,7 @@ impl AppShell {
             .child(rail)
             .child(workspace)
             .when_some(test_feedback, |form, (message, color)| {
+                let tooltip_message = message.clone();
                 form.child(
                     h_flex()
                         .id("host-editor-test-feedback")
@@ -1273,11 +1295,14 @@ impl AppShell {
                         .min_w_0()
                         .items_center()
                         .gap(px(SPACE_2))
-                        .px(px(SPACE_5))
+                        .px(px(SPACE_4))
                         .py(px(SPACE_2))
                         .border_t_1()
                         .border_color(palette.border_hairline)
                         .aria_label(message.clone())
+                        .tooltip(move |window, cx| {
+                            Tooltip::new(tooltip_message.clone()).build(window, cx)
+                        })
                         .child(div().size(px(6.0)).flex_shrink_0().rounded_full().bg(color))
                         .child(
                             div()
@@ -1285,7 +1310,7 @@ impl AppShell {
                                 .min_w_0()
                                 .whitespace_nowrap()
                                 .truncate()
-                                .text_size(px(FONT_CAPTION_PX))
+                                .text_size(palette.font_caption())
                                 .text_color(color)
                                 .child(message),
                         ),
@@ -1300,7 +1325,7 @@ impl AppShell {
                     .justify_between()
                     .items_center()
                     .gap(px(SPACE_3))
-                    .px(px(SPACE_5))
+                    .px(px(SPACE_4))
                     .py(px(SPACE_3))
                     .border_t_1()
                     .border_color(palette.border_hairline)
@@ -1308,15 +1333,36 @@ impl AppShell {
                         h_flex()
                             .flex_shrink_0()
                             .items_center()
-                            .gap(px(SPACE_1))
-                            .child(kbd_cap(shortcut_label("Esc", "Esc"), false, &palette))
-                            .child(kbd_cap(shortcut_label("⌘↵", "Ctrl+↵"), false, &palette))
+                            .gap(px(SPACE_2))
                             .child(
-                                div()
-                                    .pl(px(SPACE_1))
-                                    .text_size(px(FONT_CAPTION_PX))
-                                    .text_color(palette.text_muted)
-                                    .child(tr(lang, "Save & connect", "保存并连接")),
+                                h_flex()
+                                    .flex_shrink_0()
+                                    .items_center()
+                                    .gap(px(SPACE_1))
+                                    .child(kbd_cap(shortcut_label("Esc", "Esc"), false, &palette))
+                                    .child(
+                                        div()
+                                            .text_size(palette.font_caption())
+                                            .text_color(palette.text_muted)
+                                            .child(tr(lang, "Cancel", "取消")),
+                                    ),
+                            )
+                            .child(
+                                h_flex()
+                                    .flex_shrink_0()
+                                    .items_center()
+                                    .gap(px(SPACE_1))
+                                    .child(kbd_cap(
+                                        shortcut_label("⌘↵", "Ctrl+Enter"),
+                                        false,
+                                        &palette,
+                                    ))
+                                    .child(
+                                        div()
+                                            .text_size(palette.font_caption())
+                                            .text_color(palette.text_muted)
+                                            .child(tr(lang, "Save & Connect", "保存并连接")),
+                                    ),
                             ),
                     )
                     .child(
@@ -1354,7 +1400,7 @@ impl AppShell {
                                 Button::new("host-editor-connect")
                                     .small()
                                     .primary()
-                                    .label(tr(lang, "Save & Connect", "保存并连接"))
+                                    .label(tr(lang, "Save & Connect", "保存连接"))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.submit_host_editor(true, window, cx)
                                     })),
@@ -1383,34 +1429,44 @@ impl AppShell {
             .w_full()
             .min_w_0()
             .flex_shrink_0()
+            .flex_wrap()
             .items_center()
             .gap(px(SPACE_2))
-            .px(px(SPACE_5))
+            .px(px(SPACE_4))
             .py(px(SPACE_2))
+            .border_b_1()
+            .border_color(palette.border_hairline)
             .child(
                 div()
                     .flex_shrink_0()
-                    .text_xs()
+                    .text_size(palette.font_item())
+                    .font_weight(FontWeight::MEDIUM)
                     .text_color(palette.text_primary)
                     .child(tr(lang, "Host type", "主机类型")),
             )
-            .child(segmented_shell(palette).children(protocols.map(|item| {
-                let label = if item == EditorProtocolKind::Serial {
-                    tr(lang, "Serial", "串口")
-                } else {
-                    item.label()
-                };
-                segmented_option(
-                    SharedString::from(format!("host-editor-protocol-{}", item.label())),
-                    label,
-                    editor.protocol == item,
-                    palette,
-                )
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.switch_editor_protocol(item, window, cx)
-                }))
-                .test_support()
-            })))
+            .child(
+                segmented_shell(palette)
+                    .min_w_0()
+                    .flex_shrink_1()
+                    .flex_wrap()
+                    .children(protocols.map(|item| {
+                        let label = if item == EditorProtocolKind::Serial {
+                            tr(lang, "Serial", "串口")
+                        } else {
+                            item.label()
+                        };
+                        segmented_option(
+                            SharedString::from(format!("host-editor-protocol-{}", item.label())),
+                            label,
+                            editor.protocol == item,
+                            palette,
+                        )
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.switch_editor_protocol(item, window, cx)
+                        }))
+                        .test_support()
+                    })),
+            )
     }
 
     fn render_host_editor_workspace(
@@ -1452,19 +1508,28 @@ impl AppShell {
             .min_w_0()
             .when_some(editor.error.clone(), |el, error| {
                 el.child(
-                    div()
-                        .mx(px(16.0))
-                        .mt(px(12.0))
-                        .mb(px(4.0))
-                        .px(px(8.0))
-                        .py(px(5.0))
+                    h_flex()
+                        .mx(px(SPACE_4))
+                        .mt(px(SPACE_3))
+                        .mb(px(SPACE_1))
+                        .px(px(SPACE_2))
+                        .py(px(6.0))
+                        .gap(px(SPACE_2))
+                        .items_center()
                         .flex_shrink_0()
                         .rounded(palette.radius_control())
+                        .bg(palette.danger_bg)
                         .border_1()
-                        .border_color(palette.danger_fg)
-                        .text_xs()
+                        .border_color(palette.danger_fg.opacity(0.35))
+                        .text_size(palette.font_item())
                         .text_color(palette.danger_fg)
-                        .child(error),
+                        .child(
+                            Icon::new(LucideIcon::CircleAlert)
+                                .size(px(14.0))
+                                .text_color(palette.danger_fg)
+                                .flex_shrink_0(),
+                        )
+                        .child(div().flex_1().min_w_0().child(error)),
                 )
             })
             .child(
@@ -1475,8 +1540,8 @@ impl AppShell {
                     .min_w_0()
                     .overflow_y_scroll()
                     .overflow_x_hidden()
-                    .px(px(16.0))
-                    .py(px(12.0))
+                    .px(px(SPACE_4))
+                    .py(px(SPACE_3))
                     .child(contents)
                     .test_support(),
             )
@@ -1584,11 +1649,11 @@ impl AppShell {
                             div()
                                 .flex_1()
                                 .min_w_0()
-                                .child(small_input(&editor.new_group_input)),
+                                .child(editor_input(&editor.new_group_input, palette)),
                         )
                         .child(
                             Button::new("host-editor-create-group")
-                                .xsmall()
+                                .small()
                                 .primary()
                                 .label(tr(lang, "Create", "新建"))
                                 .on_click(cx.listener(|this, _, window, cx| {
@@ -1673,7 +1738,7 @@ impl AppShell {
                     div()
                         .px(px(4.0))
                         .py(px(2.0))
-                        .text_xs()
+                        .text_size(palette.font_caption())
                         .text_color(palette.text_muted)
                         .child(tr(
                             lang,
@@ -1691,8 +1756,14 @@ impl AppShell {
                         .children(all_tags.into_iter().enumerate().map(|(index, tag)| {
                             let active = editor.selected_tags.contains(&tag);
                             let tag_clone = tag.clone();
-                            selector_chip(("host-editor-tag-opt", index), format!("#{tag}"), active)
-                                .on_click(cx.listener(move |this, _, _, cx| {
+                            selector_chip(
+                                ("host-editor-tag-opt", index),
+                                format!("#{tag}"),
+                                active,
+                                palette,
+                            )
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
                                     if let Some(ActiveModal::HostEditor(editor)) =
                                         this.active_modal.as_mut()
                                     {
@@ -1707,7 +1778,8 @@ impl AppShell {
                                         }
                                         cx.notify();
                                     }
-                                }))
+                                },
+                            ))
                         }))
                         .into_any_element()
                 })
@@ -1721,11 +1793,11 @@ impl AppShell {
                             div()
                                 .flex_1()
                                 .min_w_0()
-                                .child(small_input(&editor.new_tag_input)),
+                                .child(editor_input(&editor.new_tag_input, palette)),
                         )
                         .child(
                             Button::new("host-editor-create-tag")
-                                .xsmall()
+                                .small()
                                 .primary()
                                 .label(tr(lang, "Add", "添加"))
                                 .on_click(cx.listener(|this, _, window, cx| {
@@ -1755,83 +1827,216 @@ impl AppShell {
             el.content(move |_, _, _| menu)
         });
 
-        let mut fields = inset_group_card(palette).p(px(10.0)).gap(px(10.0));
+        let mut fields = inset_group_card(palette)
+            .p(px(SPACE_3))
+            .gap(px(SPACE_3))
+            .child(editor_section_title(
+                tr(lang, "General", "基本信息"),
+                palette,
+            ));
         if protocol == EditorProtocolKind::Serial {
-            let devices =
-                h_flex()
-                    .flex_wrap()
-                    .gap(px(4.0))
-                    .children(editor.serial_ports.iter().map(|port| {
-                        let port = port.clone();
-                        selector_chip(
-                            SharedString::from(format!("host-editor-device-{port}")),
-                            port.clone(),
-                            editor.serial_device.read(cx).value().as_str() == port,
-                        )
-                        .on_click(cx.listener(
-                            move |this, _, window, cx| {
-                                if let Some(ActiveModal::HostEditor(editor)) = &this.active_modal {
-                                    editor.serial_device.update(cx, |input, cx| {
-                                        input.set_value(port.clone(), window, cx)
-                                    });
+            let serial_open = editor.open_dropdown == Some(EditorDropdown::SerialDevice);
+            let baud_open = editor.open_dropdown == Some(EditorDropdown::SerialBaud);
+            let current_device = editor.serial_device.read(cx).value().to_string();
+            let mut serial_options = editor.serial_ports.clone();
+            if !current_device.is_empty()
+                && !serial_options.iter().any(|port| port == &current_device)
+            {
+                serial_options.push(current_device);
+            }
+            let current_baud = editor.serial_baud.read(cx).value().to_string();
+            let mut baud_options = vec![
+                "9600".to_owned(),
+                "19200".to_owned(),
+                "38400".to_owned(),
+                "57600".to_owned(),
+                "115200".to_owned(),
+            ];
+            if !current_baud.is_empty() && !baud_options.iter().any(|baud| baud == &current_baud) {
+                baud_options.push(current_baud);
+            }
+            let serial_picker = editor_dropdown(
+                "host-editor-serial-device-popover",
+                editable_dropdown_trigger(
+                    "host-editor-serial-device-trigger",
+                    &editor.serial_device,
+                    serial_open,
+                    palette,
+                )
+                .font_family(ui_mono_font()),
+                serial_open,
+                EditorDropdown::SerialDevice,
+                cx,
+            )
+            .when(serial_open, |el| {
+                let mut list = v_flex()
+                    .id("host-editor-serial-device-menu")
+                    .max_h(px(160.0))
+                    .overflow_y_scroll()
+                    .gap(px(2.0));
+                if serial_options.is_empty() {
+                    list = list.child(
+                        div()
+                            .px(px(6.0))
+                            .py(px(4.0))
+                            .text_size(palette.font_caption())
+                            .text_color(palette.text_muted)
+                            .child(tr(
+                                lang,
+                                "No serial devices detected. Type a device path directly.",
+                                "未检测到串口设备，可直接输入设备路径。",
+                            )),
+                    );
+                } else {
+                    for (index, port) in serial_options.iter().enumerate() {
+                        let port_value = port.clone();
+                        let selected =
+                            editor.serial_device.read(cx).value().as_str() == port.as_str();
+                        list = list.child(
+                            dropdown_option_row(
+                                ("host-editor-serial-device-opt", index),
+                                port.clone(),
+                                None,
+                                selected,
+                                palette,
+                                cx.listener(move |this, _, window, cx| {
+                                    if let Some(ActiveModal::HostEditor(editor)) =
+                                        this.active_modal.as_mut()
+                                    {
+                                        editor.serial_device.update(cx, |input, cx| {
+                                            input.set_value(port_value.clone(), window, cx)
+                                        });
+                                        editor.open_dropdown = None;
+                                        editor.clear_test();
+                                        editor.error = None;
+                                        cx.notify();
+                                    }
+                                }),
+                            )
+                            .test_support(),
+                        );
+                    }
+                }
+                let menu = v_flex()
+                    .id("host-editor-serial-device-popover-menu")
+                    .w(dropdown_width)
+                    .p(px(4.0))
+                    .gap(px(2.0))
+                    .rounded(palette.radius_control())
+                    .bg(palette.popover)
+                    .border_1()
+                    .border_color(palette.border_strong)
+                    .shadow_sm()
+                    .test_support()
+                    .child(list.test_support());
+                el.content(move |_, _, _| menu)
+            });
+            let baud_picker = editor_dropdown(
+                "host-editor-serial-baud-popover",
+                editable_dropdown_trigger(
+                    "host-editor-serial-baud-trigger",
+                    &editor.serial_baud,
+                    baud_open,
+                    palette,
+                )
+                .font_family(ui_mono_font()),
+                baud_open,
+                EditorDropdown::SerialBaud,
+                cx,
+            )
+            .when(baud_open, |el| {
+                let mut list = v_flex()
+                    .id("host-editor-serial-baud-menu")
+                    .max_h(px(160.0))
+                    .overflow_y_scroll()
+                    .gap(px(2.0));
+                for (index, baud) in baud_options.iter().enumerate() {
+                    let baud_value = baud.clone();
+                    let selected = editor.serial_baud.read(cx).value().as_str() == baud.as_str();
+                    list = list.child(
+                        dropdown_option_row(
+                            ("host-editor-serial-baud-opt", index),
+                            baud.clone(),
+                            None,
+                            selected,
+                            palette,
+                            cx.listener(move |this, _, window, cx| {
+                                if let Some(ActiveModal::HostEditor(editor)) =
+                                    this.active_modal.as_mut()
+                                {
+                                    editor
+                                        .serial_baud
+                                        .update(cx, |input, cx| {
+                                            input.set_value(baud_value.clone(), window, cx)
+                                        });
+                                    editor.open_dropdown = None;
+                                    editor.clear_test();
+                                    editor.error = None;
+                                    cx.notify();
                                 }
-                            },
-                        ))
-                    }));
-            let baud_rates = h_flex().flex_wrap().gap(px(4.0)).children(
-                ["9600", "19200", "38400", "57600", "115200"].map(|baud| {
-                    selector_chip(
-                        SharedString::from(format!("host-editor-baud-{baud}")),
-                        baud,
-                        editor.serial_baud.read(cx).value().as_str() == baud,
-                    )
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        if let Some(ActiveModal::HostEditor(editor)) = &this.active_modal {
-                            editor
-                                .serial_baud
-                                .update(cx, |input, cx| input.set_value(baud, window, cx));
-                        }
-                    }))
-                }),
-            );
+                            }),
+                        )
+                        .test_support(),
+                    );
+                }
+                let menu = v_flex()
+                    .id("host-editor-serial-baud-popover-menu")
+                    .w(px(112.0))
+                    .p(px(4.0))
+                    .gap(px(2.0))
+                    .rounded(palette.radius_control())
+                    .bg(palette.popover)
+                    .border_1()
+                    .border_color(palette.border_strong)
+                    .shadow_sm()
+                    .test_support()
+                    .child(list.test_support());
+                el.content(move |_, _, _| menu)
+            });
             fields = fields.child(
                 h_flex()
-                    .items_start()
-                    .gap(px(12.0))
-                    .child(editor_field(
-                        tr(lang, "Serial device", "串口设备"),
-                        v_flex()
-                            .gap(px(5.0))
-                            .child(small_input(&editor.serial_device).font_family(ui_mono_font()))
-                            .when(!editor.serial_ports.is_empty(), |el| el.child(devices)),
-                        palette,
-                    ))
-                    .child(editor_field(
-                        tr(lang, "Baud rate", "波特率"),
-                        v_flex()
-                            .gap(px(5.0))
-                            .child(small_input(&editor.serial_baud).font_family(ui_mono_font()))
-                            .child(baud_rates),
-                        palette,
-                    )),
+                    .items_center()
+                    .gap(px(SPACE_6))
+                    .child(
+                        editor_field(
+                            tr(lang, "Serial device", "串口设备"),
+                            serial_picker,
+                            palette,
+                        )
+                        .id("host-editor-serial-device-field"),
+                    )
+                    .child(
+                        editor_field(
+                            tr(lang, "Baud rate", "波特率"),
+                            div()
+                                .w(px(112.0))
+                                .flex_shrink_0()
+                                .child(baud_picker),
+                            palette,
+                        )
+                        .id("host-editor-serial-baud-field"),
+                    ),
             );
         } else {
             fields = fields.child(
                 h_flex()
                     .items_start()
-                    .gap(px(12.0))
+                    .gap(px(SPACE_6))
                     .child(
                         editor_field(
                             tr(lang, "Hostname or IP", "主机名或 IP"),
-                            small_input(&editor.host).font_family(ui_mono_font()),
+                            editor_input(&editor.host, palette).font_family(ui_mono_font()),
                             palette,
                         )
                         .id("host-editor-address-field"),
                     )
                     .child(
-                        editor_field(
+                            editor_field(
                             tr(lang, "Port", "端口"),
-                            small_input(&editor.port).font_family(ui_mono_font()),
+                                div()
+                                    .w(px(112.0))
+                                    .flex_shrink_0()
+                                    .child(editor_input(&editor.port, palette).font_family(ui_mono_font())),
                             palette,
                         )
                         .id("host-editor-port-field"),
@@ -1847,16 +2052,95 @@ impl AppShell {
             lang,
             cx,
         );
+        let icon_open = editor.open_dropdown == Some(EditorDropdown::HostIcon);
+        let icon_label = editor
+            .icon
+            .map_or(tr(lang, "Automatic", "自动"), HostOs::name);
+        let detected = editor
+            .existing
+            .as_ref()
+            .and_then(|host| self.settings.detected_host_os.get(&host.meta.id).copied());
+        let preview = editor.icon.or_else(|| {
+            if protocol == EditorProtocolKind::Rdp {
+                Some(HostOs::Windows)
+            } else {
+                detected
+            }
+        });
+        let icon_trigger = dropdown_trigger(
+            "host-editor-icon-trigger",
+            icon_label,
+            icon_open,
+            palette,
+            |_, _, _| {},
+        )
+        .when_some(
+            preview.and_then(super::host_os_icon::host_os_image),
+            |trigger, image| {
+                trigger.child(img(image).size(px(18.0)).object_fit(ObjectFit::Contain))
+            },
+        )
+        .test_support();
+        let icon_picker = editor_dropdown(
+            "host-editor-icon-popover",
+            icon_trigger,
+            icon_open,
+            EditorDropdown::HostIcon,
+            cx,
+        )
+        .when(icon_open, |popover| {
+            let mut list = v_flex()
+                .id("host-editor-icon-menu")
+                .max_h(px(240.0))
+                .overflow_y_scroll();
+            for (index, system) in std::iter::once(None)
+                .chain(HostOs::ALL.into_iter().map(Some))
+                .enumerate()
+            {
+                let label = system.map_or(tr(lang, "Automatic", "自动"), HostOs::name);
+                let row = dropdown_option_row(
+                    ("host-editor-icon-option", index),
+                    label,
+                    None,
+                    editor.icon == system,
+                    palette,
+                    cx.listener(move |this, _, _, cx| {
+                        if let Some(ActiveModal::HostEditor(editor)) = this.active_modal.as_mut() {
+                            editor.icon = system;
+                            editor.open_dropdown = None;
+                            cx.notify();
+                        }
+                    }),
+                )
+                .when_some(
+                    system.and_then(super::host_os_icon::host_os_image),
+                    |row, image| {
+                        row.child(img(image).size(px(18.0)).object_fit(ObjectFit::Contain))
+                    },
+                );
+                list = list.child(row.test_support());
+            }
+            let menu = v_flex()
+                .w(dropdown_width)
+                .p(px(4.0))
+                .rounded(palette.radius_control())
+                .bg(palette.popover)
+                .border_1()
+                .border_color(palette.border_strong)
+                .shadow_sm()
+                .child(list.test_support());
+            popover.content(move |_, _, _| menu)
+        });
 
         fields
             .child(
                 h_flex()
                     .items_start()
-                    .gap(px(12.0))
+                    .gap(px(SPACE_6))
                     .child(
                         editor_field(
                             tr(lang, "Display name", "显示名称"),
-                            small_input(&editor.name),
+                            editor_input(&editor.name, palette),
                             palette,
                         )
                         .id("host-editor-name-field"),
@@ -1870,39 +2154,41 @@ impl AppShell {
             .child(
                 h_flex()
                     .items_start()
-                    .gap(px(12.0))
+                    .gap(px(SPACE_6))
                     .child(
                         editor_field(tr(lang, "Tags", "标签"), tags_picker, palette)
                             .id("host-editor-tags-field")
                             .test_support(),
                     )
                     .child(
+                        editor_field(tr(lang, "Color", "颜色"), color_dot, palette)
+                            .id("host-editor-color-field")
+                            .test_support(),
+                    ),
+            )
+            .child(
+                h_flex()
+                    .items_start()
+                    .gap(px(SPACE_6))
+                    .child(
+                        editor_field(tr(lang, "Host icon", "主机图标"), icon_picker, palette)
+                            .id("host-editor-icon-field")
+                            .test_support(),
+                    ),
+            )
+            .child(
+                h_flex()
+                    .items_start()
+                    .gap(px(SPACE_6))
+                    .child(
                         editor_field(
                             tr(lang, "Notes", "备注"),
-                            small_input(&editor.notes),
+                            editor_input(&editor.notes, palette),
                             palette,
                         )
                         .id("host-editor-notes-field")
                         .test_support(),
                     ),
-            )
-            .child(inset_group_divider(palette))
-            .child(
-                h_flex()
-                    .id("host-editor-color-field")
-                    .w_full()
-                    .min_w_0()
-                    .items_center()
-                    .gap(px(8.0))
-                    .child(
-                        div()
-                            .text_xs()
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(palette.text_primary)
-                            .child(tr(lang, "Color", "颜色")),
-                    )
-                    .child(color_dot)
-                    .test_support(),
             )
     }
 
@@ -1914,13 +2200,19 @@ impl AppShell {
         cx: &mut Context<Self>,
     ) -> Div {
         let lang = self.lang();
-        let fields = inset_group_card(palette).p(px(10.0)).gap(px(10.0));
+        let fields = inset_group_card(palette)
+            .p(px(SPACE_3))
+            .gap(px(SPACE_3))
+            .child(editor_section_title(
+                tr(lang, "Authentication", "身份验证"),
+                palette,
+            ));
         let password_label = tr(lang, "Password", "密码");
         let username_label = tr(lang, "Username", "用户名");
         if protocol == EditorProtocolKind::Vnc {
             return fields.child(editor_field(
                 password_label,
-                small_input(&editor.vnc_password).mask_toggle(),
+                editor_input(&editor.vnc_password, palette).mask_toggle(),
                 palette,
             ));
         }
@@ -1928,15 +2220,15 @@ impl AppShell {
             return fields.child(
                 h_flex()
                     .items_start()
-                    .gap(px(12.0))
+                    .gap(px(SPACE_6))
                     .child(editor_field(
                         username_label,
-                        small_input(&editor.username),
+                        editor_input(&editor.username, palette),
                         palette,
                     ))
                     .child(editor_field(
                         password_label,
-                        small_input(&editor.rdp_password).mask_toggle(),
+                        editor_input(&editor.rdp_password, palette).mask_toggle(),
                         palette,
                     )),
             );
@@ -1961,14 +2253,16 @@ impl AppShell {
             auth_kinds.push(EditorAuthKind::CredentialRef);
         }
         let choices =
-            h_flex()
-                .gap(px(4.0))
+            segmented_shell(palette)
+                .min_w_0()
+                .flex_shrink_1()
                 .flex_wrap()
                 .children(auth_kinds.into_iter().enumerate().map(|(i, kind)| {
-                    selector_chip(
+                    segmented_option(
                         ("host-editor-auth-kind", i),
                         kind.label(lang),
                         editor.auth == kind,
+                        palette,
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if let Some(ActiveModal::HostEditor(editor)) = this.active_modal.as_mut() {
@@ -1978,12 +2272,13 @@ impl AppShell {
                             cx.notify();
                         }
                     }))
+                    .test_support()
                 }));
         let extra = match editor.auth {
             EditorAuthKind::Password => Some(
                 editor_field(
                     password_label,
-                    small_input(&editor.password).mask_toggle(),
+                    editor_input(&editor.password, palette).mask_toggle(),
                     palette,
                 )
                 .into_any_element(),
@@ -2000,11 +2295,11 @@ impl AppShell {
                             div()
                                 .flex_1()
                                 .min_w_0()
-                                .child(small_input(&editor.key_file)),
+                                .child(editor_input(&editor.key_file, palette)),
                         )
                         .child(
                             Button::new("host-editor-key-file-browse")
-                                .xsmall()
+                                .small()
                                 .outline()
                                 .label(tr(lang, "Browse…", "浏览…"))
                                 .on_click(cx.listener(|this, _, window, cx| {
@@ -2019,12 +2314,16 @@ impl AppShell {
         };
         fields
             .child(
-                editor_field(username_label, small_input(&editor.username), palette)
-                    .id("host-editor-username-field")
-                    .test_support(),
+                editor_field(
+                    username_label,
+                    editor_input(&editor.username, palette),
+                    palette,
+                )
+                .id("host-editor-username-field")
+                .test_support(),
             )
             .child(
-                editor_field(tr(lang, "Method", "验证方式"), choices, palette)
+                editor_field_wide(tr(lang, "Method", "验证方式"), choices, palette)
                     .id("host-editor-method-field")
                     .test_support(),
             )
@@ -2134,7 +2433,7 @@ impl AppShell {
                             div()
                                 .px(px(6.0))
                                 .py(px(4.0))
-                                .text_xs()
+                                .text_size(palette.font_caption())
                                 .text_color(palette.text_muted)
                                 .child(tr(
                                     lang,
@@ -2204,7 +2503,7 @@ impl AppShell {
             EditorKeepalive::Custom => tr(lang, "Custom", "自行输入").to_owned(),
         };
         let keepalive_picker = v_flex()
-            .w(px(96.0))
+            .w(px(128.0))
             .flex_shrink_0()
             .gap(px(4.0))
             .child(
@@ -2224,7 +2523,7 @@ impl AppShell {
                 )
                 .when(keepalive_open, |el| {
                     let menu = v_flex()
-                        .w(px(120.0))
+                        .w(px(128.0))
                         .p(px(4.0))
                         .gap(px(2.0))
                         .rounded(palette.radius_control())
@@ -2287,18 +2586,22 @@ impl AppShell {
                 el.child(
                     div()
                         .id("host-editor-custom-keepalive")
-                        .child(small_input(&editor.custom_keepalive))
+                        .child(editor_input(&editor.custom_keepalive, palette))
                         .test_support(),
                 )
             });
 
         inset_group_card(palette)
-            .p(px(10.0))
-            .gap(px(10.0))
+            .p(px(SPACE_3))
+            .gap(px(SPACE_3))
+            .child(editor_section_title(
+                tr(lang, "Advanced", "高级选项"),
+                palette,
+            ))
             .child(
                 h_flex()
                     .items_start()
-                    .gap(px(12.0))
+                    .gap(px(SPACE_6))
                     .child(
                         editor_field(tr(lang, "Jump host", "跳板机"), jump_picker, palette)
                             .id("host-editor-jump-field")
@@ -2307,7 +2610,7 @@ impl AppShell {
                     .child(
                         editor_field(
                             tr(lang, "TOTP secret", "TOTP 密钥"),
-                            small_input(&editor.totp).mask_toggle(),
+                            editor_input(&editor.totp, palette).mask_toggle(),
                             palette,
                         )
                         .id("host-editor-totp-field")
@@ -2317,11 +2620,11 @@ impl AppShell {
             .child(
                 h_flex()
                     .items_start()
-                    .gap(px(12.0))
+                    .gap(px(SPACE_6))
                     .child(
                         editor_field(
                             tr(lang, "Outbound Proxy", "出站代理"),
-                            small_input(&editor.proxy),
+                            editor_input(&editor.proxy, palette),
                             palette,
                         )
                         .id("host-editor-proxy-field")
@@ -2330,7 +2633,7 @@ impl AppShell {
                     .child(
                         editor_field(
                             tr(lang, "Proxy Password", "代理密码"),
-                            small_input(&editor.proxy_password).mask_toggle(),
+                            editor_input(&editor.proxy_password, palette).mask_toggle(),
                             palette,
                         )
                         .id("host-editor-proxy-password-field")
@@ -2341,6 +2644,7 @@ impl AppShell {
                 h_flex()
                     .items_start()
                     .flex_wrap()
+                    .pl(px(EDITOR_FIELD_LABEL_WIDTH))
                     .gap(px(14.0))
                     .child(
                         h_flex()
@@ -2351,7 +2655,8 @@ impl AppShell {
                             .child(
                                 div()
                                     .pt(px(6.0))
-                                    .text_xs()
+                                    .text_size(palette.font_item())
+                                    .font_weight(FontWeight::MEDIUM)
                                     .text_color(palette.text_primary)
                                     .child(tr(lang, "Keepalive", "自动保活")),
                             )
@@ -2362,14 +2667,16 @@ impl AppShell {
                         h_flex()
                             .id("host-editor-reconnect-setting")
                             .flex_shrink_0()
-                            .h(px(28.0))
+                            .h(palette.style.control_h_sm())
                             .items_center()
                             .gap(px(6.0))
-                            .child(div().text_xs().text_color(palette.text_primary).child(tr(
-                                lang,
-                                "Auto reconnect",
-                                "自动重新连接",
-                            )))
+                            .child(
+                                div()
+                                    .text_size(palette.font_item())
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(palette.text_primary)
+                                    .child(tr(lang, "Auto reconnect", "自动重新连接")),
+                            )
                             .child(
                                 small_switch("he-auto-reconnect")
                                     .checked(editor.auto_reconnect)
@@ -2389,14 +2696,16 @@ impl AppShell {
                         h_flex()
                             .id("host-editor-x11-setting")
                             .flex_shrink_0()
-                            .h(px(28.0))
+                            .h(palette.style.control_h_sm())
                             .items_center()
                             .gap(px(6.0))
-                            .child(div().text_xs().text_color(palette.text_primary).child(tr(
-                                lang,
-                                "Forward X11",
-                                "转发 X11",
-                            )))
+                            .child(
+                                div()
+                                    .text_size(palette.font_item())
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(palette.text_primary)
+                                    .child(tr(lang, "Forward X11", "转发 X11")),
+                            )
                             .child(
                                 small_switch("he-forward-x11")
                                     .checked(editor.forward_x11)
@@ -2416,14 +2725,16 @@ impl AppShell {
                         h_flex()
                             .id("host-editor-legacy-setting")
                             .flex_shrink_0()
-                            .h(px(28.0))
+                            .h(palette.style.control_h_sm())
                             .items_center()
                             .gap(px(6.0))
-                            .child(div().text_xs().text_color(palette.text_primary).child(tr(
-                                lang,
-                                "Legacy algorithms",
-                                "旧版算法",
-                            )))
+                            .child(
+                                div()
+                                    .text_size(palette.font_item())
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(palette.text_primary)
+                                    .child(tr(lang, "Legacy algorithms", "旧版算法")),
+                            )
                             .child(
                                 small_switch("he-legacy-algorithms")
                                     .checked(editor.legacy_algorithms)
@@ -2490,9 +2801,9 @@ pub(super) fn dropdown_trigger(
         .aria_expanded(open)
         .w_full()
         .min_w_0()
-        .h(px(28.0))
-        .px(px(8.0))
-        .gap(px(6.0))
+        .h(palette.style.control_h_sm() + px(2.0))
+        .px(px(10.0))
+        .gap(px(8.0))
         .items_center()
         .justify_between()
         .cursor_pointer()
@@ -2504,14 +2815,14 @@ pub(super) fn dropdown_trigger(
         } else {
             palette.border_subtle
         })
-        .hover(|el| el.bg(palette.hover))
+        .hover(|el| el.bg(palette.card_hover))
         .focus_visible(move |el| el.border_color(accent))
         .child(
             div()
                 .flex_1()
                 .min_w_0()
                 .truncate()
-                .text_xs()
+                .text_size(palette.font_item())
                 .text_color(palette.text_primary)
                 .child(label),
         )
@@ -2527,6 +2838,30 @@ pub(super) fn dropdown_trigger(
         .on_click(on_click)
 }
 
+fn editable_dropdown_trigger(
+    id: impl Into<ElementId>,
+    input: &Entity<InputState>,
+    open: bool,
+    palette: &UiSemanticPalette,
+) -> Input {
+    let trigger = editor_input(input, palette)
+        .id(id)
+        .suffix(
+            Icon::new(if open {
+                IconName::ChevronUp
+            } else {
+                IconName::ChevronDown
+            })
+            .xsmall()
+            .text_color(palette.text_muted),
+        );
+    if open {
+        trigger.border_color(palette.accent)
+    } else {
+        trigger
+    }
+}
+
 fn tags_dropdown_trigger(
     id: impl Into<ElementId>,
     tags: &[String],
@@ -2535,12 +2870,16 @@ fn tags_dropdown_trigger(
     palette: &UiSemanticPalette,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
+    const MAX_VISIBLE_TAGS: usize = 2;
     let accent = palette.accent;
     let accessible_label = if tags.is_empty() {
         placeholder.clone()
     } else {
         SharedString::from(tags.join(", "))
     };
+    let tooltip_label = accessible_label.clone();
+    let visible_count = tags.len().min(MAX_VISIBLE_TAGS);
+    let overflow_count = tags.len().saturating_sub(visible_count);
     h_flex()
         .id(id)
         .focusable()
@@ -2550,9 +2889,9 @@ fn tags_dropdown_trigger(
         .aria_expanded(open)
         .w_full()
         .min_w_0()
-        .h(px(28.0))
-        .px(px(8.0))
-        .gap(px(6.0))
+        .h(palette.style.control_h_sm() + px(2.0))
+        .px(px(10.0))
+        .gap(px(8.0))
         .items_center()
         .justify_between()
         .cursor_pointer()
@@ -2564,7 +2903,7 @@ fn tags_dropdown_trigger(
         } else {
             palette.border_subtle
         })
-        .hover(|el| el.bg(palette.hover))
+        .hover(|el| el.bg(palette.card_hover))
         .focus_visible(move |el| el.border_color(accent))
         .child(
             h_flex()
@@ -2578,18 +2917,26 @@ fn tags_dropdown_trigger(
                         div()
                             .min_w_0()
                             .truncate()
-                            .text_xs()
+                            .text_size(palette.font_item())
                             .text_color(palette.text_muted)
                             .child(placeholder),
                     )
                 })
-                .children(tags.iter().enumerate().map(|(index, tag)| {
-                    inline_tag_chip(
-                        SharedString::from(format!("host-editor-tag-chip-{index}")),
-                        format!("#{tag}"),
-                        palette,
-                    )
-                })),
+                .children(
+                    tags.iter()
+                        .take(visible_count)
+                        .enumerate()
+                        .map(|(index, tag)| {
+                            inline_tag_chip(
+                                SharedString::from(format!("host-editor-tag-chip-{index}")),
+                                format!("#{tag}"),
+                                palette,
+                            )
+                        }),
+                )
+                .when(overflow_count > 0, |row| {
+                    row.child(inline_tag_overflow_chip(overflow_count, palette))
+                }),
         )
         .child(
             Icon::new(if open {
@@ -2600,6 +2947,7 @@ fn tags_dropdown_trigger(
             .xsmall()
             .text_color(palette.text_muted),
         )
+        .tooltip(move |window, cx| Tooltip::new(tooltip_label.clone()).build(window, cx))
         .on_click(on_click)
 }
 
@@ -2610,16 +2958,35 @@ fn inline_tag_chip(
 ) -> impl IntoElement {
     div()
         .id(id)
-        .flex_shrink_0()
+        .min_w_0()
+        .overflow_hidden()
         .px(px(5.0))
         .py(px(1.0))
-        .rounded(palette.radius_control())
+        .rounded(palette.radius_badge())
         .bg(palette.hover)
         .border_1()
         .border_color(palette.border_subtle)
-        .text_xs()
+        .text_size(palette.font_micro())
         .text_color(palette.text_primary)
-        .child(label)
+        .child(div().min_w_0().truncate().child(label))
+        .test_support()
+}
+
+fn inline_tag_overflow_chip(count: usize, palette: &UiSemanticPalette) -> impl IntoElement {
+    let ink = palette.accent_ink(palette.input_bg.blend(palette.accent_soft));
+    h_flex()
+        .id("host-editor-tag-overflow")
+        .flex_shrink_0()
+        .px(px(5.0))
+        .py(px(1.0))
+        .rounded(palette.radius_badge())
+        .bg(palette.accent_soft)
+        .border_1()
+        .border_color(palette.accent_line)
+        .text_size(palette.font_micro())
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(ink)
+        .child(format!("+{count}"))
         .test_support()
 }
 
@@ -2632,12 +2999,14 @@ pub(super) fn dropdown_option_row(
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
     let label = label.into();
+    let check_ink = palette.accent_ink(palette.popover.blend(palette.hover));
     h_flex()
         .id(id)
+        .h(palette.style.control_h_sm())
         .w_full()
         .min_w_0()
         .px(px(8.0))
-        .py(px(5.0))
+        .py_0()
         .gap(px(6.0))
         .items_center()
         .justify_between()
@@ -2660,20 +3029,23 @@ pub(super) fn dropdown_option_row(
                 .gap(px(6.0))
                 .items_center()
                 .child(
-                    div()
+                    h_flex()
                         .flex_shrink_0()
-                        .size(px(6.0))
-                        .rounded_full()
-                        .bg(if active {
-                            palette.accent
-                        } else {
-                            hsla(0.0, 0.0, 0.0, 0.0)
+                        .size(px(12.0))
+                        .items_center()
+                        .justify_center()
+                        .when(active, |slot| {
+                            slot.child(
+                                Icon::new(IconName::Check)
+                                    .size(px(12.0))
+                                    .text_color(check_ink),
+                            )
                         }),
                 )
                 .child(
                     div()
                         .truncate()
-                        .text_xs()
+                        .text_size(palette.font_item())
                         .font_weight(if active {
                             FontWeight::SEMIBOLD
                         } else {
@@ -2687,7 +3059,7 @@ pub(super) fn dropdown_option_row(
             el.child(
                 div()
                     .flex_shrink_0()
-                    .text_xs()
+                    .text_size(palette.font_caption())
                     .text_color(palette.text_muted)
                     .child(sub),
             )
@@ -2701,24 +3073,41 @@ pub(super) fn removable_pill(
     palette: &UiSemanticPalette,
     on_remove: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
+    let label = label.into();
+    let danger = palette.danger_fg;
     h_flex()
         .id(id)
-        .px(px(7.0))
-        .py(px(2.0))
-        .gap(px(4.0))
+        .h(palette.style.control_h_sm())
+        .px(px(SPACE_2))
+        .py_0()
+        .gap(px(SPACE_1))
         .items_center()
         .cursor_pointer()
-        .rounded(palette.radius_control())
+        .focusable()
+        .tab_stop(true)
+        .role(Role::Button)
+        .aria_label(label.clone())
+        .rounded(palette.radius_badge())
         .bg(palette.hover)
         .border_1()
         .border_color(palette.border_subtle)
-        .text_xs()
+        .text_size(palette.font_caption())
         .text_color(palette.text_primary)
-        .hover(|el| el.border_color(palette.border_strong))
-        .child(label.into())
-        .child(div().text_color(palette.text_muted).child("×"))
+        .hover(move |el| el.border_color(danger.opacity(0.5)).text_color(danger))
+        .child(label)
+        .child(Icon::new(IconName::Close).size(px(11.0)))
         .on_click(on_remove)
         .test_support()
+}
+
+fn editor_section_title(title: &'static str, palette: &UiSemanticPalette) -> Div {
+    div()
+        .w_full()
+        .pb(px(SPACE_1))
+        .text_size(palette.font_caption())
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(palette.text_secondary)
+        .child(title)
 }
 
 fn editor_field(
@@ -2726,27 +3115,84 @@ fn editor_field(
     control: impl IntoElement,
     palette: &UiSemanticPalette,
 ) -> Div {
-    v_flex()
+    editor_field_with_max_width(label, EDITOR_FIELD_MAX_WIDTH, control, palette)
+}
+
+fn editor_field_wide(
+    label: &'static str,
+    control: impl IntoElement,
+    palette: &UiSemanticPalette,
+) -> Div {
+    editor_field_with_max_width(label, EDITOR_FIELD_WIDE_MAX_WIDTH, control, palette)
+}
+
+fn editor_field_with_max_width(
+    label: &'static str,
+    max_width: f32,
+    control: impl IntoElement,
+    palette: &UiSemanticPalette,
+) -> Div {
+    h_flex()
         .flex_1()
+        .max_w(px(max_width))
         .min_w_0()
-        .gap(px(4.0))
+        .items_center()
+        .gap(px(SPACE_1))
         .child(
-            div()
-                .text_xs()
+            h_flex()
+                .w(px(EDITOR_FIELD_LABEL_WIDTH))
+                .h(palette.style.control_h_sm())
+                .flex_shrink_0()
+                .justify_end()
+                .items_center()
+                .text_size(palette.font_item())
+                .font_weight(FontWeight::MEDIUM)
                 .text_color(palette.text_primary)
                 .child(label),
         )
-        .child(div().w_full().min_w_0().child(control))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .child(control),
+        )
 }
 
-fn selector_chip(id: impl Into<ElementId>, label: impl Into<SharedString>, active: bool) -> Button {
-    Button::new(id).xsmall().label(label).map(|button| {
-        if active {
-            button.primary()
-        } else {
-            button.outline()
-        }
-    })
+fn editor_input(state: &Entity<InputState>, palette: &UiSemanticPalette) -> Input {
+    Input::new(state)
+        .appearance(false)
+        .bordered(false)
+        .w_full()
+        .h(palette.style.control_h_sm())
+        .px(px(10.0))
+        .py_0()
+        .text_size(palette.font_item())
+        .text_color(palette.text_primary)
+        .bg(palette.card)
+        .border_1()
+        .border_color(palette.border_subtle)
+        .rounded(palette.radius_control())
+}
+
+fn selector_chip(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    active: bool,
+    palette: &UiSemanticPalette,
+) -> Button {
+    let active_ink = palette.accent_ink(palette.card.blend(palette.accent_soft));
+    Button::new(id)
+        .small()
+        .outline()
+        .px(px(SPACE_2))
+        .rounded(palette.radius_control())
+        .when(active, |button| {
+            button
+                .bg(palette.accent_soft)
+                .border_color(palette.accent_line)
+                .text_color(active_ink)
+        })
+        .label(label)
 }
 
 #[cfg(test)]
@@ -2755,6 +3201,27 @@ mod tests {
     use ::core::prelude::v1::test;
     use EditorProtocolKind::{Mosh, Rdp, Serial, Ssh, Telnet, Vnc};
     use pipit_core::HostOs;
+
+    // Reveal the actual hit target rather than relying on pre-polish pixel offsets.
+    fn reveal_editor_control(id: &'static str, window: &mut Window, cx: &mut App) {
+        use gpui_kit::test::TestWindowExt;
+        for _ in 0..8 {
+            window.render_frame(cx);
+            let target = window.find(id).bounds();
+            let viewport = window.find("host-editor-workspace").bounds();
+            let center = target.center().y;
+            if center >= viewport.top() + px(12.0) && center <= viewport.bottom() - px(12.0) {
+                assert!(window.find(id).visible());
+                return;
+            }
+            window.scroll(
+                "host-editor-workspace",
+                ScrollDelta::Pixels(point(px(0.0), viewport.center().y - center)),
+                cx,
+            );
+        }
+        panic!("could not reveal {id} in the host editor");
+    }
 
     #[gpui_kit::test]
     fn editor_dropdowns_float_above_the_form(cx: &mut TestAppContext) {
@@ -2826,15 +3293,46 @@ mod tests {
                 };
                 assert_eq!(
                     editor.name.read(cx).presentation().placeholder().as_str(),
-                    "默认为主机名或IP"
+                    "默认为主机名或 IP"
                 );
                 assert_eq!(editor.auth, EditorAuthKind::Password);
                 assert_eq!(editor.username.read(cx).value().as_str(), "root");
-                assert!(editor.color.is_some());
+                assert_eq!(editor.color, None);
+                assert_eq!(editor.icon, None);
             });
+            reveal_editor_control("host-editor-icon-trigger", window, cx);
+            window.click("host-editor-icon-trigger", cx);
+            window.render_frame(cx);
+            assert!(window.find("host-editor-icon-menu").visible());
+            window.click(("host-editor-icon-option", 2usize), cx);
+            window.render_frame(cx);
+            shell.update(cx, |shell, _| {
+                let Some(ActiveModal::HostEditor(editor)) = shell.active_modal.as_ref() else {
+                    panic!("expected host editor");
+                };
+                assert_eq!(editor.icon, Some(HostOs::Windows));
+                assert_eq!(editor.open_dropdown, None);
+            });
+            window.click("host-editor-icon-trigger", cx);
+            window.render_frame(cx);
+            window.click(("host-editor-icon-option", 0usize), cx);
+            window.render_frame(cx);
+            shell.update(cx, |shell, _| {
+                let Some(ActiveModal::HostEditor(editor)) = shell.active_modal.as_ref() else {
+                    panic!("expected host editor");
+                };
+                assert_eq!(editor.icon, None);
+            });
+            reveal_editor_control("host-editor-group-trigger", window, cx);
             let username_top = window.find("host-editor-username-field").bounds().top();
             let method_top = window.find("host-editor-method-field").bounds().top();
+            let username_width = window.find("host-editor-username-field").bounds().size.width;
+            let method_width = window.find("host-editor-method-field").bounds().size.width;
+            let username_height = window.find("host-editor-username-field").bounds().size.height;
+            let method_height = window.find("host-editor-method-field").bounds().size.height;
             assert!(username_top < method_top);
+            assert!(method_width > username_width);
+            assert!(method_height <= username_height);
             assert_eq!(
                 window.find(("host-editor-auth-kind", 0usize)).label(),
                 Some("密码")
@@ -2842,8 +3340,12 @@ mod tests {
             assert!(window.try_find("host-editor-system-trigger").is_none());
             let tags_top = window.find("host-editor-tags-field").bounds().top();
             let auth_top = window.find("host-editor-auth-section").bounds().top();
+            window.render_frame(cx);
             window.click("host-editor-group-trigger", cx);
             assert!(window.find("host-editor-group-menu").visible());
+            let group_trigger = window.find("host-editor-group-trigger").bounds();
+            let group_menu = window.find("host-editor-group-popover-menu").bounds();
+            assert_eq!(group_menu.size.width, group_trigger.size.width);
             assert_eq!(
                 window.find("host-editor-tags-field").bounds().top(),
                 tags_top
@@ -2906,6 +3408,17 @@ mod tests {
                 };
                 assert_eq!(editor.selected_tags, ["prod", "new-tag"]);
             });
+            window
+                .within("host-editor-tags-menu")
+                .click("input-state", cx);
+            window.input("third-tag", cx);
+            window.click("host-editor-create-tag", cx);
+            shell.update(cx, |shell, _| {
+                let Some(ActiveModal::HostEditor(editor)) = shell.active_modal.as_ref() else {
+                    panic!("expected host editor");
+                };
+                assert_eq!(editor.selected_tags, ["prod", "new-tag", "third-tag"]);
+            });
             window.press("escape", cx);
             assert!(window.try_find("host-editor-tags-menu").is_none());
             let trigger_bounds = window.find("host-editor-tags-trigger").bounds();
@@ -2918,6 +3431,15 @@ mod tests {
                 assert!(chip.top() >= trigger_bounds.top());
                 assert!(chip.bottom() <= trigger_bounds.bottom());
             }
+            assert!(
+                window
+                    .try_find(SharedString::from("host-editor-tag-chip-2"))
+                    .is_none()
+            );
+            assert!(window.find("host-editor-tag-overflow").visible());
+            let overflow = window.find("host-editor-tag-overflow").bounds();
+            assert!(overflow.left() >= trigger_bounds.left());
+            assert!(overflow.right() <= trigger_bounds.right());
             assert!(window.find("host-editor-close").visible());
             window.click("host-editor-tags-trigger", cx);
             assert!(window.find("host-editor-tags-menu").visible());
@@ -2929,7 +3451,7 @@ mod tests {
                 ScrollDelta::Pixels(point(px(0.0), px(-280.0))),
                 cx,
             );
-            assert!(window.find("host-editor-color-dot").visible());
+            reveal_editor_control("host-editor-color-dot", window, cx);
             assert!(window.try_find("host-editor-color-none").is_none());
             assert!(window.try_find("host-editor-color-random").is_none());
             assert!(window.try_find("host-editor-color-custom-input").is_none());
@@ -2938,7 +3460,7 @@ mod tests {
                 let Some(ActiveModal::HostEditor(editor)) = shell.active_modal.as_ref() else {
                     panic!("expected host editor");
                 };
-                assert!(editor.color.is_some());
+                assert_eq!(editor.color, None);
             });
             window.click("host-editor-color-dot", cx);
             window.render_frame(cx);
@@ -3025,6 +3547,15 @@ mod tests {
                 };
                 assert_eq!(editor.color, Some(RgbColor::new(56, 126, 215)));
             });
+            reveal_editor_control("host-editor-color-theme", window, cx);
+            window.click("host-editor-color-theme", cx);
+            window.render_frame(cx);
+            shell.update(cx, |shell, _| {
+                let Some(ActiveModal::HostEditor(editor)) = shell.active_modal.as_ref() else {
+                    panic!("expected host editor");
+                };
+                assert_eq!(editor.color, None);
+            });
             window.scroll(
                 "host-editor-workspace",
                 ScrollDelta::Pixels(point(px(0.0), px(1200.0))),
@@ -3045,6 +3576,47 @@ mod tests {
                     panic!("expected host editor");
                 };
                 assert_eq!(editor.group_id, None);
+            });
+            shell.update(cx, |shell, cx| {
+                let Some(ActiveModal::HostEditor(editor)) = shell.active_modal.as_mut() else {
+                    panic!("expected host editor");
+                };
+                editor.auth = EditorAuthKind::Agent;
+                editor.icon = Some(HostOs::FnOs);
+                editor.host.update(cx, |input, cx| input.set_value("192.0.2.2", window, cx));
+                shell.submit_host_editor(false, window, cx);
+            });
+            let saved = vault.list_hosts().unwrap().into_iter()
+                .find(|host| host.name == "192.0.2.2").unwrap();
+            assert_eq!(saved.appearance.icon, Some(HostOs::FnOs));
+            assert_eq!(saved.appearance.color, None);
+            shell.update(cx, |shell, cx| {
+                shell.settings.detected_host_os.insert(saved.meta.id, HostOs::Debian);
+                assert_eq!(shell.host_os(&saved), Some(HostOs::FnOs));
+                shell.open_host_editor(Some(&saved), window, cx);
+                let Some(ActiveModal::HostEditor(editor)) = shell.active_modal.as_mut() else {
+                    panic!("expected host editor");
+                };
+                assert_eq!(editor.icon, Some(HostOs::FnOs));
+                editor.icon = None;
+                shell.submit_host_editor(false, window, cx);
+                let automatic = vault.get_host(saved.meta.id).unwrap();
+                assert_eq!(automatic.appearance.icon, None);
+                assert_eq!(shell.host_os(&automatic), Some(HostOs::Debian));
+                let mut rdp = automatic.clone();
+                rdp.protocol = ProtocolConfig::Rdp(RdpConfig {
+                    hostname: "192.0.2.3".into(),
+                    port: 3389,
+                    domain: None,
+                    username: "Administrator".into(),
+                    password: None,
+                    enable_nla: true,
+                    scaling_mode: DesktopScalingMode::FitToPane,
+                    via_ssh_jump: None,
+                });
+                assert_eq!(shell.host_os(&rdp), Some(HostOs::Windows));
+                rdp.appearance.icon = Some(HostOs::Linux);
+                assert_eq!(shell.host_os(&rdp), Some(HostOs::Linux));
             });
             window.remove_window();
         })
@@ -3129,10 +3701,67 @@ mod tests {
                 .within("host-editor-port-field")
                 .find("input-state")
                 .bounds();
+            let name_bounds = window
+                .within("host-editor-name-field")
+                .find("input-state")
+                .bounds();
+            let username_bounds = window
+                .within("host-editor-username-field")
+                .find("input-state")
+                .bounds();
             assert!(protocol_bounds.top() < address_bounds.top());
             assert_eq!(address_bounds.top(), port_bounds.top());
             assert!(address_bounds.left() < port_bounds.left());
+            assert_eq!(address_bounds.size.width, name_bounds.size.width);
+            assert_eq!(address_bounds.right(), name_bounds.right());
+            assert_eq!(username_bounds.size.width, name_bounds.size.width);
+            assert_eq!(
+                window.find("host-editor-group-trigger").bounds().size.height,
+                address_bounds.size.height
+            );
+            let dialog_size = window.find("host-editor-dialog").bounds().size;
             window.click("host-editor-protocol-Serial", cx);
+            window.render_frame(cx);
+            assert_eq!(window.find("host-editor-dialog").bounds().size, dialog_size);
+            assert!(window.find("host-editor-serial-device-trigger").visible());
+            window.click("host-editor-serial-device-trigger", cx);
+            assert!(window.find("host-editor-serial-device-menu").visible());
+            assert_eq!(
+                window
+                    .find("host-editor-serial-device-popover-menu")
+                    .bounds()
+                    .size
+                    .width,
+                window
+                    .find("host-editor-serial-device-trigger")
+                    .bounds()
+                    .size
+                    .width
+            );
+            window
+                .within("host-editor-serial-device-field")
+                .click("input-state", cx);
+            window.input("/dev/tty.custom", cx);
+            shell.update(cx, |shell, cx| {
+                let Some(ActiveModal::HostEditor(editor)) = shell.active_modal.as_ref() else {
+                    panic!("expected host editor");
+                };
+                assert!(editor.serial_device.read(cx).value().contains("/dev/tty.custom"));
+            });
+            window.click("host-editor-serial-baud-trigger", cx);
+            assert!(window.find("host-editor-serial-baud-popover-menu").visible());
+            assert_eq!(
+                window
+                    .find("host-editor-serial-baud-popover-menu")
+                    .bounds()
+                    .size
+                    .width,
+                window
+                    .find("host-editor-serial-baud-trigger")
+                    .bounds()
+                    .size
+                    .width
+            );
             shell.update(cx, |shell, cx| {
                 let Some(ActiveModal::HostEditor(editor)) = shell.active_modal.as_mut() else {
                     panic!("expected host editor");
@@ -3144,6 +3773,8 @@ mod tests {
                 );
             });
             window.click("host-editor-protocol-RDP", cx);
+            window.render_frame(cx);
+            assert_eq!(window.find("host-editor-dialog").bounds().size, dialog_size);
             shell.update(cx, |shell, cx| {
                 let Some(ActiveModal::HostEditor(editor)) = shell.active_modal.as_mut() else {
                     panic!("expected host editor");
@@ -3156,6 +3787,8 @@ mod tests {
                 );
             });
             window.click("host-editor-protocol-SSH", cx);
+            window.render_frame(cx);
+            assert_eq!(window.find("host-editor-dialog").bounds().size, dialog_size);
             window.scroll(
                 "host-editor-workspace",
                 ScrollDelta::Pixels(point(px(0.0), px(-1200.0))),
@@ -3231,7 +3864,7 @@ mod tests {
                 ScrollDelta::Pixels(point(px(0.0), px(-220.0))),
                 cx,
             );
-            assert!(window.find("host-editor-key-file-browse").visible());
+            reveal_editor_control("host-editor-key-file-browse", window, cx);
             window.click("host-editor-key-file-browse", cx);
         })
         .unwrap();
@@ -3293,12 +3926,15 @@ mod tests {
             password.appearance.icon = Some(HostOs::Windows);
             let password = vault.save_host(password).unwrap();
             shell.update(cx, |shell, cx| {
-                assert_eq!(shell.host_icon_meta(&password).1, None);
+                assert_eq!(shell.host_icon_meta(&password).1, Some("Windows"));
                 shell
                     .settings
                     .detected_host_os
                     .insert(password.meta.id, HostOs::Debian);
-                assert_eq!(shell.host_icon_meta(&password).1, Some("Debian"));
+                assert_eq!(shell.host_icon_meta(&password).1, Some("Windows"));
+                let mut automatic = password.clone();
+                automatic.appearance.icon = None;
+                assert_eq!(shell.host_icon_meta(&automatic).1, Some("Debian"));
                 shell
                     .settings_store
                     .update(|settings| {
@@ -3312,6 +3948,7 @@ mod tests {
                     panic!("expected host editor");
                 };
                 assert_eq!(editor.keepalive, EditorKeepalive::Custom);
+                assert_eq!(editor.icon, Some(HostOs::Windows));
                 assert_eq!(editor.custom_keepalive.read(cx).value(), "45");
                 editor
                     .name

@@ -13,7 +13,7 @@ impl SettingsWindow {
     /// Embedded inside `SSH, SFTP & Monitoring` so remote telemetry polling shares the SSH pane.
     pub(super) fn render_remote_monitoring_card(
         &self,
-        is_narrow: bool,
+        stacked: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let palette = UiSemanticPalette::current(cx);
@@ -51,7 +51,7 @@ impl SettingsWindow {
                 item,
                 desc,
                 &palette,
-                is_narrow,
+                stacked,
                 segmented_shell(&palette).children([1_u64, 3, 5, 10, 30, 60].map(|secs| {
                     let active = current == secs;
                     segmented_option(

@@ -4,31 +4,31 @@ use std::time::{Duration, Instant};
 use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::base::Disableable;
 use gpui_kit::base::text::{TextView, TextViewStyle};
-use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::button::ButtonVariants;
+use pipit_ui_controls::Button;
 use gpui_kit::component::input::{InputEvent, InputState};
-use gpui_kit::component::{Icon, Sizable, h_flex, v_flex};
+use gpui_kit::component::tooltip::Tooltip;
+use gpui_kit::component::{Icon, IconName, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use pipit_ai::{AiError, ChatMessage, Delta, ProviderClient, Redaction, Role};
-use pipit_core::SessionId;
+use pipit_core::{ResolvedLanguage, SessionId};
 use pipit_core::ai_settings::AiSettings;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use super::{AppShell, ShellAsyncMessage, drawers::RightRailTool};
-use crate::design_tokens::{
-    FONT_CAPTION_PX, FONT_ITEM_PX, FONT_MICRO_PX, SPACE_1, SPACE_2, SPACE_3,
-};
+use crate::design_tokens::{SPACE_1, SPACE_2, SPACE_3, SPACE_8};
 use crate::i18n::tr;
 use crate::settings_window::SettingsSection;
-use crate::ui_kit::{StatusChip, small_input, status_chip};
+use crate::ui_kit::{ConfirmAction, ConfirmTone, StatusChip, small_input, status_chip};
 use crate::ui_theme::UiSemanticPalette;
 
 const MAX_HISTORY: usize = 20;
 const MAX_DISPLAY: usize = 128 * 1024;
 
 pub(super) struct AssistantState {
-    prompt: Entity<InputState>,
+    pub(super) prompt: Entity<InputState>,
     conversations: HashMap<Option<SessionId>, Conversation>,
     attached: Option<(SessionId, Redaction)>,
     pinned_scope: Option<SessionId>,
@@ -115,8 +115,18 @@ pub(crate) struct ReplyFrame {
 }
 
 impl AssistantState {
-    pub(super) fn new(window: &mut Window, cx: &mut Context<AppShell>) -> Self {
-        let prompt = cx.new(|cx| InputState::new(window, cx));
+    pub(super) fn new(
+        lang: ResolvedLanguage,
+        window: &mut Window,
+        cx: &mut Context<AppShell>,
+    ) -> Self {
+        let prompt = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(tr(
+                lang,
+                "Ask AI about this terminal…",
+                "询问当前终端相关问题…",
+            ))
+        });
         let prompt_sub = cx.subscribe_in(
             &prompt,
             window,
@@ -175,6 +185,46 @@ impl AssistantState {
 }
 
 impl AppShell {
+    fn confirm_assistant_command(
+        &mut self,
+        scope: Option<SessionId>,
+        command: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.ensure_workspace_ui_access(window, cx) { return; }
+        let Some(target) = scope.or(self.active_session) else { return; };
+        let lang = self.lang();
+        let command = command.to_owned();
+        let answer = self.request_confirmation(
+            ConfirmAction::new(
+                tr(
+                    lang,
+                    "Run this command in the terminal?",
+                    "确认在终端中执行此命令？",
+                ),
+                tr(lang, "Run", "执行"),
+                ConfirmTone::Warning,
+            )
+            .message(tr(
+                lang,
+                "AI-generated commands may change files or system settings. Review before running.",
+                "AI 生成的命令可能修改文件或系统设置，请核对后再执行。",
+            ))
+            .code(command.clone()),
+            cx,
+        );
+        cx.spawn_in(window, async move |this, cx| {
+            if answer.await.ok() == Some(true) {
+                let _ = this.update_in(cx, |this, window, cx| {
+                    if !this.workspace_ui_locked() {
+                        this.run_in_terminal(Some(target), &command, window, cx);
+                    }
+                });
+            }
+        }).detach();
+    }
+
     pub(super) fn prepare_ai_context(
         &mut self,
         session: SessionId,
@@ -214,9 +264,18 @@ impl AppShell {
                 "请诊断最近的错误并给出安全的排查步骤。",
             )
         };
-        self.ai_panel
-            .prompt
-            .update(cx, |state, cx| state.set_value(prompt, window, cx));
+        self.ai_panel.prompt.update(cx, |state, cx| {
+            state.set_placeholder(
+                tr(
+                    self.lang(),
+                    "Ask AI about this terminal…",
+                    "询问当前终端相关问题…",
+                ),
+                window,
+                cx,
+            );
+            state.set_value(prompt, window, cx);
+        });
         window.focus(&self.ai_panel.prompt.focus_handle(cx), cx);
         cx.notify();
     }
@@ -298,9 +357,14 @@ impl AppShell {
         let id = Uuid::new_v4();
         let cancel = CancellationToken::new();
         next.request = Some((id, cancel.clone()));
-        self.ai_panel
-            .prompt
-            .update(cx, |state, cx| state.set_value("", window, cx));
+        self.ai_panel.prompt.update(cx, |state, cx| {
+            state.set_placeholder(
+                tr(lang, "Ask AI about this terminal…", "询问当前终端相关问题…"),
+                window,
+                cx,
+            );
+            state.set_value("", window, cx);
+        });
         let tx = self.async_tx.clone();
         self.tokio_handle.spawn(async move {
             let mut frame = ReplyFrame {
@@ -389,16 +453,14 @@ impl AppShell {
         } else {
             palette.bg_1
         };
-        let footer_bg = palette
-            .bg_0
-            .opacity(if palette.is_dark { 0.55 } else { 0.72 });
+        let footer_bg = palette.sidebar;
 
-        let mut body = v_flex().w_full().min_w_0().gap(px(8.0));
+        let mut body = v_flex().w_full().min_w_0().gap(px(SPACE_2));
         let sections = parse_markdown_sections(text);
         if sections.is_empty() && streaming {
             body = body.child(
                 div()
-                    .text_size(px(FONT_ITEM_PX))
+                    .text_size(palette.font_item())
                     .text_color(palette.text_muted)
                     .child(tr(lang, "Thinking…", "正在思考…")),
             );
@@ -454,14 +516,14 @@ impl AppShell {
                                         .items_center()
                                         .gap(px(6.0))
                                         .child(div().size(px(6.0)).rounded_full().bg(if is_shell {
-                                            palette.accent
+                                            palette.accent_ink(code_bg)
                                         } else {
                                             palette.text_muted
                                         }))
                                         .child(
                                             div()
                                                 .font_family(crate::actions::ui_mono_font())
-                                                .text_size(px(FONT_MICRO_PX))
+                                                .text_size(palette.font_micro())
                                                 .font_weight(FontWeight::MEDIUM)
                                                 .text_color(palette.text_muted)
                                                 .child(display_lang),
@@ -473,8 +535,7 @@ impl AppShell {
                                     )))
                                     .ghost()
                                     .xsmall()
-                                    .h(px(20.0))
-                                    .px(px(6.0))
+                                    .icon(IconName::Copy)
                                     .label(tr(lang, "Copy", "复制"))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         cx.write_to_clipboard(ClipboardItem::new_string(
@@ -500,10 +561,10 @@ impl AppShell {
                                 .min_w_0()
                                 .overflow_x_scroll()
                                 .px(px(10.0))
-                                .py(px(8.0))
+                                .py(px(SPACE_2))
                                 .font_family(crate::actions::ui_mono_font())
-                                .text_size(px(11.5))
-                                .line_height(px(17.5))
+                                .text_size(palette.font_caption())
+                                .line_height(palette.style.line_height(17.5))
                                 .text_color(palette.text_primary)
                                 .child(trimmed_code),
                         );
@@ -514,7 +575,7 @@ impl AppShell {
                         card = card.child(
                             h_flex()
                                 .w_full()
-                                .px(px(8.0))
+                                .px(px(SPACE_2))
                                 .py(px(6.0))
                                 .gap(px(6.0))
                                 .items_center()
@@ -528,10 +589,10 @@ impl AppShell {
                                         "{turn_key}-send-{sec_idx}"
                                     )))
                                     .xsmall()
-                                    .outline()
+                                    .primary()
                                     .disabled(action_disabled)
                                     .icon(LucideIcon::Terminal)
-                                    .label(tr(lang, "Send to Terminal", "发送到终端"))
+                                    .label(tr(lang, "Send to Terminal", "填入终端"))
                                     .tooltip(if has_terminal {
                                         tr(
                                             lang,
@@ -550,21 +611,25 @@ impl AppShell {
                                         "{turn_key}-run-{sec_idx}"
                                     )))
                                     .xsmall()
-                                    .primary()
+                                    .outline()
                                     .disabled(action_disabled)
-                                    .icon(LucideIcon::Play)
-                                    .label(tr(lang, "Run in Terminal", "在终端执行"))
+                                    .icon(
+                                        Icon::new(LucideIcon::Play)
+                                            .xsmall()
+                                            .text_color(palette.warning_fg),
+                                    )
+                                    .label(tr(lang, "Run in Terminal", "终端执行"))
                                     .tooltip(if has_terminal {
                                         tr(
                                             lang,
-                                            "Execute immediately in the terminal",
-                                            "立即在终端中执行该命令",
+                                            "Review and confirm before running in the terminal",
+                                            "确认后在终端中执行该命令",
                                         )
                                     } else {
                                         tr(lang, "Open a terminal first", "请先打开终端")
                                     })
                                     .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.run_in_terminal(scope, &exec_cmd, window, cx);
+                                        this.confirm_assistant_command(scope, &exec_cmd, window, cx);
                                     })),
                                 ),
                         );
@@ -575,16 +640,18 @@ impl AppShell {
             }
         }
 
+        let header_accent = palette.accent_ink(palette.sidebar);
+        let pill_accent = palette.accent_ink(palette.sidebar.blend(palette.accent_soft));
         h_flex()
             .w_full()
             .min_w_0()
             .justify_start()
-            .pr(px(10.0))
+            .pr(px(SPACE_3))
             .child(
                 v_flex()
                     .flex_1()
                     .min_w_0()
-                    .gap(px(4.0))
+                    .gap(px(SPACE_1))
                     .child(
                         h_flex()
                             .items_center()
@@ -593,11 +660,11 @@ impl AppShell {
                             .child(
                                 Icon::new(LucideIcon::Sparkles)
                                     .size(px(11.0))
-                                    .text_color(palette.accent),
+                                    .text_color(header_accent),
                             )
                             .child(
                                 div()
-                                    .text_size(px(FONT_MICRO_PX))
+                                    .text_size(palette.font_micro())
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(palette.text_muted)
                                     .child(tr(lang, "Assistant", "助手")),
@@ -609,8 +676,8 @@ impl AppShell {
                                         .py(px(1.0))
                                         .rounded(palette.radius_badge())
                                         .bg(palette.accent_soft)
-                                        .text_size(px(9.5))
-                                        .text_color(palette.accent)
+                                        .text_size(palette.font_micro())
+                                        .text_color(pill_accent)
                                         .child(tr(lang, "Generating…", "生成中…")),
                                 )
                             }),
@@ -696,18 +763,19 @@ impl AppShell {
                         palette.bg_1
                     };
                     // Right-aligned modern user chat bubble (with optional sent terminal output)
+                    let hover_bg = palette.hover;
                     transcript = transcript.child(
                         h_flex()
                             .w_full()
                             .min_w_0()
                             .justify_end()
-                            .pl(px(34.0))
+                            .pl(px(SPACE_8))
                             .child(
                                 v_flex()
                                     .max_w_full()
                                     .min_w_0()
                                     .items_end()
-                                    .gap(px(5.0))
+                                    .gap(px(SPACE_1))
                                     .when_some(attached, |col, (attach_id, output)| {
                                         let attach_id = *attach_id;
                                         let expanded =
@@ -723,41 +791,58 @@ impl AppShell {
                                                 .border_1()
                                                 .border_color(palette.border_hairline)
                                                 .child(
-                                                    Button::new(SharedString::from(format!(
-                                                        "ai-msg-attach-{attach_id}"
-                                                    )))
-                                                    .ghost()
-                                                    .xsmall()
-                                                    .icon(LucideIcon::Terminal)
-                                                    .label(if expanded {
-                                                        tr(
-                                                            lang,
-                                                            "Attached output ▴",
-                                                            "已附带终端输出 ▴",
+                                                    h_flex()
+                                                        .id(SharedString::from(format!(
+                                                            "ai-msg-attach-{attach_id}"
+                                                        )))
+                                                        .w_full()
+                                                        .min_w_0()
+                                                        .px(px(SPACE_2))
+                                                        .py(px(SPACE_1))
+                                                        .gap(px(SPACE_1))
+                                                        .items_center()
+                                                        .justify_between()
+                                                        .cursor_pointer()
+                                                        .text_size(palette.font_micro())
+                                                        .text_color(palette.text_secondary)
+                                                        .hover(move |style| style.bg(hover_bg))
+                                                        .on_click(cx.listener(
+                                                            move |this, _, _, cx| {
+                                                                if let Some(chat) = this
+                                                                    .ai_panel
+                                                                    .conversations
+                                                                    .get_mut(&scope)
+                                                                {
+                                                                    if !chat
+                                                                        .expanded_attachments
+                                                                        .remove(&attach_id)
+                                                                    {
+                                                                        chat.expanded_attachments
+                                                                            .insert(attach_id);
+                                                                    }
+                                                                    cx.notify();
+                                                                }
+                                                            },
+                                                        ))
+                                                        .child(
+                                                            Icon::new(LucideIcon::Terminal)
+                                                                .xsmall()
+                                                                .flex_shrink_0(),
                                                         )
-                                                    } else {
-                                                        tr(
+                                                        .child(div().flex_1().min_w_0().truncate().child(tr(
                                                             lang,
-                                                            "Attached output ▾",
-                                                            "已附带终端输出 ▾",
-                                                        )
-                                                    })
-                                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                                        if let Some(chat) = this
-                                                            .ai_panel
-                                                            .conversations
-                                                            .get_mut(&scope)
-                                                        {
-                                                            if !chat
-                                                                .expanded_attachments
-                                                                .remove(&attach_id)
-                                                            {
-                                                                chat.expanded_attachments
-                                                                    .insert(attach_id);
-                                                            }
-                                                            cx.notify();
-                                                        }
-                                                    })),
+                                                            "Attached output",
+                                                            "已附带终端输出",
+                                                        )))
+                                                        .child(
+                                                            Icon::new(if expanded {
+                                                                IconName::ChevronUp
+                                                            } else {
+                                                                IconName::ChevronDown
+                                                            })
+                                                            .xsmall()
+                                                            .flex_shrink_0(),
+                                                        ),
                                                 )
                                                 .when(expanded, |card| {
                                                     card.child(
@@ -770,7 +855,7 @@ impl AppShell {
                                                             .max_h(px(140.0))
                                                             .overflow_y_scroll()
                                                             .overflow_x_scroll()
-                                                            .px(px(8.0))
+                                                            .px(px(SPACE_2))
                                                             .py(px(6.0))
                                                             .bg(code_bg)
                                                             .border_t_1()
@@ -778,8 +863,10 @@ impl AppShell {
                                                             .font_family(
                                                                 crate::actions::ui_mono_font(),
                                                             )
-                                                            .text_size(px(FONT_MICRO_PX))
-                                                            .line_height(px(15.5))
+                                                            .text_size(palette.font_micro())
+                                                            .line_height(
+                                                                palette.style.line_height(15.5),
+                                                            )
                                                             .text_color(palette.text_secondary)
                                                             .child(output),
                                                     )
@@ -791,13 +878,13 @@ impl AppShell {
                                             .max_w_full()
                                             .min_w_0()
                                             .overflow_hidden()
-                                            .px(px(12.0))
-                                            .py(px(8.0))
+                                            .px(px(SPACE_3))
+                                            .py(px(SPACE_2))
                                             .rounded(palette.radius_card())
                                             .rounded_tr(palette.radius_badge())
                                             .bg(palette.accent)
-                                            .text_size(px(FONT_ITEM_PX))
-                                            .line_height(px(18.0))
+                                            .text_size(palette.font_item())
+                                            .line_height(palette.style.line_height(18.0))
                                             .text_color(palette.accent_fg)
                                             .child(message.text.clone()),
                                     ),
@@ -818,22 +905,26 @@ impl AppShell {
                     ));
                 }
                 if !frame.reasoning.is_empty() {
+                    let hover_bg = palette.hover;
                     transcript = transcript.child(
                         v_flex()
                             .w_full()
                             .min_w_0()
                             .gap(px(SPACE_1))
-                            .pr(px(10.0))
+                            .pr(px(SPACE_3))
                             .child(
                                 h_flex().child(
-                                    Button::new("ai-reasoning")
-                                        .ghost()
-                                        .xsmall()
-                                        .label(if chat.show_reasoning {
-                                            tr(lang, "Hide Reasoning ▴", "收起推理过程 ▴")
-                                        } else {
-                                            tr(lang, "Show Reasoning ▾", "查看推理过程 ▾")
-                                        })
+                                    h_flex()
+                                        .id("ai-reasoning")
+                                        .items_center()
+                                        .gap(px(SPACE_1))
+                                        .px(px(SPACE_2))
+                                        .py(px(SPACE_1))
+                                        .rounded(palette.radius_control_inner())
+                                        .cursor_pointer()
+                                        .text_size(palette.font_micro())
+                                        .text_color(palette.text_secondary)
+                                        .hover(move |style| style.bg(hover_bg))
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             if let Some(chat) =
                                                 this.ai_panel.conversations.get_mut(&scope)
@@ -841,7 +932,21 @@ impl AppShell {
                                                 chat.show_reasoning = !chat.show_reasoning;
                                                 cx.notify();
                                             }
-                                        })),
+                                        }))
+                                        .child(if chat.show_reasoning {
+                                            tr(lang, "Hide Reasoning", "收起推理过程")
+                                        } else {
+                                            tr(lang, "Show Reasoning", "查看推理过程")
+                                        })
+                                        .child(
+                                            Icon::new(if chat.show_reasoning {
+                                                IconName::ChevronUp
+                                            } else {
+                                                IconName::ChevronDown
+                                            })
+                                            .xsmall()
+                                            .flex_shrink_0(),
+                                        ),
                                 ),
                             )
                             .when(chat.show_reasoning, |el| {
@@ -854,8 +959,8 @@ impl AppShell {
                                         .bg(palette.bg_1)
                                         .border_1()
                                         .border_color(palette.border_hairline)
-                                        .text_size(px(FONT_CAPTION_PX))
-                                        .line_height(px(16.5))
+                                        .text_size(palette.font_caption())
+                                        .line_height(palette.style.line_height(16.5))
                                         .text_color(palette.text_muted)
                                         .child(frame.reasoning.clone()),
                                 )
@@ -866,18 +971,42 @@ impl AppShell {
 
             if let Some(error) = &chat.error {
                 transcript = transcript.child(
-                    div()
+                    h_flex()
                         .w_full()
                         .min_w_0()
-                        .px(px(10.0))
-                        .py(px(8.0))
+                        .items_start()
+                        .gap(px(SPACE_2))
+                        .px(px(SPACE_2))
+                        .py(px(SPACE_2))
                         .rounded(palette.radius_control())
                         .bg(palette.danger_bg)
                         .border_1()
                         .border_color(palette.danger_fg.opacity(0.35))
-                        .text_size(px(FONT_CAPTION_PX))
+                        .text_size(palette.font_caption())
+                        .line_height(palette.style.line_height(16.5))
                         .text_color(palette.danger_fg)
-                        .child(error.clone()),
+                        .child(
+                            Icon::new(IconName::TriangleAlert)
+                                .xsmall()
+                                .flex_shrink_0()
+                                .mt(px(2.0)),
+                        )
+                        .child(div().flex_1().min_w_0().child(error.clone()))
+                        .child(
+                            Button::new("ai-dismiss-error")
+                                .ghost()
+                                .xsmall()
+                                .flex_shrink_0()
+                                .icon(IconName::Close)
+                                .tooltip(tr(lang, "Dismiss", "关闭"))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if let Some(chat) = this.ai_panel.conversations.get_mut(&scope)
+                                    {
+                                        chat.error = None;
+                                        cx.notify();
+                                    }
+                                })),
+                        ),
                 );
             }
         } else {
@@ -891,6 +1020,7 @@ impl AppShell {
                 attachment.text = updated.text;
                 attachment.replacements += updated.replacements;
             }
+            let hover_bg = palette.hover;
             v_flex()
                 .mx(px(SPACE_2))
                 .p(px(SPACE_2))
@@ -905,14 +1035,32 @@ impl AppShell {
                         .items_center()
                         .justify_between()
                         .child(
-                            Button::new("ai-preview")
-                                .ghost()
-                                .xsmall()
-                                .label(tr(lang, "Attached output", "已附带终端输出"))
+                            h_flex()
+                                .id("ai-preview")
+                                .items_center()
+                                .gap(px(SPACE_1))
+                                .px(px(SPACE_1))
+                                .py(px(2.0))
+                                .rounded(palette.radius_control_inner())
+                                .cursor_pointer()
+                                .text_size(palette.font_micro())
+                                .text_color(palette.text_secondary)
+                                .hover(move |style| style.bg(hover_bg))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.ai_panel.show_context = !this.ai_panel.show_context;
                                     cx.notify();
-                                })),
+                                }))
+                                .child(Icon::new(LucideIcon::Terminal).xsmall().flex_shrink_0())
+                                .child(tr(lang, "Attached output", "已附带终端输出"))
+                                .child(
+                                    Icon::new(if self.ai_panel.show_context {
+                                        IconName::ChevronUp
+                                    } else {
+                                        IconName::ChevronDown
+                                    })
+                                    .xsmall()
+                                    .flex_shrink_0(),
+                                ),
                         )
                         .child(
                             Button::new("ai-remove-context")
@@ -931,10 +1079,12 @@ impl AppShell {
                             .id("ai-context-scroll")
                             .max_h(px(112.))
                             .overflow_y_scroll()
+                            .overflow_x_scroll()
                             .p(px(6.0))
                             .rounded(palette.radius_badge())
                             .bg(palette.bg_1)
-                            .text_size(px(FONT_MICRO_PX))
+                            .text_size(palette.font_micro())
+                            .line_height(palette.style.line_height(15.5))
                             .font_family(crate::actions::ui_mono_font())
                             .text_color(palette.text_secondary)
                             .child(attachment.text.clone()),
@@ -987,7 +1137,7 @@ impl AppShell {
                                     .whitespace_nowrap()
                                     .truncate()
                                     .font_family(crate::actions::ui_mono_font())
-                                    .text_size(px(FONT_MICRO_PX))
+                                    .text_size(palette.font_micro())
                                     .text_color(palette.text_secondary)
                                     .child(status),
                             ),
@@ -1031,8 +1181,8 @@ impl AppShell {
                         Button::new("assistant-settings")
                             .small()
                             .w_full()
-                            .outline()
-                            .label(tr(lang, "Configure AI Models", "配置 AI 模型"))
+                            .primary()
+                            .label(tr(lang, "Configure AI Models", "配置模型"))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.open_settings_tab(SettingsSection::Ai, window, cx)
                             })),
@@ -1050,7 +1200,7 @@ impl AppShell {
                             .flex_shrink_0()
                             .px(px(SPACE_2))
                             .pt(px(4.0))
-                            .text_size(px(FONT_MICRO_PX))
+                            .text_size(palette.font_micro())
                             .text_color(palette.warning_fg)
                             .child(tr(
                                 lang,
@@ -1073,38 +1223,70 @@ impl AppShell {
                         .bg(palette.input_bg)
                         .border_1()
                         .border_color(palette.border_subtle)
-                        .child(small_input(&self.ai_panel.prompt))
+                        .child(
+                            small_input(&self.ai_panel.prompt)
+                                .appearance(false)
+                                .bordered(false),
+                        )
                         .child(
                             h_flex()
                                 .w_full()
                                 .min_w_0()
                                 .gap(px(SPACE_1))
                                 .items_center()
-                                .child(
-                                    div()
+                                .child({
+                                    let linked_bg = if terminal_title.is_some() {
+                                        palette.accent_soft
+                                    } else {
+                                        palette.bg_4
+                                    };
+                                    let linked_fg = if terminal_title.is_some() {
+                                        palette.accent_ink(palette.input_bg.blend(palette.accent_soft))
+                                    } else {
+                                        palette.text_muted
+                                    };
+                                    let linked_tip: SharedString = if let Some(name) =
+                                        terminal_title.as_deref()
+                                    {
+                                        format!(
+                                            "{}: {name}",
+                                            tr(lang, "Linked terminal", "关联终端")
+                                        )
+                                        .into()
+                                    } else {
+                                        tr(lang, "No terminal linked", "当前未关联终端").into()
+                                    };
+                                    h_flex()
                                         .id("ai-linked-terminal")
                                         .test_support()
                                         .aria_label(terminal_label.clone())
                                         .min_w_0()
-                                        .overflow_hidden()
-                                        .whitespace_nowrap()
-                                        .truncate()
+                                        .max_w(px(160.0))
+                                        .items_center()
+                                        .gap(px(SPACE_1))
                                         .px(px(6.0))
                                         .py(px(2.0))
                                         .rounded(palette.radius_badge())
-                                        .bg(if terminal_title.is_some() {
-                                            palette.accent_soft
-                                        } else {
-                                            palette.bg_4
+                                        .bg(linked_bg)
+                                        .text_size(palette.font_micro())
+                                        .text_color(linked_fg)
+                                        .tooltip(move |window, cx| {
+                                            Tooltip::new(linked_tip.clone()).build(window, cx)
                                         })
-                                        .text_size(px(FONT_MICRO_PX))
-                                        .text_color(if terminal_title.is_some() {
-                                            palette.accent
-                                        } else {
-                                            palette.text_muted
-                                        })
-                                        .child(terminal_label),
-                                )
+                                        .child(
+                                            Icon::new(LucideIcon::Terminal)
+                                                .size(px(11.0))
+                                                .flex_shrink_0(),
+                                        )
+                                        .child(
+                                            div()
+                                                .min_w_0()
+                                                .overflow_hidden()
+                                                .whitespace_nowrap()
+                                                .truncate()
+                                                .child(terminal_label),
+                                        )
+                                })
                                 .child(div().flex_1())
                                 .when(busy, |el| {
                                     el.child(
@@ -1163,12 +1345,12 @@ fn render_empty_state(lang: pipit_core::ResolvedLanguage, palette: &UiSemanticPa
                 .child(
                     Icon::new(LucideIcon::Sparkles)
                         .size(px(16.0))
-                        .text_color(palette.accent),
+                        .text_color(palette.accent_ink(palette.sidebar.blend(palette.accent_soft))),
                 ),
         )
         .child(
             div()
-                .text_size(px(FONT_ITEM_PX))
+                .text_size(palette.font_item())
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(palette.text_primary)
                 .child(tr(lang, "Ask about this terminal", "询问当前终端或排查问题")),
@@ -1176,8 +1358,8 @@ fn render_empty_state(lang: pipit_core::ResolvedLanguage, palette: &UiSemanticPa
         .child(
             div()
                 .text_center()
-                .text_size(px(FONT_CAPTION_PX))
-                .line_height(px(16.5))
+                .text_size(palette.font_caption())
+                .line_height(palette.style.line_height(16.5))
                 .text_color(palette.text_muted)
                 .child(tr(
                     lang,
@@ -1194,10 +1376,13 @@ fn assistant_markdown(
 ) -> TextView {
     let fg = palette.text_primary;
     let muted = palette.text_muted;
-    let accent = palette.accent;
+    let accent = palette.accent_ink(palette.bg_2);
     let border = palette.border_hairline;
     let code_bg = palette.bg_4;
     let is_dark = palette.is_dark;
+    let h1_size = palette.font_subtitle();
+    let h2_size = palette.font_body();
+    let h3_size = palette.font_item();
     TextView::markdown(id, text.replace("![", "["))
         .style(
             TextViewStyle::default()
@@ -1217,15 +1402,15 @@ fn assistant_markdown(
                     StyleRefinement::default()
                         .text_color(fg)
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_size(px(match level {
-                            1 => 14.0,
-                            2 => 13.0,
-                            _ => 12.0,
-                        }))
+                        .text_size(match level {
+                            1 => h1_size,
+                            2 => h2_size,
+                            _ => h3_size,
+                        })
                 }),
         )
-        .text_size(px(FONT_ITEM_PX))
-        .line_height(px(18.5))
+        .text_size(palette.font_item())
+        .line_height(palette.style.line_height(18.5))
         .markdown_raw_html(false)
         .link(|_, _| None)
 }
@@ -1333,6 +1518,7 @@ mod tests {
         AppShell, Conversation, MarkdownSection, RightRailTool, UiSemanticPalette,
         assistant_markdown, is_shell_language, parse_markdown_sections,
     };
+    use crate::shell::ActiveModal;
 
     #[gpui_kit::test]
     fn assistant_inline_code_background_follows_theme_changes(cx: &mut TestAppContext) {
@@ -1400,6 +1586,67 @@ mod tests {
         fn protocol_label(&self) -> &'static str {
             "SSH"
         }
+    }
+
+    #[derive(Default)]
+    struct CommandTransport(parking_lot::Mutex<Vec<Vec<u8>>>);
+    impl pipit_core::TerminalTransport for CommandTransport {
+        fn write(&self, bytes: &[u8]) -> pipit_core::CoreResult<()> {
+            self.0.lock().push(bytes.to_vec());
+            Ok(())
+        }
+        fn resize(&self, _: pipit_core::TerminalSize) -> pipit_core::CoreResult<()> { Ok(()) }
+        fn take_output_rx(&self) -> Option<tokio::sync::mpsc::Receiver<pipit_core::TransportOutput>> { None }
+        fn close(&self) -> pipit_core::CoreResult<()> { Ok(()) }
+        fn protocol_label(&self) -> &'static str { "SSH" }
+    }
+
+    #[gpui_kit::test]
+    fn assistant_execution_requires_confirmation_and_keeps_the_original_target(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let directory = tempfile::tempdir().unwrap();
+        let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
+        let vault = Arc::new(pipit_vault::VaultService::open(&directory.path().join("vault.db")).unwrap());
+        vault.initialize("assistant fixture").unwrap();
+        let settings = Arc::new(pipit_core::SettingsStore::open(directory.path().join("settings.json")));
+        settings.update(|settings| { settings.language = pipit_core::AppLanguage::En; settings.reduce_motion = true; }).unwrap();
+        let (shell, cx) = cx.add_window_view(|window, cx| AppShell::new(
+            Arc::new(pipit_core::SessionRegistry::new()), vault, settings,
+            Arc::new(RwLock::new(crate::ThemeRegistry::new())), runtime.handle().clone(), window, cx,
+        ));
+        let first = Arc::new(CommandTransport::default());
+        let second = Arc::new(CommandTransport::default());
+        let target = cx.update(|window, cx| shell.update(cx, |shell, cx| {
+            shell.mount_terminal_transport("first".into(), None, None, first.clone(), pipit_core::TerminalSize::default(), None, window, cx);
+            let target = shell.active_session.unwrap();
+            shell.mount_terminal_transport("second".into(), None, None, second.clone(), pipit_core::TerminalSize::default(), None, window, cx);
+            shell.confirm_assistant_command(Some(target), "echo reviewed", window, cx);
+            target
+        }));
+        cx.update(|_, cx| {
+            assert!(matches!(
+                shell.read(cx).active_modal,
+                Some(ActiveModal::ConfirmPrompt { .. })
+            ));
+        });
+        assert!(first.0.lock().is_empty());
+        cx.update(|window, cx| {
+            shell.update(cx, |shell, cx| {
+                shell.resolve_confirmation(false, window, cx)
+            });
+        });
+        cx.run_until_parked();
+        assert!(first.0.lock().is_empty());
+        cx.update(|window, cx| shell.update(cx, |shell, cx| shell.confirm_assistant_command(Some(target), "echo reviewed", window, cx)));
+        cx.update(|window, cx| {
+            shell.update(cx, |shell, cx| {
+                shell.resolve_confirmation(true, window, cx)
+            });
+        });
+        cx.run_until_parked();
+        assert_eq!(*first.0.lock(), vec![b"echo reviewed\r".to_vec()]);
+        assert!(second.0.lock().is_empty());
+        cx.update(|_, cx| shell.update(cx, |shell, _| shell.close_workspace_sessions()));
     }
 
     fn assert_linked_terminal_name(cx: &mut VisualTestContext, expected: &str) {

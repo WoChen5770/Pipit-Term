@@ -10,12 +10,12 @@ use gpui_kit::component::ThemeMode;
 use gpui_kit::*;
 use parking_lot::RwLock;
 use pipit_core::{SessionRegistry, SettingsStore};
+use pipit_ui::ui_theme::apply_ui_theme_from_settings;
 use pipit_ui::{
-    CloseTab, CrispIconAssets, CycleTheme, EditorWindowManager, FillCredential, FocusHostsHome,
-    NewGroup, NewHost, NewTab, OpenSettings, OpenSyncSettings, QuickConnect, Quit, SaveFile,
-    SettingsWindowManager, SplitDown, SplitRight, ThemeRegistry, ToggleAppearance, ToggleBroadcast,
-    ToggleCommandPalette, ToggleRecording, ToggleSearch, ToggleSftpDrawer, ToggleSidebar,
-    ToggleVaultLock, ZoomIn, ZoomOut, ZoomReset, apply_ui_theme_with_accent, tr,
+    CloseTab, CrispIconAssets, EditorWindowManager, FillCredential, FocusHostsHome, NewTab,
+    OpenSettings, QuickConnect, Quit, SaveFile, SettingsWindowManager, SplitDown, SplitRight,
+    ThemeRegistry, ToggleBroadcast, ToggleCommandPalette, ToggleRecording, ToggleSearch,
+    ToggleSftpDrawer, ToggleSidebar, ToggleVaultLock, ZoomIn, ZoomOut, ZoomReset,
 };
 use pipit_vault::{VaultService, default_vault_path};
 use tracing::info;
@@ -26,6 +26,20 @@ use pipit_app::external_handoff::{self, ServiceConfig, StartOutcome, WorkbenchCo
 use pipit_app::external_plugins::PluginManager;
 
 fn main() {
+    let mut raw_args = std::env::args_os();
+    if let Some(program) = raw_args.next() {
+        let invoked_as_mcp = std::path::Path::new(&program)
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .is_some_and(|stem| stem.eq_ignore_ascii_case("pipit-mcp"));
+        if invoked_as_mcp {
+            std::process::exit(pipit_mcp::run_cli(raw_args));
+        }
+        let rest: Vec<std::ffi::OsString> = raw_args.collect();
+        if rest.first().is_some_and(|arg| arg == "mcp") {
+            std::process::exit(pipit_mcp::run_cli(rest.into_iter().skip(1)));
+        }
+    }
     if let Some(result) = pipit_updater::apply_update_helper() {
         if let Err(error) = result {
             eprintln!("Update could not be applied: {error}");
@@ -144,14 +158,14 @@ fn main() {
             )
             .clone()
         };
-        apply_ui_theme_with_accent(
+        apply_ui_theme_from_settings(
             if initial_theme.is_dark {
                 ThemeMode::Dark
             } else {
                 ThemeMode::Light
             },
             &initial_theme,
-            initial_settings.accent_color,
+            &initial_settings,
             cx,
         );
 
@@ -221,110 +235,10 @@ fn main() {
             KeyBinding::new("alt-f4", Quit, None),
         ]);
 
-        cx.set_menus(vec![
-            Menu {
-                name: "Pipit Term".into(),
-                items: vec![
-                    MenuItem::action(tr(initial_lang, "Settings...", "偏好设置..."), OpenSettings),
-                    MenuItem::separator(),
-                    MenuItem::action(
-                        tr(
-                            initial_lang,
-                            "Lock Workspace / Unlock Vault",
-                            "锁定工作台 / 解锁保险库",
-                        ),
-                        ToggleVaultLock,
-                    ),
-                    MenuItem::action(
-                        tr(initial_lang, "Cloud Sync Settings...", "云同步设置..."),
-                        OpenSyncSettings,
-                    ),
-                    MenuItem::action(
-                        tr(
-                            initial_lang,
-                            "Toggle Light / Dark Appearance",
-                            "切换浅色 / 深色外观",
-                        ),
-                        ToggleAppearance,
-                    ),
-                    MenuItem::action(
-                        tr(initial_lang, "Cycle Theme", "切换下一个主题"),
-                        CycleTheme,
-                    ),
-                    MenuItem::separator(),
-                    MenuItem::action(tr(initial_lang, "Quit Pipit Term", "退出 Pipit Term"), Quit),
-                ],
-                disabled: false,
-            },
-            Menu {
-                name: tr(initial_lang, "Shell", "终端").into(),
-                items: vec![
-                    MenuItem::action(
-                        tr(initial_lang, "Quick Connect...", "快速连接..."),
-                        QuickConnect,
-                    ),
-                    MenuItem::action(
-                        tr(initial_lang, "Command Palette...", "命令面板..."),
-                        ToggleCommandPalette,
-                    ),
-                    MenuItem::action(
-                        tr(initial_lang, "Fill Credential...", "填充凭据..."),
-                        FillCredential,
-                    ),
-                    MenuItem::action(
-                        tr(initial_lang, "Open Remote Files", "打开远程文件"),
-                        ToggleSftpDrawer,
-                    ),
-                    MenuItem::action(
-                        tr(
-                            initial_lang,
-                            "Start / Stop Session Recording",
-                            "开始 / 停止会话录像",
-                        ),
-                        ToggleRecording,
-                    ),
-                    MenuItem::separator(),
-                    MenuItem::action(tr(initial_lang, "New Local Tab", "新建本地标签"), NewTab),
-                    MenuItem::action(
-                        tr(initial_lang, "Split Horizontally", "向右分屏"),
-                        SplitRight,
-                    ),
-                    MenuItem::action(tr(initial_lang, "Split Vertically", "向下分屏"), SplitDown),
-                    MenuItem::separator(),
-                    MenuItem::action(tr(initial_lang, "New Host...", "新建主机..."), NewHost),
-                    MenuItem::action(
-                        tr(initial_lang, "New Host Group...", "新建主机分组..."),
-                        NewGroup,
-                    ),
-                    MenuItem::separator(),
-                    MenuItem::action(tr(initial_lang, "Close Tab", "关闭标签"), CloseTab),
-                ],
-                disabled: false,
-            },
-            Menu {
-                name: tr(initial_lang, "View", "视图").into(),
-                items: vec![
-                    MenuItem::action(tr(initial_lang, "Hosts Home", "主机首页"), FocusHostsHome),
-                    MenuItem::action(
-                        tr(initial_lang, "Toggle Left Panel", "开关左侧边栏"),
-                        ToggleSidebar,
-                    ),
-                    MenuItem::action(
-                        tr(initial_lang, "Toggle Broadcast Input", "开关多窗格广播输入"),
-                        ToggleBroadcast,
-                    ),
-                    MenuItem::action(
-                        tr(initial_lang, "Find in Terminal", "在终端中查找"),
-                        ToggleSearch,
-                    ),
-                    MenuItem::separator(),
-                    MenuItem::action(tr(initial_lang, "Zoom In", "放大字号"), ZoomIn),
-                    MenuItem::action(tr(initial_lang, "Zoom Out", "缩小字号"), ZoomOut),
-                    MenuItem::action(tr(initial_lang, "Reset Zoom", "重置字号"), ZoomReset),
-                ],
-                disabled: false,
-            },
-        ]);
+        cx.set_menus(pipit_ui::shell::build_app_menus(
+            initial_lang,
+            initial_settings.vault_security.workspace_lock_enabled,
+        ));
 
         MainWindow::init(registry, vault, settings_store, themes, tokio_handle, cx);
         MainWindow::open(cx).expect("failed to open Pipit Term main window");

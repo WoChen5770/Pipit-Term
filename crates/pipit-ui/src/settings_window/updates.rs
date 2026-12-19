@@ -2,7 +2,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui_kit::base::Disableable;
-use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::button::ButtonVariants;
+use pipit_ui_controls::Button;
 use gpui_kit::component::{Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -10,11 +11,11 @@ use pipit_core::{ResolvedLanguage, SettingsStore};
 use pipit_updater::{AvailableRelease, PendingUpdate, Updater};
 use tokio::runtime::Handle;
 
-use crate::design_tokens::{FONT_CAPTION_PX, FONT_ITEM_PX, SPACE_2};
+use crate::design_tokens::SPACE_2;
 use crate::i18n::tr;
 use crate::ui_kit::{
-    StatusChip, inset_group_card, inset_group_divider, segmented_option, segmented_shell,
-    setting_group_title, setting_row, small_switch, status_chip,
+    StatusChip, inset_group_card, inset_group_divider, segmented_option_with_state,
+    segmented_shell, setting_group_title, setting_row, small_switch, status_chip,
 };
 use crate::ui_theme::UiSemanticPalette;
 
@@ -50,12 +51,20 @@ fn localize_update_error(raw: &str, lang: ResolvedLanguage) -> String {
     let lower = raw.to_ascii_lowercase();
     if lower.contains("no configured") || lower.contains("signing key") {
         "当前构建未配置更新签名密钥，无法检查更新。".into()
+    } else if lower.contains("source is invalid") {
+        "更新源地址配置无效，请联系维护者或检查构建配置。".into()
     } else if lower.contains("unavailable") || lower.contains("not configured") {
         "当前更新源不可用，请稍后重试或切换镜像源。".into()
+    } else if lower.contains("manifest is invalid") || lower.contains("does not include this platform") {
+        "更新清单无效，或当前版本未包含此平台的安装包。".into()
     } else if lower.contains("signature") || lower.contains("verify") {
         "更新包签名校验失败，已中止安装。".into()
-    } else if lower.contains("sha-256") || lower.contains("integrity") {
+    } else if lower.contains("sha-256") || lower.contains("integrity") || lower.contains("size does not match") {
         "更新包完整性校验失败，已中止安装。".into()
+    } else if lower.contains("release has changed") {
+        "远程发布版本已变更，请重新检查更新。".into()
+    } else if lower.contains("could not be prepared") {
+        "新版本安装包准备失败，请稍后重试。".into()
     } else if lower.contains("timeout") || lower.contains("timed out") {
         "检查更新超时，请检查网络连接。".into()
     } else if lower.contains("unsupported") || lower.contains("cannot be replaced") {
@@ -183,10 +192,11 @@ impl UpdatePanel {
 }
 
 impl Render for UpdatePanel {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let settings = self.settings.snapshot();
         let lang = settings.language.resolve();
         let palette = UiSemanticPalette::current(cx);
+        let is_narrow = f32::from(window.viewport_size().width) < 810.0;
         let section = v_flex().w_full().min_w_0().child(setting_group_title(
             tr(lang, "Software Updates", "软件更新"),
             &palette,
@@ -197,8 +207,8 @@ impl Render for UpdatePanel {
                     v_flex()
                         .w_full()
                         .min_w_0()
-                        .px(px(14.0))
-                        .py(px(11.0))
+                        .px(palette.style.inset_row_px())
+                        .py(palette.style.inset_row_py())
                         .gap(px(SPACE_2))
                         .child(
                             h_flex()
@@ -207,7 +217,7 @@ impl Render for UpdatePanel {
                                 .gap(px(SPACE_2))
                                 .child(
                                     div()
-                                        .text_size(px(FONT_ITEM_PX))
+                                        .text_size(palette.font_item())
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(palette.text_primary)
                                         .child(tr(lang, "Signed Update Feed", "签名更新源")),
@@ -220,7 +230,7 @@ impl Render for UpdatePanel {
                         )
                         .child(
                             div()
-                                .text_size(px(FONT_CAPTION_PX))
+                                .text_size(palette.font_caption())
                                 .text_color(palette.text_muted)
                                 .child(if lang.is_zh() && self.updater.is_none() {
                                     "此本地构建未配置签名更新源。".into()
@@ -236,14 +246,17 @@ impl Render for UpdatePanel {
             .updater
             .as_ref()
             .is_some_and(|updater| updater.mirror_available());
+        let checking = matches!(self.state, State::Checking);
         let busy = matches!(
             self.state,
             State::Checking | State::Downloading | State::Downloaded(_)
         );
-        let actions = h_flex().gap(px(SPACE_2)).items_center().child(
+        let is_failed = matches!(self.state, State::Failed(_));
+        let actions = h_flex().flex_wrap().gap(px(SPACE_2)).items_center().child(
             Button::new("check-for-updates")
                 .small()
                 .outline()
+                .loading(checking)
                 .disabled(busy)
                 .label(tr(lang, "Check for Updates", "检查更新"))
                 .on_click(cx.listener(|panel, _, _, cx| panel.check(cx))),
@@ -291,20 +304,34 @@ impl Render for UpdatePanel {
                 Some(format!("v{}\n{}", release.version, release.notes)),
             ),
             State::Downloading => (
-                actions,
+                actions.child(
+                    Button::new("update-download")
+                        .small()
+                        .primary()
+                        .loading(true)
+                        .disabled(true)
+                        .label(tr(lang, "Downloading…", "下载中…")),
+                ),
                 status_chip(
-                    tr(lang, "Downloading", "下载中"),
+                    tr(lang, "Downloading…", "下载中…"),
                     StatusChip::Accent,
                     &palette,
                 ),
-                Some(tr(lang, "Downloading and verifying…", "正在下载并校验…").into()),
+                Some(
+                    tr(
+                        lang,
+                        "Downloading and verifying the signed update. Exact percentage progress is unavailable.",
+                        "正在下载并校验签名更新，当前无法获取精确百分比。",
+                    )
+                    .into(),
+                ),
             ),
             State::Downloaded(package) => (
                 actions.child(
                     Button::new("update-install")
                         .small()
                         .primary()
-                        .label(tr(lang, "Install and Restart", "安装并重启"))
+                        .label(tr(lang, "Install and Restart", "安装重启"))
                         .on_click(cx.listener(|panel, _, _, cx| panel.install(cx))),
                 ),
                 status_chip(format!("v{}", package.version), StatusChip::Ok, &palette),
@@ -326,8 +353,8 @@ impl Render for UpdatePanel {
                 div()
                     .w_full()
                     .min_w_0()
-                    .px(px(14.0))
-                    .py(px(11.0))
+                    .px(palette.style.inset_row_px())
+                    .py(palette.style.inset_row_py())
                     .child(setting_row(
                         tr(lang, "Check Automatically", "自动检查更新"),
                         "",
@@ -351,27 +378,28 @@ impl Render for UpdatePanel {
                     div()
                         .w_full()
                         .min_w_0()
-                        .px(px(14.0))
-                        .py(px(11.0))
+                        .px(palette.style.inset_row_px())
+                        .py(palette.style.inset_row_py())
                         .child(setting_row(
-                            tr(lang, "Update Channel", "更新源"),
+                            tr(lang, "Update Source", "更新源"),
                             "",
                             &palette,
-                            false,
+                            is_narrow,
                             segmented_shell(&palette).children(
                                 [
                                     (false, tr(lang, "Official", "官方源")),
                                     (true, tr(lang, "Mirror", "国内镜像")),
                                 ]
                                 .map(|(mirror, label)| {
-                                    let opt = segmented_option(
+                                    let opt = segmented_option_with_state(
                                         ("update-source", usize::from(mirror)),
                                         label,
                                         mirror == settings.update_prefer_mirror,
+                                        busy,
                                         &palette,
                                     );
                                     if busy {
-                                        opt.opacity(0.5)
+                                        opt
                                     } else {
                                         opt.on_click(cx.listener(move |panel, _, _, cx| {
                                             if let Err(error) = panel.settings.update(|settings| {
@@ -395,12 +423,13 @@ impl Render for UpdatePanel {
                     .w_full()
                     .min_w_0()
                     .gap(px(SPACE_2))
-                    .px(px(14.0))
-                    .py(px(11.0))
+                    .px(palette.style.inset_row_px())
+                    .py(palette.style.inset_row_py())
                     .child(
                         h_flex()
                             .w_full()
                             .min_w_0()
+                            .flex_wrap()
                             .items_center()
                             .justify_between()
                             .gap(px(SPACE_2))
@@ -417,11 +446,23 @@ impl Render for UpdatePanel {
                                 .overflow_y_scroll()
                                 .p(px(SPACE_2))
                                 .rounded(palette.radius_control())
-                                .bg(palette.bg_2)
+                                .bg(if is_failed {
+                                    palette.danger_bg
+                                } else {
+                                    palette.bg_2
+                                })
                                 .border_1()
-                                .border_color(palette.border_hairline)
-                                .text_size(px(FONT_CAPTION_PX))
-                                .text_color(palette.text_secondary)
+                                .border_color(if is_failed {
+                                    palette.danger_dot.opacity(0.45)
+                                } else {
+                                    palette.border_hairline
+                                })
+                                .text_size(palette.font_caption())
+                                .text_color(if is_failed {
+                                    palette.danger_fg
+                                } else {
+                                    palette.text_secondary
+                                })
                                 .child(status),
                         )
                     }),

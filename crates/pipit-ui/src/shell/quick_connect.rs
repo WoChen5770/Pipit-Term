@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use gpui_kit::component::button::Button;
+use pipit_ui_controls::Button;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::{Icon, IconName, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -11,7 +11,8 @@ use pipit_core::{
 };
 use uuid::Uuid;
 
-use crate::design_tokens::{FONT_CAPTION_PX, SPACE_1, SPACE_2, SPACE_3, SPACE_4};
+use crate::actions::ui_mono_font;
+use crate::design_tokens::{SPACE_1, SPACE_2, SPACE_3, SPACE_4};
 use crate::i18n::tr;
 use crate::ui_kit::{StatusChip, kbd_cap, modal_shell, small_input, status_chip};
 use crate::ui_theme::UiSemanticPalette;
@@ -158,7 +159,7 @@ impl AppShell {
             name: tr(lang, "Temporary SSH", "临时 SSH").to_owned(),
             destination: format!("SSH · {}", ssh.display_label()),
             target: QuickConnectTarget::TemporarySsh(ssh),
-            source: String::new(),
+            source: tr(lang, "Quick SSH", "临时连接").to_owned(),
         });
         if temporary {
             return temporary_result.into_iter().collect();
@@ -172,9 +173,14 @@ impl AppShell {
             .filter(|session| session.state.is_active() && self.panels.contains_key(&session.id))
             .filter(|session| !open_files || self.session_supports_sftp(session.id))
             .filter_map(|session| {
+                let protocol = match session.protocol_label.as_str() {
+                    "Local PTY" => tr(lang, "Local PTY", "本地终端"),
+                    "Workspace" => tr(lang, "Workspace", "工作区"),
+                    other => other,
+                };
                 let destination = match session.destination {
-                    Some(dest) => format!("{} · {}", session.protocol_label, dest.address),
-                    None => session.protocol_label,
+                    Some(dest) => format!("{protocol} · {}", dest.address),
+                    None => protocol.to_owned(),
                 };
                 let candidate = Candidate {
                     target: QuickConnectTarget::Session(session.id),
@@ -439,6 +445,7 @@ impl AppShell {
         let candidate_count = candidates.len();
         let selected = selected_index(&candidates, selected);
         // `56px` search header: accent command icon, title, ESC cap, then the input.
+        let soft_accent_ink = palette.accent_ink(palette.popover.blend(palette.accent_soft));
         let header = v_flex()
             .w_full()
             .min_w_0()
@@ -473,7 +480,7 @@ impl AppShell {
                                             IconName::Search
                                         })
                                         .xsmall()
-                                        .text_color(palette.accent),
+                                        .text_color(soft_accent_ink),
                                     ),
                             )
                             .child(
@@ -482,7 +489,7 @@ impl AppShell {
                                     .min_w_0()
                                     .whitespace_nowrap()
                                     .truncate()
-                                    .text_sm()
+                                    .text_size(palette.font_subtitle())
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(palette.text_primary)
                                     .child(if open_files {
@@ -504,10 +511,11 @@ impl AppShell {
                                     Button::new("quick-connect-mode")
                                         .small()
                                         .outline()
+                                        .rounded(palette.radius_control())
                                         .label(if temporary {
                                             tr(lang, "Search hosts", "搜索主机")
                                         } else {
-                                            tr(lang, "Temporary SSH", "临时 SSH")
+                                            tr(lang, "Temporary SSH", "临时连接")
                                         })
                                         .on_click(cx.listener(move |this, _, window, cx| {
                                             this.show_quick_connect(!temporary, window, cx);
@@ -522,6 +530,7 @@ impl AppShell {
             .when_some(
                 parsed_target_chip(&candidates, lang),
                 |el, (parts, label)| {
+                    let host_index = parts.len().saturating_sub(2);
                     el.child(
                         h_flex()
                             .id("quick-connect-parsed-preview")
@@ -537,36 +546,38 @@ impl AppShell {
                             .border_1()
                             .border_color(palette.border_hairline)
                             .aria_label(label)
-                            .children(parts.into_iter().map(|part| {
-                                if part.starts_with(':') {
-                                    div()
-                                        .flex_shrink_0()
-                                        .font_family(crate::actions::ui_mono_font())
-                                        .text_size(px(FONT_CAPTION_PX))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(palette.accent)
-                                        .child(part)
-                                        .into_any_element()
-                                } else {
-                                    h_flex()
-                                        .flex_shrink_0()
-                                        .items_center()
-                                        .gap(px(SPACE_1))
-                                        .child(
+                            .children(parts.into_iter().enumerate().map(|(index, part)| {
+                                let is_port = part.starts_with(':');
+                                let is_host = !is_port && index == host_index;
+                                h_flex()
+                                    .items_center()
+                                    .gap(px(SPACE_1))
+                                    .when(is_host, |item| item.min_w_0())
+                                    .when(!is_host, |item| item.flex_shrink_0())
+                                    .when(index > 0, |item| {
+                                        item.child(
                                             div()
+                                                .flex_shrink_0()
                                                 .size(px(3.0))
                                                 .rounded_full()
                                                 .bg(palette.text_faint),
                                         )
-                                        .child(
-                                            div()
-                                                .font_family(crate::actions::ui_mono_font())
-                                                .text_size(px(FONT_CAPTION_PX))
-                                                .text_color(palette.text_secondary)
-                                                .child(part),
-                                        )
-                                        .into_any_element()
-                                }
+                                    })
+                                    .child(
+                                        div()
+                                            .when(is_host, |text| text.min_w_0().truncate())
+                                            .when(!is_host, |text| text.flex_shrink_0())
+                                            .font_family(ui_mono_font())
+                                            .text_size(palette.font_caption())
+                                            .when(is_port, |text| {
+                                                text.font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(soft_accent_ink)
+                                            })
+                                            .when(!is_port, |text| {
+                                                text.text_color(palette.text_secondary)
+                                            })
+                                            .child(part),
+                                    )
                             })),
                     )
                 },
@@ -602,7 +613,7 @@ impl AppShell {
             body = body.child(
                 div()
                     .p(px(SPACE_3))
-                    .text_sm()
+                    .text_size(palette.font_body())
                     .text_color(palette.text_muted)
                     .child(status),
             );
@@ -628,7 +639,7 @@ impl AppShell {
                         .px(px(SPACE_2))
                         .pt(px(SPACE_1))
                         .pb(px(2.0))
-                        .text_size(px(FONT_CAPTION_PX))
+                        .text_size(palette.font_caption())
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(palette.text_muted)
                         .child(candidate_group_label(group, lang)),
@@ -648,7 +659,7 @@ impl AppShell {
                     .py(px(SPACE_2))
                     .rounded(palette.radius_control())
                     .when(highlighted, |row| row.bg(palette.accent_soft))
-                    .hover(|row| row.bg(palette.accent_soft))
+                    .when(!highlighted, |row| row.hover(|row| row.bg(palette.hover)))
                     .cursor_pointer()
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.execute_quick_connect(target.clone(), window, cx);
@@ -671,7 +682,7 @@ impl AppShell {
                                 if highlighted {
                                     palette.accent_fg
                                 } else {
-                                    palette.accent
+                                    soft_accent_ink
                                 },
                             )),
                     )
@@ -685,7 +696,7 @@ impl AppShell {
                                     .min_w_0()
                                     .whitespace_nowrap()
                                     .truncate()
-                                    .text_sm()
+                                    .text_size(palette.font_body())
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(palette.text_primary)
                                     .child(candidate.name),
@@ -695,7 +706,7 @@ impl AppShell {
                                     .min_w_0()
                                     .whitespace_nowrap()
                                     .truncate()
-                                    .text_size(px(FONT_CAPTION_PX))
+                                    .text_size(palette.font_caption())
                                     .text_color(palette.text_muted)
                                     .child(candidate.destination),
                             ),
@@ -705,15 +716,17 @@ impl AppShell {
                             .flex_shrink_0()
                             .items_center()
                             .gap(px(SPACE_1))
-                            .child(status_chip(
-                                candidate.source,
-                                if highlighted {
-                                    StatusChip::Accent
-                                } else {
-                                    StatusChip::Neutral
-                                },
-                                &palette,
-                            ))
+                            .when(!candidate.source.is_empty(), |row| {
+                                row.child(status_chip(
+                                    candidate.source,
+                                    if highlighted {
+                                        StatusChip::Accent
+                                    } else {
+                                        StatusChip::Neutral
+                                    },
+                                    &palette,
+                                ))
+                            })
                             .when(highlighted, |el| el.child(kbd_cap("↵", false, &palette))),
                     ),
             );
@@ -732,11 +745,10 @@ impl AppShell {
                     .gap(px(SPACE_1))
                     .child(kbd_cap("↑↓", false, &palette))
                     .child(kbd_cap("↵", false, &palette))
-                    .child(kbd_cap("Tab", false, &palette))
                     .child(
                         div()
                             .pl(px(SPACE_1))
-                            .text_size(px(FONT_CAPTION_PX))
+                            .text_size(palette.font_caption())
                             .text_color(palette.text_muted)
                             .child(tr(lang, "Navigate · Open / Connect", "选择 · 打开 / 连接")),
                     ),
@@ -744,11 +756,16 @@ impl AppShell {
             .child(
                 div()
                     .flex_shrink_0()
-                    .text_size(px(FONT_CAPTION_PX))
+                    .font_family(ui_mono_font())
+                    .text_size(palette.font_caption())
                     .text_color(palette.text_muted)
                     .child(format!(
                         "{candidate_count} {}",
-                        tr(lang, "entries", "个条目")
+                        if candidate_count == 1 {
+                            tr(lang, "entry", "个条目")
+                        } else {
+                            tr(lang, "entries", "个条目")
+                        }
                     )),
             )
             .into_any_element();
@@ -772,11 +789,13 @@ const GROUP_ACTIVE: u8 = 0;
 const GROUP_RECENT: u8 = 1;
 const GROUP_OTHER: u8 = 2;
 const GROUP_SNIPPETS: u8 = 3;
+const GROUP_TEMPORARY: u8 = 4;
 
 fn candidate_group(candidate: &Candidate) -> u8 {
     match &candidate.target {
         QuickConnectTarget::Snippet(_) => GROUP_SNIPPETS,
-        QuickConnectTarget::Session(_) | QuickConnectTarget::TemporarySsh(_) => GROUP_ACTIVE,
+        QuickConnectTarget::Session(_) => GROUP_ACTIVE,
+        QuickConnectTarget::TemporarySsh(_) => GROUP_TEMPORARY,
         _ if candidate.source.contains("RECENT")
             || candidate.source.contains("Recent")
             || candidate.source.contains("最近") =>
@@ -789,16 +808,17 @@ fn candidate_group(candidate: &Candidate) -> u8 {
 
 fn candidate_group_label(group: u8, lang: pipit_core::ResolvedLanguage) -> &'static str {
     match group {
-        GROUP_ACTIVE => tr(lang, "ACTIVE", "活跃"),
-        GROUP_RECENT => tr(lang, "RECENT", "最近"),
-        GROUP_SNIPPETS => tr(lang, "SNIPPETS", "快捷片段"),
-        _ => tr(lang, "SAVED HOSTS", "已保存主机"),
+        GROUP_ACTIVE => tr(lang, "Active Sessions", "活跃会话"),
+        GROUP_RECENT => tr(lang, "Recent Connections", "最近连接"),
+        GROUP_SNIPPETS => tr(lang, "Snippets", "快捷片段"),
+        GROUP_TEMPORARY => tr(lang, "Quick Connect", "临时连接"),
+        _ => tr(lang, "Saved Hosts", "已保存主机"),
     }
 }
 
 fn group_icon(group: u8) -> IconName {
     match group {
-        GROUP_ACTIVE => IconName::SquareTerminal,
+        GROUP_ACTIVE | GROUP_TEMPORARY => IconName::SquareTerminal,
         GROUP_RECENT => IconName::Globe,
         GROUP_SNIPPETS => IconName::FileText,
         _ => IconName::Folder,
@@ -834,7 +854,7 @@ fn quick_connect_placeholder(lang: pipit_core::ResolvedLanguage, temporary: bool
         tr(
             lang,
             "Search hosts / snippets or type user@host:port",
-            "搜索主机 / 片段，或输入 user@host:port",
+            "搜索主机 / 快捷片段，或输入 user@host:port",
         )
     }
 }

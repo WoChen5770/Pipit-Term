@@ -3,7 +3,9 @@ use std::sync::Arc;
 use chrono::{DateTime, Local};
 use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::base::Disableable;
-use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::button::ButtonVariants;
+use pipit_ui_controls::Button;
+use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::component::{Icon, IconName, Sizable, h_flex, v_flex};
@@ -18,10 +20,11 @@ use super::file_transfers::SftpUploadKind;
 use super::sftp_auto_refresh::SftpAutoRefresh;
 use super::{ActiveModal, AppShell};
 use crate::actions::ui_mono_font;
-use crate::design_tokens::{FONT_CAPTION_PX, FONT_MICRO_PX, SPACE_1, SPACE_2};
+use crate::design_tokens::{SPACE_1, SPACE_2};
 use crate::i18n::tr;
 use crate::ui_kit::{
-    ProgressTone, StatusChip, modal_shell, progress_bar, small_input, status_chip,
+    ConfirmAction, ConfirmTone, ProgressTone, StatusChip, modal_header_title, modal_shell,
+    progress_bar, protocol_badge, small_input, status_chip,
 };
 use crate::ui_theme::UiSemanticPalette;
 
@@ -142,10 +145,25 @@ impl SftpMenuAction {
             Self::OpenExternal => IconName::ExternalLink,
             Self::Download => IconName::ArrowDown,
             Self::CdInTerminal | Self::InsertPath => IconName::SquareTerminal,
-            Self::CopyPath => IconName::BookOpen,
-            Self::Rename => IconName::Settings2,
+            Self::CopyPath => IconName::Copy,
+            Self::Rename => IconName::Replace,
             Self::Permissions => IconName::Settings,
             Self::Delete => IconName::Delete,
+        }
+    }
+
+    #[allow(dead_code)]
+    pub(super) fn lucide_icon(self) -> LucideIcon {
+        match self {
+            Self::OpenDir => LucideIcon::FolderOpen,
+            Self::EditText => LucideIcon::FileText,
+            Self::OpenExternal => LucideIcon::ExternalLink,
+            Self::Download => LucideIcon::ArrowDown,
+            Self::CdInTerminal | Self::InsertPath => LucideIcon::SquareTerminal,
+            Self::CopyPath => LucideIcon::Copy,
+            Self::Rename => LucideIcon::Pencil,
+            Self::Permissions => LucideIcon::Settings,
+            Self::Delete => LucideIcon::Delete,
         }
     }
 
@@ -236,7 +254,7 @@ impl SftpBlankMenuAction {
             Self::NewFolder => IconName::Folder,
             Self::Upload => IconName::ArrowUp,
             Self::CdInTerminal => IconName::SquareTerminal,
-            Self::CopyPath => IconName::BookOpen,
+            Self::CopyPath => IconName::Copy,
             Self::Refresh => IconName::RefreshCw,
             Self::ToggleHidden => {
                 if show_hidden {
@@ -368,6 +386,17 @@ impl SftpBrowser {
             _path_subscription: path_subscription,
             _name_subscription: name_subscription,
         }
+    }
+
+    pub(super) fn refresh_placeholder(
+        &self,
+        lang: ResolvedLanguage,
+        window: &mut Window,
+        cx: &mut Context<AppShell>,
+    ) {
+        self.query.update(cx, |query, cx| {
+            query.set_placeholder(tr(lang, "Filter…", "筛选…"), window, cx);
+        });
     }
 
     /// Remember whether a completed request may replace the current path draft.
@@ -513,13 +542,13 @@ fn resolve_sftp_path_input(
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct SftpPathCrumb {
-    label: String,
-    path: String,
+pub(super) struct SftpPathCrumb {
+    pub(super) label: String,
+    pub(super) path: String,
 }
 
 /// Split an absolute remote directory into clickable breadcrumb segments.
-fn sftp_path_crumbs(cwd: &str) -> Vec<SftpPathCrumb> {
+pub(super) fn sftp_path_crumbs(cwd: &str) -> Vec<SftpPathCrumb> {
     if !cwd.starts_with('/') {
         let trimmed = cwd.trim();
         if trimmed.is_empty() {
@@ -550,7 +579,7 @@ const SFTP_PATH_VISIBLE_TAIL: usize = 3;
 const SFTP_PATH_ALL_VISIBLE_LIMIT: usize = 4;
 
 /// Keep the current directory and its closest ancestors visible, collapsing the rest behind `…`.
-fn visible_sftp_path_crumbs(crumbs: &[SftpPathCrumb]) -> (Vec<SftpPathCrumb>, Vec<SftpPathCrumb>) {
+pub(super) fn visible_sftp_path_crumbs(crumbs: &[SftpPathCrumb]) -> (Vec<SftpPathCrumb>, Vec<SftpPathCrumb>) {
     if crumbs.len() <= SFTP_PATH_ALL_VISIBLE_LIMIT + 1 {
         return (Vec::new(), crumbs.to_vec());
     }
@@ -562,46 +591,111 @@ fn visible_sftp_path_crumbs(crumbs: &[SftpPathCrumb]) -> (Vec<SftpPathCrumb>, Ve
     (hidden, visible)
 }
 
-pub(super) fn sftp_entry_icon(entry: &SftpEntry, palette: &UiSemanticPalette) -> (IconName, Hsla) {
-    if entry.is_dir {
-        // Obsidian Aurora: folders are always drawn in the live accent so the tree reads as
-        // navigation rather than content.
-        return (IconName::Folder, palette.accent);
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FileEntryIconKind {
+    Folder,
+    Symlink,
+    Config,
+    Script,
+    Code,
+    Archive,
+    Image,
+    Binary,
+    Document,
+    File,
+}
+
+fn file_entry_icon_kind(name: &str, is_dir: bool, is_symlink: bool) -> FileEntryIconKind {
+    if is_dir {
+        return FileEntryIconKind::Folder;
     }
-    if entry
-        .permissions
-        .is_some_and(|mode| (mode & 0o170000) == 0o120000)
-    {
-        return (IconName::ExternalLink, palette.info_fg);
+    if is_symlink {
+        return FileEntryIconKind::Symlink;
     }
-    let lower = entry.name.to_ascii_lowercase();
+    let lower = name.to_ascii_lowercase();
     if matches!(
         lower.as_str(),
         "dockerfile" | "makefile" | "cmakelists.txt" | "vagrantfile" | "justfile"
     ) {
-        return (IconName::Settings, palette.warning_fg);
+        return FileEntryIconKind::Config;
     }
     let ext = lower.rsplit_once('.').map(|(_, ext)| ext).unwrap_or("");
     match ext {
-        "sh" | "bash" | "zsh" | "fish" | "ps1" | "bat" | "cmd" => {
-            (IconName::SquareTerminal, palette.success_fg)
-        }
+        "sh" | "bash" | "zsh" | "fish" | "ps1" | "bat" | "cmd" => FileEntryIconKind::Script,
         "rs" | "py" | "js" | "ts" | "tsx" | "jsx" | "go" | "java" | "c" | "cpp" | "cc" | "h"
         | "hpp" | "rb" | "php" | "sql" | "html" | "css" | "scss" | "vue" | "svelte" | "lua"
-        | "kt" | "swift" => (IconName::BookOpen, palette.accent_ink(palette.card)),
+        | "kt" | "swift" => FileEntryIconKind::Code,
         "json" | "yaml" | "yml" | "toml" | "ini" | "conf" | "cfg" | "env" | "xml"
-        | "properties" | "service" | "socket" => (IconName::Settings, palette.warning_fg),
+        | "properties" | "service" | "socket" => FileEntryIconKind::Config,
         "zip" | "tar" | "gz" | "tgz" | "bz2" | "xz" | "7z" | "rar" | "zst" | "deb" | "rpm"
-        | "jar" | "war" => (IconName::Inbox, palette.danger_fg),
-        "png" | "jpg" | "jpeg" | "gif" | "svg" | "webp" | "ico" | "bmp" => {
-            (IconName::Palette, palette.accent_ink(palette.card))
-        }
+        | "jar" | "war" => FileEntryIconKind::Archive,
+        "png" | "jpg" | "jpeg" | "gif" | "svg" | "webp" | "ico" | "bmp" => FileEntryIconKind::Image,
         "db" | "sqlite" | "sqlite3" | "iso" | "img" | "bin" | "exe" | "so" | "dll" => {
-            (IconName::HardDrive, palette.text_secondary)
+            FileEntryIconKind::Binary
         }
-        "md" | "txt" | "log" | "csv" | "tsv" => (IconName::FileText, palette.text_secondary),
-        _ => (IconName::File, palette.text_muted),
+        "md" | "txt" | "log" | "csv" | "tsv" => FileEntryIconKind::Document,
+        _ => FileEntryIconKind::File,
     }
+}
+
+fn file_entry_icon_names(kind: FileEntryIconKind) -> (IconName, LucideIcon) {
+    match kind {
+        FileEntryIconKind::Folder => (IconName::Folder, LucideIcon::Folder),
+        FileEntryIconKind::Symlink => (IconName::ExternalLink, LucideIcon::ExternalLink),
+        FileEntryIconKind::Config => (IconName::Settings, LucideIcon::Settings),
+        FileEntryIconKind::Script => (IconName::SquareTerminal, LucideIcon::SquareTerminal),
+        FileEntryIconKind::Code => (IconName::FileText, LucideIcon::FileText),
+        FileEntryIconKind::Archive => (IconName::Inbox, LucideIcon::Inbox),
+        FileEntryIconKind::Image => (IconName::Palette, LucideIcon::Palette),
+        FileEntryIconKind::Binary => (IconName::HardDrive, LucideIcon::HardDrive),
+        FileEntryIconKind::Document => (IconName::FileText, LucideIcon::FileText),
+        FileEntryIconKind::File => (IconName::File, LucideIcon::File),
+    }
+}
+
+fn file_entry_icon_color(kind: FileEntryIconKind, palette: &UiSemanticPalette) -> Hsla {
+    match kind {
+        FileEntryIconKind::Folder => palette.accent,
+        FileEntryIconKind::Symlink => palette.info_fg,
+        FileEntryIconKind::Config => palette.warning_fg,
+        FileEntryIconKind::Script => palette.success_fg,
+        FileEntryIconKind::Code | FileEntryIconKind::Image => palette.accent_ink(palette.card),
+        FileEntryIconKind::Archive => palette.danger_fg,
+        FileEntryIconKind::Binary | FileEntryIconKind::Document => palette.text_secondary,
+        FileEntryIconKind::File => palette.text_muted,
+    }
+}
+
+fn sftp_entry_icon_kind(entry: &SftpEntry) -> FileEntryIconKind {
+    let is_symlink = entry
+        .permissions
+        .is_some_and(|mode| (mode & 0o170000) == 0o120000);
+    file_entry_icon_kind(&entry.name, entry.is_dir, is_symlink)
+}
+
+pub(super) fn file_entry_lucide_icon(
+    name: &str,
+    is_dir: bool,
+    palette: &UiSemanticPalette,
+) -> (LucideIcon, Hsla) {
+    let kind = file_entry_icon_kind(name, is_dir, false);
+    let (_, icon) = file_entry_icon_names(kind);
+    (icon, file_entry_icon_color(kind, palette))
+}
+
+pub(super) fn sftp_entry_lucide_icon(
+    entry: &SftpEntry,
+    palette: &UiSemanticPalette,
+) -> (LucideIcon, Hsla) {
+    let kind = sftp_entry_icon_kind(entry);
+    let (_, icon) = file_entry_icon_names(kind);
+    (icon, file_entry_icon_color(kind, palette))
+}
+
+pub(super) fn sftp_entry_icon(entry: &SftpEntry, palette: &UiSemanticPalette) -> (IconName, Hsla) {
+    let kind = sftp_entry_icon_kind(entry);
+    let (icon, _) = file_entry_icon_names(kind);
+    (icon, file_entry_icon_color(kind, palette))
 }
 
 pub(super) fn format_mode_octal(mode: u32) -> String {
@@ -928,16 +1022,13 @@ impl AppShell {
         let palette = UiSemanticPalette::current(cx);
         let header = v_flex()
             .gap(px(2.0))
+            .child(modal_header_title(
+                tr(lang, "Edit Permissions", "修改权限"),
+                &palette,
+            ))
             .child(
                 div()
-                    .text_sm()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(palette.text_primary)
-                    .child(tr(lang, "Edit Permissions", "修改权限")),
-            )
-            .child(
-                div()
-                    .text_xs()
+                    .text_size(palette.font_caption())
                     .truncate()
                     .font_family(ui_mono_font())
                     .text_color(palette.text_muted)
@@ -974,7 +1065,7 @@ impl AppShell {
                 .children(perms.iter().map(|(label, _)| {
                     div()
                         .flex_1()
-                        .text_xs()
+                        .text_size(palette.font_caption())
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(palette.text_muted)
                         .child(*label)
@@ -990,7 +1081,7 @@ impl AppShell {
                     .child(
                         div()
                             .w(px(76.0))
-                            .text_xs()
+                            .text_size(palette.font_item())
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(palette.text_primary)
                             .child(role_label),
@@ -1004,6 +1095,7 @@ impl AppShell {
                             .flex_1()
                             .items_center()
                             .cursor_pointer()
+                            .hover(|el| el.opacity(0.85))
                             .child(
                                 div()
                                     .size(px(18.0))
@@ -1053,11 +1145,12 @@ impl AppShell {
                 .w_full()
                 .items_center()
                 .gap(px(8.0))
-                .child(div().text_xs().text_color(palette.text_secondary).child(tr(
-                    lang,
-                    "Octal",
-                    "八进制",
-                )))
+                .child(
+                    div()
+                        .text_size(palette.font_item())
+                        .text_color(palette.text_secondary)
+                        .child(tr(lang, "Octal", "八进制")),
+                )
                 .child(
                     div()
                         .w(px(90.0))
@@ -1067,47 +1160,46 @@ impl AppShell {
                     div()
                         .px(px(7.0))
                         .py(px(3.0))
-                        .rounded(palette.radius_control())
+                        .rounded(palette.radius_badge())
                         .bg(palette.card)
                         .border_1()
                         .border_color(palette.border_subtle)
                         .font_family(ui_mono_font())
-                        .text_xs()
+                        .text_size(palette.font_caption())
                         .text_color(palette.text_secondary)
                         .child(format_mode_symbolic(mode)),
-                )
-                .child(
-                    h_flex()
-                        .ml_auto()
-                        .gap(px(4.0))
-                        .children(presets.into_iter().map(|(preset_mode, label)| {
-                            Button::new(SharedString::from(format!("sftp-perm-preset-{label}")))
-                                .xsmall()
-                                .map(|btn| {
-                                    if (mode & 0o7777) == preset_mode {
-                                        btn.primary()
-                                    } else {
-                                        btn.outline()
-                                    }
-                                })
-                                .label(label)
-                                .on_click(cx.listener(move |shell, _, window, cx| {
-                                    if let Some(ActiveModal::SftpPermissions {
-                                        mode,
-                                        mode_input,
-                                        ..
-                                    }) = shell.active_modal.as_mut()
-                                    {
-                                        *mode = preset_mode;
-                                        let formatted = format_mode_octal(preset_mode);
-                                        mode_input.update(cx, |input, cx| {
-                                            input.set_value(formatted, window, cx)
-                                        });
-                                        cx.notify();
-                                    }
-                                }))
-                        })),
                 ),
+        )
+        .child(
+            h_flex()
+                .w_full()
+                .justify_end()
+                .gap(px(4.0))
+                .children(presets.into_iter().map(|(preset_mode, label)| {
+                    Button::new(SharedString::from(format!("sftp-perm-preset-{label}")))
+                        .xsmall()
+                        .map(|btn| {
+                            if (mode & 0o7777) == preset_mode {
+                                btn.primary()
+                            } else {
+                                btn.outline()
+                            }
+                        })
+                        .label(label)
+                        .on_click(cx.listener(move |shell, _, window, cx| {
+                            if let Some(ActiveModal::SftpPermissions {
+                                mode, mode_input, ..
+                            }) = shell.active_modal.as_mut()
+                            {
+                                *mode = preset_mode;
+                                let formatted = format_mode_octal(preset_mode);
+                                mode_input.update(cx, |input, cx| {
+                                    input.set_value(formatted, window, cx)
+                                });
+                                cx.notify();
+                            }
+                        }))
+                })),
         );
 
         let target_path = entry.path.clone();
@@ -1227,7 +1319,7 @@ impl AppShell {
             .mt(px(SPACE_1))
             .rounded(palette.radius_control())
             .bg(palette.bg_2)
-            .border_t_1()
+            .border_1()
             .border_color(palette.border_hairline)
             .child(
                 h_flex()
@@ -1235,8 +1327,7 @@ impl AppShell {
                     .min_w_0()
                     .items_center()
                     .gap(px(SPACE_2))
-                    .font_family(ui_mono_font())
-                    .text_size(px(FONT_CAPTION_PX))
+                    .text_size(palette.font_caption())
                     .text_color(palette.text_secondary)
                     .child(
                         h_flex()
@@ -1244,14 +1335,14 @@ impl AppShell {
                             .items_center()
                             .gap(px(SPACE_1))
                             .child(
-                                Icon::new(IconName::ExternalLink)
+                                Icon::new(LucideIcon::ArrowLeftRight)
                                     .xsmall()
-                                    .text_color(palette.accent),
+                                    .text_color(palette.accent_ink(palette.bg_2)),
                             )
                             .child(tr(lang, "Transfers", "传输")),
                     )
                     .child(status_chip(
-                        format!("{active}"),
+                        format!("{} {active}", tr(lang, "Active", "进行中")),
                         if active > 0 {
                             StatusChip::Accent
                         } else {
@@ -1260,11 +1351,15 @@ impl AppShell {
                         palette,
                     ))
                     .when(failed > 0, |el| {
-                        el.child(status_chip(format!("{failed}"), StatusChip::Error, palette))
+                        el.child(status_chip(
+                            format!("{} {failed}", tr(lang, "Failed", "失败")),
+                            StatusChip::Error,
+                            palette,
+                        ))
                     })
                     .when(conflicts > 0, |el| {
                         el.child(status_chip(
-                            format!("{conflicts}"),
+                            format!("{} {conflicts}", tr(lang, "Conflict", "冲突")),
                             StatusChip::Warn,
                             palette,
                         ))
@@ -1298,7 +1393,9 @@ impl AppShell {
                     .child(
                         div()
                             .flex_shrink_0()
+                            .font_family(ui_mono_font())
                             .font_features(tabular_features())
+                            .text_size(palette.font_micro())
                             .child(format!("{} / {}", format_bytes(done), format_bytes(total))),
                     ),
             )
@@ -1316,6 +1413,8 @@ impl AppShell {
         let lang = self.lang();
         let palette = UiSemanticPalette::current(cx);
         let browser = &state.browser;
+        let protocol = state.sftp.as_ref()
+            .map_or(tr(lang, "Auto", "自动"), |service| service.protocol_label());
         let follow_cwd = state.follow_terminal_cwd;
         let cwd = state.sftp_navigation.cwd.clone();
         let crumbs = sftp_path_crumbs(&cwd);
@@ -1332,7 +1431,7 @@ impl AppShell {
                 .id("sftp-path-breadcrumb")
                 .flex_1()
                 .min_w_0()
-                .h(px(24.0))
+                .h(palette.style.control_h_sm())
                 .items_center()
                 .gap(px(1.0))
                 .overflow_hidden()
@@ -1362,7 +1461,12 @@ impl AppShell {
                                 .ghost()
                                 .xsmall()
                                 .flex_shrink_0()
-                                .label("…")
+                                .icon(IconName::Ellipsis)
+                                .accessibility_label(tr(
+                                    lang,
+                                    "More parent folders",
+                                    "更多上级目录",
+                                ))
                                 .tooltip(tr(lang, "More parent folders", "更多上级目录"))
                                 .dropdown_menu(move |menu, _, _| {
                                     hidden_paths.iter().fold(menu, |menu, path| {
@@ -1395,7 +1499,7 @@ impl AppShell {
                     .h(px(22.0))
                     .items_center()
                     .rounded(palette.radius_badge())
-                    .text_xs()
+                    .text_size(palette.font_caption())
                     .font_weight(if current {
                         FontWeight::SEMIBOLD
                     } else {
@@ -1489,24 +1593,32 @@ impl AppShell {
                 })
             });
 
+        let toggle_active_ink = palette.accent_ink(palette.bg_2.blend(palette.accent_soft));
         let sync_shell = cx.weak_entity();
         let sync = Button::new("sftp-sync")
-            .map(|b| if follow_cwd { b.secondary() } else { b.ghost() })
+            .ghost()
+            .when(follow_cwd, |b| {
+                b.bg(palette.accent_soft).text_color(toggle_active_ink)
+            })
             .xsmall()
             .tab_stop(true)
-            .icon(Icon::new(LucideIcon::Repeat2).xsmall())
+            .icon(
+                Icon::new(LucideIcon::Repeat2)
+                    .xsmall()
+                    .when(follow_cwd, |i| i.text_color(toggle_active_ink)),
+            )
             .accessibility_label(tr(lang, "Sync Paths", "同步路径"))
             .tooltip(tr(lang, "Sync Paths", "同步路径"))
             .dropdown_menu(move |menu, _, _| {
                 menu.item(sftp_menu_item(
                     &sync_shell,
-                    tr(lang, "Sync SFTP to Terminal Path", "SFTP 同步终端路径"),
+                    tr(lang, "Sync Files to Terminal Path", "文件同步终端路径"),
                     move |shell, _, cx| shell.sync_sftp_to_terminal_cwd(id, cx),
                 ))
                 .item(
                     sftp_menu_item(
                         &sync_shell,
-                        tr(lang, "Sync Terminal to SFTP Path", "终端同步 SFTP 路径"),
+                        tr(lang, "Sync Terminal to File Path", "终端同步文件路径"),
                         move |shell, window, cx| {
                             if let Some(directory) = shell.ready_sftp_directory(id) {
                                 shell.send_sftp_path(id, &directory, true, cx);
@@ -1522,7 +1634,7 @@ impl AppShell {
                         tr(
                             lang,
                             "Automatically Follow Terminal Path",
-                            "SFTP 路径自动跟随终端",
+                            "文件路径自动跟随终端",
                         ),
                         move |shell, _, cx| shell.toggle_sftp_follow_cwd(id, cx),
                     )
@@ -1535,16 +1647,7 @@ impl AppShell {
             .min_w_0()
             .gap(px(SPACE_1))
             .items_center()
-            .when(workspace, |row| {
-                row.child(
-                    div()
-                        .flex_shrink_0()
-                        .px(px(SPACE_1))
-                        .text_xs()
-                        .text_color(palette.accent)
-                        .child("SFTP"),
-                )
-            })
+            .when(workspace, |row| row.child(protocol_badge(protocol, &palette)))
             .child(path_control)
             .when(!browser.path_editing, |row| {
                 row.child(
@@ -1593,12 +1696,17 @@ impl AppShell {
                         .child(small_input(&browser.query).id("sftp-filter-input")),
                 )
             })
-            .child(
+            .child({
+                let refresh_err = browser.auto_refresh.error().is_some();
                 Button::new("sftp-refresh")
                     .ghost()
                     .xsmall()
                     .flex_shrink_0()
-                    .icon(IconName::RefreshCw)
+                    .icon(
+                        Icon::new(IconName::RefreshCw)
+                            .xsmall()
+                            .when(refresh_err, |i| i.text_color(palette.danger_fg)),
+                    )
                     .tooltip(match browser.auto_refresh.error() {
                         Some(error) => format!(
                             "{}: {error}",
@@ -1617,8 +1725,8 @@ impl AppShell {
                     })
                     .on_click(cx.listener(move |shell, _, _, cx| {
                         shell.load_sftp_dir(id, None, cx);
-                    })),
-            );
+                    }))
+            });
 
         let actions = h_flex()
             .w_full()
@@ -1639,19 +1747,20 @@ impl AppShell {
             .when(!workspace, |row| row.child(sync))
             .child(
                 Button::new("sftp-hidden")
-                    .map(|b| {
-                        if browser.hidden {
-                            b.secondary()
-                        } else {
-                            b.ghost()
-                        }
+                    .ghost()
+                    .when(browser.hidden, |b| {
+                        b.bg(palette.accent_soft).text_color(toggle_active_ink)
                     })
                     .xsmall()
-                    .icon(if browser.hidden {
-                        IconName::Eye
-                    } else {
-                        IconName::EyeOff
-                    })
+                    .icon(
+                        Icon::new(if browser.hidden {
+                            IconName::Eye
+                        } else {
+                            IconName::EyeOff
+                        })
+                        .xsmall()
+                        .when(browser.hidden, |i| i.text_color(toggle_active_ink)),
+                    )
                     .tooltip(if browser.hidden {
                         tr(lang, "Hide Hidden Files", "不显示隐藏文件")
                     } else {
@@ -1666,15 +1775,16 @@ impl AppShell {
             )
             .child(
                 Button::new("sftp-columns-btn")
-                    .map(|b| {
-                        if browser.columns_open {
-                            b.secondary()
-                        } else {
-                            b.ghost()
-                        }
+                    .ghost()
+                    .when(browser.columns_open, |b| {
+                        b.bg(palette.accent_soft).text_color(toggle_active_ink)
                     })
                     .xsmall()
-                    .icon(IconName::Settings2)
+                    .icon(
+                        Icon::new(IconName::Settings2)
+                            .xsmall()
+                            .when(browser.columns_open, |i| i.text_color(toggle_active_ink)),
+                    )
                     .tooltip(tr(lang, "List Display Options", "列表显示配置"))
                     .on_click(cx.listener(move |shell, _, _, cx| {
                         if let Some(state) = shell.session_drawers.get_mut(&id) {
@@ -1692,107 +1802,64 @@ impl AppShell {
 
         if browser.columns_open {
             let cols = self.sftp_columns(workspace);
-            let toggle_row =
-                |row_id: &'static str,
-                 label: &'static str,
-                 checked: bool,
-                 on_click: Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>| {
-                    h_flex()
-                        .id(row_id)
-                        .w_full()
-                        .px(px(6.0))
-                        .py(px(4.0))
-                        .gap(px(6.0))
-                        .items_center()
-                        .cursor_pointer()
-                        .rounded(palette.radius_badge())
-                        .hover(|el| el.bg(palette.hover))
-                        .child(
-                            div()
-                                .size(px(14.0))
-                                .rounded(palette.radius_indicator())
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .border_1()
-                                .border_color(if checked {
-                                    palette.accent
-                                } else {
-                                    palette.border_strong
-                                })
-                                .bg(if checked {
-                                    palette.accent
-                                } else {
-                                    palette.card
-                                })
-                                .when(checked, |el| {
-                                    el.child(
-                                        Icon::new(IconName::Check)
-                                            .xsmall()
-                                            .text_color(palette.accent_fg),
-                                    )
-                                }),
-                        )
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(palette.text_primary)
-                                .child(label),
-                        )
-                        .on_click(on_click)
-                };
-
-            let panel = v_flex()
+            let panel = h_flex()
                 .w_full()
-                .p(px(6.0))
-                .gap(px(2.0))
+                .flex_wrap()
+                .px(px(8.0))
+                .py(px(6.0))
+                .gap(px(12.0))
+                .items_center()
                 .rounded(palette.radius_control())
                 .bg(palette.popover)
                 .border_1()
                 .border_color(palette.border_strong)
                 .shadow_sm()
-                .child(toggle_row(
-                    "sftp-col-size",
-                    tr(lang, "Show Size", "显示大小"),
-                    cols.show_size,
-                    Box::new(cx.listener(move |shell, _, _, cx| {
-                        shell.update_sftp_columns(workspace, cx, |c| c.show_size = !c.show_size);
-                    })),
-                ))
-                .child(toggle_row(
-                    "sftp-col-perms",
-                    tr(lang, "Show Permissions", "显示权限"),
-                    cols.show_permissions,
-                    Box::new(cx.listener(move |shell, _, _, cx| {
-                        shell.update_sftp_columns(workspace, cx, |c| {
-                            c.show_permissions = !c.show_permissions
-                        });
-                    })),
-                ))
-                .child(toggle_row(
-                    "sftp-col-mtime",
-                    tr(lang, "Show Modified Time", "显示修改时间"),
-                    cols.show_modified,
-                    Box::new(cx.listener(move |shell, _, _, cx| {
-                        shell.update_sftp_columns(workspace, cx, |c| {
-                            c.show_modified = !c.show_modified
-                        });
-                    })),
-                ));
+                .child(
+                    Checkbox::new("sftp-col-size")
+                        .small()
+                        .label(tr(lang, "Show Size", "显示大小"))
+                        .checked(cols.show_size)
+                        .on_change(cx.listener(move |shell, _: &bool, _, cx| {
+                            shell.update_sftp_columns(workspace, cx, |c| {
+                                c.show_size = !c.show_size
+                            });
+                        })),
+                )
+                .child(
+                    Checkbox::new("sftp-col-perms")
+                        .small()
+                        .label(tr(lang, "Show Permissions", "显示权限"))
+                        .checked(cols.show_permissions)
+                        .on_change(cx.listener(move |shell, _: &bool, _, cx| {
+                            shell.update_sftp_columns(workspace, cx, |c| {
+                                c.show_permissions = !c.show_permissions
+                            });
+                        })),
+                )
+                .child(
+                    Checkbox::new("sftp-col-mtime")
+                        .small()
+                        .label(tr(lang, "Show Modified Time", "修改时间"))
+                        .checked(cols.show_modified)
+                        .on_change(cx.listener(move |shell, _: &bool, _, cx| {
+                            shell.update_sftp_columns(workspace, cx, |c| {
+                                c.show_modified = !c.show_modified
+                            });
+                        })),
+                );
             body = body.child(panel);
         }
 
-        body = body
-            .when(!workspace, |body| {
-                body.child(self.render_sftp_transfer_summary(id, &palette, cx))
-            })
-            .child(
-                div()
-                    .w_full()
-                    .h(px(1.0))
-                    .flex_shrink_0()
-                    .bg(palette.border_hairline),
-            );
+        body = body.when(!workspace, |body| {
+            body.child(self.render_sftp_transfer_summary(id, &palette, cx))
+                .child(
+                    div()
+                        .w_full()
+                        .h(px(1.0))
+                        .flex_shrink_0()
+                        .bg(palette.border_hairline),
+                )
+        });
 
         if let Some(action) = browser.editing {
             body = body.child(
@@ -1844,37 +1911,53 @@ impl AppShell {
         panel_width: f32,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        self.render_sftp_table_header_in(id, browser, cols, panel_width, false, cx)
+    }
+
+    pub(super) fn render_sftp_table_header_in(
+        &self,
+        id: SessionId,
+        browser: &SftpBrowser,
+        cols: &SftpColumnsSettings,
+        panel_width: f32,
+        workspace: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let lang = self.lang();
         let palette = UiSemanticPalette::current(cx);
+        let active_ink = palette.accent_ink(palette.bg_2);
         let (show_size, show_permissions, show_modified) =
             effective_sftp_columns(cols, panel_width);
-        let indicator = |col: FileSort| -> &'static str {
-            if browser.sort == col {
-                if browser.sort_asc { " ▲" } else { " ▼" }
+        let sort_icon = |col: FileSort| -> Option<IconName> {
+            (browser.sort == col).then_some(if browser.sort_asc {
+                IconName::ChevronUp
             } else {
-                ""
-            }
+                IconName::ChevronDown
+            })
         };
-        let header_cell = |cell_id: &'static str, label: String, active: bool, col: FileSort| {
-            div()
+        let header_cell = |cell_id: &'static str, label: &'static str, active: bool, col: FileSort| {
+            h_flex()
                 .id(cell_id)
                 .cursor_pointer()
+                .items_center()
+                .gap(px(2.0))
                 .whitespace_nowrap()
-                .font_family(ui_mono_font())
-                .font_features(tabular_features())
-                .text_size(px(FONT_MICRO_PX))
+                .text_size(palette.font_micro())
                 .font_weight(if active {
                     FontWeight::SEMIBOLD
                 } else {
                     FontWeight::MEDIUM
                 })
                 .text_color(if active {
-                    palette.accent
+                    active_ink
                 } else {
                     palette.text_muted
                 })
                 .hover(|el| el.text_color(palette.text_primary))
                 .child(label)
+                .when_some(sort_icon(col), |row, icon| {
+                    row.child(Icon::new(icon).size(px(11.0)).text_color(active_ink))
+                })
                 .on_click(cx.listener(move |shell, _, _, cx| {
                     if let Some(state) = shell.session_drawers.get_mut(&id) {
                         state.browser.toggle_sort(col);
@@ -1887,15 +1970,23 @@ impl AppShell {
         h_flex()
             .w_full()
             .min_w_0()
-            .h(px(26.0))
+            .h(px(if workspace { 28.0 } else { 26.0 }))
             .flex_shrink_0()
-            .px(px(SPACE_2))
-            .gap(px(SPACE_2))
+            .px(px(if workspace { 16.0 } else { SPACE_2 }))
+            .gap(px(if workspace { 6.0 } else { SPACE_2 }))
             .items_center()
-            .rounded(palette.radius_badge())
             .bg(palette.bg_2)
-            .border_1()
-            .border_color(palette.border_hairline)
+            .when(workspace, |row| {
+                row.border_b_1().border_color(palette.border_hairline)
+            })
+            .when(!workspace, |row| {
+                row.rounded(palette.radius_badge())
+                    .border_1()
+                    .border_color(palette.border_hairline)
+            })
+            .when(workspace, |row| {
+                row.child(div().w(px(16.0)).flex_shrink_0())
+            })
             .child(
                 h_flex()
                     .flex_1()
@@ -1903,7 +1994,7 @@ impl AppShell {
                     .overflow_hidden()
                     .child(header_cell(
                         "sftp-hdr-name",
-                        format!("{}{}", tr(lang, "Name", "名称"), indicator(FileSort::Name)),
+                        tr(lang, "Name", "名称"),
                         browser.sort == FileSort::Name,
                         FileSort::Name,
                     )),
@@ -1913,10 +2004,10 @@ impl AppShell {
                     h_flex()
                         .w(px(SFTP_COL_SIZE_WIDTH))
                         .flex_shrink_0()
-                        .justify_center()
+                        .justify_end()
                         .child(header_cell(
                             "sftp-hdr-size",
-                            format!("{}{}", tr(lang, "Size", "大小"), indicator(FileSort::Size)),
+                            tr(lang, "Size", "大小"),
                             browser.sort == FileSort::Size,
                             FileSort::Size,
                         )),
@@ -1932,9 +2023,7 @@ impl AppShell {
                             div()
                                 .id("sftp-hdr-permissions")
                                 .whitespace_nowrap()
-                                .font_family(ui_mono_font())
-                                .font_features(tabular_features())
-                                .text_size(px(FONT_MICRO_PX))
+                                .text_size(palette.font_micro())
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(palette.text_muted)
                                 .child(tr(lang, "Mode", "权限"))
@@ -1947,14 +2036,10 @@ impl AppShell {
                     h_flex()
                         .w(px(SFTP_COL_MTIME_WIDTH))
                         .flex_shrink_0()
-                        .justify_center()
+                        .justify_end()
                         .child(header_cell(
                             "sftp-hdr-mtime",
-                            format!(
-                                "{}{}",
-                                tr(lang, "Modified", "修改时间"),
-                                indicator(FileSort::Modified)
-                            ),
+                            tr(lang, "Modified", "修改时间"),
                             browser.sort == FileSort::Modified,
                             FileSort::Modified,
                         )),
@@ -2092,7 +2177,7 @@ impl AppShell {
     pub(super) fn confirm_sftp_delete(
         &mut self,
         id: SessionId,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let Some((target, connection)) = self.transfer_connection(id) else {
@@ -2106,15 +2191,22 @@ impl AppShell {
             return;
         };
         let lang = self.lang();
-        let response = window.prompt(
-            PromptLevel::Warning,
-            tr(lang, "Delete this remote item?", "删除这个远程项目？"),
-            Some(&entry.path),
-            &[tr(lang, "Cancel", "取消"), tr(lang, "Delete", "删除")],
+        let answer = self.request_confirmation(
+            ConfirmAction::new(
+                tr(lang, "Delete this remote item?", "删除这个远程项目？"),
+                tr(lang, "Delete", "删除"),
+                ConfirmTone::Danger,
+            )
+            .message(tr(
+                lang,
+                "This permanently deletes the selected remote item.",
+                "此操作将永久删除所选的远程项目。",
+            ))
+            .code(entry.path.clone()),
             cx,
         );
         cx.spawn(async move |this, cx| {
-            if response.await.ok() == Some(1) {
+            if answer.await.ok() == Some(true) {
                 let _ = this.update(cx, |shell, cx| {
                     if shell
                         .registry
@@ -2162,6 +2254,7 @@ fn parse_mode(text: &str) -> Option<u32> {
 mod path_input_tests {
     use std::sync::Arc;
 
+    use gpui_kit::assets::IconName as LucideIcon;
     use gpui_kit::prelude::*;
     use gpui_kit::test::TestWindowExt;
     use gpui_kit::{
@@ -2173,8 +2266,9 @@ mod path_input_tests {
     use pipit_vault::VaultService;
 
     use super::{
-        AppShell, FileAction, SftpBrowser, SftpPathInputError, resolve_sftp_path_input,
-        sftp_path_crumbs, visible_sftp_path_crumbs,
+        AppShell, FileAction, FileEntryIconKind, SftpBrowser, SftpPathInputError,
+        file_entry_icon_kind, file_entry_icon_names, resolve_sftp_path_input, sftp_path_crumbs,
+        visible_sftp_path_crumbs,
     };
     use crate::shell::drawers::SessionDrawerState;
     use crate::themes::ThemeRegistry;
@@ -2250,6 +2344,90 @@ mod path_input_tests {
                 "/home/user/projects/pipit/src",
             ]
         );
+    }
+
+    #[test]
+    fn file_icons_share_one_mapping_across_catalogs() {
+        let cases = [
+            (
+                "folder",
+                true,
+                false,
+                FileEntryIconKind::Folder,
+                LucideIcon::Folder,
+            ),
+            (
+                "src.rs",
+                false,
+                false,
+                FileEntryIconKind::Code,
+                LucideIcon::FileText,
+            ),
+            (
+                "deploy.sh",
+                false,
+                false,
+                FileEntryIconKind::Script,
+                LucideIcon::SquareTerminal,
+            ),
+            (
+                "config.toml",
+                false,
+                false,
+                FileEntryIconKind::Config,
+                LucideIcon::Settings,
+            ),
+            (
+                "bundle.tar.gz",
+                false,
+                false,
+                FileEntryIconKind::Archive,
+                LucideIcon::Inbox,
+            ),
+            (
+                "preview.png",
+                false,
+                false,
+                FileEntryIconKind::Image,
+                LucideIcon::Palette,
+            ),
+            (
+                "data.sqlite",
+                false,
+                false,
+                FileEntryIconKind::Binary,
+                LucideIcon::HardDrive,
+            ),
+            (
+                "README.md",
+                false,
+                false,
+                FileEntryIconKind::Document,
+                LucideIcon::FileText,
+            ),
+            (
+                "LICENSE",
+                false,
+                false,
+                FileEntryIconKind::File,
+                LucideIcon::File,
+            ),
+            (
+                "latest",
+                false,
+                true,
+                FileEntryIconKind::Symlink,
+                LucideIcon::ExternalLink,
+            ),
+        ];
+
+        for (name, is_dir, is_symlink, expected_kind, expected_icon) in cases {
+            let kind = file_entry_icon_kind(name, is_dir, is_symlink);
+            assert_eq!(kind, expected_kind, "{name}");
+            let (legacy_icon, rich_icon) = file_entry_icon_names(kind);
+            assert_eq!(rich_icon, expected_icon, "{name}");
+            assert_eq!(LucideIcon::from(legacy_icon), expected_icon, "{name}");
+        }
     }
 
     struct PathFixture {

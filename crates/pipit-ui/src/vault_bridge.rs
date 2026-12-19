@@ -45,7 +45,9 @@ impl HostKeyStore for VaultHostKeyStore {
 pub use pipit_core::{AdhocSshTarget, fuzzy_score};
 
 pub fn parse_adhoc_ssh(input: &str) -> Option<AdhocSshTarget> {
-    let default_user = std::env::var("USER").unwrap_or_else(|_| "root".into());
+    let default_user = std::env::var("USER")
+        .or_else(|_| std::env::var("USERNAME"))
+        .unwrap_or_else(|_| "root".into());
     pipit_core::parse_temporary_ssh(input, true, &default_user)
 }
 

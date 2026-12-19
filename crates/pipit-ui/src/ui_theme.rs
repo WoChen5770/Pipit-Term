@@ -57,6 +57,7 @@ pub struct UiSemanticPalette {
     pub accent_line: Hsla,
     pub accent_fg: Hsla,
     pub accent_hover: Hsla,
+    pub accent_active: Hsla,
     // Semantic status colors (adaptive for Light & Dark)
     pub success_fg: Hsla,
     pub success_bg: Hsla,
@@ -139,9 +140,17 @@ impl UiSemanticPalette {
             ),
             _ => return None,
         };
+        let recessed = match id {
+            "cloud" => 0xF1F3F7,
+            "linen" => 0xF1EFE7,
+            "graphite" => 0x1F2329,
+            "abyss" => 0x162634,
+            _ => unreachable!(),
+        };
         let color = |hex| Hsla::from(rgb(hex));
         let mut p = Self::derived_default_for_polarity(is_dark);
-        [p.bg_0, p.bg_1, p.bg_2, p.bg_3, p.bg_4] = [sidebar, window, card, card, hover].map(color);
+        [p.bg_0, p.bg_1, p.bg_2, p.bg_3, p.bg_4] =
+            [sidebar, window, recessed, card, hover].map(color);
         p.canvas = color(window);
         p.sidebar = color(sidebar);
         p.title_bar = p.canvas;
@@ -294,6 +303,7 @@ impl UiSemanticPalette {
             accent_line: accent,
             accent_fg: text_primary,
             accent_hover: accent,
+            accent_active: accent,
             success_fg,
             success_bg,
             success_dot,
@@ -376,7 +386,7 @@ impl UiSemanticPalette {
         palette.term_bg = base;
 
         if let Some(ui) = &terminal_theme.ui {
-            // Preserve explicit UI colors in saved or imported themes.
+            // Preserve explicit UI colors in saved or imported themes while retaining surface depth.
             palette.canvas = color(ui.background);
             palette.sidebar = color(ui.panel);
             palette.title_bar = palette.sidebar;
@@ -385,17 +395,24 @@ impl UiSemanticPalette {
             palette.card = palette.sidebar;
             palette.popover = palette.sidebar;
             palette.input_bg = palette.sidebar;
+            let shift_tint = if is_dark { rgb(0xFFFFFF) } else { rgb(0x000000) };
+            palette.bg_2 = palette.card.blend(Hsla::from(shift_tint).opacity(0.04));
+            palette.hover = palette.card.blend(Hsla::from(shift_tint).opacity(0.07));
+            palette.card_hover = palette.hover;
+            palette.tab_active = palette.card.blend(Hsla::from(shift_tint).opacity(0.05));
             let border = color(ui.border);
-            palette.border_hairline = border.opacity(palette.border_hairline.a);
-            palette.border_subtle = border.opacity(palette.border_subtle.a);
-            palette.border_strong = border.opacity(palette.border_strong.a);
+            palette.border_hairline = border.opacity(0.35);
+            palette.border_subtle = border.opacity(0.60);
+            palette.border_strong = border.opacity(0.88);
             palette.text_primary = color(ui.text);
             palette.text_secondary = palette.text_primary.opacity(0.85);
             palette.text_muted = palette.text_primary.opacity(0.72);
-            palette.text_faint = palette.text_primary.opacity(0.50);
+            palette.text_faint = palette.text_primary.opacity(0.55);
             palette.danger_fg = color(ui.danger);
+            palette.danger_bg = palette.danger_fg.opacity(if is_dark { 0.16 } else { 0.12 });
             palette.danger_dot = palette.danger_fg;
             palette.warning_fg = color(ui.warning);
+            palette.warning_bg = palette.warning_fg.opacity(if is_dark { 0.16 } else { 0.12 });
             palette.warning_dot = palette.warning_fg;
             return palette.with_accent_override(color(ui.accent));
         }
@@ -420,9 +437,16 @@ impl UiSemanticPalette {
             rgb(0xFFFFFF)
         };
         self.accent_hover = accent.blend(Hsla::from(hover_tint).opacity(0.10));
+        self.accent_active = accent.blend(Hsla::from(hover_tint).opacity(0.18));
         self.active_pill = self.accent_soft;
         self.active_pill_fg = self.text_primary;
         self
+    }
+
+    /// Polarity-adaptive modal backdrop scrim.
+    #[inline]
+    pub fn scrim(&self) -> Hsla {
+        Hsla::from(rgb(0x000000)).opacity(if self.is_dark { 0.56 } else { 0.30 })
     }
 
     /// The custom accent when it is readable as ink, otherwise the regular foreground.
@@ -492,6 +516,11 @@ impl UiSemanticPalette {
     #[inline]
     pub fn font_body(&self) -> Pixels {
         self.style.font_body()
+    }
+
+    #[inline]
+    pub fn font_subtitle(&self) -> Pixels {
+        self.style.font_subtitle()
     }
 
     #[inline]
@@ -589,6 +618,11 @@ pub fn apply_ui_theme_with_style(
     }
     palette.style = style;
     cx.set_global(palette);
+    cx.set_global(pipit_ui_controls::ButtonMetrics {
+        height: style.control_h_sm(),
+        radius: style.radius_control(),
+        font_size: style.font_item(),
+    });
 
     // Step 1: Switch mode cleanly so gpui-component loads its baseline mode config and system font.
     Theme::change(mode, None, cx);
@@ -646,7 +680,7 @@ pub fn apply_ui_theme_with_style(
         c.list_active_border = palette.accent_line;
 
         // Secondary & hover accent surfaces
-        c.secondary = palette.card;
+        c.secondary = palette.bg_2;
         c.secondary_hover = palette.hover;
         c.secondary_active = palette.active_pill;
         c.secondary_foreground = palette.text_primary;
@@ -657,7 +691,7 @@ pub fn apply_ui_theme_with_style(
         // Primary action surfaces
         c.primary = palette.accent;
         c.primary_hover = palette.accent_hover;
-        c.primary_active = palette.accent_hover;
+        c.primary_active = palette.accent_active;
         c.primary_foreground = palette.accent_fg;
 
         // Button variants (synchronized with surface tiers)
@@ -673,7 +707,7 @@ pub fn apply_ui_theme_with_style(
 
         c.button_primary = palette.accent;
         c.button_primary_hover = palette.accent_hover;
-        c.button_primary_active = palette.accent_hover;
+        c.button_primary_active = palette.accent_active;
         c.button_primary_foreground = palette.accent_fg;
 
         c.button_danger = palette.danger_bg;
@@ -703,17 +737,16 @@ pub fn apply_ui_theme_with_style(
         c.info = palette.info_dot;
         c.info_foreground = on_fill(palette.info_dot);
 
-        // Switches
+        // Switches, scrollbars & sliders (projected uniformly across built-in and custom themes)
         c.switch = palette.border_strong;
         c.switch_thumb = rgb(0xFFFFFF).into();
+        c.scrollbar = palette.canvas.opacity(0.0);
+        c.scrollbar_thumb = palette.border_strong;
+        c.scrollbar_thumb_hover = palette.text_secondary;
+        c.slider_bar = palette.accent;
+        c.slider_thumb = rgb(0xFFFFFF).into();
         if is_builtin {
             c.selection = palette.active_pill;
-            c.scrollbar = palette.canvas.opacity(0.0);
-            c.scrollbar_thumb = palette.border_strong;
-            c.scrollbar_thumb_hover = palette.text_secondary;
-            c.slider_bar = palette.accent;
-            c.slider_thumb = palette.card;
-            c.switch_thumb = palette.accent_fg;
         }
 
         // Code-editor sizing and colors follow the Pipit palette instead of
@@ -754,28 +787,38 @@ fn tint_syntax_colors(syntax: &mut SyntaxColors, palette: &UiSemanticPalette) {
         style.font_style = Some(FontStyle::Italic);
     }
 
-    paint(&mut syntax.keyword, palette.accent);
-    paint(&mut syntax.preproc, palette.accent);
-    paint(&mut syntax.tag, palette.accent);
-    paint(&mut syntax.variable_special, palette.accent);
+    let keyword_ink = palette.accent_ink(palette.card);
+    let accent_secondary_ink = if contrast_ratio(
+        color_hex(palette.accent_secondary),
+        color_hex(palette.card),
+    ) >= 4.5
+    {
+        palette.accent_secondary
+    } else {
+        keyword_ink
+    };
+    paint(&mut syntax.keyword, keyword_ink);
+    paint(&mut syntax.preproc, keyword_ink);
+    paint(&mut syntax.tag, keyword_ink);
+    paint(&mut syntax.variable_special, keyword_ink);
     paint(&mut syntax.operator, palette.text_secondary);
 
     paint(&mut syntax.string, palette.success_fg);
     paint(&mut syntax.string_special, palette.success_fg);
     paint(&mut syntax.string_special_symbol, palette.success_fg);
-    paint(&mut syntax.string_escape, palette.accent_secondary);
-    paint(&mut syntax.string_regex, palette.accent_secondary);
+    paint(&mut syntax.string_escape, accent_secondary_ink);
+    paint(&mut syntax.string_regex, accent_secondary_ink);
     paint(&mut syntax.number, palette.warning_fg);
-    paint(&mut syntax.boolean, palette.accent);
+    paint(&mut syntax.boolean, keyword_ink);
     paint(&mut syntax.constant, palette.warning_fg);
 
     paint(&mut syntax.function, palette.info_fg);
     paint(&mut syntax.attribute, palette.info_fg);
     paint(&mut syntax.label, palette.info_fg);
-    paint(&mut syntax.type_, palette.accent_secondary);
-    paint(&mut syntax.constructor, palette.accent_secondary);
-    paint(&mut syntax.enum_, palette.accent_secondary);
-    paint(&mut syntax.variant, palette.accent_secondary);
+    paint(&mut syntax.type_, accent_secondary_ink);
+    paint(&mut syntax.constructor, accent_secondary_ink);
+    paint(&mut syntax.enum_, accent_secondary_ink);
+    paint(&mut syntax.variant, accent_secondary_ink);
     paint(&mut syntax.property, palette.text_primary);
     paint(&mut syntax.variable, palette.text_primary);
     paint(&mut syntax.title, palette.text_primary);
@@ -1061,7 +1104,7 @@ mod tests {
                         .keyword
                         .as_ref()
                         .and_then(|style| style.color),
-                    Some(p.accent)
+                    Some(p.accent_ink(p.card))
                 );
                 assert_eq!(
                     highlight
@@ -1094,7 +1137,7 @@ mod tests {
                         .keyword
                         .as_ref()
                         .and_then(|style| style.color),
-                    Some(overridden.accent)
+                    Some(overridden.accent_ink(overridden.card))
                 );
             });
         }
@@ -1129,6 +1172,10 @@ mod tests {
             assert_eq!(cx.theme().font_family.as_ref(), "Inter");
             assert!(cx.theme().font_size > px(16.0));
             assert!(p.font_body() > px(13.0));
+            let buttons = cx.global::<pipit_ui_controls::ButtonMetrics>();
+            assert_eq!(buttons.height, p.style.control_h_sm());
+            assert_eq!(buttons.radius, p.radius_control());
+            assert_eq!(buttons.font_size, p.font_item());
 
             settings.corner_style = CornerStyle::Subtle;
             settings.ui_font_family.clear();
@@ -1138,6 +1185,10 @@ mod tests {
 
             let subtle = UiSemanticPalette::current(cx);
             assert_eq!(subtle.radius_control(), px(4.0));
+            let buttons = cx.global::<pipit_ui_controls::ButtonMetrics>();
+            assert_eq!(buttons.height, px(28.0));
+            assert_eq!(buttons.radius, subtle.radius_control());
+            assert_eq!(buttons.font_size, subtle.font_item());
             assert_eq!(subtle.radius_card(), px(6.0));
             assert_eq!(cx.theme().radius, px(4.0));
             assert_eq!(cx.theme().radius_lg, px(6.0));

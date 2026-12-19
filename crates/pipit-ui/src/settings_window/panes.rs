@@ -2,10 +2,12 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::assets::IconName as LucideIcon;
+use gpui_kit::component::button::{ButtonCustomVariant, ButtonVariants};
+use pipit_ui_controls::Button;
 use gpui_kit::component::color_picker::{ColorPicker, ColorPickerState};
 use gpui_kit::component::select::Select;
-use gpui_kit::component::{Disableable, Sizable, h_flex, v_flex};
+use gpui_kit::component::{Disableable, Icon, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use pipit_core::{
@@ -13,7 +15,7 @@ use pipit_core::{
     MiddleClickAction, OptionAsMeta, ResolvedLanguage, RgbColor, RightClickAction, SecretText,
     SidebarMode, TerminalCursorStyle, UiDensity, VaultStatus,
 };
-use pipit_terminal::HighlightMatcher;
+use pipit_terminal::{HighlightMatcher, readable_highlight_fg};
 use uuid::Uuid;
 
 use super::icons::SettingsIcon;
@@ -24,18 +26,19 @@ use super::{
 };
 use crate::actions::{shortcut_label, ui_mono_font};
 use crate::design_tokens::{
-    FONT_CAPTION_PX, FONT_ITEM_PX, FONT_MICRO_PX, PREFS_SIDEBAR_WIDTH_PX, SPACE_1, SPACE_2,
+    EXPANDED_NAV_RAIL_WIDTH_PX, ICON_RAIL_WIDTH_PX, PREFS_SIDEBAR_WIDTH_PX, SPACE_1, SPACE_2,
     SPACE_3, SPACE_6,
 };
 use crate::i18n::{
     app_language_label, appearance_mode_label, bell_mode_label, corner_style_label,
-    cursor_style_label, density_label, middle_click_label, right_click_label, sidebar_mode_label,
-    tr,
+    cursor_style_label, density_label, middle_click_label, option_as_meta_label,
+    right_click_label, sidebar_mode_label, tr,
 };
+use crate::icon_assets::app_logo_image;
 use crate::ui_kit::{
-    StatusChip, inset_group_card, inset_group_divider, kbd_cap, modal_shell, segmented_option,
-    segmented_shell, setting_group_title, setting_row, small_switch, status_chip, stepper,
-    truncate_text,
+    ConfirmAction, ConfirmTone, StatusChip, inset_group_card, inset_group_divider, kbd_cap,
+    modal_header_title, modal_shell, protocol_badge, segmented_option, segmented_shell,
+    setting_group_title, setting_row, small_switch, status_chip, stepper_bounded, truncate_text,
 };
 use crate::ui_theme::UiSemanticPalette;
 
@@ -59,7 +62,7 @@ fn accent_color_picker_button(
     let open = picker.read(cx).is_open();
     let is_custom = current.is_some();
     let swatch = current.map(rgb_hex);
-    let label = tr(lang, "Custom Color", "自定义颜色");
+    let label = tr(lang, "Custom Color", "自定义");
     let focus_handle = picker.read(cx).focus_handle(cx);
     let button = h_flex()
         .id("accent-custom-picker")
@@ -85,7 +88,13 @@ fn accent_color_picker_button(
         } else {
             palette.border_subtle
         })
-        .hover(move |st| st.border_color(palette.border_strong))
+        .hover(move |st| {
+            if is_custom || open {
+                st
+            } else {
+                st.border_color(palette.border_strong)
+            }
+        })
         .focus_visible(move |st| st.border_color(palette.accent))
         .on_click(cx.listener(move |this, _, window, cx| {
             this.accent_picker.update(cx, |picker, cx| picker.toggle_open(cx));
@@ -109,7 +118,7 @@ fn accent_color_picker_button(
         })
         .child(
             div()
-                .text_size(px(FONT_CAPTION_PX))
+                .text_size(palette.font_caption())
                 .font_weight(if is_custom { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
                 .text_color(palette.text_primary)
                 .child(label),
@@ -202,9 +211,13 @@ pub(super) fn section_header(
                 .child(title.to_string()),
         )
         .child(
-            truncate_text(subtitle.to_string())
+            div()
+                .w_full()
+                .min_w_0()
                 .text_size(palette.font_item())
-                .text_color(palette.text_muted),
+                .text_color(palette.text_muted)
+                .line_clamp(2)
+                .child(subtitle.to_string()),
         )
 }
 
@@ -247,7 +260,15 @@ impl SettingsWindow {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let viewport_w = f32::from(window.viewport_size().width);
-        let host_rail_w = if self.embedded { 176.0 } else { 0.0 };
+        let host_rail_w = if self.embedded {
+            match self.settings.sidebar_mode {
+                SidebarMode::Expanded => EXPANDED_NAV_RAIL_WIDTH_PX,
+                SidebarMode::IconRail => ICON_RAIL_WIDTH_PX,
+                SidebarMode::Hidden => 0.0,
+            }
+        } else {
+            0.0
+        };
         let available_w = (viewport_w - host_rail_w).max(520.0);
         let content_width = (available_w - PREFS_SIDEBAR_WIDTH_PX - SPACE_6 * 2.0).max(320.0);
         let is_narrow = available_w < 810.0;
@@ -263,9 +284,9 @@ impl SettingsWindow {
             SettingsSection::Interaction => {
                 self.render_interaction(is_narrow, cx).into_any_element()
             }
-            SettingsSection::SshNetwork => {
-                self.render_ssh_network(is_narrow, cx).into_any_element()
-            }
+            SettingsSection::SshNetwork => self
+                .render_ssh_network(is_narrow, content_width, cx)
+                .into_any_element(),
             SettingsSection::ExternalTools => {
                 super::external_plugins::ExternalPluginsPanel::get_or_init(
                     self.settings_store.clone(),
@@ -282,9 +303,8 @@ impl SettingsWindow {
                 .into_any_element(),
             SettingsSection::Ai => self.render_ai_settings(is_narrow, cx).into_any_element(),
             SettingsSection::Mcp => self.render_mcp_settings(is_narrow, cx).into_any_element(),
-            SettingsSection::KeybindingsAbout => self
-                .render_keybindings_about(is_narrow, cx)
-                .into_any_element(),
+            SettingsSection::Keybindings => self.render_keybindings(cx).into_any_element(),
+            SettingsSection::About => self.render_about(is_narrow, cx).into_any_element(),
         }
     }
 
@@ -538,7 +558,7 @@ impl SettingsWindow {
         v_flex()
             .w_full()
             .min_w_0()
-            .gap(px(16.0))
+            .gap(palette.style.section_gap())
             .child(section_header(
                 tr(lang, "General", "常规"),
                 tr(
@@ -760,21 +780,24 @@ impl SettingsWindow {
             cards.push(
                 v_flex()
                     .id(SharedString::from(format!("theme-swatch-{}", spec.id)))
+                    .role(Role::Button)
+                    .tab_stop(true)
                     .flex_1()
                     .min_w_0()
                     .min_h(px(THEME_PREVIEW_MIN_H_PX))
-                    .p(px(10.0))
+                    .p(px(if is_current_active { 9.0 } else { 10.0 }))
                     .gap(px(5.0))
                     .rounded(palette.radius_control())
                     .cursor_pointer()
                     .bg(rgb_hex(spec.palette.background))
-                    .border_1()
-                    .border_color(if is_current_active {
-                        accent
-                    } else if is_paired {
-                        palette.border_strong
-                    } else {
-                        border
+                    .map(|card| {
+                        if is_current_active {
+                            card.border_2().border_color(accent)
+                        } else if is_paired {
+                            card.border_1().border_color(palette.border_strong)
+                        } else {
+                            card.border_1().border_color(border)
+                        }
                     })
                     .hover(move |st| st.border_color(accent))
                     .on_click(cx.listener(move |this, _, window, cx| {
@@ -795,7 +818,7 @@ impl SettingsWindow {
                             .items_center()
                             .child(
                                 truncate_text(spec.name.clone())
-                                    .text_size(px(FONT_ITEM_PX))
+                                    .text_size(palette.font_item())
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(rgb_hex(spec.palette.foreground)),
                             )
@@ -818,13 +841,13 @@ impl SettingsWindow {
                             .child(
                                 truncate_text("$ ssh ops@prod-01")
                                     .font_family(ui_mono_font())
-                                    .text_size(px(FONT_CAPTION_PX))
+                                    .text_size(palette.font_caption())
                                     .text_color(rgb_hex(spec.palette.ansi[2])),
                             )
                             .child(
-                                truncate_text("~ app.log  \u{2713} 128 hosts")
+                                truncate_text("~ app.log  12 hosts")
                                     .font_family(ui_mono_font())
-                                    .text_size(px(FONT_CAPTION_PX))
+                                    .text_size(palette.font_caption())
                                     .text_color(rgb_hex(spec.palette.ansi[4])),
                             ),
                     )
@@ -843,13 +866,15 @@ impl SettingsWindow {
                                             .size(px(8.0))
                                             .rounded_full()
                                             .bg(rgb_hex(spec.palette.ansi[idx]))
+                                            .border_1()
+                                            .border_color(palette.border_hairline)
                                     })),
                             )
                             .when_some(badge_label, |el, lbl| {
                                 el.child(
                                     div()
                                         .flex_shrink_0()
-                                        .text_size(px(10.0))
+                                        .text_size(palette.font_micro())
                                         .font_weight(if is_current_active {
                                             FontWeight::SEMIBOLD
                                         } else {
@@ -897,6 +922,10 @@ impl SettingsWindow {
         let follow_light = light_id.clone();
         let follow_theme_button = h_flex()
             .id("accent-preset-default")
+            .role(Role::Button)
+            .tab_stop(true)
+            .focusable()
+            .aria_label(tr(lang, "Follow Theme", "跟随主题"))
             .h(palette.style.control_h_sm())
             .px(px(10.0))
             .items_center()
@@ -913,7 +942,14 @@ impl SettingsWindow {
             } else {
                 palette.bg_2
             })
-            .hover(move |st| st.border_color(palette.border_strong))
+            .hover(move |st| {
+                if is_default_accent {
+                    st
+                } else {
+                    st.border_color(palette.border_strong)
+                }
+            })
+            .focus_visible(move |st| st.border_color(palette.accent))
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.apply_appearance_theme_and_accent(
                     cur_mode,
@@ -926,7 +962,7 @@ impl SettingsWindow {
             }))
             .child(
                 div()
-                    .text_size(px(FONT_CAPTION_PX))
+                    .text_size(palette.font_caption())
                     .font_weight(if is_default_accent {
                         FontWeight::SEMIBOLD
                     } else {
@@ -956,6 +992,7 @@ impl SettingsWindow {
             || s.ui_density != UiDensity::Comfortable;
         let ui_font_pct = (s.ui_font_scale() * 100.0).round() as i32;
         let ui_font_size_label = format!("{:.0}px ({ui_font_pct}%)", s.ui_font_size);
+        let ui_font_size_field_label = SettingItem::UiFontSize.label(lang);
 
         // Order: 1. Appearance Mode -> 2. Color Schemes & Accent -> 3. Interface Typography & Corners -> 4. Motion
         v_flex()
@@ -977,7 +1014,7 @@ impl SettingsWindow {
                     .w_full()
                     .min_w_0()
                     .child(setting_group_title(
-                        tr(lang, "Appearance Mode", "显示模式"),
+                        tr(lang, "Theme & Color", "主题与显示"),
                         &palette,
                     ))
                     .child(
@@ -1033,7 +1070,7 @@ impl SettingsWindow {
                                 v_flex()
                                     .w_full()
                                     .min_w_0()
-                                    .px(px(14.0))
+                                    .px(palette.style.inset_row_px())
                                     .py(px(12.0))
                                     .gap(px(SPACE_2))
                                     .child(
@@ -1042,7 +1079,7 @@ impl SettingsWindow {
                                             "Click a theme to switch scheme and appearance mode.",
                                             "点击主题立即切换，并自动联动深浅色模式。",
                                         ))
-                                        .text_size(px(FONT_CAPTION_PX))
+                                        .text_size(palette.font_caption())
                                         .text_color(palette.text_muted),
                                     )
                                     .children(gallery_rows),
@@ -1125,9 +1162,19 @@ impl SettingsWindow {
                                 "",
                                 &palette,
                                 is_narrow,
-                                stepper(
+                                stepper_bounded(
                                     "appearance-ui-font-size",
                                     ui_font_size_label,
+                                    format!(
+                                        "{} {ui_font_size_field_label}",
+                                        tr(lang, "Decrease", "减小")
+                                    ),
+                                    format!(
+                                        "{} {ui_font_size_field_label}",
+                                        tr(lang, "Increase", "增大")
+                                    ),
+                                    s.ui_font_size <= AppSettings::MIN_UI_FONT_SIZE + 0.01,
+                                    s.ui_font_size >= AppSettings::MAX_UI_FONT_SIZE - 0.01,
                                     &palette,
                                     cx.listener(|this, _, window, cx| {
                                         this.apply_ui_appearance(
@@ -1249,21 +1296,12 @@ impl SettingsWindow {
                                             .flex_shrink_0()
                                             .items_center()
                                             .gap(px(SPACE_2))
-                                            .child(status_chip(
-                                                "SSH",
-                                                StatusChip::Accent,
-                                                &palette,
-                                            ))
+                                            .child(protocol_badge("SSH", &palette))
                                             .child(
-                                                div()
-                                                    .px(px(10.0))
-                                                    .py(px(5.0))
-                                                    .rounded(palette.radius_control())
-                                                    .bg(palette.accent)
-                                                    .text_color(palette.accent_fg)
-                                                    .text_size(palette.font_item())
-                                                    .font_weight(FontWeight::MEDIUM)
-                                                    .child(tr(lang, "Connect", "连接")),
+                                                Button::new("appearance-preview-connect")
+                                                    .small()
+                                                    .primary()
+                                                    .label(tr(lang, "Connect", "连接")),
                                             ),
                                     ),
                             ),
@@ -1309,7 +1347,7 @@ impl SettingsWindow {
         v_flex()
             .w_full()
             .min_w_0()
-            .gap(px(16.0))
+            .gap(palette.style.section_gap())
             .child(section_header(
                 tr(lang, "Terminal", "终端"),
                 tr(
@@ -1502,9 +1540,9 @@ impl SettingsWindow {
             rules_card = rules_card.child(inset_group_divider(&palette)).child(
                 div()
                     .w_full()
-                    .px(px(14.0))
+                    .px(palette.style.inset_row_px())
                     .py(px(12.0))
-                    .text_size(px(FONT_CAPTION_PX))
+                    .text_size(palette.font_caption())
                     .text_color(muted)
                     .child(tr(
                         lang,
@@ -1526,7 +1564,7 @@ impl SettingsWindow {
                         .w_full()
                         .min_w_0()
                         .overflow_hidden()
-                        .px(px(14.0))
+                        .px(palette.style.inset_row_px())
                         .py(px(9.0))
                         .items_center()
                         .justify_between()
@@ -1538,6 +1576,7 @@ impl SettingsWindow {
                                 .gap(px(10.0))
                                 .items_center()
                                 .overflow_hidden()
+                                .when(!enabled, |content| content.opacity(0.55))
                                 .child(
                                     div()
                                         .flex_shrink_0()
@@ -1552,13 +1591,13 @@ impl SettingsWindow {
                                         .overflow_hidden()
                                         .child(
                                             truncate_text(rule.name.clone())
-                                                .text_xs()
+                                                .text_size(palette.font_item())
                                                 .font_weight(FontWeight::MEDIUM)
                                                 .text_color(fg),
                                         )
                                         .child(
                                             truncate_text(rule.pattern.clone())
-                                                .text_size(px(FONT_CAPTION_PX))
+                                                .text_size(palette.font_caption())
                                                 .font_family(ui_mono_font())
                                                 .text_color(muted),
                                         ),
@@ -1609,7 +1648,8 @@ impl SettingsWindow {
         rules_card = rules_card.child(inset_group_divider(&palette)).child(
             h_flex()
                 .w_full()
-                .px(px(14.0))
+                .flex_wrap()
+                .px(palette.style.inset_row_px())
                 .py(px(10.0))
                 .items_center()
                 .justify_between()
@@ -1618,10 +1658,11 @@ impl SettingsWindow {
                     Button::new("hl-toggle-editor")
                         .small()
                         .primary()
+                        .icon(Icon::new(LucideIcon::Plus).xsmall())
                         .label(tr(
                             lang,
-                            "+ Add Highlight Rule & Regex Tester",
-                            "+ 添加高亮规则与正则测试",
+                            "Add Highlight Rule & Regex Tester",
+                            "添加规则",
                         ))
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.hl_editor_open = true;
@@ -1632,28 +1673,30 @@ impl SettingsWindow {
                 )
                 .child(
                     Button::new("hl-restore-defaults")
-                        .xsmall()
+                        .small()
                         .outline()
-                        .label(tr(lang, "Restore Default Rules", "恢复默认规则"))
+                        .label(tr(lang, "Restore Default Rules", "恢复默认"))
                         .on_click(cx.listener(|this, _, window, cx| {
                             let l = this.lang();
-                            let answer = window.prompt(
-                                PromptLevel::Warning,
-                                tr(
-                                    l,
-                                    "Restore built-in highlight rules?",
-                                    "恢复内置关键词高亮规则？",
-                                ),
-                                Some(tr(
+                            let answer = this.request_confirmation(
+                                ConfirmAction::new(
+                                    tr(
+                                        l,
+                                        "Restore built-in highlight rules?",
+                                        "恢复内置关键词高亮规则？",
+                                    ),
+                                    tr(l, "Restore", "恢复"),
+                                    ConfirmTone::Danger,
+                                )
+                                .message(tr(
                                     l,
                                     "This replaces your current custom highlight rules with the default set.",
                                     "此操作将用默认规则替换当前所有自定义高亮规则。",
                                 )),
-                                &[tr(l, "Cancel", "取消"), tr(l, "Restore", "恢复")],
                                 cx,
                             );
                             cx.spawn_in(window, async move |this, cx| {
-                                if answer.await.ok() != Some(1) {
+                                if answer.await.ok() != Some(true) {
                                     return;
                                 }
                                 let _ = this.update_in(cx, |this, _, cx| {
@@ -1682,7 +1725,7 @@ impl SettingsWindow {
         v_flex()
             .w_full()
             .min_w_0()
-            .gap(px(16.0))
+            .gap(palette.style.section_gap())
             .child(section_header(
                 tr(lang, "Keyword Highlighting", "关键词高亮"),
                 tr(
@@ -1710,15 +1753,15 @@ impl SettingsWindow {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let palette = UiSemanticPalette::current(cx);
-        let fg = palette.text_primary;
         let muted = palette.text_muted;
         let hl = &self.settings.highlighting;
         let lang = self.lang();
         let can_add = !self.hl_name_input.read(cx).value().trim().is_empty()
             && !self.hl_pattern_input.read(cx).value().trim().is_empty();
-        let fg_preview = RgbColor::parse_hex(self.hl_fg_input.read(cx).value().trim())
-            .map(rgb_hex)
-            .unwrap_or_else(|| rgb(0x60A5FA));
+        let preview_background = self.settings.palette.background;
+        let selected_fg = RgbColor::parse_hex(self.hl_fg_input.read(cx).value().trim())
+            .unwrap_or_else(|| RgbColor::from_hex(0x60A5FA));
+        let fg_preview = rgb_hex(readable_highlight_fg(selected_fg, preview_background));
 
         const MAX_HL_SAMPLE_BYTES: usize = 4096;
         const MAX_HL_REGEX_SIZE: usize = 2 * 1024 * 1024;
@@ -1813,7 +1856,7 @@ impl SettingsWindow {
                                 SettingsIcon::Highlighting
                                     .icon()
                                     .xsmall()
-                                    .text_color(palette.accent),
+                                    .text_color(palette.accent_ink(palette.card.blend(palette.accent_soft))),
                             ),
                     )
                     .child(
@@ -1821,20 +1864,17 @@ impl SettingsWindow {
                             .flex_1()
                             .min_w_0()
                             .gap(px(1.0))
+                            .child(modal_header_title(
+                                tr(
+                                    lang,
+                                    "Add Highlight Rule & Regex Tester",
+                                    "添加高亮规则与正则测试",
+                                ),
+                                &palette,
+                            ))
                             .child(
                                 div()
-                                    .text_size(px(FONT_ITEM_PX + 1.0))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(fg)
-                                    .child(tr(
-                                        lang,
-                                        "Add Highlight Rule & Regex Tester",
-                                        "添加高亮规则与正则测试",
-                                    )),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(FONT_CAPTION_PX))
+                                    .text_size(palette.font_caption())
                                     .text_color(muted)
                                     .child(tr(
                                         lang,
@@ -1876,11 +1916,17 @@ impl SettingsWindow {
                             .min_w_0()
                             .gap(px(SPACE_1))
                             .child(
-                                div()
-                                    .text_size(px(FONT_CAPTION_PX))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(palette.text_secondary)
-                                    .child(tr(lang, "Rule Name", "规则名称")),
+                                h_flex()
+                                    .w_full()
+                                    .min_h(px(22.0))
+                                    .items_center()
+                                    .child(
+                                        div()
+                                            .text_size(palette.font_caption())
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(palette.text_secondary)
+                                            .child(tr(lang, "Rule Name", "规则名称")),
+                                    ),
                             )
                             .child(settings_input(&self.hl_name_input, &palette)),
                     )
@@ -1892,11 +1938,13 @@ impl SettingsWindow {
                             .child(
                                 h_flex()
                                     .w_full()
+                                    .min_h(px(22.0))
                                     .items_center()
                                     .justify_between()
+                                    .gap(px(SPACE_1))
                                     .child(
                                         div()
-                                            .text_size(px(FONT_CAPTION_PX))
+                                            .text_size(palette.font_caption())
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(palette.text_secondary)
                                             .child(tr(lang, "Regular Expression", "正则表达式")),
@@ -1905,8 +1953,10 @@ impl SettingsWindow {
                                         Ok(n) if n > 0 => row.child(status_chip(
                                             if lang.is_zh() {
                                                 format!("命中 {n} 处")
+                                            } else if n == 1 {
+                                                "1 match".to_string()
                                             } else {
-                                                format!("{n} match(es)")
+                                                format!("{n} matches")
                                             },
                                             StatusChip::Ok,
                                             &palette,
@@ -1933,7 +1983,7 @@ impl SettingsWindow {
                     .gap(px(6.0))
                     .child(
                         div()
-                            .text_size(px(FONT_CAPTION_PX))
+                            .text_size(palette.font_caption())
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(palette.text_secondary)
                             .child(tr(lang, "Highlight Color", "高亮颜色")),
@@ -1993,7 +2043,10 @@ impl SettingsWindow {
                                         div()
                                             .w(px(92.0))
                                             .ml(px(4.0))
-                                            .child(settings_input(&self.hl_fg_input, &palette)),
+                                            .child(
+                                                settings_input(&self.hl_fg_input, &palette)
+                                                    .font_family(ui_mono_font()),
+                                            ),
                                     ),
                             )
                             .child(
@@ -2003,14 +2056,14 @@ impl SettingsWindow {
                                     .px(px(10.0))
                                     .py(px(4.0))
                                     .rounded(palette.radius_badge())
-                                    .bg(preview_hsla.opacity(0.14))
+                                    .bg(rgb_hex(preview_background))
                                     .border_1()
-                                    .border_color(preview_hsla.opacity(0.38))
+                                    .border_color(preview_hsla.opacity(0.45))
                                     .child(div().size(px(8.0)).rounded_full().bg(fg_preview))
                                     .child(
                                         div()
                                             .font_family(ui_mono_font())
-                                            .text_size(px(FONT_CAPTION_PX))
+                                            .text_size(palette.font_caption())
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(fg_preview)
                                             .child(preview_label),
@@ -2035,14 +2088,14 @@ impl SettingsWindow {
                             .justify_between()
                             .child(
                                 div()
-                                    .text_size(px(FONT_MICRO_PX))
+                                    .text_size(palette.font_micro())
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(palette.text_secondary)
                                     .child(tr(lang, "LIVE REGEX TESTER", "实时正则测试沙盒")),
                             )
                             .child(
                                 div()
-                                    .text_size(px(FONT_MICRO_PX))
+                                    .text_size(palette.font_micro())
                                     .text_color(muted)
                                     .child(tr(
                                         lang,
@@ -2051,10 +2104,10 @@ impl SettingsWindow {
                                     )),
                             ),
                     )
-                    .child(settings_input(&self.hl_sample_input, &palette))
+                    .child(settings_input(&self.hl_sample_input, &palette).max_w_full())
                     .child(if !hl.enabled {
                         div()
-                            .text_xs()
+                            .text_size(palette.font_caption())
                             .text_color(muted)
                             .child(tr(
                                 lang,
@@ -2066,7 +2119,7 @@ impl SettingsWindow {
                         && !matches!(draft_regex_status, Some(Ok(n)) if n > 0)
                     {
                         div()
-                            .text_xs()
+                            .text_size(palette.font_caption())
                             .text_color(muted)
                             .child(tr(
                                 lang,
@@ -2080,11 +2133,12 @@ impl SettingsWindow {
                             .flex_wrap()
                             .items_center()
                             .gap(px(6.0))
-                            .child(div().text_xs().text_color(muted).child(tr(
-                                lang,
-                                "Matched:",
-                                "命中结果：",
-                            )))
+                            .child(
+                                div()
+                                    .text_size(palette.font_caption())
+                                    .text_color(muted)
+                                    .child(tr(lang, "Matched:", "命中结果：")),
+                            )
                             .when(matches!(draft_regex_status, Some(Ok(n)) if n > 0), |row| {
                                 row.child(
                                     h_flex()
@@ -2099,7 +2153,7 @@ impl SettingsWindow {
                                         .child(div().size(px(7.0)).rounded_full().bg(fg_preview))
                                         .child(
                                             div()
-                                                .text_size(px(FONT_CAPTION_PX))
+                                                .text_size(palette.font_caption())
                                                 .font_weight(FontWeight::SEMIBOLD)
                                                 .text_color(palette.text_primary)
                                                 .child(format!(
@@ -2128,7 +2182,7 @@ impl SettingsWindow {
                                     .child(div().size(px(7.0)).rounded_full().bg(color))
                                     .child(
                                         div()
-                                            .text_size(px(FONT_CAPTION_PX))
+                                            .text_size(palette.font_caption())
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(palette.text_primary)
                                             .child(name),
@@ -2145,7 +2199,7 @@ impl SettingsWindow {
                         .py(px(7.0))
                         .rounded(palette.radius_control())
                         .bg(palette.danger_bg)
-                        .text_xs()
+                        .text_size(palette.font_caption())
                         .text_color(palette.danger_fg)
                         .child(err),
                 )
@@ -2263,12 +2317,12 @@ impl SettingsWindow {
         let palette = UiSemanticPalette::current(cx);
         let s = self.settings.clone();
         let lang = self.lang();
-        let option_is_meta = s.option_as_meta != OptionAsMeta::None;
+        let option_as_meta = s.option_as_meta;
 
         v_flex()
             .w_full()
             .min_w_0()
-            .gap(px(16.0))
+            .gap(palette.style.section_gap())
             .child(section_header(
                 tr(lang, "Interaction", "交互与命令助手"),
                 tr(
@@ -2529,30 +2583,25 @@ impl SettingsWindow {
                                         is_narrow,
                                         segmented_shell(&palette).children(
                                             [
-                                                (false, tr(lang, "Off", "关闭")),
-                                                (true, tr(lang, "Meta (ESC)", "作为 Meta")),
+                                                OptionAsMeta::None,
+                                                OptionAsMeta::LeftOnly,
+                                                OptionAsMeta::Both,
                                             ]
                                             .into_iter()
                                             .enumerate()
-                                            .map(
-                                                |(idx, (as_meta, label))| {
-                                                    segmented_option(
-                                                        ("int-opt-meta", idx),
-                                                        label,
-                                                        option_is_meta == as_meta,
-                                                        &palette,
-                                                    )
-                                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                                        this.mutate_settings(cx, |cfg| {
-                                                            cfg.option_as_meta = if as_meta {
-                                                                OptionAsMeta::Both
-                                                            } else {
-                                                                OptionAsMeta::None
-                                                            };
-                                                        });
-                                                    }))
-                                                },
-                                            ),
+                                            .map(|(idx, opt)| {
+                                                segmented_option(
+                                                    ("int-opt-meta", idx),
+                                                    option_as_meta_label(lang, opt),
+                                                    option_as_meta == opt,
+                                                    &palette,
+                                                )
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.mutate_settings(cx, |cfg| {
+                                                        cfg.option_as_meta = opt;
+                                                    });
+                                                }))
+                                            }),
                                         ),
                                     ),
                                 )
@@ -2561,7 +2610,19 @@ impl SettingsWindow {
                             .child(
                                 self.searchable_inset_row(
                                     SettingItem::CmdClickUrls,
-                                    "",
+                                    if cfg!(target_os = "macos") {
+                                        tr(
+                                            lang,
+                                            "Hold ⌘ and click a link in terminal output.",
+                                            "按住 ⌘ 并点击终端输出中的链接。",
+                                        )
+                                    } else {
+                                        tr(
+                                            lang,
+                                            "Hold Ctrl and click a link in terminal output.",
+                                            "按住 Ctrl 并点击终端输出中的链接。",
+                                        )
+                                    },
                                     &palette,
                                     false,
                                     small_switch("int-cmd-url")
@@ -2579,7 +2640,12 @@ impl SettingsWindow {
     // -----------------------------------------------------------------------
     // 5. SSH, SFTP & Monitoring
     // -----------------------------------------------------------------------
-    fn render_ssh_network(&mut self, is_narrow: bool, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_ssh_network(
+        &mut self,
+        is_narrow: bool,
+        content_width: f32,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let palette = UiSemanticPalette::current(cx);
         let ssh = self.settings.ssh_defaults.clone();
         let auto_sftp = self.settings.auto_open_sftp_on_ssh;
@@ -2600,10 +2666,14 @@ impl SettingsWindow {
         v_flex()
             .w_full()
             .min_w_0()
-            .gap(px(16.0))
+            .gap(palette.style.section_gap())
             .child(section_header(
-                tr(lang, "SSH, SFTP & Monitoring", "SSH 与监控"),
-                tr(lang, "SSH defaults, SFTP editor, and telemetry intervals.", "SSH 默认项、SFTP 编辑器与监控频率。"),
+                tr(lang, "SSH, SFTP & Monitoring", "SSH、SFTP 与监控"),
+                tr(
+                    lang,
+                    "SSH defaults, SFTP editor, and telemetry intervals.",
+                    "SSH 默认项、SFTP 编辑器与监控频率。",
+                ),
                 &palette,
             ))
             // Group 1: SSH Defaults
@@ -2706,7 +2776,7 @@ impl SettingsWindow {
                                 SettingItem::ExternalEditorCommand,
                                 "",
                                 &palette,
-                                false,
+                                is_narrow,
                                 h_flex()
                                     .items_center()
                                     .gap(px(SPACE_2))
@@ -2714,7 +2784,7 @@ impl SettingsWindow {
                                         Button::new("ssh-editor-choose")
                                             .small()
                                             .outline()
-                                            .label(tr(lang, "Choose Editor…", "选择编辑器…"))
+                                            .label(tr(lang, "Choose Editor…", "选择编辑"))
                                             .on_click(cx.listener(|this, _, window, cx| {
                                                 this.choose_external_editor(window, cx);
                                             })),
@@ -2747,7 +2817,11 @@ impl SettingsWindow {
                                     }),
                             ))
                             .child(
-                                div().w_full().px(px(14.0)).pb(px(12.0)).child(
+                                div()
+                                    .w_full()
+                                    .px(palette.style.inset_row_px())
+                                    .pb(px(12.0))
+                                    .child(
                                     h_flex()
                                         .w_full()
                                         .min_w_0()
@@ -2781,8 +2855,10 @@ impl SettingsWindow {
                                             } else {
                                                 editor_cmd.clone()
                                             })
-                                            .font_family(ui_mono_font())
-                                            .text_size(px(FONT_CAPTION_PX))
+                                            .when(!editor_cmd.is_empty(), |el| {
+                                                el.font_family(ui_mono_font())
+                                            })
+                                            .text_size(palette.font_caption())
                                             .text_color(palette.text_muted),
                                         ),
                                 ),
@@ -2790,7 +2866,7 @@ impl SettingsWindow {
                     ),
             )
             // Group 3: Remote Monitoring Polling Intervals
-            .child(self.render_remote_monitoring_card(is_narrow, cx))
+            .child(self.render_remote_monitoring_card(is_narrow || content_width < 680.0, cx))
     }
 
     // -----------------------------------------------------------------------
@@ -2829,8 +2905,8 @@ impl SettingsWindow {
                     h_flex()
                         .w_full()
                         .min_w_0()
-                        .px(px(14.0))
-                        .py(px(11.0))
+                        .px(palette.style.inset_row_px())
+                        .py(palette.style.inset_row_py())
                         .flex_wrap()
                         .gap(px(8.0))
                         .justify_between()
@@ -2841,7 +2917,7 @@ impl SettingsWindow {
                                 .gap(px(SPACE_2))
                                 .child(
                                     div()
-                                        .text_size(px(FONT_ITEM_PX))
+                                        .text_size(palette.font_item())
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(fg)
                                         .child(tr(lang, "Pinned Host Keys", "已信任主机密钥")),
@@ -2876,7 +2952,11 @@ impl SettingsWindow {
                 }) = self.known_host_replacement.as_ref()
                 {
                     card = card.child(inset_group_divider(&palette)).child(
-                        div().w_full().px(px(14.0)).py(px(11.0)).child(
+                        div()
+                            .w_full()
+                            .px(palette.style.inset_row_px())
+                            .py(palette.style.inset_row_py())
+                            .child(
                             v_flex()
                                 .w_full()
                                 .min_w_0()
@@ -2888,7 +2968,7 @@ impl SettingsWindow {
                                 .border_color(palette.danger_dot.opacity(0.45))
                                 .child(
                                     div()
-                                        .text_xs()
+                                        .text_size(palette.font_caption())
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(palette.danger_fg)
                                         .child(format!(
@@ -2901,7 +2981,7 @@ impl SettingsWindow {
                                         .w_full()
                                         .min_w_0()
                                         .overflow_hidden()
-                                        .text_size(px(FONT_CAPTION_PX))
+                                        .text_size(palette.font_caption())
                                         .font_family(ui_mono_font())
                                         .text_color(palette.text_secondary)
                                         .child(format!(
@@ -2914,7 +2994,7 @@ impl SettingsWindow {
                                         .w_full()
                                         .min_w_0()
                                         .overflow_hidden()
-                                        .text_size(px(FONT_CAPTION_PX))
+                                        .text_size(palette.font_caption())
                                         .font_family(ui_mono_font())
                                         .text_color(palette.danger_fg)
                                         .child(format!(
@@ -2934,7 +3014,7 @@ impl SettingsWindow {
                                                 .label(tr(
                                                     lang,
                                                     "Trust Verified Replacement",
-                                                    "信任已核实的新密钥",
+                                                    "信任新钥",
                                                 ))
                                                 .on_click(cx.listener(|settings, _, _, cx| {
                                                     let Some(
@@ -2988,7 +3068,7 @@ impl SettingsWindow {
                                             Button::new("known-host-keep-old")
                                                 .ghost()
                                                 .xsmall()
-                                                .label(tr(lang, "Keep Existing Key", "保留旧密钥"))
+                                                .label(tr(lang, "Keep Existing Key", "保留旧钥"))
                                                 .on_click(cx.listener(|settings, _, _, cx| {
                                                     settings.known_host_replacement = None;
                                                     cx.notify();
@@ -3003,9 +3083,9 @@ impl SettingsWindow {
                     card = card.child(inset_group_divider(&palette)).child(
                         div()
                             .w_full()
-                            .px(px(14.0))
+                            .px(palette.style.inset_row_px())
                             .py(px(12.0))
-                            .text_xs()
+                            .text_size(palette.font_caption())
                             .text_color(muted)
                             .child(if !filter.is_empty() && total_count > 0 {
                                 tr(
@@ -3025,13 +3105,14 @@ impl SettingsWindow {
                     for kh in list {
                         let kid = kh.meta.id;
                         let host_display = format!("{}:{}", kh.host, kh.port);
+                        let fp_copy = kh.fingerprint_sha256.clone();
                         card = card.child(inset_group_divider(&palette)).child(
                             h_flex()
                                 .w_full()
                                 .min_w_0()
                                 .overflow_hidden()
                                 .gap(px(10.0))
-                                .px(px(14.0))
+                                .px(palette.style.inset_row_px())
                                 .py(px(10.0))
                                 .items_center()
                                 .justify_between()
@@ -3039,45 +3120,84 @@ impl SettingsWindow {
                                     v_flex()
                                         .flex_1()
                                         .min_w_0()
-                                        .overflow_hidden()
                                         .gap(px(2.0))
                                         .child(
                                             truncate_text(format!(
                                                 "{}:{} ({})",
                                                 kh.host, kh.port, kh.key_type
                                             ))
-                                            .text_xs()
+                                            .text_size(palette.font_item())
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(fg),
                                         )
                                         .child(
-                                            truncate_text(kh.fingerprint_sha256)
-                                                .text_size(px(FONT_CAPTION_PX))
+                                            div()
+                                                .w_full()
+                                                .min_w_0()
+                                                .text_size(palette.font_caption())
                                                 .font_family(ui_mono_font())
-                                                .text_color(muted),
+                                                .text_color(muted)
+                                                .child(kh.fingerprint_sha256),
                                         )
                                         .when_some(
                                             chrono::DateTime::from_timestamp_millis(
                                                 kh.meta.updated_at_ms,
                                             ),
                                             |row, updated| {
+                                                let local_dt = updated.with_timezone(&chrono::Local);
                                                 row.child(
                                                     div()
-                                                        .text_size(px(10.0))
+                                                        .text_size(palette.font_micro())
                                                         .text_color(muted)
                                                         .child(format!(
                                                             "{} {}",
                                                             tr(lang, "Trusted", "信任时间"),
-                                                            updated.format("%Y-%m-%d %H:%M UTC")
+                                                            local_dt.format("%Y-%m-%d %H:%M")
                                                         )),
                                                 )
                                             },
                                         ),
                                 )
                                 .child(
-                                    div().flex_shrink_0().child(
-                                        Button::new(SharedString::from(format!("kh-revoke-{kid}")))
-                                            .ghost()
+                                    h_flex()
+                                        .flex_shrink_0()
+                                        .items_center()
+                                        .gap(px(SPACE_1))
+                                        .child(
+                                            Button::new(SharedString::from(format!("kh-copy-{kid}")))
+                                                .ghost()
+                                                .xsmall()
+                                                .icon(Icon::new(LucideIcon::Copy).xsmall())
+                                                .accessibility_label(tr(
+                                                    lang,
+                                                    "Copy fingerprint",
+                                                    "复制指纹",
+                                                ))
+                                                .tooltip(tr(lang, "Copy fingerprint", "复制指纹"))
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    cx.write_to_clipboard(
+                                                        ClipboardItem::new_string(fp_copy.clone()),
+                                                    );
+                                                    let l = this.lang();
+                                                    this.show_toast(
+                                                        BannerTone::Success,
+                                                        tr(l, "Fingerprint copied", "已复制指纹"),
+                                                        cx,
+                                                    );
+                                                })),
+                                        )
+                                        .child(
+                                            Button::new(SharedString::from(format!(
+                                                "kh-revoke-{kid}"
+                                            )))
+                                            .custom(
+                                                ButtonCustomVariant::new(cx)
+                                                    .color(transparent_black())
+                                                    .foreground(palette.text_secondary)
+                                                    .hover(palette.danger_bg)
+                                                    .hover_foreground(palette.danger_fg)
+                                                    .active(palette.danger_bg),
+                                            )
                                             .xsmall()
                                             .label(tr(lang, "Revoke", "撤销信任"))
                                             .on_click(cx.listener(move |this, _, window, cx| {
@@ -3087,22 +3207,21 @@ impl SettingsWindow {
                                                 } else {
                                                     format!("Revoke trusted host key for {host_display}? You will be prompted to verify it on next connect.")
                                                 };
-                                                let answer = window.prompt(
-                                                    PromptLevel::Warning,
-                                                    tr(
-                                                        l,
-                                                        "Revoke trusted SSH host key?",
-                                                        "撤销 SSH 主机密钥信任？",
-                                                    ),
-                                                    Some(&prompt_msg),
-                                                    &[
-                                                        tr(l, "Cancel", "取消"),
+                                                let answer = this.request_confirmation(
+                                                    ConfirmAction::new(
+                                                        tr(
+                                                            l,
+                                                            "Revoke trusted SSH host key?",
+                                                            "撤销 SSH 主机密钥信任？",
+                                                        ),
                                                         tr(l, "Revoke", "撤销信任"),
-                                                    ],
+                                                        ConfirmTone::Danger,
+                                                    )
+                                                    .message(prompt_msg),
                                                     cx,
                                                 );
                                                 cx.spawn_in(window, async move |this, cx| {
-                                                    if answer.await.ok() != Some(1) {
+                                                    if answer.await.ok() != Some(true) {
                                                         return;
                                                     }
                                                     let _ = this.update_in(cx, |this, _, cx| {
@@ -3127,7 +3246,7 @@ impl SettingsWindow {
                                                 })
                                                 .detach();
                                             })),
-                                    ),
+                                        ),
                                 ),
                         );
                     }
@@ -3141,10 +3260,10 @@ impl SettingsWindow {
                         .child(
                             div()
                                 .w_full()
-                                .px(px(14.0))
+                                .px(palette.style.inset_row_px())
                                 .py(px(10.0))
                                 .bg(palette.warning_bg)
-                                .text_size(px(FONT_CAPTION_PX))
+                                .text_size(palette.font_caption())
                                 .text_color(palette.warning_fg)
                                 .child(if lang.is_zh() {
                                     format!("有一项待审阅的主机密钥变更（{host}:{port}）。请在主窗口解锁工作台后查看并处理。")
@@ -3157,9 +3276,9 @@ impl SettingsWindow {
                 card = card.child(
                     div()
                         .w_full()
-                        .px(px(14.0))
+                        .px(palette.style.inset_row_px())
                         .py(px(12.0))
-                        .text_xs()
+                        .text_size(palette.font_caption())
                         .text_color(muted)
                         .child(tr(
                             lang,
@@ -3186,7 +3305,7 @@ impl SettingsWindow {
         v_flex()
             .w_full()
             .min_w_0()
-            .gap(px(16.0))
+            .gap(palette.style.section_gap())
             .child(section_header(
                 tr(lang, "Vault & Security", "安全与保险库"),
                 tr(
@@ -3319,7 +3438,7 @@ impl SettingsWindow {
                                             SettingItem::BiometricUnlock,
                                             "",
                                             &palette,
-                                            false,
+                                            is_narrow,
                                             h_flex()
                                                 .min_w_0()
                                                 .items_center()
@@ -3421,7 +3540,12 @@ impl SettingsWindow {
                         ))
                         .child(
                             inset_group_card(&palette).child(
-                                div().w_full().min_w_0().px(px(14.0)).py(px(11.0)).child(
+                                div()
+                                    .w_full()
+                                    .min_w_0()
+                                    .px(palette.style.inset_row_px())
+                                    .py(palette.style.inset_row_py())
+                                    .child(
                                     setting_row(
                                         tr(lang, "Change Master Password", "修改主密码"),
                                         "",
@@ -3430,7 +3554,7 @@ impl SettingsWindow {
                                         Button::new("sec-toggle-pw-form")
                                             .small()
                                             .primary()
-                                            .label(tr(lang, "Change Password", "修改主密码"))
+                                            .label(tr(lang, "Change Password…", "修改…"))
                                             .on_click(cx.listener(|this, _, window, cx| {
                                                 this.pw_change_open = true;
                                                 this.pw_change_disable_unlock = false;
@@ -3456,7 +3580,6 @@ impl SettingsWindow {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let palette = UiSemanticPalette::current(cx);
-        let fg = palette.text_primary;
         let muted = palette.text_muted;
         let lang = self.lang();
         let new_pw_val = self.new_pw_input.read(cx).value().to_string();
@@ -3495,27 +3618,24 @@ impl SettingsWindow {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .child(SettingsIcon::Vault.icon().xsmall().text_color(palette.accent)),
+                            .child(SettingsIcon::Vault.icon().xsmall().text_color(palette.accent_ink(palette.card.blend(palette.accent_soft)))),
                     )
                     .child(
                         v_flex()
                             .flex_1()
                             .min_w_0()
                             .gap(px(1.0))
+                            .child(modal_header_title(
+                                tr(
+                                    lang,
+                                    "Update Workspace Master Password",
+                                    "更新工作台主密码",
+                                ),
+                                &palette,
+                            ))
                             .child(
                                 div()
-                                    .text_size(px(FONT_ITEM_PX + 1.0))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(fg)
-                                    .child(tr(
-                                        lang,
-                                        "Update Vault Master Password",
-                                        "更新保险库主密码",
-                                    )),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(FONT_CAPTION_PX))
+                                    .text_size(palette.font_caption())
                                     .text_color(muted)
                                     .child(tr(
                                         lang,
@@ -3554,13 +3674,14 @@ impl SettingsWindow {
                         .gap(px(SPACE_1))
                         .child(
                             div()
-                                .text_size(px(FONT_CAPTION_PX))
+                                .text_size(palette.font_caption())
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(palette.text_secondary)
                                 .child(tr(lang, "Current Master Password", "当前主密码")),
                         )
                         .child(
                             settings_input(&self.current_pw_input, &palette)
+                                .max_w_full()
                                 .mask_toggle()
                                 .disabled(self.pw_change_busy),
                         ),
@@ -3578,7 +3699,7 @@ impl SettingsWindow {
                                 .gap(px(SPACE_1))
                                 .child(
                                     div()
-                                        .text_size(px(FONT_CAPTION_PX))
+                                        .text_size(palette.font_caption())
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(palette.text_secondary)
                                         .child(tr(lang, "New Master Password", "新主密码")),
@@ -3601,7 +3722,7 @@ impl SettingsWindow {
                                         .justify_between()
                                         .child(
                                             div()
-                                                .text_size(px(FONT_CAPTION_PX))
+                                                .text_size(palette.font_caption())
                                                 .font_weight(FontWeight::MEDIUM)
                                                 .text_color(palette.text_secondary)
                                                 .child(tr(
@@ -3613,7 +3734,7 @@ impl SettingsWindow {
                                         .when(passwords_match, |r| {
                                             r.child(
                                                 div()
-                                                    .text_size(px(FONT_MICRO_PX))
+                                                    .text_size(palette.font_micro())
                                                     .font_weight(FontWeight::MEDIUM)
                                                     .text_color(palette.success_fg)
                                                     .child(tr(lang, "Matches", "两次输入一致")),
@@ -3622,7 +3743,7 @@ impl SettingsWindow {
                                         .when(passwords_mismatch, |r| {
                                             r.child(
                                                 div()
-                                                    .text_size(px(FONT_MICRO_PX))
+                                                    .text_size(palette.font_micro())
                                                     .font_weight(FontWeight::MEDIUM)
                                                     .text_color(palette.danger_fg)
                                                     .child(tr(lang, "Mismatch", "两次输入不一致")),
@@ -3648,13 +3769,13 @@ impl SettingsWindow {
                                     .justify_between()
                                     .child(
                                         div()
-                                            .text_size(px(FONT_MICRO_PX))
+                                            .text_size(palette.font_micro())
                                             .text_color(muted)
                                             .child(tr(lang, "Password Strength", "密码强度")),
                                     )
                                     .child(
                                         div()
-                                            .text_size(px(FONT_MICRO_PX))
+                                            .text_size(palette.font_micro())
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(strength_color)
                                             .child(strength_label),
@@ -3665,7 +3786,7 @@ impl SettingsWindow {
                                     div()
                                         .flex_1()
                                         .h(px(4.0))
-                                        .rounded_full()
+                                        .rounded(palette.radius_badge())
                                         .bg(if step <= score {
                                             strength_color
                                         } else {
@@ -3690,18 +3811,28 @@ impl SettingsWindow {
                                 .gap(px(2.0))
                                 .child(
                                     div()
-                                        .text_size(px(FONT_CAPTION_PX))
+                                        .text_size(palette.font_caption())
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(palette.text_primary)
-                                        .child(tr(
-                                            lang,
-                                            "Also disable Touch ID and local auto-unlock",
-                                            "同时停用 Touch ID 与本机自动解锁",
-                                        )),
+                                        .child(if pipit_vault::biometric_platform_supported() {
+                                            let bio = pipit_vault::biometric_label();
+                                            if lang.is_zh() {
+                                                format!("同时停用 {bio} 与本机自动解锁")
+                                            } else {
+                                                format!("Also disable {bio} and local auto-unlock")
+                                            }
+                                        } else {
+                                            tr(
+                                                lang,
+                                                "Also disable local auto-unlock",
+                                                "同时停用本机自动解锁",
+                                            )
+                                            .to_string()
+                                        }),
                                 )
                                 .child(
                                     div()
-                                        .text_size(px(FONT_MICRO_PX))
+                                        .text_size(palette.font_micro())
                                         .text_color(muted)
                                         .child(tr(
                                             lang,
@@ -3728,7 +3859,7 @@ impl SettingsWindow {
             .gap(px(SPACE_2))
             .child(
                 div()
-                    .text_size(px(FONT_CAPTION_PX))
+                    .text_size(palette.font_caption())
                     .text_color(muted)
                     .child(tr(
                         lang,
@@ -3759,7 +3890,7 @@ impl SettingsWindow {
                             .primary()
                             .loading(self.pw_change_busy)
                             .disabled(self.pw_change_busy)
-                            .label(tr(lang, "Update Master Password", "更新主密码"))
+                            .label(tr(lang, "Update Master Password", "更新密码"))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.submit_change_master_password(window, cx);
                             })),
@@ -3794,7 +3925,7 @@ impl SettingsWindow {
         v_flex()
             .w_full()
             .min_w_0()
-            .gap(px(16.0))
+            .gap(palette.style.section_gap())
             .child(section_header(
                 tr(lang, "Session History & Recording", "会话历史与录制"),
                 tr(lang, "Local command history and .cast session recording.", "本地命令历史与 .cast 会话录制。"),
@@ -3901,7 +4032,7 @@ impl SettingsWindow {
                             .child(
                                 h_flex()
                                     .w_full()
-                                    .px(px(14.0))
+                                    .px(palette.style.inset_row_px())
                                     .py(px(10.0))
                                     .gap(px(SPACE_2))
                                     .items_start()
@@ -3918,11 +4049,11 @@ impl SettingsWindow {
                                         div()
                                             .flex_1()
                                             .min_w_0()
-                                            .text_size(px(FONT_CAPTION_PX))
+                                            .text_size(palette.font_caption())
                                             .text_color(palette.text_muted)
                                             .child(tr(
                                                 lang,
-                                                "Optional .cast session recordings are saved as local plaintext files and are NOT encrypted by Vault locking.",
+                                                "Optional .cast session recordings are saved as local plaintext files; they are not synced to the cloud and are not encrypted by Vault locking.",
                                                 "可选的 .cast 终端录像以明文文件保存在本机磁盘，不参与云同步，也不受保险库锁定加密保护。",
                                             )),
                                     ),
@@ -3958,13 +4089,13 @@ impl SettingsWindow {
                                     v_flex()
                                         .w_full()
                                         .min_w_0()
-                                        .px(px(14.0))
-                                        .py(px(11.0))
+                                        .px(palette.style.inset_row_px())
+                                        .py(palette.style.inset_row_py())
                                         .gap(px(SPACE_2))
                                         .bg(palette.warning_bg)
                                         .child(
                                             div()
-                                                .text_xs()
+                                                .text_size(palette.font_caption())
                                                 .font_weight(FontWeight::SEMIBOLD)
                                                 .text_color(palette.warning_fg)
                                                 .child(tr(
@@ -3975,7 +4106,7 @@ impl SettingsWindow {
                                         )
                                         .child(
                                             div()
-                                                .text_size(px(FONT_CAPTION_PX))
+                                                .text_size(palette.font_caption())
                                                 .text_color(palette.text_secondary)
                                                 .child(tr(
                                                     lang,
@@ -3993,7 +4124,7 @@ impl SettingsWindow {
                                                         .label(tr(
                                                             lang,
                                                             "I Understand, Enable",
-                                                            "已知晓，确认开启",
+                                                            "同意开启",
                                                         ))
                                                         .on_click(cx.listener(|this, _, _, cx| {
                                                             this.pending_auto_record_consent =
@@ -4088,22 +4219,17 @@ impl SettingsWindow {
     }
 
     // -----------------------------------------------------------------------
-    // 8. Keybindings & About
+    // 8. Keybindings
     // -----------------------------------------------------------------------
-    fn render_keybindings_about(
-        &mut self,
-        is_narrow: bool,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    fn render_keybindings(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = UiSemanticPalette::current(cx);
         let fg = palette.text_primary;
-        let muted = palette.text_muted;
         let lang = self.lang();
 
         let bindings = [
             (
                 shortcut_label("⌘,", "Ctrl+,"),
-                tr(lang, "Open Preferences Window", "打开独立偏好设置窗口"),
+                tr(lang, "Open Settings", "打开偏好设置"),
             ),
             (
                 shortcut_label("⌘K", "Ctrl+Shift+K"),
@@ -4119,7 +4245,7 @@ impl SettingsWindow {
             ),
             (
                 shortcut_label("⌘1–⌘9", "Alt+1–Alt+9"),
-                tr(lang, "Select Session Tab", "切换会话标签"),
+                tr(lang, "Select Session Tab", "切换会话标签页"),
             ),
             (
                 shortcut_label("⌘T", "Ctrl+Shift+T"),
@@ -4138,6 +4264,10 @@ impl SettingsWindow {
                 tr(lang, "Close Active Tab / Pane", "关闭当前标签页 / 窗格"),
             ),
             (
+                shortcut_label("⌘S", "Ctrl+S"),
+                tr(lang, "Save File in Editor", "在编辑器中保存文件"),
+            ),
+            (
                 shortcut_label("⌘B", "Ctrl+Shift+B"),
                 tr(
                     lang,
@@ -4154,7 +4284,7 @@ impl SettingsWindow {
                 tr(lang, "Find in Active Terminal", "在当前终端内查找"),
             ),
             (
-                shortcut_label("⌘C / ⌘V", "Ctrl+Shift+C / V"),
+                shortcut_label("⌘C / ⌘V", "Ctrl+Shift+C / Ctrl+Shift+V"),
                 tr(lang, "Copy / Paste in Terminal", "终端内复制 / 粘贴"),
             ),
             (
@@ -4163,18 +4293,18 @@ impl SettingsWindow {
             ),
             (
                 shortcut_label("⌘⇧J", "Ctrl+Shift+J"),
-                tr(lang, "Open Snippets Library", "打开代码片段库"),
+                tr(lang, "Open Snippets Library", "打开快捷片段库"),
             ),
             (
                 shortcut_label("⌘⇧R", "Ctrl+Shift+R"),
                 tr(lang, "Toggle Session Recording", "开始 / 停止会话录制"),
             ),
             (
-                shortcut_label("Ctrl+Shift+Space", "Ctrl+Shift+Space"),
+                shortcut_label("⌃⇧Space", "Ctrl+Shift+Space"),
                 tr(lang, "Show Command Suggestions", "呼出命令候选提示"),
             ),
             (
-                shortcut_label("⌥⇧↑ / ⌥⇧↓", "Alt+Shift+↑ / ↓"),
+                shortcut_label("⌥⇧↑ / ⌥⇧↓", "Alt+Shift+↑ / Alt+Shift+↓"),
                 tr(
                     lang,
                     "Jump Between Shell Command Blocks",
@@ -4194,7 +4324,7 @@ impl SettingsWindow {
                 ),
             ),
             (
-                shortcut_label("⌘= / ⌘- / ⌘0", "Ctrl+= / - / 0"),
+                shortcut_label("⌘= / ⌘- / ⌘0", "Ctrl+= / Ctrl+- / Ctrl+0"),
                 tr(
                     lang,
                     "Zoom In / Zoom Out / Reset Zoom",
@@ -4212,6 +4342,19 @@ impl SettingsWindow {
             if idx > 0 {
                 kb_card = kb_card.child(inset_group_divider(&palette));
             }
+            let parts: Vec<&str> = shortcut.split(" / ").collect();
+            let mut keycaps = h_flex().flex_shrink_0().items_center().gap(px(4.0));
+            for (part_idx, part) in parts.into_iter().enumerate() {
+                if part_idx > 0 {
+                    keycaps = keycaps.child(
+                        div()
+                            .text_size(palette.font_caption())
+                            .text_color(palette.text_muted)
+                            .child("/"),
+                    );
+                }
+                keycaps = keycaps.child(kbd_cap(part, false, &palette));
+            }
             kb_card = kb_card.child(
                 h_flex()
                     .w_full()
@@ -4219,12 +4362,54 @@ impl SettingsWindow {
                     .gap(px(10.0))
                     .justify_between()
                     .items_center()
-                    .px(px(14.0))
+                    .px(palette.style.inset_row_px())
                     .py(px(8.0))
-                    .child(truncate_text(desc).text_xs().text_color(fg))
-                    .child(kbd_cap(shortcut, false, &palette)),
+                    .child(truncate_text(desc).text_size(palette.font_item()).text_color(fg))
+                    .child(keycaps),
             );
         }
+
+        v_flex()
+            .w_full()
+            .min_w_0()
+            .gap(palette.style.section_gap())
+            .child(section_header(
+                tr(lang, "Keybindings", "快捷键"),
+                tr(
+                    lang,
+                    "Reference shortcuts for navigation and terminal workflows.",
+                    "常用导航与终端操作快捷键。",
+                ),
+                &palette,
+            ))
+            .child(
+                self.searchable_block(
+                    SettingItem::KeyboardShortcuts,
+                    &palette,
+                    v_flex()
+                        .w_full()
+                        .min_w_0()
+                        .child(setting_group_title(
+                            tr(lang, "Keyboard Shortcuts", "键盘快捷键"),
+                            &palette,
+                        ))
+                        .child(kb_card),
+                ),
+            )
+    }
+
+    // -----------------------------------------------------------------------
+    // 9. About
+    // -----------------------------------------------------------------------
+    fn render_about(
+        &mut self,
+        is_narrow: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let palette = UiSemanticPalette::current(cx);
+        let fg = palette.text_primary;
+        let muted = palette.text_muted;
+        let lang = self.lang();
 
         let cfg_dir = self
             .settings_store
@@ -4234,7 +4419,7 @@ impl SettingsWindow {
             .unwrap_or_else(|| ".".to_string());
         let cfg_dir_open = cfg_dir.clone();
 
-        let action_buttons = h_flex()
+        let primary_actions = h_flex()
             .flex_wrap()
             .gap(px(SPACE_2))
             .items_center()
@@ -4244,11 +4429,11 @@ impl SettingsWindow {
                     .outline()
                     .icon(SettingsIcon::ExternalLink.icon())
                     .label(if cfg!(target_os = "windows") {
-                        tr(lang, "Reveal in Explorer", "在资源管理器中显示")
+                        tr(lang, "Reveal in Explorer", "打开目录")
                     } else if cfg!(target_os = "macos") {
-                        tr(lang, "Reveal in Finder", "在访达中显示")
+                        tr(lang, "Reveal in Finder", "打开目录")
                     } else {
-                        tr(lang, "Reveal Folder", "在文件管理器中显示")
+                        tr(lang, "Reveal Folder", "打开目录")
                     })
                     .on_click(cx.listener(move |this, _, _, cx| {
                         let _ = std::fs::create_dir_all(&cfg_dir_open);
@@ -4290,114 +4475,112 @@ impl SettingsWindow {
                     .on_click(|_, _, cx| {
                         crate::AppShell::open_connection_logs_from_preferences(cx)
                     }),
-            )
-            .child(
-                Button::new("about-reset-defaults")
-                    .small()
-                    .danger()
-                    .label(tr(lang, "Reset Defaults", "恢复默认"))
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        let l = this.lang();
-                        let answer = window.prompt(
-                            PromptLevel::Warning,
-                            tr(
-                                l,
-                                "Restore factory default settings?",
-                                "恢复所有偏好设置为默认值？",
-                            ),
-                            Some(tr(
-                                l,
-                                "This resets appearance, terminal, highlighting, SSH, monitoring, cloud sync destination, AI providers, MCP, and update settings. Saved hosts and credentials inside your Vault are kept.",
-                                "将重置外观、终端、高亮规则、SSH、远程监控、云同步目标、AI 模型服务、MCP 与更新设置。保险库中保存的主机与凭据会保留。",
-                            )),
-                            &[tr(l, "Cancel", "取消"), tr(l, "Reset Defaults", "恢复默认")],
-                            cx,
-                        );
-                        cx.spawn_in(window, async move |this, cx| {
-                            if answer.await.ok() != Some(1) {
-                                return;
-                            }
-                            let _ = this.update_in(cx, |this, window, cx| {
-                                let sync = crate::cloud_sync::CloudSyncRuntime::shared_or_detached(cx);
-                                let Ok(_guard) = sync.sync_lock.try_lock() else {
-                                    this.show_toast(BannerTone::Info, tr(this.lang(), "Please wait", "请稍候"), cx);
-                                    cx.notify();
-                                    return;
-                                };
-                                if let Ok(next) = this.settings_store.reset_defaults() {
-                                    this.settings = (*next).clone();
-                                    let mins = next.vault_security.auto_lock_minutes;
-                                    this.vault.set_idle_lock_timeout(if mins == 0 {
-                                        None
-                                    } else {
-                                        Some(Duration::from_secs(u64::from(mins) * 60))
-                                    });
-                                    gpui_kit::component::set_locale(
-                                        next.language.resolve().gpui_locale(),
-                                    );
-                                    this.apply_appearance_theme_and_accent(
-                                        next.appearance_mode,
-                                        next.dark_theme_id.clone(),
-                                        next.light_theme_id.clone(),
-                                        next.accent_color,
-                                        window,
-                                        cx,
-                                    );
-                                    this.sync_inputs_from_settings(window, cx);
-                                    crate::cloud_sync::CloudSyncRuntime::shared_or_detached(cx)
-                                        .clear_for_removed_destination();
-                                    let l = this.lang();
-                                    this.show_toast(
-                                        BannerTone::Success,
-                                        tr(
-                                            l,
-                                            "Defaults restored",
-                                            "已恢复默认",
-                                        ),
-                                        cx,
-                                    );
-                                    cx.refresh_windows();
-                                    cx.notify();
-                                } else {
-                                    this.set_banner(BannerTone::Danger, tr(this.lang(), "Failed to restore default settings.", "恢复默认设置失败。"));
-                                    cx.notify();
-                                }
-                            });
-                        })
-                        .detach();
-                    })),
             );
+        let reset_button = Button::new("about-reset-defaults")
+            .small()
+            .danger()
+            .label(tr(lang, "Reset Defaults", "恢复默认"))
+            .on_click(cx.listener(|this, _, window, cx| {
+                let l = this.lang();
+                let answer = this.request_confirmation(
+                    ConfirmAction::new(
+                        tr(
+                            l,
+                            "Restore factory default settings?",
+                            "恢复所有偏好设置为默认值？",
+                        ),
+                        tr(l, "Reset Defaults", "恢复默认"),
+                        ConfirmTone::Danger,
+                    )
+                    .message(tr(
+                        l,
+                        "This resets appearance, terminal, highlighting, SSH, monitoring, cloud sync destination, AI providers, MCP, and update settings. Saved hosts and credentials inside your Vault are kept.",
+                        "将重置外观、终端、高亮规则、SSH、远程监控、云同步目标、AI 模型服务、MCP 与更新设置。保险库中保存的主机与凭据会保留。",
+                    )),
+                    cx,
+                );
+                cx.spawn_in(window, async move |this, cx| {
+                    if answer.await.ok() != Some(true) {
+                        return;
+                    }
+                    let _ = this.update_in(cx, |this, window, cx| {
+                        let sync = crate::cloud_sync::CloudSyncRuntime::shared_or_detached(cx);
+                        let Ok(_guard) = sync.sync_lock.try_lock() else {
+                            this.show_toast(
+                                BannerTone::Info,
+                                tr(this.lang(), "Please wait", "请稍候"),
+                                cx,
+                            );
+                            cx.notify();
+                            return;
+                        };
+                        if let Ok(next) = this.settings_store.reset_defaults() {
+                            this.settings = (*next).clone();
+                            let mins = next.vault_security.auto_lock_minutes;
+                            this.vault.set_idle_lock_timeout(if mins == 0 {
+                                None
+                            } else {
+                                Some(Duration::from_secs(u64::from(mins) * 60))
+                            });
+                            gpui_kit::component::set_locale(
+                                next.language.resolve().gpui_locale(),
+                            );
+                            this.apply_appearance_theme_and_accent(
+                                next.appearance_mode,
+                                next.dark_theme_id.clone(),
+                                next.light_theme_id.clone(),
+                                next.accent_color,
+                                window,
+                                cx,
+                            );
+                            this.sync_inputs_from_settings(window, cx);
+                            crate::cloud_sync::CloudSyncRuntime::shared_or_detached(cx)
+                                .clear_for_removed_destination();
+                            let l = this.lang();
+                            this.show_toast(
+                                BannerTone::Success,
+                                tr(l, "Defaults restored", "已恢复默认"),
+                                cx,
+                            );
+                            cx.refresh_windows();
+                            cx.notify();
+                        } else {
+                            this.set_banner(
+                                BannerTone::Danger,
+                                tr(
+                                    this.lang(),
+                                    "Failed to restore default settings.",
+                                    "恢复默认设置失败。",
+                                ),
+                            );
+                            cx.notify();
+                        }
+                    });
+                })
+                .detach();
+            }));
+        let action_buttons = h_flex()
+            .w_full()
+            .flex_wrap()
+            .gap(px(SPACE_2))
+            .items_center()
+            .when(!is_narrow, |row| row.justify_between())
+            .child(primary_actions)
+            .child(reset_button);
 
         v_flex()
             .w_full()
             .min_w_0()
-            .gap(px(16.0))
+            .gap(palette.style.section_gap())
             .child(section_header(
-                tr(lang, "Keybindings & About", "快捷键与关于"),
+                tr(lang, "About", "关于"),
                 tr(
                     lang,
-                    "Shortcuts, updates, and diagnostics.",
-                    "快捷键、软件更新与诊断工具。",
+                    "Version, updates, diagnostics, and configuration.",
+                    "版本、软件更新、诊断与配置。",
                 ),
                 &palette,
             ))
-            .child(
-                self.searchable_block(
-                    SettingItem::KeyboardShortcuts,
-                    &palette,
-                    v_flex()
-                        .w_full()
-                        .min_w_0()
-                        .child(setting_group_title(
-                            tr(lang, "Keyboard Shortcuts", "键盘快捷键"),
-                            &palette,
-                        ))
-                        .child(kb_card),
-                ),
-            )
-            .when_some(super::updates::UpdatePanel::get(cx), |view, update| {
-                view.child(self.searchable_block(SettingItem::SoftwareUpdates, &palette, update))
-            })
             .child(
                 self.searchable_block(
                     SettingItem::AboutAndDiagnostics,
@@ -4411,30 +4594,72 @@ impl SettingsWindow {
                         ))
                         .child(
                             inset_group_card(&palette)
-                                .child(div().w_full().min_w_0().px(px(14.0)).py(px(11.0)).child(
-                                    setting_row(
-                                        "Pipit Term",
-                                        tr(
-                                            lang,
-                                            "Native GPU SSH & SFTP workspace.",
-                                            "原生 GPU 加速 SSH 与 SFTP 工作区。",
-                                        ),
-                                        &palette,
-                                        false,
-                                        status_chip(
+                                .child(
+                                    h_flex()
+                                        .w_full()
+                                        .min_w_0()
+                                        .px(palette.style.inset_row_px())
+                                        .py(palette.style.inset_row_py())
+                                        .items_center()
+                                        .justify_between()
+                                        .gap(px(SPACE_3))
+                                        .child(
+                                            h_flex()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .items_center()
+                                                .gap(px(SPACE_3))
+                                                .child(
+                                                    div()
+                                                        .flex_shrink_0()
+                                                        .size(px(36.0))
+                                                        .overflow_hidden()
+                                                        .rounded(palette.radius_control())
+                                                        .border_1()
+                                                        .border_color(palette.border_hairline)
+                                                        .child(
+                                                            img(app_logo_image())
+                                                                .size(px(36.0))
+                                                                .object_fit(ObjectFit::Contain),
+                                                        ),
+                                                )
+                                                .child(
+                                                    v_flex()
+                                                        .flex_1()
+                                                        .min_w_0()
+                                                        .gap(px(2.0))
+                                                        .child(
+                                                            div()
+                                                                .text_size(palette.font_item())
+                                                                .font_weight(FontWeight::SEMIBOLD)
+                                                                .text_color(fg)
+                                                                .child("Pipit Term"),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .text_size(palette.font_caption())
+                                                                .text_color(muted)
+                                                                .child(tr(
+                                                                    lang,
+                                                                    "Native GPU SSH & SFTP workspace.",
+                                                                    "原生 GPU 加速 SSH 与 SFTP 工作台。",
+                                                                )),
+                                                        ),
+                                                ),
+                                        )
+                                        .child(status_chip(
                                             format!("v{}", pipit_updater::build_version()),
                                             StatusChip::Neutral,
                                             &palette,
-                                        ),
-                                    ),
-                                ))
+                                        )),
+                                )
                                 .child(inset_group_divider(&palette))
                                 .child(
                                     v_flex()
                                         .w_full()
                                         .min_w_0()
-                                        .px(px(14.0))
-                                        .py(px(11.0))
+                                        .px(palette.style.inset_row_px())
+                                        .py(palette.style.inset_row_py())
                                         .gap(px(SPACE_3))
                                         .child(
                                             v_flex()
@@ -4443,7 +4668,7 @@ impl SettingsWindow {
                                                 .gap(px(2.0))
                                                 .child(
                                                     div()
-                                                        .text_xs()
+                                                        .text_size(palette.font_item())
                                                         .font_weight(FontWeight::MEDIUM)
                                                         .text_color(fg)
                                                         .child(tr(
@@ -4454,19 +4679,18 @@ impl SettingsWindow {
                                                 )
                                                 .child(
                                                     truncate_text(cfg_dir)
-                                                        .text_size(px(FONT_CAPTION_PX))
+                                                        .text_size(palette.font_caption())
                                                         .font_family(ui_mono_font())
                                                         .text_color(muted),
                                                 ),
                                         )
-                                        .child(if is_narrow {
-                                            action_buttons
-                                        } else {
-                                            h_flex().w_full().justify_start().child(action_buttons)
-                                        }),
+                                        .child(action_buttons),
                                 ),
                         ),
                 ),
             )
+            .when_some(super::updates::UpdatePanel::get(cx), |view, update| {
+                view.child(self.searchable_block(SettingItem::SoftwareUpdates, &palette, update))
+            })
     }
 }

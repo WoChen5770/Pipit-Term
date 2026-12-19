@@ -12,6 +12,7 @@ path = "src/main.rs"
 gpui-kit.workspace = true
 parking_lot.workspace = true
 pipit-core.workspace = true
+pipit-mcp.workspace = true
 pipit-plugin-ipc.workspace = true
 pipit-updater.workspace = true
 pipit-ui.workspace = true

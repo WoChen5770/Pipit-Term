@@ -461,7 +461,7 @@ impl DesktopTransport for StubRdpTransport {
 }
 
 #[gpui_kit::test]
-fn desktop_pane_has_one_toolbar_without_duplicate_header_or_split_controls(
+fn desktop_pane_has_only_one_protocol_toolbar_without_a_shared_header(
     cx: &mut TestAppContext,
 ) {
     cx.update(gpui_kit::init);
@@ -498,7 +498,7 @@ fn desktop_pane_has_one_toolbar_without_duplicate_header_or_split_controls(
             window
                 .try_find(SharedString::from(format!("session-pane-header-{id}")))
                 .is_none(),
-            "desktop panes must not render the duplicate pane header"
+            "desktop panes must not duplicate the protocol toolbar with a shared header"
         );
         assert!(
             window
@@ -509,6 +509,12 @@ fn desktop_pane_has_one_toolbar_without_duplicate_header_or_split_controls(
             window
                 .try_find(SharedString::from(format!("pane-header-close-{id}")))
                 .is_none()
+        );
+        assert!(
+            window
+                .try_find(SharedString::from(format!("pane-header-record-{id}")))
+                .is_none(),
+            "terminal recording controls must not appear on desktop panes"
         );
         assert_eq!(
             window.find_all("rdp-toolbar").len(),

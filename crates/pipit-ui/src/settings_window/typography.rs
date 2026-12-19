@@ -1,11 +1,13 @@
 use std::sync::Arc;
 
-use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::assets::IconName as LucideIcon;
+use gpui_kit::component::button::ButtonVariants;
+use pipit_ui_controls::Button;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::select::{
     SearchableVec, Select, SelectEvent, SelectGroup, SelectItem, SelectState,
 };
-use gpui_kit::component::{Disableable, Sizable, h_flex, v_flex};
+use gpui_kit::component::{Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use pipit_core::{AppSettings, ResolvedLanguage, TerminalCursorStyle, TerminalSize};
@@ -25,7 +27,7 @@ use crate::actions::ui_mono_font;
 use crate::i18n::tr;
 use crate::ui_kit::{
     inset_group_card, inset_group_divider, segmented_option, segmented_shell, setting_group_title,
-    small_switch, truncate_text,
+    small_switch, stepper_button, truncate_text,
 };
 use crate::ui_theme::UiSemanticPalette;
 
@@ -43,6 +45,7 @@ impl SelectItem for FontChoice {
     }
 
     fn render(&self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let palette = UiSemanticPalette::current(cx);
         h_flex()
             .w_full()
             .min_w_0()
@@ -52,8 +55,8 @@ impl SelectItem for FontChoice {
                 div()
                     .flex_shrink_0()
                     .font_family(self.0.clone())
-                    .text_size(px(12.0))
-                    .text_color(UiSemanticPalette::current(cx).text_muted)
+                    .text_size(palette.font_item())
+                    .text_color(palette.text_muted)
                     .child("0O 1l Aa"),
             )
     }
@@ -191,7 +194,7 @@ impl PreviewSample {
     fn bytes(self) -> &'static [u8] {
         match self {
             Self::Code => "\x1b[32mpipit@workspace\x1b[0m \x1b[34m~/project\x1b[0m $ cargo test\r\n\x1b[32m✓\x1b[0m build completed in 0.42s\r\n\x1b[33mfn\x1b[0m connect(host: &str) -> Result<()> {\r\n    let ready = count != 0 && status == \"OK\";\r\n}\r\n\x1b[32m$\x1b[0m ".as_bytes(),
-            Self::Text => "Aa Bb Cc  0123456789  0O 1lI\r\nRegular · \x1b[1mBold\x1b[0m · \x1b[3mItalic\x1b[0m\r\n中文终端 · 日本語 · 한국어\r\n连接成功  latency: 12ms  ✓  😀\r\nNerd / Powerline      \r\n$ ".as_bytes(),
+            Self::Text => "Aa Bb Cc  0123456789  0O 1lI\r\nRegular · \x1b[1mBold\x1b[0m · \x1b[3mItalic\x1b[0m\r\n中文终端 · 日本語 · 한국어\r\n连接成功  latency: 12ms  ✓\r\nNerd / Powerline      \r\n$ ".as_bytes(),
             Self::Grid => "┌──────────────┬──────────┐\r\n│ HOST         │ STATUS   │\r\n├──────────────┼──────────┤\r\n│ production   │ online   │\r\n│ staging      │ ready    │\r\n└──────────────┴──────────┘".as_bytes(),
         }
     }
@@ -434,18 +437,17 @@ impl SettingsWindow {
         h_flex()
             .flex_shrink_0()
             .items_center()
-            .gap(px(3.0))
-            .child(
-                Button::new(("typography-decrease", field.index()))
-                    .xsmall()
-                    .outline()
-                    .label("−")
-                    .accessibility_label(format!("{} {label}", tr(self.lang(), "Decrease", "减小")))
-                    .disabled(value <= min + f32::EPSILON)
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.adjust_typography(field, -1.0, window, cx)
-                    })),
-            )
+            .gap(px(4.0))
+            .child(stepper_button(
+                ("typography-decrease", field.index()),
+                LucideIcon::Minus,
+                format!("{} {label}", tr(self.lang(), "Decrease", "减小")),
+                value <= min + f32::EPSILON,
+                palette,
+                cx.listener(move |this, _, window, cx| {
+                    this.adjust_typography(field, -1.0, window, cx)
+                }),
+            ))
             .child(
                 settings_input(&self.typography.values[field.index()], palette)
                     .id(SharedString::from(format!(
@@ -457,22 +459,21 @@ impl SettingsWindow {
                     .font_family(ui_mono_font())
                     .suffix(
                         div()
-                            .text_size(px(10.0))
+                            .text_size(palette.font_micro())
                             .text_color(palette.text_muted)
                             .child(field.unit()),
                     ),
             )
-            .child(
-                Button::new(("typography-increase", field.index()))
-                    .xsmall()
-                    .outline()
-                    .label("+")
-                    .accessibility_label(format!("{} {label}", tr(self.lang(), "Increase", "增大")))
-                    .disabled(value >= max - f32::EPSILON)
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.adjust_typography(field, 1.0, window, cx)
-                    })),
-            )
+            .child(stepper_button(
+                ("typography-increase", field.index()),
+                LucideIcon::Plus,
+                format!("{} {label}", tr(self.lang(), "Increase", "增大")),
+                value >= max - f32::EPSILON,
+                palette,
+                cx.listener(move |this, _, window, cx| {
+                    this.adjust_typography(field, 1.0, window, cx)
+                }),
+            ))
     }
 
     pub(super) fn render_typography(
@@ -544,12 +545,13 @@ impl SettingsWindow {
                                     "Search font names…",
                                     "搜索字体名称…",
                                 ))
-                                .empty(move |_, _| {
+                                .empty(move |_, cx| {
+                                    let p = UiSemanticPalette::current(cx);
                                     v_flex()
                                         .p(px(16.0))
                                         .gap(px(4.0))
                                         .child(tr(lang, "No matching fonts", "没有匹配的字体"))
-                                        .child(div().text_size(px(11.0)).child(tr(
+                                        .child(div().text_size(p.font_caption()).child(tr(
                                             lang,
                                             "Install a monospace font, then refresh the list.",
                                             "安装等宽字体后，刷新列表。",
@@ -564,7 +566,7 @@ impl SettingsWindow {
             .child(
                 Button::new("typography-refresh-fonts")
                     .small()
-                    .ghost()
+                    .outline()
                     .icon(SettingsIcon::Refresh.icon())
                     .accessibility_label(tr(lang, "Refresh installed fonts", "刷新本机字体"))
                     .tooltip(tr(
@@ -590,11 +592,12 @@ impl SettingsWindow {
                     .items_center()
                     .justify_center()
                     .rounded(palette.radius_control())
+                    .bg(palette.bg_2)
                     .border_1()
                     .border_color(palette.border_subtle)
-                    .text_color(palette.accent)
+                    .text_color(palette.accent_ink(palette.bg_2))
                     .font_family(resolved.clone())
-                    .text_size(px(18.0))
+                    .text_size(palette.font_subtitle())
                     .child("Aa"),
             )
             .child(
@@ -604,12 +607,12 @@ impl SettingsWindow {
                     .gap(px(2.0))
                     .child(
                         truncate_text(settings.font_family.clone())
-                            .text_size(px(14.0))
+                            .text_size(palette.font_body())
                             .font_weight(FontWeight::SEMIBOLD),
                     )
                     .child(
                         div()
-                            .text_size(px(11.0))
+                            .text_size(palette.font_caption())
                             .text_color(if selected.is_some() {
                                 palette.text_muted
                             } else {
@@ -641,11 +644,14 @@ impl SettingsWindow {
                 .w_full()
                 .min_w_0()
                 .when(narrow, |row| row.flex_col());
-            for &field in pair {
+            for (idx, &field) in pair.iter().enumerate() {
+                if narrow && idx > 0 {
+                    row = row.child(inset_group_divider(&palette));
+                }
                 let (min, max, _) = field.range();
                 let description = match field {
                     TypographyValue::Size => format!("{min:.0}–{max:.0} px"),
-                    TypographyValue::Height => format!("{min:.2}–{max:.2} ×"),
+                    TypographyValue::Height => format!("{min:.2}–{max:.2}×"),
                     TypographyValue::Width => "75–150%".to_owned(),
                     TypographyValue::Padding => format!("0–{max:.0} px"),
                 };
@@ -673,17 +679,18 @@ impl SettingsWindow {
         let scale = window.scale_factor().max(1.0);
         let line_pixels =
             (settings.font_size * settings.line_height_multiplier * scale).round() / scale;
+        let row_px = palette.style.inset_row_px();
         v_flex().w_full().min_w_0()
-            .child(h_flex().w_full().min_w_0().items_center().justify_between()
-                .child(setting_group_title(tr(lang, "Typography & Layout", "字体与排列"), &palette))
-                .child(div().text_size(px(11.0)).text_color(palette.text_muted).child(tr(lang, "Live · Auto-saved", "即时生效 · 自动保存"))))
+            .child(h_flex().w_full().min_w_0().items_center().justify_between().gap(px(8.0))
+                .child(div().flex_1().min_w_0().child(setting_group_title(tr(lang, "Typography & Layout", "字体与排版"), &palette)))
+                .child(div().flex_shrink_0().whitespace_nowrap().text_size(palette.font_caption()).text_color(palette.text_muted).child(tr(lang, "Live · Auto-saved", "即时生效 · 自动保存"))))
             .child(inset_group_card(&palette)
                 .child(self.searchable_inset_row(SettingItem::FontFamily, "", &palette, true, font_control))
-                .child(div().w_full().px(px(14.0)).pb(px(10.0)).text_size(px(11.0)).text_color(palette.text_muted)
+                .child(div().w_full().px(row_px).pb(px(10.0)).text_size(palette.font_caption()).text_color(palette.text_muted)
                     .child(tr(lang, "CJK: automatic system fallback · Nerd / Powerline symbols: included", "中文：系统自动回退 · Nerd / Powerline 符号：内置支持")))
                 .child(inset_group_divider(&palette))
-                .child(h_flex().w_full().min_w_0().px(px(14.0)).py(px(10.0)).items_center().justify_between()
-                    .child(div().text_size(px(12.0)).font_weight(FontWeight::MEDIUM).child(tr(lang, "Terminal Preview", "终端预览")))
+                .child(h_flex().w_full().min_w_0().px(row_px).py(px(10.0)).items_center().justify_between().gap(px(8.0))
+                    .child(div().text_size(palette.font_item()).font_weight(FontWeight::MEDIUM).child(tr(lang, "Terminal Preview", "终端预览")))
                     .child(segmented_shell(&palette).children(PreviewSample::ALL.map(|sample| {
                         segmented_option(("typography-sample", sample as usize), sample.label(lang), self.typography.sample == sample, &palette)
                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -695,17 +702,17 @@ impl SettingsWindow {
                                 }
                             }))
                     }))))
-                .child(div().w_full().min_w_0().px(px(14.0)).child(div().id("typography-terminal-preview").role(Role::Group)
+                .child(div().w_full().min_w_0().px(row_px).child(div().id("typography-terminal-preview").role(Role::Group)
                     .aria_label(tr(lang, "Terminal preview", "终端预览")).w_full().h(px(preview_height.min(240.0)))
-                    .overflow_scroll().rounded(palette.radius_control()).bg(rgb(settings.palette.background.to_u32()))
+                    .overflow_scroll().rounded(palette.radius_control()).border_1().border_color(palette.border_subtle).bg(rgb(settings.palette.background.to_u32()))
                     .child(div().w_full().h(px(preview_height)).child(self.typography.preview.clone())).test_support()))
-                .child(v_flex().w_full().min_w_0().px(px(14.0)).py(px(9.0)).gap(px(2.0)).text_size(px(11.0)).text_color(palette.text_muted)
+                .child(v_flex().w_full().min_w_0().px(row_px).py(px(9.0)).gap(px(2.0)).text_size(palette.font_caption()).text_color(palette.text_muted)
                     .child(format!("{:.1} px · {} {line_pixels:.1} px · {} {:.0}%", settings.font_size, tr(lang, "Line height", "行高"), tr(lang, "Cell width", "字符宽度"), settings.cell_width_multiplier * 100.0))
                     .child(tr(lang, "Shown at actual size. Scroll to view overflowing content.", "按实际字号显示，超出时可滚动查看。")))
                 .child(numbers)
                 .when_some(self.typography.error, |card, field| {
                     let (min, max, _) = field.range();
-                    card.child(div().px(px(14.0)).pb(px(8.0)).text_size(px(11.0)).text_color(palette.danger_fg)
+                    card.child(div().px(row_px).pb(px(8.0)).text_size(palette.font_caption()).text_color(palette.danger_fg)
                         .child(format!("{}: {} ({min}–{max} {})", field.item().label(lang), tr(lang, "Enter a valid number", "请输入有效数值"), field.unit())))
                 })
                 .child(inset_group_divider(&palette))
@@ -713,9 +720,9 @@ impl SettingsWindow {
                     small_switch("typography-ligatures").checked(settings.font_ligatures).on_click(cx.listener(|this, checked: &bool, _, cx| {
                         this.mutate_settings(cx, |settings| settings.font_ligatures = *checked);
                     }))))
-                .child(h_flex().w_full().min_w_0().px(px(14.0)).pb(px(11.0)).gap(px(8.0)).flex_wrap().items_center().justify_between()
-                    .child(div().text_size(px(11.0)).text_color(palette.text_muted).child(tr(lang, "Enter a value, then press Enter or leave the field.", "输入数值后按 Enter 或离开输入框生效。")))
-                    .child(Button::new("typography-reset").xsmall().ghost().label(tr(lang, "Reset Typography & Layout", "恢复字体与排列默认值"))
+                .child(h_flex().w_full().min_w_0().px(row_px).pb(px(11.0)).gap(px(8.0)).flex_wrap().items_center().justify_between()
+                    .child(div().text_size(palette.font_caption()).text_color(palette.text_muted).child(tr(lang, "Enter a value, then press Enter or leave the field.", "输入数值后按 Enter 或离开输入框生效。")))
+                    .child(Button::new("typography-reset").xsmall().ghost().label(tr(lang, "Reset Typography & Layout", "恢复默认"))
                         .on_click(cx.listener(|this, _, window, cx| {
                             if this.mutate_settings(cx, AppSettings::reset_terminal_typography) {
                                 this.typography.error = None;

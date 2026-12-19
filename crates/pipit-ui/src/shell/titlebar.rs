@@ -1,7 +1,8 @@
 //! Unified Hosts and session title bar.
 
 use gpui_kit::assets::IconName as LucideIcon;
-use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::button::ButtonVariants;
+use pipit_ui_controls::Button;
 use gpui_kit::component::{Sizable, TitleBar, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -17,8 +18,9 @@ use crate::ui_theme::UiSemanticPalette;
 use super::AppShell;
 use super::drawers::RightRailTool;
 
-const BRAND_LOGO_SIZE_PX: f32 = 22.0;
-const BRAND_LOGO_HOVER_SIZE_PX: f32 = 24.0;
+const BRAND_BUTTON_SIZE_PX: f32 = 30.0;
+const BRAND_LOGO_SIZE_PX: f32 = 20.0;
+const BRAND_LOGO_HOVER_SIZE_PX: f32 = 22.0;
 const BRAND_LOGO_RIGHT_GAP_PX: f32 = 8.0;
 
 #[derive(Clone, Copy)]
@@ -60,10 +62,10 @@ impl WorkspaceTool {
 
     pub(super) fn label(self, lang: pipit_core::ResolvedLanguage) -> &'static str {
         match self {
-            Self::Files => tr(lang, "File Transfer Window", "文件传输"),
+            Self::Files => tr(lang, "Files", "文件传输"),
             Self::Search => tr(lang, "Search Terminal", "搜索终端"),
             Self::Snippets => tr(lang, "Snippets", "快捷片段"),
-            Self::Theme => tr(lang, "Switch Light or Dark", "切换浅色或深色"),
+            Self::Theme => tr(lang, "Toggle Appearance", "切换浅色 / 深色"),
             Self::SyncGroup => tr(lang, "Sync Input Group", "同步输入组"),
             Self::Notes => tr(lang, "Notes Library", "笔记库"),
             Self::Android => tr(lang, "Android Devices", "Android 设备"),
@@ -137,10 +139,14 @@ impl AppShell {
             None
         };
         #[cfg(target_os = "macos")]
+        let chrome_state = WindowChromeState::current(window, p.is_dark);
+        #[cfg(target_os = "macos")]
         let mac_controls = Some(
             mac_window_controls::render(
                 lang,
-                WindowChromeState::current(window, p.is_dark),
+                chrome_state,
+                window,
+                cx,
                 |_, window, _| window.remove_window(),
             )
             .into_any_element(),
@@ -161,12 +167,12 @@ impl AppShell {
                     .h_full()
                     .overflow_hidden()
                     .gap(px(4.0))
-                    .pr(px(10.0))
+                    .pr(px(12.0))
                     .when_some(mac_controls, |row, controls| row.child(controls))
                     .child(
                         div()
                             .id("brand-logo-hover-target")
-                            .size(px(BRAND_LOGO_SIZE_PX))
+                            .size(px(BRAND_BUTTON_SIZE_PX))
                             .mr(px(BRAND_LOGO_RIGHT_GAP_PX))
                             .flex()
                             .flex_shrink_0()
@@ -180,19 +186,15 @@ impl AppShell {
                                 }
                             }))
                             .child(
-                                brand_button("tab-pinned-home", logo_size, p)
+                                brand_button("tab-pinned-home", p)
                                     .occlude()
                                     .child(
                                         img(app_logo_image())
                                             .size(px(logo_size))
                                             .object_fit(ObjectFit::Contain),
                                     )
-                                    .accessibility_label(tr(
-                                        lang,
-                                        "Pipit Term Workbench",
-                                        "Pipit Term 工作台",
-                                    ))
-                                    .tooltip(tr(lang, "Workbench", "工作台"))
+                                    .accessibility_label(tr(lang, "Hosts", "主机"))
+                                    .tooltip(tr(lang, "Hosts", "主机"))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.focus_hosts_home(window, cx)
                                     })),
@@ -204,14 +206,21 @@ impl AppShell {
                 div()
                     .relative()
                     .flex_shrink_0()
-                    .mr(px(6.0))
+                    .mr(px(8.0))
                     .child(
                         chrome_button("titlebar-command-jobs", p)
                             .occlude()
                             .icon(LucideIcon::ListTodo)
-                            .when(command_jobs_active, |button| {
-                                button.bg(p.bg_3).border_1().border_color(p.border_subtle)
+                            .border_1()
+                            .border_color(if command_jobs_active {
+                                p.border_subtle
+                            } else {
+                                Hsla::transparent_black()
                             })
+                            .when(command_jobs_active, |button| {
+                                button.bg(p.active_pill).text_color(p.active_pill_fg)
+                            })
+                            .accessibility_label(RightRailTool::CommandJobs.tooltip(lang))
                             .tooltip(RightRailTool::CommandJobs.tooltip(lang))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 let closing =
@@ -231,7 +240,7 @@ impl AppShell {
                                 .absolute()
                                 .top(px(2.0))
                                 .right(px(2.0))
-                                .size(px(8.0))
+                                .size(px(10.0))
                                 .rounded_full()
                                 .flex()
                                 .items_center()
@@ -239,9 +248,11 @@ impl AppShell {
                                 .when(pulse && pulse_bright, |dot| dot.bg(dot_color.opacity(0.22)))
                                 .child(
                                     div()
-                                        .size(px(6.0))
+                                        .size(px(8.0))
                                         .rounded_full()
                                         .bg(dot_color)
+                                        .border_1()
+                                        .border_color(p.title_bar)
                                         .opacity(dot_opacity),
                                 )
                                 .test_support(),
@@ -262,12 +273,14 @@ fn chrome_button(id: &'static str, p: UiSemanticPalette) -> Button {
         .tab_stop(true)
 }
 
-fn brand_button(id: &'static str, size: f32, p: UiSemanticPalette) -> Button {
+fn brand_button(id: &'static str, p: UiSemanticPalette) -> Button {
     Button::new(id)
-        .text()
-        .size(px(size))
+        .preserve_layout()
+        .ghost()
+        .xsmall()
+        .size(px(BRAND_BUTTON_SIZE_PX))
         .flex_shrink_0()
         .p_0()
-        .rounded(p.radius_badge())
+        .rounded(p.radius_control())
         .tab_stop(true)
 }

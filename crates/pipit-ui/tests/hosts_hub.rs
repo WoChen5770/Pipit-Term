@@ -12,7 +12,7 @@ use gpui_kit::{
 use parking_lot::RwLock;
 use pipit_core::{
     AppLanguage, DesktopScalingMode, HostAppearance, HostOs, HostProfile, HostsViewMode,
-    ProtocolConfig, RdpConfig, SessionDestination, SessionRegistry, SessionState, SettingsStore,
+    ProtocolConfig, RdpConfig, RgbColor, SessionDestination, SessionRegistry, SessionState, SettingsStore,
     SshHostConfig, TelnetConfig, VaultRecordMeta,
 };
 use pipit_ui::{AppShell, ThemeRegistry};
@@ -27,6 +27,50 @@ use hosts_inventory::{
     click_content, click_diagnostics, click_nav, host_id, id, rendered_groups, rendered_hosts,
     reveal, set_query, set_theme,
 };
+
+#[gpui_kit::test]
+fn host_color_uses_protocol_badge_without_address_line(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    for mode in MODES {
+        let mut fixture = InventoryFixture::empty(true);
+        for (name, color) in [
+            ("Colored host", Some(RgbColor::new(17, 34, 51))),
+            ("Default host", None),
+        ] {
+            let host = fixture
+                .vault
+                .save_host(HostProfile {
+                    meta: VaultRecordMeta::new(Uuid::nil()),
+                    name: name.into(),
+                    group_id: None,
+                    tags: vec!["prod".into()],
+                    protocol: ProtocolConfig::Ssh(SshHostConfig::new("192.0.2.1", 22, "root")),
+                    notes: None,
+                    appearance: HostAppearance {
+                        color,
+                        ..Default::default()
+                    },
+                })
+                .unwrap();
+            fixture.hosts.push(host);
+        }
+        let harness = InventoryHarness::open(cx, fixture, mode, 1600.0, 900.0);
+        harness.update(cx, |fixture, _, window, _| {
+            let colored = fixture.host(0);
+            let host = window.find(host_id(mode, colored)).bounds();
+            assert!(window.try_find(id("host-address-color", colored)).is_none());
+            assert!(window.find(id("host-protocol", colored)).visible());
+            assert_eq!(host.size.height, px(if mode == HostsViewMode::CompactList {
+                LIST_HEIGHT
+            } else {
+                CARD_HEIGHT
+            }));
+            assert!(window.try_find(id("host-address-color", fixture.host(1))).is_none());
+            assert!(window.find(id("host-os-icon", colored)).visible());
+        });
+        harness.close(cx);
+    }
+}
 
 #[gpui_kit::test]
 fn address_copy_only_hits_text_and_restarts_toast_timeout(cx: &mut TestAppContext) {
@@ -218,7 +262,7 @@ fn hosts_inventory_filters_and_sort_headers(cx: &mut TestAppContext) {
         assert!(window.try_find("inventory-connected-filter").is_none());
         assert!(window.try_find("home-sort-menu").is_none());
         assert_order(window, [&high, &hostname, &ipv6, &low]);
-        assert_eq!(window.find("home-sort-address").label(), Some("IP"));
+        assert_eq!(window.find("home-sort-address").label(), Some("Address"));
         assert_eq!(window.find("home-sort-metric-0").label(), Some("RTT"));
         assert!(window.find("home-sort-name").role().is_none());
         assert!(window.find("home-sort-metric-1").role().is_none());
@@ -227,17 +271,17 @@ fn hosts_inventory_filters_and_sort_headers(cx: &mut TestAppContext) {
         assert_order(window, [&low, &high, &ipv6, &hostname]);
         assert_eq!(
             window.find("home-sort-address").label(),
-            Some("IP · ascending")
+            Some("Address · ascending")
         );
         window.click("home-sort-address", cx);
         assert_order(window, [&ipv6, &high, &low, &hostname]);
         assert_eq!(
             window.find("home-sort-address").label(),
-            Some("IP · descending")
+            Some("Address · descending")
         );
         window.click("home-sort-address", cx);
         assert_order(window, [&high, &hostname, &ipv6, &low]);
-        assert_eq!(window.find("home-sort-address").label(), Some("IP"));
+        assert_eq!(window.find("home-sort-address").label(), Some("Address"));
 
         window.click("home-sort-name", cx);
         assert_order(window, [&high, &hostname, &ipv6, &low]);
@@ -402,7 +446,7 @@ fn nested_groups_and_compact_host_rows(cx: &mut TestAppContext) {
                     windows_host.meta.id
                 )))
                 .label(),
-            Some("Linux")
+            Some("Windows")
         );
         let protocol = window.find(element("host-protocol")).bounds();
         let name = window.find(element("host-copy-name")).bounds();
@@ -419,7 +463,7 @@ fn nested_groups_and_compact_host_rows(cx: &mut TestAppContext) {
         let network = window.find("home-sort-metric-5").bounds();
         let row = window.find(element("home-row")).bounds();
         assert!(address.right() <= rtt.left());
-        assert!(network.right() - rtt.left() <= px(448.0));
+        assert!(network.right() - rtt.left() <= px(408.0));
         let actions = window.find(element("host-actions")).bounds();
         let header = window.find("home-list-header").bounds();
         assert_eq!(actions.size.width, px(100.0));
@@ -430,7 +474,7 @@ fn nested_groups_and_compact_host_rows(cx: &mut TestAppContext) {
         );
         assert!((actions.left() - network.right() - px(8.0)).abs() <= px(1.0));
         let action = window.find(element("host-telemetry-action"));
-        assert_eq!(action.label(), Some("点击获取"));
+        assert_eq!(action.label(), Some("获取指标"));
         assert!(action.bounds().left() >= cpu.left());
         assert!(action.bounds().right() <= memory.right());
 
@@ -744,7 +788,7 @@ fn hosts_resource_navigation_layout_and_sessions_at_minimum_width(cx: &mut TestA
         );
         assert_eq!(
             window.find("tab-pinned-home").label(),
-            Some("Pipit Term Workbench")
+            Some("Hosts")
         );
         assert!(window.find("rail-vault").visible());
         assert!(window.find("rail-settings").visible());
@@ -860,7 +904,10 @@ fn hosts_resource_navigation_layout_and_sessions_at_minimum_width(cx: &mut TestA
                 .is_none()
         );
         let top_tab = window.find(tab.clone()).bounds();
-        assert_eq!(top_tab.top(), window.find("tab-pinned-home").bounds().top());
+        assert!(
+            (top_tab.center().y - window.find("tab-pinned-home").bounds().center().y).abs()
+                <= px(1.0)
+        );
         let size = registry
             .get(local)
             .unwrap()
@@ -941,6 +988,44 @@ fn hosts_resource_navigation_layout_and_sessions_at_minimum_width(cx: &mut TestA
 }
 
 #[gpui_kit::test]
+fn default_window_fits_four_compact_host_cards(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let mut fixture = InventoryFixture::empty(true);
+    for index in 0..8 {
+        let host = fixture.vault.save_host(HostProfile {
+            meta: VaultRecordMeta::new(Uuid::nil()),
+            name: format!("Host {index}"),
+            group_id: None,
+            tags: Vec::new(),
+            protocol: ProtocolConfig::Ssh(SshHostConfig::new("192.0.2.1", 22, "root")),
+            notes: None,
+            appearance: Default::default(),
+        }).unwrap();
+        fixture.hosts.push(host);
+    }
+    let harness = InventoryHarness::open(cx, fixture, HostsViewMode::CardGrid, 1280.0, 800.0);
+    harness.update(cx, |fixture, _, window, _| {
+        let first = window.find(host_id(HostsViewMode::CardGrid, fixture.host(0))).bounds();
+        for index in 0..8 {
+            let card = window.find(host_id(HostsViewMode::CardGrid, fixture.host(index))).bounds();
+            assert_eq!(card.size, first.size);
+            assert_eq!(card.size.height, px(CARD_HEIGHT));
+            assert_eq!(card.left(), first.left() + (first.size.width + px(10.0)) * (index % 4) as f32);
+            if index < 4 {
+                assert_eq!(card.top(), first.top());
+            } else {
+                assert!(card.top() > first.bottom());
+            }
+            let footer = window.find(id("host-card-footer", fixture.host(index))).bounds();
+            let actions = window.find(id("host-actions", fixture.host(index))).bounds();
+            assert!(actions.left() >= footer.left());
+            assert!(actions.right() <= footer.right());
+        }
+    });
+    harness.close(cx);
+}
+
+#[gpui_kit::test]
 fn card_body_click_does_not_select_while_checkbox_still_selects(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     let fixture = InventoryFixture::mixed();
@@ -967,22 +1052,77 @@ fn card_body_click_does_not_select_while_checkbox_still_selects(cx: &mut TestApp
 }
 
 #[gpui_kit::test]
+fn card_grid_keeps_tags_on_the_address_row_and_protocol_at_the_right(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let fixture = InventoryFixture::mixed();
+    let uuid = fixture.host(0);
+    let harness = InventoryHarness::open(cx, fixture, HostsViewMode::CardGrid, 1280.0, 820.0);
+    harness.update(cx, |_, _, window, cx| {
+        window.render_frame(cx);
+        let name = window.find(id("host-copy-name", uuid)).bounds();
+        let protocol = window.find(id("host-protocol", uuid)).bounds();
+        let address_line = window.find(id("host-address-line", uuid)).bounds();
+        let address = window.find(id("host-copy-address", uuid)).bounds();
+        let tag = window.find(format!("host-tag-{uuid}-0")).bounds();
+        assert!(
+            name.right() <= protocol.left(),
+            "protocol badge must stay after the host title: {name:?} {protocol:?}"
+        );
+        assert!(
+            (tag.center().y - address.center().y).abs() <= px(2.0),
+            "tag must share the address row: {tag:?} {address:?}"
+        );
+        assert!(
+            tag.top() >= address_line.top() && tag.bottom() <= address_line.bottom(),
+            "tag must stay inside the address line: {tag:?} {address_line:?}"
+        );
+    });
+    harness.close(cx);
+}
+
+#[gpui_kit::test]
+fn host_search_width_stays_fixed_when_selection_changes(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    for mode in MODES {
+        let harness = InventoryHarness::new(cx, mode);
+        let host = harness.fixture.host(0);
+        harness.update(cx, |_, _, window, cx| {
+            let width = window.find("home-search-field").bounds().size.width;
+            click_content(window, id("host-select", host), cx);
+            assert_eq!(window.find("home-search-field").bounds().size.width, width);
+            window.click("inventory-clear-selection", cx);
+            window.render_frame(cx);
+            assert_eq!(window.find("home-search-field").bounds().size.width, width);
+        });
+        harness.close(cx);
+    }
+}
+
+#[gpui_kit::test]
 fn selection_toolbar_moves_hosts_without_batch_editor(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     let harness = InventoryHarness::new(cx, HostsViewMode::CompactList);
     let host_id = harness.fixture.host(3);
     harness.update(cx, |_, _, window, cx| {
+        assert_eq!(
+            window.find("inventory-protocol-filter").label(),
+            Some("All Protocols")
+        );
+        assert_eq!(window.find("inventory-tag-filter").label(), Some("All Tags"));
         click_content(window, id("host-select", host_id), cx);
-        assert_batch(window, 1);
+        assert!(window.find("inventory-move-to-group").visible());
+        assert_eq!(
+            window.find("inventory-protocol-filter").label(),
+            Some("All Protocols")
+        );
+        assert_eq!(window.find("inventory-tag-filter").label(), Some("All Tags"));
         assert!(window.try_find("inventory-select-all").is_none());
         assert!(window.try_find("inventory-batch-edit").is_none());
         let move_button = window.find("inventory-move-to-group");
         let clear = window.find("inventory-clear-selection");
-        assert_eq!(move_button.bounds().size.height, px(26.0));
-        assert_eq!(clear.bounds().size.height, px(26.0));
-        assert!(
-            move_button.bounds().size.height < window.find("home-new-host").bounds().size.height
-        );
+        let toolbar_control_height = window.find("home-new-host").bounds().size.height;
+        assert_eq!(move_button.bounds().size.height, toolbar_control_height);
+        assert_eq!(clear.bounds().size.height, toolbar_control_height);
         assert!(move_button.bounds().left() < clear.bounds().left());
         assert_eq!(
             move_button.bounds().left(),
@@ -992,6 +1132,15 @@ fn selection_toolbar_moves_hosts_without_batch_editor(cx: &mut TestAppContext) {
         let protocol = window.find("inventory-protocol-filter").bounds();
         let tag = window.find("inventory-tag-filter").bounds();
         let toggle_groups = window.find("home-toggle-groups").bounds();
+        assert_eq!(search.size.height, toolbar_control_height);
+        assert_eq!(clear.label(), Some("Clear Selection"));
+        assert!(clear.bounds().size.width > clear.bounds().size.height);
+        for control in [protocol, tag, toggle_groups] {
+            assert!(
+                (control.center().y - search.center().y).abs() <= px(2.0),
+                "toolbar controls must stay on one aligned row: search={search:?}, control={control:?}"
+            );
+        }
         assert!(
             clear.bounds().right() < search.left(),
             "clear={:?}, search={search:?}, toolbar={:?}",
@@ -2068,7 +2217,7 @@ fn inventory_t09_direct_set_sort_and_preference_survive_view_switches(cx: &mut T
         window.click("home-sort-address", cx);
         assert_eq!(
             window.find("home-sort-address").label(),
-            Some("IP · ascending")
+            Some("Address · ascending")
         );
         for key in GROUP_KEYS {
             assert_eq!(
@@ -2085,7 +2234,7 @@ fn inventory_t09_direct_set_sort_and_preference_survive_view_switches(cx: &mut T
         window.click("home-sort-address", cx);
         assert_eq!(
             window.find("home-sort-address").label(),
-            Some("IP · descending")
+            Some("Address · descending")
         );
         for key in GROUP_KEYS {
             assert_eq!(
@@ -2100,7 +2249,7 @@ fn inventory_t09_direct_set_sort_and_preference_survive_view_switches(cx: &mut T
         }
 
         window.click("home-sort-address", cx);
-        assert_eq!(window.find("home-sort-address").label(), Some("IP"));
+        assert_eq!(window.find("home-sort-address").label(), Some("Address"));
         for key in GROUP_KEYS {
             assert_eq!(
                 ordered(
@@ -2228,7 +2377,7 @@ fn inventory_t10_list_tracks_and_card_grids_align_at_every_depth(cx: &mut TestAp
         for (header, width) in headers.iter().zip(METRIC_WIDTHS) {
             assert_eq!(header.size.width, px(width));
         }
-        assert!((headers[5].right() - headers[0].left() - px(448.0)).abs() <= px(1.0));
+        assert!((headers[5].right() - headers[0].left() - px(408.0)).abs() <= px(1.0));
         let root_tag = window
             .find(format!("host-tag-{}-0", fixture.host(0)))
             .bounds();
@@ -2265,7 +2414,7 @@ fn inventory_t10_list_tracks_and_card_grids_align_at_every_depth(cx: &mut TestAp
             assert_eq!(check.size.width, px(19.0));
             assert!((check.center().x - root_check.center().x).abs() <= px(1.0));
             assert!((band.left() - root_band.left()).abs() <= px(1.0));
-            assert_eq!(band.size.width, px(448.0));
+            assert_eq!(band.size.width, px(408.0));
             assert!((rtt.center().x - headers[0].center().x).abs() <= px(1.0));
             assert!((actions.left() - root_actions.left()).abs() <= px(1.0));
             assert!((actions.right() - root_actions.right()).abs() <= px(1.0));
@@ -2277,9 +2426,6 @@ fn inventory_t10_list_tracks_and_card_grids_align_at_every_depth(cx: &mut TestAp
             }
             previous_icon = Some(icon.left());
         }
-        // No-sample rows intentionally span the five system columns. C's
-        // sample fixture checks their cell centers; the common 448px band and
-        // header tracks here prove that nesting does not shift that layout.
         for key in GROUP_KEYS {
             assert_eq!(
                 window
@@ -2304,7 +2450,7 @@ fn inventory_t10_list_tracks_and_card_grids_align_at_every_depth(cx: &mut TestAp
             assert_eq!(card.size.height, px(CARD_HEIGHT));
             assert_eq!(card.size.width, first.size.width);
             assert!((card.left() - first.left()).abs() <= px(1.0));
-            assert_eq!(footer.size.height, px(38.0));
+            assert_eq!(footer.size.height, px(34.0));
             assert!(metrics.bottom() <= footer.top());
             assert!(footer.bottom() <= card.bottom());
         }
@@ -2320,7 +2466,7 @@ fn inventory_t10_list_tracks_and_card_grids_align_at_every_depth(cx: &mut TestAp
         assert_eq!(first_three[2].left() - first_three[1].right(), px(10.0));
     });
     for (grid_width, columns, card_width) in
-        [(1052.0, 4, 255.0), (597.0, 2, 293.0), (598.0, 2, 294.0)]
+        [(1052.0, 4, 255.0), (597.0, 3, 192.0), (598.0, 3, 192.0)]
     {
         for _ in 0..4 {
             let next_width = harness.update(cx, |fixture, _, window, _| {
@@ -2447,11 +2593,11 @@ fn inventory_t11_large_fleet_long_identity_ipv6_and_minimum_viewport(cx: &mut Te
                 .bounds();
             if width == 720.0 {
                 assert!(
-                    band.size.width < px(448.0),
+                    band.size.width < px(408.0),
                     "minimum viewport must exercise metric overflow"
                 );
             }
-            if band.size.width < px(448.0) {
+            if band.size.width < px(408.0) {
                 assert!(
                     band.size.width > px(0.0),
                     "overflow controls must have a nonempty metrics viewport: {band:?}"

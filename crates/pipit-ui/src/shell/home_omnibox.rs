@@ -53,6 +53,8 @@ impl AppShell {
             host.name = host.connection_address();
             self.launch_saved_host(&host, window, cx);
         }
+        self.host_filter_input
+            .update(cx, |input, cx| input.set_value("", window, cx));
         true
     }
 }

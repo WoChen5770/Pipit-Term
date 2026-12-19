@@ -1,5 +1,7 @@
+use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::base::Placement;
-use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::button::ButtonVariants;
+use pipit_ui_controls::Button;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::{Icon, IconName, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -7,15 +9,13 @@ use gpui_kit::*;
 use pipit_core::{AuthMethod, CredentialRecord, SecretText, VaultRecordMeta, VaultStatus};
 use uuid::Uuid;
 
-use crate::actions::ui_mono_font;
-use crate::design_tokens::{
-    FONT_CAPTION_PX, FONT_ITEM_PX, FONT_MICRO_PX, SPACE_1, SPACE_2, SPACE_3,
-};
+use crate::actions::{shortcut_label, ui_mono_font};
+use crate::design_tokens::{SPACE_1, SPACE_2, SPACE_3, environment_colors};
 use crate::i18n::tr;
 use crate::settings_window::SettingsSection;
 use crate::ui_kit::{
-    StatusChip, env_badge, inset_group_card, inset_group_divider, small_input, status_chip,
-    surface_card, truncate_text,
+    ConfirmAction, ConfirmTone, StatusChip, env_badge, inset_group_card, inset_group_divider,
+    segmented_option, segmented_shell, small_input, status_chip, surface_card, truncate_text,
 };
 use crate::ui_theme::UiSemanticPalette;
 
@@ -54,9 +54,9 @@ impl PaletteCommand {
     pub const ALL: [(Self, &'static str, &'static str, &'static str); 24] = [
         (
             Self::ToggleSftpDrawer,
-            "File Transfer Window",
-            "文件传输窗口",
-            "⌘⇧S",
+            "Open File Transfer",
+            "打开文件传输",
+            shortcut_label("⌘⇧S", "Ctrl+Shift+S"),
         ),
         (
             Self::ToggleMonitorDrawer,
@@ -115,56 +115,56 @@ impl PaletteCommand {
         (
             Self::ToggleSnippetsDrawer,
             "Toggle Snippets Drawer",
-            "开关代码片段抽屉",
-            "⌘⇧J",
+            "开关快捷片段抽屉",
+            shortcut_label("⌘⇧J", "Ctrl+Shift+J"),
         ),
         (
             Self::ToggleCredentialsDrawer,
             "Toggle Credentials & Keys Drawer",
-            "开关密钥与凭证抽屉",
+            "开关密钥与凭据抽屉",
             "",
         ),
         (
             Self::ToggleRecording,
             "Start / Stop Session Recording",
             "开始 / 停止会话录像",
-            "⌘⇧R",
+            shortcut_label("⌘⇧R", "Ctrl+Shift+R"),
         ),
         (
             Self::QuickConnect,
-            "Quick Connect to Host...",
-            "快速连接到主机...",
-            "⌘K",
+            "Quick Connect to Host…",
+            "快速连接到主机…",
+            shortcut_label("⌘K", "Ctrl+K"),
         ),
         (
             Self::NewLocalTab,
             "New Local Terminal Tab",
             "新建本地终端标签页",
-            "⌘T",
+            shortcut_label("⌘T", "Ctrl+T"),
         ),
         (
             Self::SplitRight,
             "Split Pane Horizontally (Right)",
             "向右水平分屏",
-            "⌘D",
+            shortcut_label("⌘D", "Ctrl+D"),
         ),
         (
             Self::SplitDown,
             "Split Pane Vertically (Down)",
             "向下垂直分屏",
-            "⌘⇧D",
+            shortcut_label("⌘⇧D", "Ctrl+Shift+D"),
         ),
         (
             Self::ToggleBroadcast,
             "Toggle Multi-Pane Broadcast Input",
             "开关多窗格广播输入",
-            "⌘⇧I",
+            shortcut_label("⌘⇧I", "Ctrl+Shift+I"),
         ),
         (
             Self::CycleSidebarMode,
             "Cycle Sidebar Mode (Expanded / Rail / Hidden)",
             "循环切换侧边栏模式（展开 / 导轨 / 隐藏）",
-            "⌘B",
+            shortcut_label("⌘B", "Ctrl+B"),
         ),
         (
             Self::ToggleAppearance,
@@ -174,19 +174,19 @@ impl PaletteCommand {
         ),
         (
             Self::OpenPreferences,
-            "Open Preferences Window",
+            "Open Settings Window",
             "打开偏好设置窗口",
-            "⌘,",
+            shortcut_label("⌘,", "Ctrl+,"),
         ),
         (
             Self::OpenPreferencesAppearance,
-            "Preferences: Appearance & Themes",
+            "Settings: Appearance & Themes",
             "偏好设置：外观与主题",
             "",
         ),
         (
             Self::OpenPreferencesSync,
-            "Preferences: WebDAV E2EE Sync",
+            "Settings: WebDAV E2EE Sync",
             "偏好设置：WebDAV 端到端加密同步",
             "",
         ),
@@ -194,7 +194,7 @@ impl PaletteCommand {
             Self::ToggleVaultLock,
             "Lock / Unlock Workspace",
             "锁定 / 解锁工作台",
-            "⌘⇧L",
+            shortcut_label("⌘⇧L", "Ctrl+Shift+L"),
         ),
     ];
 }
@@ -209,8 +209,8 @@ impl AppShell {
         let query_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder(tr(
                 lang,
-                "Type a command or snippet...",
-                "输入命令名称或快捷键搜索...",
+                "Type a command or snippet…",
+                "输入命令或快捷片段搜索…",
             ))
         });
         let focus = query_input.focus_handle(cx);
@@ -333,7 +333,7 @@ impl AppShell {
             Button::new("open-snippets-library")
                 .small()
                 .outline()
-                .label(tr(lang, "Snippets Library", "快捷片段库"))
+                .label(tr(lang, "Snippets Library", "快捷片段"))
                 .on_click(cx.listener(|this, _, _, cx| this.show_snippets_library(cx))),
         )
     }
@@ -344,7 +344,7 @@ impl AppShell {
     fn confirm_public_key_deployment(
         &mut self,
         credential: Uuid,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let Some(session) = self
@@ -379,21 +379,20 @@ impl AppShell {
             "Install this public key for the connected SSH account?",
             "为当前连接的 SSH 账号安装此公钥？",
         );
-        let detail = format!("{name} → {}\n~/.ssh/authorized_keys", destination.address);
-        let answer = window.prompt(
-            PromptLevel::Warning,
-            question,
-            Some(&detail),
-            &[
-                tr(lang, "Cancel", "取消"),
+        let answer = self.request_confirmation(
+            ConfirmAction::new(
+                question,
                 tr(lang, "Install Public Key", "安装公钥"),
-            ],
+                ConfirmTone::Primary,
+            )
+            .message(format!("{name} → {}", destination.address))
+            .code("~/.ssh/authorized_keys"),
             cx,
         );
         let vault = self.vault.clone();
         let runtime = self.tokio_handle.clone();
         cx.spawn(async move |shell, cx| {
-            if answer.await.ok() != Some(1) {
+            if answer.await.ok() != Some(true) {
                 return;
             }
             let work = runtime.spawn(async move {
@@ -464,19 +463,25 @@ impl AppShell {
                                 .rounded(palette.radius_card())
                                 .bg(palette.accent_soft)
                                 .child(
-                                    Icon::new(IconName::Asterisk)
-                                        .size(px(22.0))
-                                        .text_color(palette.accent),
+                                    Icon::new(if uninitialized {
+                                        LucideIcon::KeyRound
+                                    } else {
+                                        LucideIcon::ShieldCheck
+                                    })
+                                    .size(px(22.0))
+                                    .text_color(palette.accent_ink(palette.card.blend(palette.accent_soft))),
                                 ),
                         )
                         .child(
                             v_flex()
-                                .flex_1()
+                                .w_full()
                                 .min_w_0()
+                                .items_center()
+                                .text_center()
                                 .gap(px(2.0))
                                 .child(
                                     div()
-                                        .text_size(px(FONT_ITEM_PX))
+                                        .text_size(palette.font_item())
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(palette.text_primary)
                                         .child(if uninitialized {
@@ -487,7 +492,7 @@ impl AppShell {
                                 )
                                 .child(
                                     div()
-                                        .text_size(px(FONT_CAPTION_PX))
+                                        .text_size(palette.font_caption())
                                         .text_color(muted)
                                         .child(if uninitialized {
                                             tr(
@@ -510,9 +515,9 @@ impl AppShell {
                         .primary()
                         .small()
                         .label(if uninitialized {
-                            tr(lang, "Set Master Password", "设置主密码")
+                            tr(lang, "Set Master Password", "设置密码")
                         } else {
-                            tr(lang, "Unlock Workspace", "解锁工作台")
+                            tr(lang, "Unlock Workspace", "解锁")
                         })
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.open_vault_modal(window, cx);
@@ -521,65 +526,6 @@ impl AppShell {
         }
 
         let creds = self.vault.list_credentials().unwrap_or_default();
-        let passwords = creds
-            .iter()
-            .filter(|cred| matches!(cred.auth, AuthMethod::Password { .. }))
-            .count();
-        let keys = creds
-            .iter()
-            .filter(|cred| {
-                matches!(
-                    cred.auth,
-                    AuthMethod::PrivateKey { .. } | AuthMethod::PrivateKeyFile { .. }
-                )
-            })
-            .count();
-
-        // Underlined category tabs (`All` / `Passwords` / `Keys` / `Certificates`).
-        let categories: [(bool, &'static str, usize); 4] = [
-            (true, tr(lang, "All", "全部"), creds.len()),
-            (false, tr(lang, "Passwords", "密码"), passwords),
-            (false, tr(lang, "Keys", "密钥"), keys),
-            (false, tr(lang, "Certificates", "证书"), 0),
-        ];
-        let tabs =
-            h_flex()
-                .w_full()
-                .min_w_0()
-                .gap(px(SPACE_3))
-                .border_b_1()
-                .border_color(border)
-                .children(categories.into_iter().enumerate().map(
-                    |(index, (active, label, count))| {
-                        v_flex()
-                            .id(SharedString::from(format!("cred-tab-{index}")))
-                            .flex_shrink_0()
-                            .items_center()
-                            .gap(px(2.0))
-                            .pb(px(SPACE_1))
-                            .border_b_2()
-                            .border_color(if active {
-                                palette.accent
-                            } else {
-                                hsla(0.0, 0.0, 0.0, 0.0)
-                            })
-                            .text_size(px(FONT_CAPTION_PX))
-                            .font_weight(if active {
-                                FontWeight::SEMIBOLD
-                            } else {
-                                FontWeight::MEDIUM
-                            })
-                            .text_color(if active { palette.text_primary } else { muted })
-                            .child(
-                                h_flex().items_center().gap(px(SPACE_1)).child(label).child(
-                                    div()
-                                        .text_size(px(FONT_MICRO_PX))
-                                        .text_color(palette.text_faint)
-                                        .child(format!("{count}")),
-                                ),
-                            )
-                    },
-                ));
 
         let mut rows = inset_group_card(&palette).child(
             h_flex()
@@ -608,15 +554,15 @@ impl AppShell {
                         div()
                             .flex_shrink_0()
                             .text_color(palette.text_muted)
-                            .child(Icon::new(IconName::Asterisk).size(px(14.0))),
+                            .child(Icon::new(LucideIcon::KeyRound).size(px(14.0))),
                     )
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
-                            .text_size(px(FONT_CAPTION_PX))
+                            .text_size(palette.font_caption())
                             .text_color(muted)
-                            .child(tr(lang, "No reusable credentials yet.", "暂无可复用凭证。")),
+                            .child(tr(lang, "No reusable credentials yet.", "暂无可复用凭据。")),
                     ),
             );
         }
@@ -631,14 +577,14 @@ impl AppShell {
                     AuthMethod::PrivateKey { .. } | AuthMethod::PrivateKeyFile { .. }
                 );
             let (kind_lbl, icon) = match &cred.auth {
-                AuthMethod::Password { .. } => (tr(lang, "Password", "密码"), IconName::Asterisk),
+                AuthMethod::Password { .. } => (tr(lang, "Password", "密码"), LucideIcon::Lock),
                 AuthMethod::PrivateKeyFile { .. } => {
-                    (tr(lang, "Key File", "密钥文件"), IconName::FileText)
+                    (tr(lang, "Key File", "密钥文件"), LucideIcon::FileText)
                 }
                 AuthMethod::PrivateKey { .. } => {
-                    (tr(lang, "Inline Key", "内联密钥"), IconName::Asterisk)
+                    (tr(lang, "Inline Key", "内联密钥"), LucideIcon::KeyRound)
                 }
-                _ => (tr(lang, "Auth", "认证"), IconName::Asterisk),
+                _ => (tr(lang, "Auth", "认证"), LucideIcon::ShieldCheck),
             };
             let secret_value = match &cred.auth {
                 AuthMethod::Password { password } => password.expose().to_owned(),
@@ -673,11 +619,11 @@ impl AppShell {
                                     .flex_shrink_0()
                                     .items_center()
                                     .justify_center()
-                                    .size(px(52.0))
+                                    .size(px(32.0))
                                     .rounded(palette.radius_control())
                                     .bg(palette.accent_soft)
                                     .child(
-                                        Icon::new(icon).size(px(20.0)).text_color(palette.accent),
+                                        Icon::new(icon).size(px(16.0)).text_color(palette.accent_ink(palette.card.blend(palette.accent_soft))),
                                     ),
                             )
                             .child(
@@ -690,6 +636,7 @@ impl AppShell {
                                         h_flex()
                                             .w_full()
                                             .min_w_0()
+                                            .flex_wrap()
                                             .items_center()
                                             .gap(px(SPACE_1))
                                             .child(status_chip(
@@ -697,11 +644,15 @@ impl AppShell {
                                                 StatusChip::Neutral,
                                                 &palette,
                                             ))
-                                            .child(status_chip(
-                                                username.clone(),
-                                                StatusChip::Neutral,
-                                                &palette,
-                                            )),
+                                            .child(
+                                                div()
+                                                    .min_w_0()
+                                                    .max_w_full()
+                                                    .truncate()
+                                                    .text_size(palette.font_micro())
+                                                    .text_color(muted)
+                                                    .child(username.clone()),
+                                            ),
                                     ),
                             )
                             .child(
@@ -716,7 +667,7 @@ impl AppShell {
                                             )))
                                             .ghost()
                                             .xsmall()
-                                            .icon(IconName::ArrowUp)
+                                            .icon(LucideIcon::Upload)
                                             .tooltip(tr(
                                                 lang,
                                                 "Deploy Public Key to Active SSH Host",
@@ -735,31 +686,31 @@ impl AppShell {
                                         .ghost()
                                         .xsmall()
                                         .icon(IconName::Delete)
+                                        .tooltip(tr(lang, "Delete credential", "删除凭据"))
                                         .on_click(
-                                            cx.listener(move |this, _, window, cx| {
+                                            cx.listener(move |this, _, _, cx| {
                                                 let lang = this.lang();
                                                 let title = if lang.is_zh() {
-                                                    format!("删除凭证「{cred_name}」？")
+                                                    format!("删除凭据「{cred_name}」？")
                                                 } else {
                                                     format!("Delete credential \"{cred_name}\"?")
                                                 };
                                                 let detail = tr(
                                                     lang,
                                                     "Hosts referencing this credential will need to be updated.",
-                                                    "引用此凭证的主机将需要重新配置认证方式。",
+                                                    "引用此凭据的主机将需要重新配置认证方式。",
                                                 );
-                                                let answer = window.prompt(
-                                                    PromptLevel::Warning,
-                                                    &title,
-                                                    Some(detail),
-                                                    &[
-                                                        tr(lang, "Cancel", "取消"),
+                                                let answer = this.request_confirmation(
+                                                    ConfirmAction::new(
+                                                        title,
                                                         tr(lang, "Delete", "删除"),
-                                                    ],
+                                                        ConfirmTone::Danger,
+                                                    )
+                                                    .message(detail),
                                                     cx,
                                                 );
                                                 cx.spawn(async move |shell, cx| {
-                                                    if answer.await.ok() == Some(1) {
+                                                    if answer.await.ok() == Some(true) {
                                                         let _ = shell.update(cx, |this, cx| {
                                                             if let Err(err) = this.vault.delete_credential(cid) {
                                                                 this.toast_message = Some(err.to_string());
@@ -794,7 +745,7 @@ impl AppShell {
                                     .overflow_hidden()
                                     .whitespace_nowrap()
                                     .truncate()
-                                    .text_size(px(FONT_ITEM_PX))
+                                    .text_size(palette.font_item())
                                     .font_family(ui_mono_font())
                                     .text_color(palette.text_secondary)
                                     .child(masked_dots(secret_value.chars().count())),
@@ -804,13 +755,18 @@ impl AppShell {
                                     .ghost()
                                     .xsmall()
                                     .icon(IconName::Copy)
-                                    .tooltip(tr(lang, "Copy secret", "复制密钥"))
+                                    .tooltip(tr(lang, "Copy credential", "复制凭据"))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         cx.write_to_clipboard(ClipboardItem::new_string(
                                             copy_value.clone(),
                                         ));
                                         this.toast_message = Some(
-                                            tr(this.lang(), "Credential copied to clipboard", "凭证已复制到剪贴板").into(),
+                                            tr(
+                                                this.lang(),
+                                                "Credential copied to clipboard",
+                                                "凭据已复制到剪贴板",
+                                            )
+                                            .into(),
                                         );
                                         cx.notify();
                                     })),
@@ -826,7 +782,7 @@ impl AppShell {
                                 .gap(px(SPACE_1))
                                 .child(
                                     div()
-                                        .text_size(px(FONT_MICRO_PX))
+                                        .text_size(palette.font_micro())
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(muted)
                                         .child(tr(lang, "LINKED HOSTS", "关联主机")),
@@ -844,7 +800,6 @@ impl AppShell {
             .w_full()
             .min_w_0()
             .gap(px(SPACE_3))
-            .child(tabs)
             .child(rows)
             .child(
                 surface_card(&palette)
@@ -853,49 +808,59 @@ impl AppShell {
                     .gap(px(SPACE_2))
                     .p(px(SPACE_3))
                     .child(
-                        h_flex()
+                        div()
+                            .text_size(palette.font_caption())
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(muted)
+                            .child(tr(lang, "NEW REUSABLE CREDENTIAL", "新建可复用凭据")),
+                    )
+                    .child(
+                        v_flex()
                             .w_full()
-                            .items_center()
-                            .justify_between()
+                            .min_w_0()
                             .gap(px(SPACE_1))
                             .child(
                                 div()
-                                    .text_size(px(FONT_CAPTION_PX))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(muted)
-                                    .child(tr(lang, "NEW REUSABLE CREDENTIAL", "新建可复用凭证")),
+                                    .text_size(palette.font_caption())
+                                    .text_color(palette.text_secondary)
+                                    .child(tr(lang, "Name", "名称")),
                             )
-                            .child(status_chip(
-                                if is_key {
-                                    tr(lang, "Key", "密钥")
-                                } else {
-                                    tr(lang, "Password", "密码")
-                                },
-                                if is_key {
-                                    StatusChip::Accent
-                                } else {
-                                    StatusChip::Neutral
-                                },
-                                &palette,
-                            )),
-                    )
-                    .child(
-                        div()
-                            .w_full()
-                            .min_w_0()
                             .child(small_input(&self.cred_name_input)),
                     )
                     .child(
-                        div()
+                        v_flex()
                             .w_full()
                             .min_w_0()
+                            .gap(px(SPACE_1))
+                            .child(
+                                div()
+                                    .text_size(palette.font_caption())
+                                    .text_color(palette.text_secondary)
+                                    .child(tr(lang, "Username · optional", "用户名 · 可选")),
+                            )
                             .child(small_input(&self.cred_user_input)),
                     )
-                    .child(div().w_full().min_w_0().child(if is_key {
-                        small_input(&self.cred_secret_input)
-                    } else {
-                        small_input(&self.cred_secret_input).mask_toggle()
-                    }))
+                    .child(
+                        v_flex()
+                            .w_full()
+                            .min_w_0()
+                            .gap(px(SPACE_1))
+                            .child(
+                                div()
+                                    .text_size(palette.font_caption())
+                                    .text_color(palette.text_secondary)
+                                    .child(if is_key {
+                                        tr(lang, "Key file path", "密钥文件路径")
+                                    } else {
+                                        tr(lang, "Password", "密码")
+                                    }),
+                            )
+                            .child(if is_key {
+                                small_input(&self.cred_secret_input)
+                            } else {
+                                small_input(&self.cred_secret_input).mask_toggle()
+                            }),
+                    )
                     .child(
                         h_flex()
                             .w_full()
@@ -904,22 +869,42 @@ impl AppShell {
                             .items_center()
                             .gap(px(SPACE_2))
                             .child(
-                                Button::new("cred-kind-toggle")
-                                    .outline()
-                                    .xsmall()
-                                    .label(if is_key {
-                                        tr(lang, "Key File", "密钥文件")
-                                    } else {
-                                        tr(lang, "Password", "密码")
-                                    })
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.new_cred_is_key_file = !this.new_cred_is_key_file;
-                                        let masked = !this.new_cred_is_key_file;
-                                        this.cred_secret_input.update(cx, |s, cx| {
-                                            s.set_masked(masked, window, cx);
-                                        });
-                                        cx.notify();
-                                    })),
+                                segmented_shell(&palette)
+                                    .id("cred-kind-toggle")
+                                    .child(
+                                        segmented_option(
+                                            "cred-kind-password",
+                                            tr(lang, "Password", "密码"),
+                                            !is_key,
+                                            &palette,
+                                        )
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            if this.new_cred_is_key_file {
+                                                this.new_cred_is_key_file = false;
+                                                this.cred_secret_input.update(cx, |s, cx| {
+                                                    s.set_masked(true, window, cx);
+                                                });
+                                                cx.notify();
+                                            }
+                                        })),
+                                    )
+                                    .child(
+                                        segmented_option(
+                                            "cred-kind-key",
+                                            tr(lang, "Key File", "密钥文件"),
+                                            is_key,
+                                            &palette,
+                                        )
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            if !this.new_cred_is_key_file {
+                                                this.new_cred_is_key_file = true;
+                                                this.cred_secret_input.update(cx, |s, cx| {
+                                                    s.set_masked(false, window, cx);
+                                                });
+                                                cx.notify();
+                                            }
+                                        })),
+                                    ),
                             )
                             .child(
                                 Button::new("cred-save-btn")
@@ -942,6 +927,15 @@ impl AppShell {
                                         let secret =
                                             this.cred_secret_input.read(cx).value().to_string();
                                         if name.is_empty() || secret.is_empty() {
+                                            this.toast_message = Some(
+                                                tr(
+                                                    this.lang(),
+                                                    "Enter a name and secret value.",
+                                                    "请填写名称和凭据内容。",
+                                                )
+                                                .into(),
+                                            );
+                                            cx.notify();
                                             return;
                                         }
                                         let auth = if this.new_cred_is_key_file {
@@ -960,13 +954,30 @@ impl AppShell {
                                             username: (!user.is_empty()).then_some(user),
                                             auth,
                                         };
-                                        let _ = this.vault.save_credential(rec);
-                                        this.cred_name_input.update(cx, |s, cx| {
-                                            s.set_value(String::new(), window, cx)
-                                        });
-                                        this.cred_secret_input.update(cx, |s, cx| {
-                                            s.set_value(String::new(), window, cx)
-                                        });
+                                        match this.vault.save_credential(rec) {
+                                            Ok(_) => {
+                                                this.cred_name_input.update(cx, |s, cx| {
+                                                    s.set_value(String::new(), window, cx)
+                                                });
+                                                this.cred_user_input.update(cx, |s, cx| {
+                                                    s.set_value(String::new(), window, cx)
+                                                });
+                                                this.cred_secret_input.update(cx, |s, cx| {
+                                                    s.set_value(String::new(), window, cx)
+                                                });
+                                                this.toast_message = Some(
+                                                    tr(
+                                                        this.lang(),
+                                                        "Credential saved",
+                                                        "凭据已保存",
+                                                    )
+                                                    .into(),
+                                                );
+                                            }
+                                            Err(err) => {
+                                                this.toast_message = Some(err.to_string());
+                                            }
+                                        }
                                         cx.notify();
                                     })),
                             ),
@@ -986,19 +997,7 @@ impl AppShell {
                 })
             })
             .flat_map(|host| host.tags)
-            .filter(|tag| {
-                matches!(
-                    tag.trim().to_ascii_lowercase().as_str(),
-                    "prod"
-                        | "production"
-                        | "staging"
-                        | "stage"
-                        | "dev"
-                        | "development"
-                        | "test"
-                        | "lab"
-                )
-            })
+            .filter(|tag| environment_colors(tag, false).is_some())
             .fold(Vec::new(), |mut acc, tag| {
                 let tag = tag.trim().to_owned();
                 if !acc.iter().any(|seen: &String| *seen == tag) {

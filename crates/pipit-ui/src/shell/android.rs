@@ -1,17 +1,26 @@
 use std::sync::Arc;
 
+use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::base::Disableable;
-use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::button::ButtonVariants;
+use pipit_ui_controls::Button;
 use gpui_kit::component::input::InputState;
-use gpui_kit::component::{Sizable, h_flex, v_flex};
+use gpui_kit::component::spinner::Spinner;
+use gpui_kit::component::{Icon, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use pipit_android::{Adb, AdbDevice, AdbFile, AdbMirror};
 use pipit_core::{CoreResult, SessionDestination, TerminalSize};
 use uuid::Uuid;
 
+use crate::actions::ui_mono_font;
+use crate::design_tokens::{SPACE_1, SPACE_2, SPACE_3, SPACE_4};
 use crate::i18n::tr;
-use crate::ui_kit::{modal_shell, small_input};
+use pipit_core::ResolvedLanguage;
+use crate::ui_kit::{
+    StatusChip, inset_group_card, inset_group_divider, modal_header_title, modal_shell,
+    small_input, status_chip, truncate_text,
+};
 use crate::ui_theme::UiSemanticPalette;
 
 use super::{ActiveModal, AppShell};
@@ -23,7 +32,7 @@ pub(super) struct AndroidWorkspace {
     devices: Vec<AdbDevice>,
     browsing: Option<(AdbDevice, String, Vec<AdbFile>)>,
     busy: bool,
-    message: Option<String>,
+    message: Option<(String, bool)>,
 }
 
 enum AndroidResult {
@@ -121,9 +130,10 @@ impl AppShell {
                         state.browsing = Some((device, path, files))
                     }
                     Ok(AndroidResult::Copied) => {
-                        state.message = Some(tr(lang, "File transferred", "文件传输完成").into())
+                        state.message =
+                            Some((tr(lang, "File transferred", "文件传输完成").into(), false))
                     }
-                    Err(error) => state.message = Some(error),
+                    Err(error) => state.message = Some((error, true)),
                 }
                 cx.notify();
             });
@@ -219,7 +229,7 @@ impl AppShell {
             }
             Err(error) => {
                 if let Some(state) = self.android.as_mut() {
-                    state.message = Some(error.to_string());
+                    state.message = Some((error.to_string(), true));
                 }
                 cx.notify();
             }
@@ -261,7 +271,7 @@ impl AppShell {
             }
             Err(error) => {
                 if let Some(state) = self.android.as_mut() {
-                    state.message = Some(error.to_string());
+                    state.message = Some((error.to_string(), true));
                 }
                 cx.notify();
             }
@@ -278,7 +288,7 @@ impl AppShell {
         };
         let lang = self.lang();
         let palette = UiSemanticPalette::current(cx);
-        let mut body = v_flex().gap_3();
+        let mut body = v_flex().gap(px(SPACE_3));
         if let Some((device, path, files)) = &state.browsing {
             let parent = path
                 .rsplit_once('/')
@@ -287,58 +297,60 @@ impl AppShell {
                 .unwrap_or("/")
                 .to_owned();
             let device_clone = device.clone();
-            body = body
-                .child(
-                    h_flex()
-                        .gap_2()
+            let mut list_card = inset_group_card(&palette);
+            if !state.busy && files.is_empty() {
+                list_card = list_card.child(
+                    v_flex()
+                        .w_full()
                         .items_center()
+                        .justify_center()
+                        .gap(px(SPACE_1))
+                        .py(px(SPACE_4))
+                        .px(px(SPACE_3))
                         .child(
-                            Button::new("android-back")
+                            Icon::new(LucideIcon::FolderOpen)
                                 .small()
-                                .ghost()
-                                .label(tr(lang, "Devices", "设备"))
-                                .disabled(state.busy)
-                                .on_click(cx.listener(|shell, _, _, cx| {
-                                    if let Some(state) = shell.android.as_mut() {
-                                        state.browsing = None;
-                                    }
-                                    shell.refresh_android_devices(None, cx);
-                                })),
+                                .text_color(palette.text_faint),
                         )
                         .child(
-                            Button::new("android-parent")
-                                .small()
-                                .outline()
-                                .label(tr(lang, "Parent Folder", "上一级"))
-                                .disabled(state.busy || path == "/")
-                                .on_click(cx.listener(move |shell, _, _, cx| {
-                                    shell.android_files(device_clone.clone(), parent.clone(), cx);
-                                })),
-                        )
-                        .child(div().flex_1().truncate().text_sm().child(path.clone()))
-                        .child({
-                            let (device, path) = (device.clone(), path.clone());
-                            Button::new("android-upload")
-                                .small()
-                                .primary()
-                                .label(tr(lang, "Upload", "上传"))
-                                .disabled(state.busy)
-                                .on_click(cx.listener(move |shell, _, _, cx| {
-                                    shell.android_copy(device.clone(), path.clone(), None, cx);
-                                }))
-                        }),
-                )
-                .children(files.iter().enumerate().map(|(index, entry)| {
+                            div()
+                                .text_size(palette.font_item())
+                                .text_color(palette.text_muted)
+                                .child(tr(lang, "This folder is empty.", "此目录为空。")),
+                        ),
+                );
+            } else {
+                for (index, entry) in files.iter().enumerate() {
+                    if index > 0 {
+                        list_card = list_card.child(inset_group_divider(&palette));
+                    }
                     let (device, path, name, directory) = (
                         device.clone(),
                         path.clone(),
                         entry.name.clone(),
                         entry.directory,
                     );
+                    let entry_icon = if directory {
+                        Icon::new(LucideIcon::Folder)
+                            .xsmall()
+                            .text_color(palette.accent_ink(palette.card))
+                    } else {
+                        Icon::new(LucideIcon::File)
+                            .xsmall()
+                            .text_color(palette.text_muted)
+                    };
                     let button = Button::new(("android-entry", index))
                         .small()
                         .ghost()
                         .disabled(state.busy)
+                        .icon(
+                            Icon::new(if directory {
+                                LucideIcon::FolderOpen
+                            } else {
+                                LucideIcon::Download
+                            })
+                            .xsmall(),
+                        )
                         .label(if directory {
                             tr(lang, "Open", "打开")
                         } else {
@@ -356,122 +368,303 @@ impl AppShell {
                                 );
                             }
                         }));
-                    h_flex()
-                        .gap_2()
-                        .items_center()
-                        .child(
-                            div()
-                                .flex_1()
-                                .truncate()
-                                .text_sm()
-                                .child(entry.name.clone()),
-                        )
-                        .child(button)
-                }));
-        } else {
+                    list_card = list_card.child(
+                        h_flex()
+                            .w_full()
+                            .min_w_0()
+                            .gap(px(SPACE_2))
+                            .px(px(SPACE_3))
+                            .py(px(SPACE_2))
+                            .items_center()
+                            .child(div().flex_shrink_0().child(entry_icon))
+                            .child(
+                                truncate_text(entry.name.clone())
+                                    .text_size(palette.font_item())
+                                    .text_color(palette.text_primary),
+                            )
+                            .child(div().flex_shrink_0().child(button)),
+                    );
+                }
+            }
             body = body
                 .child(
                     h_flex()
-                        .gap_2()
+                        .w_full()
+                        .min_w_0()
+                        .gap(px(SPACE_2))
                         .items_center()
-                        .child(div().flex_1().min_w_0().child(small_input(&state.address)))
                         .child(
-                            Button::new("android-wireless")
+                            Button::new("android-back")
                                 .small()
-                                .outline()
+                                .ghost()
+                                .icon(Icon::new(LucideIcon::ArrowLeft).xsmall())
+                                .label(tr(lang, "Devices", "设备"))
                                 .disabled(state.busy)
-                                .label(tr(lang, "Connect", "连接"))
                                 .on_click(cx.listener(|shell, _, _, cx| {
-                                    if let Some(address) = shell
-                                        .android
-                                        .as_ref()
-                                        .map(|state| state.address.read(cx).value().to_string())
-                                    {
-                                        shell.refresh_android_devices(Some(address), cx);
+                                    if let Some(state) = shell.android.as_mut() {
+                                        state.browsing = None;
                                     }
+                                    shell.refresh_android_devices(None, cx);
                                 })),
                         )
                         .child(
-                            Button::new("android-refresh")
+                            Button::new("android-parent")
                                 .small()
                                 .outline()
-                                .disabled(state.busy)
-                                .label(tr(lang, "Refresh", "刷新"))
-                                .on_click(cx.listener(|shell, _, _, cx| {
-                                    shell.refresh_android_devices(None, cx);
+                                .icon(Icon::new(LucideIcon::ArrowUp).xsmall())
+                                .label(tr(lang, "Parent Folder", "上一级"))
+                                .disabled(state.busy || path == "/")
+                                .on_click(cx.listener(move |shell, _, _, cx| {
+                                    shell.android_files(device_clone.clone(), parent.clone(), cx);
                                 })),
-                        ),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .px(px(SPACE_2))
+                                .py(px(SPACE_1))
+                                .rounded(palette.radius_control())
+                                .bg(palette.bg_2)
+                                .border_1()
+                                .border_color(palette.border_hairline)
+                                .child(
+                                    truncate_text(path.clone())
+                                        .font_family(ui_mono_font())
+                                        .text_size(palette.font_caption())
+                                        .text_color(palette.text_secondary),
+                                ),
+                        )
+                        .child({
+                            let (device, path) = (device.clone(), path.clone());
+                            Button::new("android-upload")
+                                .small()
+                                .primary()
+                                .icon(Icon::new(LucideIcon::Upload).xsmall())
+                                .label(tr(lang, "Upload", "上传"))
+                                .disabled(state.busy)
+                                .on_click(cx.listener(move |shell, _, _, cx| {
+                                    shell.android_copy(device.clone(), path.clone(), None, cx);
+                                }))
+                        }),
                 )
-                .when(!state.busy && state.devices.is_empty(), |body| {
-                    body.child(div().text_sm().text_color(palette.text_muted).child(tr(
-                        lang,
-                        "No devices. Enable and authorize USB or wireless debugging on Android.",
-                        "未发现设备。请在 Android 上启用并授权 USB 或无线调试。",
-                    )))
-                })
-                .children(state.devices.iter().enumerate().map(|(index, device)| {
+                .child(list_card);
+        } else {
+            let address_empty = state.address.read(cx).value().trim().is_empty();
+            body = body.child(
+                h_flex()
+                    .w_full()
+                    .min_w_0()
+                    .gap(px(SPACE_2))
+                    .items_center()
+                    .child(div().flex_1().min_w_0().child(small_input(&state.address)))
+                    .child(
+                        Button::new("android-wireless")
+                            .small()
+                            .outline()
+                            .icon(Icon::new(LucideIcon::Plug).xsmall())
+                            .disabled(state.busy || address_empty)
+                            .label(tr(lang, "Connect", "连接"))
+                            .on_click(cx.listener(|shell, _, _, cx| {
+                                if let Some(address) = shell
+                                    .android
+                                    .as_ref()
+                                    .map(|state| state.address.read(cx).value().trim().to_string())
+                                    .filter(|addr| !addr.is_empty())
+                                {
+                                    shell.refresh_android_devices(Some(address), cx);
+                                }
+                            })),
+                    )
+                    .child(
+                        Button::new("android-refresh")
+                            .small()
+                            .outline()
+                            .icon(Icon::new(LucideIcon::RefreshCw).xsmall())
+                            .disabled(state.busy)
+                            .label(tr(lang, "Refresh", "刷新"))
+                            .on_click(cx.listener(|shell, _, _, cx| {
+                                shell.refresh_android_devices(None, cx);
+                            })),
+                    ),
+            );
+            if !state.busy && state.devices.is_empty() {
+                body = body.child(
+                    inset_group_card(&palette).child(
+                        v_flex()
+                            .w_full()
+                            .items_center()
+                            .justify_center()
+                            .gap(px(SPACE_2))
+                            .py(px(SPACE_4))
+                            .px(px(SPACE_3))
+                            .child(
+                                Icon::new(LucideIcon::Smartphone)
+                                    .small()
+                                    .text_color(palette.text_faint),
+                            )
+                            .child(
+                                div()
+                                    .text_size(palette.font_item())
+                                    .text_color(palette.text_muted)
+                                    .text_center()
+                                    .child(tr(
+                                        lang,
+                                        "No devices. Enable and authorize USB or wireless debugging on Android.",
+                                        "未发现设备。请在 Android 上启用并授权 USB 或无线调试。",
+                                    )),
+                            ),
+                    ),
+                );
+            } else if !state.devices.is_empty() {
+                let mut device_card = inset_group_card(&palette);
+                for (index, device) in state.devices.iter().enumerate() {
+                    if index > 0 {
+                        device_card = device_card.child(inset_group_divider(&palette));
+                    }
                     let disabled = state.busy || !device.authorized();
                     let (shell_device, files_device, mirror_device) =
                         (device.clone(), device.clone(), device.clone());
-                    h_flex()
-                        .gap_2()
-                        .items_center()
-                        .child(
-                            v_flex()
-                                .flex_1()
-                                .min_w_0()
-                                .child(div().text_sm().truncate().child(device.model.clone()))
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .truncate()
-                                        .text_color(palette.text_muted)
-                                        .child(format!(
-                                            "{} · {} · {}",
+                    let (state_text, chip_tone) = adb_state_badge(lang, &device.state);
+                    device_card = device_card.child(
+                        h_flex()
+                            .w_full()
+                            .min_w_0()
+                            .gap(px(SPACE_2))
+                            .px(px(SPACE_3))
+                            .py(px(SPACE_2))
+                            .items_center()
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .size(px(28.0))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .rounded(palette.radius_control())
+                                    .bg(palette.bg_2)
+                                    .border_1()
+                                    .border_color(palette.border_hairline)
+                                    .text_color(palette.text_secondary)
+                                    .child(
+                                        Icon::new(if device.wireless {
+                                            LucideIcon::Wifi
+                                        } else {
+                                            LucideIcon::Usb
+                                        })
+                                        .xsmall(),
+                                    ),
+                            )
+                            .child(
+                                v_flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .gap(px(2.0))
+                                    .child(
+                                        h_flex()
+                                            .min_w_0()
+                                            .gap(px(SPACE_2))
+                                            .items_center()
+                                            .child(
+                                                truncate_text(device.model.clone())
+                                                    .text_size(palette.font_body())
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(palette.text_primary),
+                                            )
+                                            .child(status_chip(state_text, chip_tone, &palette)),
+                                    )
+                                    .child(
+                                        truncate_text(format!(
+                                            "{} · {}",
                                             device.serial,
                                             if device.wireless { "Wi-Fi" } else { "USB" },
-                                            device.state
-                                        )),
-                                ),
-                        )
-                        .child(
-                            Button::new(("adb-shell", index))
-                                .small()
-                                .outline()
-                                .disabled(disabled)
-                                .label("Shell")
-                                .on_click(cx.listener(move |shell, _, window, cx| {
-                                    shell.android_shell(&shell_device, window, cx);
-                                })),
-                        )
-                        .child(
-                            Button::new(("adb-files", index))
-                                .small()
-                                .outline()
-                                .disabled(disabled)
-                                .label(tr(lang, "Files", "文件"))
-                                .on_click(cx.listener(move |shell, _, _, cx| {
-                                    shell.android_files(files_device.clone(), "/sdcard".into(), cx);
-                                })),
-                        )
-                        .child(
-                            Button::new(("adb-mirror", index))
-                                .small()
-                                .outline()
-                                .disabled(disabled)
-                                .label(tr(lang, "Mirror", "投屏"))
-                                .on_click(cx.listener(move |shell, _, window, cx| {
-                                    shell.android_mirror(&mirror_device, window, cx);
-                                })),
-                        )
-                }));
+                                        ))
+                                        .font_family(ui_mono_font())
+                                        .text_size(palette.font_caption())
+                                        .text_color(palette.text_muted),
+                                    ),
+                            )
+                            .child(
+                                Button::new(("adb-shell", index))
+                                    .small()
+                                    .outline()
+                                    .icon(Icon::new(LucideIcon::SquareTerminal).xsmall())
+                                    .disabled(disabled)
+                                    .label(tr(lang, "Shell", "终端"))
+                                    .on_click(cx.listener(move |shell, _, window, cx| {
+                                        shell.android_shell(&shell_device, window, cx);
+                                    })),
+                            )
+                            .child(
+                                Button::new(("adb-files", index))
+                                    .small()
+                                    .outline()
+                                    .icon(Icon::new(LucideIcon::FolderOpen).xsmall())
+                                    .disabled(disabled)
+                                    .label(tr(lang, "Files", "文件"))
+                                    .on_click(cx.listener(move |shell, _, _, cx| {
+                                        shell.android_files(
+                                            files_device.clone(),
+                                            "/sdcard".into(),
+                                            cx,
+                                        );
+                                    })),
+                            )
+                            .child(
+                                Button::new(("adb-mirror", index))
+                                    .small()
+                                    .outline()
+                                    .icon(Icon::new(LucideIcon::MonitorSmartphone).xsmall())
+                                    .disabled(disabled)
+                                    .label(tr(lang, "Mirror", "投屏"))
+                                    .on_click(cx.listener(move |shell, _, window, cx| {
+                                        shell.android_mirror(&mirror_device, window, cx);
+                                    })),
+                            ),
+                    );
+                }
+                body = body.child(device_card);
+            }
         }
         let body = body
             .when(state.busy, |body| {
-                body.child(div().text_sm().child(tr(lang, "Working…", "处理中…")))
+                body.child(
+                    h_flex()
+                        .items_center()
+                        .gap(px(SPACE_2))
+                        .text_size(palette.font_item())
+                        .text_color(palette.text_secondary)
+                        .child(Spinner::new().xsmall().color(palette.accent))
+                        .child(tr(lang, "Working…", "处理中…")),
+                )
             })
-            .when_some(state.message.clone(), |body, message| {
-                body.child(div().text_sm().child(message))
+            .when_some(state.message.clone(), |body, (message, is_error)| {
+                let (bg, fg, icon) = if is_error {
+                    (palette.danger_bg, palette.danger_fg, LucideIcon::CircleAlert)
+                } else {
+                    (
+                        palette.success_bg,
+                        palette.success_fg,
+                        LucideIcon::CircleCheck,
+                    )
+                };
+                body.child(
+                    h_flex()
+                        .w_full()
+                        .min_w_0()
+                        .items_center()
+                        .gap(px(SPACE_2))
+                        .px(px(SPACE_3))
+                        .py(px(SPACE_2))
+                        .rounded(palette.radius_control())
+                        .bg(bg)
+                        .border_1()
+                        .border_color(fg.opacity(0.24))
+                        .text_size(palette.font_item())
+                        .text_color(fg)
+                        .child(Icon::new(icon).xsmall().text_color(fg))
+                        .child(div().flex_1().min_w_0().child(message)),
+                )
             });
         let footer = h_flex()
             .justify_end()
@@ -490,15 +683,20 @@ impl AppShell {
             px(630.0),
             viewport,
             &palette,
-            div().font_weight(FontWeight::SEMIBOLD).child(tr(
-                lang,
-                "Android Devices",
-                "Android 设备",
-            )),
+            modal_header_title(tr(lang, "Android Devices", "Android 设备"), &palette),
             body,
             Some(footer),
         )
         .into_any_element()
+    }
+}
+
+fn adb_state_badge(lang: ResolvedLanguage, state: &str) -> (&'static str, StatusChip) {
+    match state.trim().to_ascii_lowercase().as_str() {
+        "device" => (tr(lang, "Ready", "已就绪"), StatusChip::Ok),
+        "unauthorized" => (tr(lang, "Unauthorized", "未授权"), StatusChip::Warn),
+        "offline" => (tr(lang, "Offline", "离线"), StatusChip::Error),
+        _ => (tr(lang, "Unknown", "未知"), StatusChip::Neutral),
     }
 }
 

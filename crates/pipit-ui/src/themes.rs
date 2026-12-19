@@ -161,7 +161,7 @@ impl ThemeRegistry {
                 0xFFD1AD,
                 [
                     0x242931, 0xB52E44, 0x16734B, 0x985A10, 0x2458BC, 0x8047AC, 0x087081, 0x777E8A,
-                    0x616976, 0xD3394C, 0x228455, 0xAA670E, 0x2563EB, 0x9651BA, 0x138397, 0x949BA8,
+                    0x616976, 0xD3394C, 0x228455, 0xAA670E, 0x2563EB, 0x9651BA, 0x138397, 0x7A8290,
                 ],
             ),
             make_theme(
@@ -176,7 +176,7 @@ impl ThemeRegistry {
                 0xEBC5A8,
                 [
                     0x30352F, 0xAD4032, 0x39713C, 0x94531F, 0x365FA0, 0x814979, 0x236C65, 0x8B887E,
-                    0x696D63, 0xC24A38, 0x498339, 0xA56821, 0x416FB6, 0x99588C, 0x287565, 0xA29988,
+                    0x696D63, 0xC24A38, 0x498339, 0xA56821, 0x416FB6, 0x99588C, 0x287565, 0x827A6B,
                 ],
             ),
             make_theme(
@@ -375,21 +375,26 @@ impl ThemeRegistry {
             *slot = read_color(&format!("Ansi {i} Color"), *slot);
         }
 
-        // Heuristic luminance check to determine dark vs light UI chrome.
-        let luma = 0.299 * (bg.r as f32) + 0.587 * (bg.g as f32) + 0.114 * (bg.b as f32);
+        // WCAG relative luminance check to determine dark vs light UI chrome.
+        let is_dark = relative_luminance(bg.to_u32()) < 0.179;
+        let (search_match_bg, search_active_bg) = if is_dark {
+            (def.search_match_bg, def.search_active_bg)
+        } else {
+            (RgbColor::from_hex(0xFFF0C2), RgbColor::from_hex(0xFFD1AD))
+        };
         let name_s = name.into();
         Ok(ThemeSpec {
             ui: None,
             id: sanitize_theme_id(&name_s),
             name: name_s,
-            is_dark: luma < 128.0,
+            is_dark,
             palette: TerminalPalette {
                 background: bg,
                 foreground: fg,
                 cursor,
                 selection_bg,
-                search_match_bg: def.search_match_bg,
-                search_active_bg: def.search_active_bg,
+                search_match_bg,
+                search_active_bg,
                 ansi,
             },
         })

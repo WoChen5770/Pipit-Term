@@ -14,6 +14,7 @@ members = [
     "crates/pipit-desktop",
     "crates/pipit-desktop-gpui",
     "crates/pipit-ui",
+    "crates/pipit-ui-controls",
     "crates/pipit-app",
     "crates/pipit-android",
     "crates/pipit-updater",
@@ -39,6 +40,7 @@ pipit-terminal-gpui = { path = "crates/pipit-terminal-gpui" }
 pipit-desktop = { path = "crates/pipit-desktop" }
 pipit-desktop-gpui = { path = "crates/pipit-desktop-gpui" }
 pipit-ui = { path = "crates/pipit-ui" }
+pipit-ui-controls = { path = "crates/pipit-ui-controls" }
 pipit-android = { path = "crates/pipit-android" }
 pipit-updater = { path = "crates/pipit-updater" }
 
@@ -86,3 +88,8 @@ image = { version = "0.25", default-features = false }
 
 # GPUI UI Framework (presentation crates ONLY)
 gpui-kit = { version = "0.12", features = ["syntect"] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"

@@ -1,14 +1,21 @@
+use gpui_kit::base::Disableable;
 use gpui_kit::base::TestSupportExt as _;
+use gpui_kit::component::Sizable;
+use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::color_picker::{ColorPicker, ColorPickerState};
-use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::*;
 use pipit_core::{ResolvedLanguage, RgbColor};
-use uuid::Uuid;
+use pipit_ui_controls::Button;
 
 use crate::i18n::tr;
 use crate::ui_theme::UiSemanticPalette;
 
-use super::AppShell;
+use super::{ActiveModal, AppShell};
+
+pub(super) fn resolved_host_color(color: Option<RgbColor>, accent: Hsla) -> Hsla {
+    color.map_or(accent, hsla_from_rgb)
+}
 
 pub(super) fn host_color_dot(
     id_prefix: &'static str,
@@ -19,24 +26,37 @@ pub(super) fn host_color_dot(
     cx: &mut Context<AppShell>,
 ) -> Div {
     let open = picker.read(cx).is_open();
-    let label = tr(lang, "Choose a color", "选择颜色");
+    let label = tr(
+        lang,
+        "Host color (unset follows theme)",
+        "主机颜色（未设置时跟随主题）",
+    );
     let toggle = picker.clone();
     let focus_handle = picker.read(cx).focus_handle(cx);
+    let accent = palette.accent;
     let dot = div()
         .id(SharedString::from(format!("{id_prefix}-color-dot")))
+        .flex()
+        .items_center()
+        .justify_center()
         .flex_shrink_0()
-        .size(px(16.0))
+        .size(px(22.0))
         .rounded_full()
         .border_1()
         .border_color(if open {
             palette.accent
-        } else {
+        } else if color.is_some() {
             palette.border_strong
+        } else {
+            palette.border_subtle
         })
-        .when_some(color, |el, color| el.bg(hsla_from_rgb(color)))
-        .when(color.is_none(), |el| el.bg(palette.card))
+        .bg(resolved_host_color(color, palette.accent))
         .cursor_pointer()
-        .hover(|el| el.border_color(palette.accent))
+        .focusable()
+        .tab_stop(true)
+        .hover(move |el| el.border_color(accent))
+        .focus_visible(move |el| el.border_color(accent))
+        .tooltip(move |window, cx| Tooltip::new(label).build(window, cx))
         .role(Role::Button)
         .aria_label(label.to_owned())
         .aria_expanded(open)
@@ -52,16 +72,35 @@ pub(super) fn host_color_dot(
         }))
         .test_support();
 
-    div().relative().flex_shrink_0().child(dot).child(
-        div()
-            .absolute()
-            .top(px(0.0))
-            .left(px(0.0))
-            .w(px(0.0))
-            .h(px(0.0))
-            .overflow_hidden()
-            .child(ColorPicker::new(picker).anchor(Anchor::TopLeft)),
-    )
+    div()
+        .flex()
+        .items_center()
+        .gap(px(6.0))
+        .relative()
+        .flex_shrink_0()
+        .child(dot)
+        .child(
+            Button::new("host-editor-color-theme")
+                .ghost()
+                .xsmall()
+                .label(tr(lang, "Follow theme", "跟随主题"))
+                .disabled(color.is_none())
+                .on_click(cx.listener(|this, _, window, cx| {
+                    if let Some(ActiveModal::HostEditor(editor)) = this.active_modal.as_mut() {
+                        editor.reset_color(window, cx);
+                    }
+                })),
+        )
+        .child(
+            div()
+                .absolute()
+                .top(px(26.0))
+                .left(px(0.0))
+                .w(px(0.0))
+                .h(px(0.0))
+                .overflow_hidden()
+                .child(ColorPicker::new(picker).anchor(Anchor::TopLeft)),
+        )
 }
 
 pub(super) fn hsla_from_rgb(color: RgbColor) -> Hsla {
@@ -74,51 +113,19 @@ pub(super) fn rgb_color_from_hsla(color: Hsla) -> RgbColor {
     RgbColor::new(channel(rgba.r), channel(rgba.g), channel(rgba.b))
 }
 
-pub(super) fn random_host_color() -> RgbColor {
-    let bytes = Uuid::new_v4().into_bytes();
-    let seed = u64::from_le_bytes(bytes[..8].try_into().expect("UUID has 16 bytes"));
-    random_host_color_from(seed)
-}
-
-fn random_host_color_from(seed: u64) -> RgbColor {
-    let hue = (seed % 360) as f32;
-    let saturation = 0.62 + ((seed >> 16) % 18) as f32 / 100.0;
-    let lightness = 0.44 + ((seed >> 32) % 10) as f32 / 100.0;
-    hsl_to_rgb(hue, saturation, lightness)
-}
-
-fn hsl_to_rgb(hue: f32, saturation: f32, lightness: f32) -> RgbColor {
-    let chroma = (1.0 - (2.0 * lightness - 1.0).abs()) * saturation;
-    let segment = (hue.rem_euclid(360.0) / 60.0) as u8;
-    let x = chroma * (1.0 - ((hue.rem_euclid(360.0) / 60.0) % 2.0 - 1.0).abs());
-    let (red, green, blue) = match segment {
-        0 => (chroma, x, 0.0),
-        1 => (x, chroma, 0.0),
-        2 => (0.0, chroma, x),
-        3 => (0.0, x, chroma),
-        4 => (x, 0.0, chroma),
-        _ => (chroma, 0.0, x),
-    };
-    let match_lightness = lightness - chroma / 2.0;
-    RgbColor::new(
-        ((red + match_lightness) * 255.0).round() as u8,
-        ((green + match_lightness) * 255.0).round() as u8,
-        ((blue + match_lightness) * 255.0).round() as u8,
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[::core::prelude::v1::test]
-    fn random_host_colors_are_saturated_and_seeded() {
-        let first = random_host_color_from(42);
-        assert_eq!(first, random_host_color_from(42));
-        for seed in 0..64 {
-            let color = random_host_color_from(seed);
-            let channels = [color.r, color.g, color.b];
-            assert!(channels.iter().max().unwrap() - channels.iter().min().unwrap() > 40);
+    fn unset_host_colors_follow_the_current_accent_without_changing_custom_colors() {
+        let custom = RgbColor::new(17, 34, 51);
+        for accent in [rgb(0x2F80ED).into(), rgb(0xE64A86).into()] {
+            assert_eq!(resolved_host_color(None, accent), accent);
+            assert_eq!(
+                resolved_host_color(Some(custom), accent),
+                hsla_from_rgb(custom)
+            );
         }
     }
 

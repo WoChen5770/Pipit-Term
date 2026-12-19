@@ -29,23 +29,23 @@ const KNOWN_FILES: [&str; 4] = ["manifest.json", "state.json", "manifest.sig", "
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum PluginError {
-    #[error("The plugin package format is invalid or damaged.")]
+    #[error("The plugin package structure is invalid or damaged. Re-download it and retry.")]
     InvalidPackage,
-    #[error("The plugin package exceeds the supported size.")]
+    #[error("The plugin package exceeds the supported size limit.")]
     SizeLimit,
-    #[error("The plugin contains an unsafe path or file type, or the destination directory contains other files.")]
+    #[error("The plugin contains an unsafe path or file type, or the destination directory contains other files. Import was rejected.")]
     UnsafePath,
-    #[error("The plugin directory is not writable.")]
+    #[error("The plugin directory is not writable. Check permissions or choose a writable location.")]
     PermissionDenied,
-    #[error("The tool plugin is disabled. Enable it in Plugin Management.")]
+    #[error("This plugin is disabled. Enable it in Plugin Management.")]
     Disabled,
     #[error("The plugin is in use. Close its sessions and retry.")]
     Busy,
     #[error("The plugin files or state are missing. Import it again.")]
     Missing,
-    #[error("The previous plugin update could not be recovered. Keep the existing files and retry.")]
+    #[error("The previous plugin update did not complete. Existing files were kept — close any program using them and retry.")]
     Recovery,
-    #[error("The plugin files could not be read or replaced. Check access and retry.")]
+    #[error("The plugin files could not be read or replaced. Check file access permissions and retry.")]
     Io,
 }
 

@@ -4,8 +4,11 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::assets::IconName as LucideIcon;
+use gpui_kit::component::button::ButtonVariants;
+use pipit_ui_controls::Button;
 use gpui_kit::component::{Icon, IconName, Sizable, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use pipit_core::session_history::{
     ConnectionAttempt, RecordingAvailability, TimelineEntry, TimelineState,
@@ -19,10 +22,31 @@ use uuid::Uuid;
 use super::drawers::RightRailTool;
 use super::{ActiveModal, AppShell};
 use crate::actions::ui_mono_font;
-use crate::design_tokens::{FONT_ITEM_PX, FONT_MICRO_PX, SPACE_1, SPACE_2};
-use crate::i18n::tr;
-use crate::ui_kit::{StatusChip, inset_group_card, modal_shell, small_switch, status_chip};
+use crate::design_tokens::{SPACE_1, SPACE_2, SPACE_3};
+use crate::i18n::{session_state_label, tr};
+use crate::ui_kit::{
+    StatusChip, inset_group_card, inset_group_divider, modal_header_title, modal_shell,
+    protocol_badge, segmented_option, segmented_shell, small_switch, status_chip, truncate_text,
+};
 use crate::ui_theme::UiSemanticPalette;
+
+pub(super) fn localize_activity_error(lang: ResolvedLanguage, error: &str) -> String {
+    match error {
+        "Connection history cleanup index is full" => tr(
+            lang,
+            "Connection history cleanup index is full",
+            "连接历史清理索引已满",
+        )
+        .into(),
+        "unsupported connection history version" => tr(
+            lang,
+            "Unsupported connection history version",
+            "不支持的连接历史版本",
+        )
+        .into(),
+        other => other.to_owned(),
+    }
+}
 
 const LOG_VERSION: u32 = 1;
 const LOG_LIMIT: usize = 256;
@@ -261,7 +285,12 @@ impl SessionActivity {
                 state: SessionState::Disconnected { reason },
             } => {
                 let outcome = match reason.as_deref() {
-                    Some("Connection canceled" | "Workspace locked") => Outcome::Cancelled,
+                    Some(
+                        "Connection canceled"
+                        | "Workspace locked"
+                        | "连接已取消"
+                        | "工作台已锁定",
+                    ) => Outcome::Cancelled,
                     _ if self.attempts.get(id).is_some_and(|attempt| attempt.opened) => {
                         Outcome::Disconnected
                     }
@@ -653,46 +682,76 @@ impl AppShell {
         let lang = self.lang();
         let palette = UiSemanticPalette::current(cx);
         let toolbar = h_flex()
-            .gap(px(4.0))
+            .w_full()
+            .min_w_0()
+            .gap(px(SPACE_1))
             .flex_wrap()
+            .items_center()
+            .justify_between()
             .child(
-                Button::new("activity-sessions")
-                    .outline()
-                    .xsmall()
-                    .label(tr(lang, "Sessions", "活动会话"))
-                    .on_click(cx.listener(|shell, _, _, cx| {
-                        shell.activity.view_logs = false;
-                        cx.notify();
-                    })),
-            )
-            .child(
-                Button::new("activity-logs")
-                    .outline()
-                    .xsmall()
-                    .label(tr(lang, "Connection Logs", "连接日志"))
-                    .on_click(cx.listener(|shell, _, _, cx| {
-                        shell.activity.view_logs = true;
-                        cx.notify();
-                    })),
+                segmented_shell(&palette)
+                    .child(
+                        segmented_option(
+                            "activity-sessions",
+                            tr(lang, "Sessions", "活动会话"),
+                            !self.activity.view_logs,
+                            &palette,
+                        )
+                        .on_click(cx.listener(|shell, _, _, cx| {
+                            shell.activity.view_logs = false;
+                            cx.notify();
+                        })),
+                    )
+                    .child(
+                        segmented_option(
+                            "activity-logs",
+                            tr(lang, "Connection Logs", "连接日志"),
+                            self.activity.view_logs,
+                            &palette,
+                        )
+                        .on_click(cx.listener(|shell, _, _, cx| {
+                            shell.activity.view_logs = true;
+                            cx.notify();
+                        })),
+                    ),
             )
             .child(
                 Button::new("activity-diag")
                     .ghost()
                     .xsmall()
+                    .icon(Icon::new(LucideIcon::FileText).xsmall())
                     .label(tr(lang, "Preview Diagnostics", "预览诊断"))
                     .on_click(cx.listener(|shell, _, _, cx| shell.preview_diagnostics(cx))),
             );
-        let mut body = v_flex().gap(px(7.0)).text_xs().child(toolbar);
+        let body = v_flex()
+            .gap(px(SPACE_2))
+            .text_size(palette.font_item())
+            .child(toolbar);
         if !self.activity.view_logs {
             let sessions = self.registry.list();
             if sessions.is_empty() {
-                return body.child(div().text_color(palette.text_muted).child(tr(
-                    lang,
-                    "No open sessions.",
-                    "没有打开的会话。",
-                )));
+                return body.child(
+                    v_flex()
+                        .w_full()
+                        .items_center()
+                        .justify_center()
+                        .gap(px(SPACE_1))
+                        .py(px(SPACE_3))
+                        .text_size(palette.font_caption())
+                        .text_color(palette.text_muted)
+                        .child(
+                            Icon::new(LucideIcon::Activity)
+                                .small()
+                                .text_color(palette.text_faint),
+                        )
+                        .child(tr(lang, "No open sessions.", "没有打开的会话。")),
+                );
             }
-            for metadata in sessions {
+            let mut list_card = inset_group_card(&palette);
+            for (idx, metadata) in sessions.into_iter().enumerate() {
+                if idx > 0 {
+                    list_card = list_card.child(inset_group_divider(&palette));
+                }
                 let session = metadata.id;
                 let title = metadata.display_title().to_owned();
                 let address = metadata
@@ -704,7 +763,7 @@ impl AppShell {
                     .get(session)
                     .and_then(|handle| handle.runtime_as::<TerminalSession>())
                     .is_some_and(|terminal| terminal.is_recording());
-                let mut actions = h_flex().gap(px(4.0)).flex_wrap();
+                let mut actions = h_flex().gap(px(SPACE_1)).flex_wrap().items_center();
                 for (key, label, tool) in [
                     (
                         "monitor",
@@ -748,6 +807,18 @@ impl AppShell {
                         );
                     }
                 }
+                if self.is_live_ssh(session) && !metadata.state.is_active() {
+                    actions = actions.child(
+                        Button::new(SharedString::from(format!("activity-reconnect-{session}")))
+                            .primary()
+                            .xsmall()
+                            .label(tr(lang, "Reconnect", "重新连接"))
+                            .on_click(cx.listener(move |shell, _, window, cx| {
+                                shell.select_session_tab(session, window, cx);
+                                shell.reconnect_ssh_session(session, window, cx);
+                            })),
+                    );
+                }
                 actions = actions.child(
                     Button::new(SharedString::from(format!("activity-close-{session}")))
                         .ghost()
@@ -757,53 +828,72 @@ impl AppShell {
                             shell.close_session_tab(session, window, cx)
                         })),
                 );
-                if self.is_live_ssh(session) && !metadata.state.is_active() {
-                    actions = actions.child(
-                        Button::new(SharedString::from(format!("activity-reconnect-{session}")))
-                            .ghost()
-                            .xsmall()
-                            .label(tr(lang, "Reconnect", "重连"))
-                            .on_click(cx.listener(move |shell, _, window, cx| {
-                                shell.select_session_tab(session, window, cx);
-                                shell.reconnect_ssh_session(session, window, cx);
-                            })),
-                    );
-                }
-                body = body.child(
+                let state_tone = match &metadata.state {
+                    SessionState::Running => StatusChip::Ok,
+                    SessionState::Connecting => StatusChip::Accent,
+                    SessionState::Disconnected { .. } => StatusChip::Warn,
+                    SessionState::Exited { .. } => StatusChip::Neutral,
+                };
+                list_card = list_card.child(
                     v_flex()
-                        .gap(px(3.0))
-                        .border_t_1()
-                        .border_color(palette.border_subtle)
-                        .py(px(5.0))
+                        .w_full()
+                        .min_w_0()
+                        .gap(px(SPACE_1))
+                        .p(px(SPACE_2))
                         .child(
-                            Button::new(SharedString::from(format!("activity-focus-{session}")))
-                                .outline()
-                                .xsmall()
-                                .label(title)
-                                .on_click(cx.listener(move |shell, _, window, cx| {
-                                    shell.select_session_tab(session, window, cx)
-                                })),
+                            h_flex()
+                                .w_full()
+                                .min_w_0()
+                                .items_center()
+                                .gap(px(SPACE_1))
+                                .child(protocol_badge(&metadata.protocol_label, &palette))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .child(
+                                            Button::new(SharedString::from(format!(
+                                                "activity-focus-{session}"
+                                            )))
+                                            .w_full()
+                                            .ghost()
+                                            .xsmall()
+                                            .label(title)
+                                            .on_click(cx.listener(move |shell, _, window, cx| {
+                                                shell.select_session_tab(session, window, cx)
+                                            })),
+                                        ),
+                                )
+                                .child(status_chip(
+                                    session_state_label(lang, &metadata.state),
+                                    state_tone,
+                                    &palette,
+                                )),
                         )
                         .child(
-                            div()
-                                .truncate()
-                                .text_color(palette.text_muted)
-                                .child(address),
+                            h_flex()
+                                .w_full()
+                                .min_w_0()
+                                .items_center()
+                                .gap(px(SPACE_1))
+                                .child(
+                                    truncate_text(address)
+                                        .font_family(ui_mono_font())
+                                        .text_size(palette.font_micro())
+                                        .text_color(palette.text_muted),
+                                )
+                                .when(recording, |row| {
+                                    row.child(status_chip(
+                                        tr(lang, "Recording", "录制中"),
+                                        StatusChip::Error,
+                                        &palette,
+                                    ))
+                                }),
                         )
-                        .child(div().text_color(palette.text_muted).child(format!(
-                            "{} · {}{}",
-                            metadata.protocol_label,
-                            metadata.state.label(),
-                            if recording {
-                                tr(lang, " · Recording", " · 录制中")
-                            } else {
-                                ""
-                            }
-                        )))
                         .child(actions),
                 );
             }
-            return body;
+            return body.child(list_card);
         }
         body.child(self.render_connection_logs(cx))
     }
@@ -827,6 +917,14 @@ impl AppShell {
                 None => protocols.first().copied(),
             }
             .map(str::to_owned);
+        let selected_count = self.activity.selected.len();
+        let selected_label = if lang == ResolvedLanguage::ZhCn {
+            format!("已选 {selected_count}")
+        } else {
+            format!("{selected_count} selected")
+        };
+        let protocol_filtered = current.is_some();
+        let state_filtered = self.activity.failures_only;
         let mut view = v_flex().gap(px(SPACE_1)).child(
             h_flex()
                 .w_full()
@@ -839,7 +937,7 @@ impl AppShell {
                 .border_color(palette.border_hairline)
                 .child(
                     Button::new("activity-protocol")
-                        .outline()
+                        .map(|b| if protocol_filtered { b.primary() } else { b.outline() })
                         .xsmall()
                         .label(
                             current
@@ -853,7 +951,7 @@ impl AppShell {
                 )
                 .child(
                     Button::new("activity-log-state")
-                        .outline()
+                        .map(|b| if state_filtered { b.danger() } else { b.outline() })
                         .xsmall()
                         .label(if self.activity.failures_only {
                             tr(lang, "Failed", "失败")
@@ -866,14 +964,15 @@ impl AppShell {
                         })),
                 )
                 .child(div().flex_1().min_w_0())
-                .child(
-                    div()
-                        .flex_shrink_0()
-                        .font_family(ui_mono_font())
-                        .text_size(px(FONT_MICRO_PX))
-                        .text_color(palette.text_muted)
-                        .child(format!("{}", self.activity.selected.len())),
-                ),
+                .child(status_chip(
+                    selected_label,
+                    if selected_count > 0 {
+                        StatusChip::Accent
+                    } else {
+                        StatusChip::Neutral
+                    },
+                    &palette,
+                )),
         );
         if let Some(error) = &self.activity.write_error {
             view = view.child(
@@ -887,11 +986,16 @@ impl AppShell {
                     .rounded(palette.radius_control())
                     .bg(palette.danger_bg)
                     .border_1()
-                    .border_color(palette.border_hairline)
-                    .text_size(px(FONT_MICRO_PX))
+                    .border_color(palette.danger_fg.opacity(0.24))
+                    .text_size(palette.font_micro())
                     .text_color(palette.danger_fg)
                     .child(Icon::new(IconName::TriangleAlert).xsmall())
-                    .child(div().min_w_0().truncate().child(error.clone())),
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .child(localize_activity_error(lang, error)),
+                    ),
             );
         }
         let mut found = false;
@@ -900,6 +1004,9 @@ impl AppShell {
             current.is_none_or(|proto| proto == record.protocol)
                 && (!self.activity.failures_only || record.outcome == Outcome::Failed)
         }) {
+            if found {
+                rows = rows.child(inset_group_divider(&palette));
+            }
             found = true;
             let event = record.event_id;
             let session = record.session;
@@ -908,8 +1015,6 @@ impl AppShell {
                 .gap(px(3.0))
                 .py(px(6.0))
                 .px(px(SPACE_2))
-                .border_b_1()
-                .border_color(palette.border_hairline)
                 .child(
                     h_flex()
                         .w_full()
@@ -929,7 +1034,7 @@ impl AppShell {
                                 .min_w_0()
                                 .truncate()
                                 .whitespace_nowrap()
-                                .text_size(px(FONT_ITEM_PX))
+                                .text_size(palette.font_item())
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .child(record.title.clone()),
                         ),
@@ -941,9 +1046,9 @@ impl AppShell {
                         .items_center()
                         .gap(px(SPACE_1))
                         .font_family(ui_mono_font())
-                        .text_size(px(FONT_MICRO_PX))
+                        .text_size(palette.font_micro())
                         .text_color(palette.text_muted)
-                        .child(record.protocol.clone())
+                        .child(protocol_badge(&record.protocol, &palette))
                         .child(format!("{:.1}s", record.elapsed_ms as f64 / 1000.0)),
                 );
             if let Some(stage) = record.failure_stage {
@@ -953,9 +1058,9 @@ impl AppShell {
                         .min_w_0()
                         .items_center()
                         .gap(px(SPACE_1))
-                        .text_size(px(FONT_MICRO_PX))
+                        .text_size(palette.font_micro())
                         .text_color(palette.danger_fg)
-                        .child(tr(lang, "Stage", "阶段"))
+                        .child(tr(lang, "Stage:", "阶段："))
                         .child(stage.label(lang)),
                 );
             }
@@ -967,15 +1072,19 @@ impl AppShell {
                         .truncate()
                         .whitespace_nowrap()
                         .font_family(ui_mono_font())
-                        .text_size(px(FONT_MICRO_PX))
+                        .text_size(palette.font_micro())
                         .text_color(palette.text_muted)
-                        .child(date.format("%Y-%m-%d %H:%M UTC").to_string()),
+                        .child(
+                            date.with_timezone(&chrono::Local)
+                                .format("%Y-%m-%d %H:%M")
+                                .to_string(),
+                        ),
                 );
             }
             let mut actions = h_flex()
                 .flex_wrap()
                 .items_center()
-                .gap(px(3.0))
+                .gap(px(SPACE_1))
                 .child(
                     small_switch(SharedString::from(format!("activity-log-export-{event}")))
                         .checked(self.activity.selected.contains(&event))
@@ -988,17 +1097,18 @@ impl AppShell {
                             cx.notify();
                         })),
                 )
-                .child(div().text_color(palette.text_muted).child(tr(
-                    lang,
-                    "Include in Diagnostics",
-                    "加入诊断",
-                )));
+                .child(
+                    div()
+                        .text_size(palette.font_micro())
+                        .text_color(palette.text_muted)
+                        .child(tr(lang, "Include in Diagnostics", "加入诊断")),
+                );
             if profile.is_some() || self.is_live_ssh(session) {
                 actions = actions.child(
                     Button::new(SharedString::from(format!("activity-log-retry-{event}")))
                         .ghost()
                         .xsmall()
-                        .label(tr(lang, "Reconnect", "重连"))
+                        .label(tr(lang, "Reconnect", "重新连接"))
                         .on_click(cx.listener(move |shell, _, window, cx| {
                             if shell.is_live_ssh(session) {
                                 shell.select_session_tab(session, window, cx);
@@ -1023,10 +1133,11 @@ impl AppShell {
                     .w_full()
                     .min_w_0()
                     .items_center()
+                    .justify_center()
                     .gap(px(SPACE_1))
                     .px(px(SPACE_2))
-                    .py(px(SPACE_2))
-                    .text_size(px(FONT_MICRO_PX))
+                    .py(px(SPACE_3))
+                    .text_size(palette.font_micro())
                     .text_color(palette.text_muted)
                     .child(Icon::new(IconName::Info).xsmall())
                     .child(tr(
@@ -1080,25 +1191,51 @@ impl AppShell {
     ) -> AnyElement {
         let lang = self.lang();
         let palette = UiSemanticPalette::current(cx);
-        let header = div().font_weight(FontWeight::SEMIBOLD).child(tr(
-            lang,
-            "Diagnostic Preview",
-            "诊断预览",
-        ));
+        let header = modal_header_title(tr(lang, "Diagnostic Preview", "诊断预览"), &palette);
+        let code_bg = if palette.is_dark {
+            palette.term_bg
+        } else {
+            palette.bg_2
+        };
         let body = div()
-            .text_xs()
-            .font_family(self.settings.font_family.clone())
+            .id("diagnostics-report-scroll")
+            .w_full()
+            .p(px(SPACE_3))
+            .rounded(palette.radius_control())
+            .bg(code_bg)
+            .border_1()
+            .border_color(palette.border_subtle)
+            .overflow_x_scroll()
+            .text_size(palette.font_caption())
+            .line_height(palette.style.line_height(18.0))
+            .font_family(ui_mono_font())
+            .text_color(palette.text_primary)
             .child(report.to_owned());
         let contents = report.to_owned();
+        let copy_contents = report.to_owned();
         let footer = h_flex()
             .justify_end()
-            .gap(px(5.0))
+            .gap(px(SPACE_2))
             .child(
                 Button::new("diagnostics-close")
                     .ghost()
                     .small()
                     .label(tr(lang, "Close", "关闭"))
                     .on_click(cx.listener(|shell, _, window, cx| shell.dismiss_modal(window, cx))),
+            )
+            .child(
+                Button::new("diagnostics-copy")
+                    .outline()
+                    .small()
+                    .icon(Icon::new(LucideIcon::Copy).xsmall())
+                    .label(tr(lang, "Copy Report", "复制报告"))
+                    .on_click(cx.listener(move |shell, _, _, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(copy_contents.clone()));
+                        shell.toast_message = Some(
+                            tr(lang, "Diagnostic report copied", "已复制诊断报告").into(),
+                        );
+                        cx.notify();
+                    })),
             )
             .child(
                 Button::new("diagnostics-save")

@@ -1,11 +1,15 @@
 //! Resources-library geometry with colors and global style tokens from the active application palette.
-use crate::design_tokens::UiStyle;
+use crate::actions::ui_mono_font;
+use crate::design_tokens::{HOST_GROUP_GUIDE_PX, HOST_GROUP_INDENT_PX, UiStyle, environment_colors};
 use crate::ui_theme::UiSemanticPalette;
-use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants};
+use gpui_kit::assets::IconName as LucideIcon;
+use gpui_kit::component::button::{ButtonCustomVariant, ButtonVariants};
+use pipit_ui_controls::Button;
 use gpui_kit::component::input::{Input, InputState};
-use gpui_kit::component::{Sizable, h_flex, v_flex};
+use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use pipit_core::ResolvedLanguage;
 
 #[derive(Clone, Copy)]
 pub(super) struct LibraryPalette {
@@ -14,8 +18,10 @@ pub(super) struct LibraryPalette {
     pub bg: Hsla,
     pub side: Hsla,
     pub panel: Hsla,
+    pub popover: Hsla,
     pub raised: Hsla,
     pub hover: Hsla,
+    pub scrim: Hsla,
     pub text: Hsla,
     pub text2: Hsla,
     pub muted: Hsla,
@@ -47,8 +53,10 @@ impl LibraryPalette {
             bg: p.canvas,
             side: p.sidebar,
             panel: p.card,
+            popover: p.popover,
             raised: p.card_hover,
             hover: p.hover,
+            scrim: p.scrim(),
             text: p.text_primary,
             text2: p.text_secondary,
             muted: p.text_muted,
@@ -92,180 +100,101 @@ impl LibraryMetrics {
             Self {
                 sidebar: 212.,
                 list: 304.,
-                detail_x: 43.,
-                detail_y: 33.,
+                detail_x: 40.,
+                detail_y: 32.,
                 note_x: 48.,
-                note_y: 30.,
-                title: 27.,
-                header_pad: 27.,
-                header_min: 91.,
+                note_y: 32.,
+                title: 24.,
+                header_pad: 24.,
+                header_min: 88.,
             }
         } else if width <= 980. {
             Self {
                 sidebar: 0.,
                 list: 260.,
-                detail_x: 23.,
-                detail_y: 23.,
-                note_x: 23.,
-                note_y: 23.,
-                title: 22.,
-                header_pad: 21.,
+                detail_x: 24.,
+                detail_y: 24.,
+                note_x: 24.,
+                note_y: 24.,
+                title: 20.,
+                header_pad: 20.,
                 header_min: 80.,
             }
         } else if width <= 1190. {
             Self {
-                sidebar: 190.,
+                sidebar: 192.,
                 list: 252.,
-                detail_x: 23.,
-                detail_y: 25.,
-                note_x: 23.,
-                note_y: 23.,
-                title: 22.,
-                header_pad: 21.,
-                header_min: 91.,
+                detail_x: 24.,
+                detail_y: 24.,
+                note_x: 24.,
+                note_y: 24.,
+                title: 20.,
+                header_pad: 20.,
+                header_min: 88.,
             }
         } else {
             Self {
                 sidebar: 212.,
-                list: 286.,
-                detail_x: 31.,
+                list: 288.,
+                detail_x: 32.,
                 detail_y: 28.,
-                note_x: 35.,
-                note_y: 25.,
-                title: 25.,
-                header_pad: 27.,
-                header_min: 91.,
+                note_x: 36.,
+                note_y: 24.,
+                title: 24.,
+                header_pad: 24.,
+                header_min: 88.,
             }
         }
     }
 }
 pub(super) fn mono() -> &'static str {
-    #[cfg(target_os = "macos")]
-    {
-        "Menlo"
-    }
-    #[cfg(target_os = "windows")]
-    {
-        "Consolas"
-    }
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    {
-        "monospace"
-    }
+    ui_mono_font()
 }
-pub(super) fn icon(name: &str, size: f32, color: Hsla) -> Svg {
-    let data = match name {
-        "host" => {
-            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01"/></svg>"#
-        }
-        "folder" => {
-            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 012-2h4l2 2h8a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2z"/></svg>"#
-        }
-        "code" => {
-            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M8 7l-5 5 5 5M16 7l5 5-5 5M14 4l-4 16"/></svg>"#
-        }
-        "note" => {
-            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h9l4 4v14H6zM14 3v5h5M9 13h7M9 17h5"/></svg>"#
-        }
-        "transfer" => {
-            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M7 4v14m0 0l-3-3m3 3l3-3M17 20V6m0 0l-3 3m3-3l3 3"/></svg>"#
-        }
-        "lock" => {
-            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="10" width="16" height="11" rx="2.5"/><path d="M8 10V7a4 4 0 118 0v3"/></svg>"#
-        }
-        "gear" => {
-            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1L7 17M17 7l2.1-2.1"/></svg>"#
-        }
-        "search" => {
-            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg>"#
-        }
-        "plus" => {
-            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg>"#
-        }
-        "x" => {
-            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M6 6l12 12M18 6L6 18"/></svg>"#
-        }
-        "star" => {
-            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l2.7 5.8 6.3.7-4.7 4.3 1.3 6.2L12 17l-5.6 3 1.3-6.2L3 9.5l6.3-.7z"/></svg>"#
-        }
-        "pin" => {
-            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3h6l-1 6 4 4v2H6v-2l4-4zM12 15v7"/></svg>"#
-        }
-        "clock" => {
-            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>"#
-        }
-        "chevron" => {
-            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"/></svg>"#
-        }
-        "down" => {
-            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>"#
-        }
-        "arrow" => {
-            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M13 6l6 6-6 6"/></svg>"#
-        }
-        "info" => {
-            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/></svg>"#
-        }
-        "sun" => {
-            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2M5 5l1.5 1.5M17.5 17.5L19 19M5 19l1.5-1.5M17.5 6.5L19 5"/></svg>"#
-        }
-        "moon" => {
-            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M20 14.5A8 8 0 019.5 4 8 8 0 1020 14.5z"/></svg>"#
-        }
-        "copy" => {
-            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 00-2-2H6a2 2 0 00-2 2v8a2 2 0 002 2h2"/></svg>"#
-        }
-        "edit" => {
-            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h4L19 9l-4-4L4 16zM13.5 6.5l4 4"/></svg>"#
-        }
-        "more" => {
-            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><circle cx="5" cy="12" r=".7"/><circle cx="12" cy="12" r=".7"/><circle cx="19" cy="12" r=".7"/></svg>"#
-        }
-        "term" => {
-            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M5 8l5 4-5 4M12 17h7"/></svg>"#
-        }
-        "check" => {
-            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7"/></svg>"#
-        }
-        "link" => {
-            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M10 14a4 4 0 005.7 0l3-3a4 4 0 00-5.7-5.7l-1 1M14 10a4 4 0 00-5.7 0l-3 3a4 4 0 005.7 5.7l1-1"/></svg>"#
-        }
-        "unlink" => {
-            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M8 16l-1 1a3.5 3.5 0 01-5-5l3-3a3.5 3.5 0 015 0M16 8l1-1a3.5 3.5 0 015 5l-3 3a3.5 3.5 0 01-5 0M3 3l18 18"/></svg>"#
-        }
-        "all" => {
-            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="6" height="6" rx="1"/><rect x="14" y="4" width="6" height="6" rx="1"/><rect x="4" y="14" width="6" height="6" rx="1"/><rect x="14" y="14" width="6" height="6" rx="1"/></svg>"#
-        }
-        "sort" => {
-            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16M4 12h11M4 18h6"/></svg>"#
-        }
-        "eye" => {
-            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>"#
-        }
-        "braces" => {
-            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3H7v6l-2 3 2 3v6h2M15 3h2v6l2 3-2 3v6h-2"/></svg>"#
-        }
-        "export" => {
-            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M12 16V3M7 8l5-5 5 5M5 13v7h14v-7"/></svg>"#
-        }
-        "trash" => {
-            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg>"#
-        }
-        "document" => {
-            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h9l4 4v14H6zM14 3v5h5"/></svg>"#
-        }
-        "shield" => {
-            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"/></svg>"#
-        }
-        "save" => {
-            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 3h13l4 4v14H3V3zM8 3v6h8V3M7 21v-8h10v8"/></svg>"#
-        }
-        _ => {
-            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65"><path d="M6 3h9l4 4v14H6zM14 3v5h5"/></svg>"#
-        }
+pub(super) fn icon(name: &str, size: f32, color: Hsla) -> Icon {
+    let icon_name = match name {
+        "host" => LucideIcon::Server,
+        "folder" => LucideIcon::Folder,
+        "code" => LucideIcon::Code,
+        "note" => LucideIcon::FileText,
+        "transfer" => LucideIcon::ArrowUpDown,
+        "lock" => LucideIcon::Lock,
+        "gear" => LucideIcon::Settings,
+        "search" => LucideIcon::Search,
+        "plus" => LucideIcon::Plus,
+        "x" => LucideIcon::X,
+        "star" => LucideIcon::Star,
+        "pin" => LucideIcon::Pin,
+        "clock" => LucideIcon::Clock,
+        "chevron" => LucideIcon::ChevronRight,
+        "down" => LucideIcon::ChevronDown,
+        "arrow" => LucideIcon::ArrowRight,
+        "info" => LucideIcon::Info,
+        "warn" => LucideIcon::TriangleAlert,
+        "sun" => LucideIcon::Sun,
+        "moon" => LucideIcon::Moon,
+        "copy" => LucideIcon::Copy,
+        "edit" => LucideIcon::Pencil,
+        "more" => LucideIcon::Ellipsis,
+        "term" => LucideIcon::Terminal,
+        "check" => LucideIcon::Check,
+        "link" => LucideIcon::Link,
+        "unlink" => LucideIcon::Unlink,
+        "all" => LucideIcon::LayoutGrid,
+        "sort" => LucideIcon::ListFilter,
+        "eye" => LucideIcon::Eye,
+        "braces" => LucideIcon::Braces,
+        "export" => LucideIcon::Upload,
+        "trash" => LucideIcon::Trash,
+        "document" => LucideIcon::File,
+        "shield" => LucideIcon::Shield,
+        "save" => LucideIcon::Save,
+        "heading" => LucideIcon::Heading2,
+        "bold" => LucideIcon::Bold,
+        "task" => LucideIcon::ListTodo,
+        "quote" => LucideIcon::Quote,
+        _ => LucideIcon::File,
     };
-    svg()
-        .data(data.as_bytes())
+    Icon::new(icon_name)
         .size(px(size))
         .text_color(color)
         .flex_shrink_0()
@@ -277,6 +206,7 @@ pub(super) enum ButtonKind {
     Ghost,
     Selected,
     Danger,
+    DangerGhost,
 }
 pub(super) fn button(
     id: impl Into<ElementId>,
@@ -291,56 +221,31 @@ pub(super) fn button(
     let (bg, fg, border) = match kind {
         ButtonKind::Normal => (p.panel, p.text, p.line2),
         ButtonKind::Primary => (p.primary, p.primary_fg, p.primary),
-        ButtonKind::Ghost => (hsla(0., 0., 0., 0.), p.muted, hsla(0., 0., 0., 0.)),
-        ButtonKind::Selected => (p.panel, p.text, hsla(0., 0., 0., 0.)),
+        ButtonKind::Ghost => (transparent_black(), p.muted, transparent_black()),
+        ButtonKind::Selected => (p.soft, p.text, p.accent_line),
         ButtonKind::Danger => (p.red, crate::ui_theme::on_fill(p.red), p.red),
+        ButtonKind::DangerGhost => (transparent_black(), p.red, transparent_black()),
     };
     let hover = match kind {
         ButtonKind::Primary => p.primary_hover,
         ButtonKind::Danger => bg.blend(fg.opacity(0.1)),
+        ButtonKind::DangerGhost => p.red.opacity(0.10),
         _ => p.raised,
     };
     let active = match kind {
         ButtonKind::Primary | ButtonKind::Danger => hover,
+        ButtonKind::DangerGhost => p.red.opacity(0.16),
         _ => p.hover,
     };
-    let mut content = h_flex()
-        .text_size(if small {
-            p.style.font_caption()
-        } else {
-            p.style.font_item()
-        })
-        .line_height(p.style.line_height(16.))
-        .items_center()
-        .justify_center()
-        .gap(px(7.));
-    if let Some(name) = name {
-        content = content.child(icon(name, 14., fg));
-    }
-    content = content.child(label.clone());
-    let btn_h = if small {
+    let height = if small {
         p.style.control_h_sm()
     } else {
         p.style.control_h_primary()
     };
-    Button::new(id)
-        .custom(
-            ButtonCustomVariant::new(cx)
-                .color(bg)
-                .foreground(fg)
-                .hover_foreground(fg)
-                .hover(hover)
-                .active(active),
-        )
-        .with_size(btn_h)
-        .h(btn_h)
-        .p_0()
-        .px(px(if small { 9. } else { 12. }))
-        .bg(bg)
-        .text_color(fg)
-        .rounded(p.style.radius_control())
-        .border_1()
-        .border_color(border)
+    let mut content = h_flex()
+        .items_center()
+        .justify_center()
+        .gap(px(7.))
         .text_size(if small {
             p.style.font_caption()
         } else {
@@ -351,6 +256,37 @@ pub(super) fn button(
         } else {
             FontWeight::MEDIUM
         })
+        .line_height(p.style.line_height(16.));
+    if let Some(name) = name {
+        content = content.child(icon(name, 14., fg));
+    }
+    content = content.child(
+        div()
+            .min_w_0()
+            .whitespace_nowrap()
+            .child(label.clone()),
+    );
+    Button::new(id)
+        .preserve_layout()
+        .custom(
+            ButtonCustomVariant::new(cx)
+                .color(bg)
+                .foreground(fg)
+                .hover_foreground(fg)
+                .hover(hover)
+                .active(active),
+        )
+        .h(height)
+        .min_h(height)
+        .max_h(height)
+        .flex_shrink_0()
+        .p_0()
+        .px(px(if small { 9. } else { 12. }))
+        .bg(bg)
+        .text_color(fg)
+        .rounded(p.style.radius_control())
+        .border_1()
+        .border_color(border)
         .accessibility_label(label)
         .child(content)
 }
@@ -369,16 +305,18 @@ pub(super) fn icon_button(
     } else {
         p.muted
     };
+    let size = p.style.control_h_sm();
     Button::new(id)
+        .preserve_layout()
         .custom(
             ButtonCustomVariant::new(cx)
-                .color(if active { p.soft } else { hsla(0., 0., 0., 0.) })
+                .color(if active { p.soft } else { transparent_black() })
                 .foreground(fg)
                 .hover(p.hover)
                 .active(p.raised),
         )
-        .with_size(px(30.))
-        .size(px(30.))
+        .size(size)
+        .flex_shrink_0()
         .p_0()
         .rounded(p.style.radius_control())
         .accessibility_label(label)
@@ -394,22 +332,27 @@ pub(super) fn item_toggle(
     callback: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Div {
     div()
-        .size(px(23.))
-        .mt(px(-3.))
-        .mb(px(-3.))
-        .mr(px(-3.))
+        .size(p.style.control_h_sm())
+        .flex()
+        .items_center()
+        .justify_center()
+        .mt(px(-4.))
+        .mb(px(-4.))
+        .mr(px(-4.))
         .when(!set && !selected, |d| {
             d.opacity(0.).group_hover("library-item", |s| s.opacity(1.))
         })
         .child(
             Button::new(id)
                 .ghost()
+                .preserve_layout()
                 .on_click(callback)
-                .size(px(23.))
+                .size(p.style.control_h_sm())
                 .p_0()
                 .rounded(p.style.radius_badge())
                 .accessibility_label(label)
-                .child(icon(name, 12., if set { p.amber } else { p.muted })),
+                .tooltip(label)
+                .child(icon(name, 16., if set { p.amber } else { p.muted })),
         )
 }
 pub(super) fn input(state: &Entity<InputState>, p: LibraryPalette) -> Input {
@@ -500,10 +443,8 @@ pub(super) fn section_header(
         .justify_between()
         .gap(px(16.))
         .px(px(m.header_pad))
-        .pt(px(if m.header_pad == 27. { 23. } else { 21. }))
-        .pb(px(if m.header_pad == 27. { 20. } else { 21. }))
-        .border_b_1()
-        .border_color(p.line)
+        .pt(px(20.))
+        .pb(px(20.))
         .child(
             v_flex().min_w_0().flex_1().child(heading).child(
                 div()
@@ -539,20 +480,8 @@ pub(super) fn nav_row(
         .text_size(p.style.font_item())
         .when(active, |row| row.font_weight(FontWeight::SEMIBOLD))
         .text_color(if active { p.accent } else { p.text2 })
-        .bg(if active { p.soft } else { hsla(0., 0., 0., 0.) })
+        .bg(if active { p.soft } else { transparent_black() })
         .hover(move |s| s.bg(if active { p.soft } else { p.raised }))
-        .when(active, |row| {
-            row.child(
-                div()
-                    .absolute()
-                    .left_0()
-                    .top(px(10.))
-                    .bottom(px(10.))
-                    .w(px(2.))
-                    .rounded(p.style.radius_indicator())
-                    .bg(p.accent),
-            )
-        })
         .child(if name == "hash" {
             div()
                 .w(px(14.))
@@ -577,6 +506,99 @@ pub(super) fn nav_row(
                 .child(count.to_string()),
         )
 }
+pub(super) fn folder_guides(
+    folder_id: uuid::Uuid,
+    parents: impl Iterator<Item = (uuid::Uuid, Option<uuid::Uuid>)>,
+    p: LibraryPalette,
+) -> Div {
+    let parents: Vec<_> = parents.collect();
+    let mut path = vec![folder_id];
+    while let Some(parent) = parents
+        .iter()
+        .find(|(id, _)| Some(id) == path.last())
+        .and_then(|(_, parent)| *parent)
+    {
+        if path.contains(&parent) {
+            break;
+        }
+        path.push(parent);
+    }
+    path.reverse();
+    let depth = path.len().saturating_sub(1).min(5);
+    let row_h = f32::from(p.style.sidebar_row_h());
+    h_flex()
+        .h_full()
+        .flex_shrink_0()
+        .mr(px(-8.))
+        .children((0..depth).map(|level| {
+            let direct = level + 1 == depth;
+            let parent = parents
+                .iter()
+                .find(|(id, _)| *id == path[level])
+                .and_then(|(_, parent)| *parent);
+            let last_sibling = parents
+                .iter()
+                .rev()
+                .find(|(_, candidate)| *candidate == parent)
+                .map(|(id, _)| *id);
+            let continues = last_sibling != Some(path[level]);
+            let last = parents
+                .iter()
+                .rev()
+                .find(|(_, parent)| *parent == Some(path[path.len() - 2]))
+                .map(|(id, _)| *id)
+                == Some(folder_id);
+            div()
+                .relative()
+                .w(px(HOST_GROUP_INDENT_PX))
+                .h_full()
+                .flex_shrink_0()
+                .when(direct || continues, |guide| {
+                    guide.child(
+                        div()
+                            .absolute()
+                            .left(px(HOST_GROUP_INDENT_PX / 2.))
+                            .top_0()
+                            .w(px(HOST_GROUP_GUIDE_PX))
+                            .h(px(if direct && last { row_h / 2. } else { row_h }))
+                            .bg(p.line),
+                    )
+                })
+                .when(direct, |guide| {
+                    guide.child(
+                        div()
+                            .absolute()
+                            .left(px(HOST_GROUP_INDENT_PX / 2.))
+                            .top(px(row_h / 2.))
+                            .w(px(HOST_GROUP_INDENT_PX / 2.))
+                            .h(px(HOST_GROUP_GUIDE_PX))
+                            .bg(p.line),
+                    )
+                })
+        }))
+}
+
+pub(super) fn folder_icon(label: &str, expanded: bool, selected: bool, p: LibraryPalette) -> Div {
+    let color = if selected {
+        p.accent
+    } else {
+        environment_colors(label, p.dark).map_or(p.muted, |colors| colors.foreground)
+    };
+    h_flex()
+        .w(px(16.))
+        .flex_shrink_0()
+        .justify_center()
+        .child(
+            Icon::new(if expanded {
+                LucideIcon::FolderOpen
+            } else {
+                LucideIcon::Folder
+            })
+            .size(px(14.))
+            .text_color(color),
+        )
+}
+
 pub(super) fn nav_label(label: &str, action: AnyElement, p: LibraryPalette) -> Div {
     h_flex()
         .w_full()
@@ -590,35 +612,18 @@ pub(super) fn nav_label(label: &str, action: AnyElement, p: LibraryPalette) -> D
         .child(label.to_owned())
         .child(action)
 }
-pub(super) fn sidebar_bottom(notes: bool, p: LibraryPalette) -> Div {
-    v_flex()
-        .mt_auto()
-        .pt(px(12.))
-        .px(px(9.))
-        .pb(px(1.))
-        .border_t_1()
-        .border_color(p.line)
-        .child(
-            h_flex()
-                .gap(px(7.))
-                .items_center()
-                .text_size(p.style.font_caption())
-                .text_color(p.text2)
-                .child(div().size(px(5.)).rounded_full().bg(p.mint))
-                .child("个人资源库"),
-        )
-        .child(
-            div()
-                .mt(px(5.))
-                .pl(px(12.))
-                .text_size(p.style.font_micro())
-                .text_color(p.dim)
-                .child(if notes {
-                    "让每次经验都有迹可循"
-                } else {
-                    "整理命令，随时取用"
-                }),
-        )
+pub(super) fn action_bar(p: LibraryPalette) -> Stateful<Div> {
+    h_flex()
+        .id("library-action-bar")
+        .min_h(p.style.control_h_primary() + px(16.))
+        .flex_shrink_0()
+        .px(px(24.))
+        .py(px(8.))
+        .gap(px(8.))
+        .items_center()
+        .bg(p.bg)
+        .text_size(p.style.font_micro())
+        .text_color(p.dim)
 }
 pub(super) fn crumb(parts: &[String], p: LibraryPalette) -> Div {
     let mut row = h_flex()
@@ -860,6 +865,7 @@ pub(super) fn code_header(
     language: &str,
     line_count: Option<usize>,
     actions: AnyElement,
+    lang: ResolvedLanguage,
     p: LibraryPalette,
 ) -> Div {
     h_flex()
@@ -867,17 +873,29 @@ pub(super) fn code_header(
         .h(p.style.control_h_primary())
         .flex_shrink_0()
         .px(px(12.))
-        .gap(px(7.))
+        .gap(px(8.))
         .items_center()
         .border_b_1()
         .border_color(p.line)
         .font_family(mono())
         .text_size(p.style.font_micro())
         .text_color(p.muted)
-        .child(div().size(px(5.)).rounded_full().bg(p.mint))
+        .child(
+            div()
+                .size(px(6.))
+                .rounded(p.style.radius_indicator())
+                .bg(p.mint),
+        )
         .child(language.to_uppercase())
         .when_some(line_count, |row, n| {
-            row.child(div().opacity(0.45).child(format!("/ {n} LINES")))
+            let label = if lang.is_zh() {
+                format!("· {n} 行")
+            } else if n == 1 {
+                "· 1 line".to_owned()
+            } else {
+                format!("· {n} lines")
+            };
+            row.child(div().opacity(0.65).child(label))
         })
         .child(div().flex_1())
         .child(actions)
@@ -885,28 +903,55 @@ pub(super) fn code_header(
 pub(super) fn code_button(id: impl Into<ElementId>, label: &str, name: &str, cx: &App) -> Button {
     let p = LibraryPalette::current(cx);
     Button::new(id)
+        .preserve_layout()
         .custom(
             ButtonCustomVariant::new(cx)
-                .color(hsla(0., 0., 0., 0.))
+                .color(transparent_black())
                 .foreground(p.muted)
                 .hover(p.hover)
                 .active(p.soft),
         )
-        .with_size(px(24.))
-        .h(px(24.))
+        .h(p.style.control_h_sm())
+        .min_h(p.style.control_h_sm())
+        .max_h(p.style.control_h_sm())
         .p_0()
-        .px(px(5.))
+        .px(px(6.))
         .rounded(p.style.radius_badge())
         .accessibility_label(label.to_owned())
         .child(
             h_flex()
-                .gap(px(7.))
                 .items_center()
+                .gap(px(7.))
                 .text_size(p.style.font_micro())
                 .text_color(p.muted)
-                .child(icon(name, 11., p.muted))
+                .child(icon(name, 12., p.muted))
                 .child(label.to_owned()),
         )
+}
+
+pub(super) fn code_icon_button(
+    id: impl Into<ElementId>,
+    label: &str,
+    name: &str,
+    cx: &App,
+) -> Button {
+    let p = LibraryPalette::current(cx);
+    Button::new(id)
+        .preserve_layout()
+        .custom(
+            ButtonCustomVariant::new(cx)
+                .color(transparent_black())
+                .foreground(p.muted)
+                .hover(p.hover)
+                .active(p.soft),
+        )
+        .size(p.style.control_h_sm())
+        .flex_shrink_0()
+        .p_0()
+        .rounded(p.style.radius_badge())
+        .accessibility_label(label.to_owned())
+        .tooltip(label.to_owned())
+        .child(icon(name, 14., p.muted))
 }
 
 pub(super) fn timestamp(time: i64) -> String {
@@ -923,14 +968,16 @@ pub(super) fn timestamp(time: i64) -> String {
 pub(super) struct ExactSwitch {
     id: &'static str,
     checked: bool,
+    lang: ResolvedLanguage,
     p: LibraryPalette,
     handler: Option<std::rc::Rc<dyn Fn(&bool, &mut Window, &mut App)>>,
 }
 impl ExactSwitch {
-    pub fn new(id: &'static str, checked: bool, p: LibraryPalette) -> Self {
+    pub fn new(id: &'static str, checked: bool, lang: ResolvedLanguage, p: LibraryPalette) -> Self {
         Self {
             id,
             checked,
+            lang,
             p,
             handler: None,
         }
@@ -945,9 +992,10 @@ impl RenderOnce for ExactSwitch {
         use gpui_kit::base::{Switch as NativeSwitch, SwitchThumb, SwitchTrack};
         let p = self.p;
         let checked = self.checked;
+        let label = tr(self.lang, "Send line by line", "逐行发送");
         NativeSwitch::new(self.id)
             .checked(checked)
-            .accessibility_label("逐行发送")
+            .accessibility_label(label)
             .tab_stop(true)
             .when_some(self.handler, |s, f| {
                 s.on_change(move |next, _, window, cx| f(&next, window, cx))
@@ -967,7 +1015,7 @@ impl RenderOnce for ExactSwitch {
                     .child(
                         SwitchThumb::new(checked)
                             .size(px(12.))
-                            .rounded_full()
+                            .rounded(p.style.radius_pill())
                             .left(px(if checked { 14. } else { 0. }))
                             .bg(if checked {
                                 crate::ui_theme::on_fill(p.primary)
@@ -978,14 +1026,26 @@ impl RenderOnce for ExactSwitch {
             )
     }
 }
-pub(super) fn line_send_row(lines: usize, control: ExactSwitch, p: LibraryPalette) -> Div {
+pub(super) fn line_send_row(
+    lines: usize,
+    control: ExactSwitch,
+    lang: ResolvedLanguage,
+    p: LibraryPalette,
+) -> Div {
+    let description = if lang.is_zh() {
+        format!("{lines} 行命令 · 每行单独发送")
+    } else if lines == 1 {
+        "1 command line · sent separately".to_owned()
+    } else {
+        format!("{lines} command lines · each line sent separately")
+    };
     h_flex()
         .w_full()
         .items_center()
-        .gap(px(15.))
-        .px(px(13.))
+        .gap(px(16.))
+        .px(px(12.))
         .py(p.style.inset_row_py())
-        .mt(px(14.))
+        .mt(px(16.))
         .rounded(p.style.radius_control())
         .border_1()
         .border_color(p.line2)
@@ -997,18 +1057,18 @@ pub(super) fn line_send_row(lines: usize, control: ExactSwitch, p: LibraryPalett
                 .child(
                     div()
                         .text_size(p.style.font_item())
-                        .line_height(p.style.line_height(17.))
+                        .line_height(p.style.line_height(18.))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(p.text2)
-                        .child("逐行发送"),
+                        .child(tr(lang, "Send line by line", "逐行发送")),
                 )
                 .child(
                     div()
-                        .mt(px(3.))
+                        .mt(px(4.))
                         .text_size(p.style.font_caption())
                         .line_height(p.style.line_height(16.))
                         .text_color(p.dim)
-                        .child(format!("{lines} 行命令 · 每行单独发送")),
+                        .child(description),
                 ),
         )
         .child(control)
@@ -1016,10 +1076,9 @@ pub(super) fn line_send_row(lines: usize, control: ExactSwitch, p: LibraryPalett
 
 pub(super) fn field(label: &str, control: impl IntoElement, p: LibraryPalette) -> Div {
     v_flex()
-        .flex_grow(1.)
-        .flex_shrink_0()
+        .flex_1()
         .min_w_0()
-        .gap(px(7.))
+        .gap(px(8.))
         .text_size(p.style.font_item())
         .text_color(p.text2)
         .child(label.to_owned())
@@ -1064,9 +1123,9 @@ impl AppShell {
             .flex_shrink_0()
             .items_center()
             .gap(px(12.))
-            .px(px(23.))
-            .pt(px(21.))
-            .pb(px(18.))
+            .px(px(24.))
+            .pt(px(20.))
+            .pb(px(20.))
             .border_b_1()
             .border_color(p.line)
             .child(
@@ -1084,7 +1143,7 @@ impl AppShell {
                     .gap(px(4.))
                     .child(
                         div()
-                            .text_size(p.style.font_px(15.))
+                            .text_size(p.style.font_subtitle())
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(title.to_owned()),
                     )
@@ -1099,6 +1158,7 @@ impl AppShell {
                     p,
                     cx,
                 )
+                .tooltip(tr(lang, "Close", "关闭"))
                 .on_click(cancel),
             );
         let footer = h_flex()
@@ -1106,7 +1166,7 @@ impl AppShell {
             .items_center()
             .gap(px(8.))
             .px(px(24.))
-            .py(px(15.))
+            .py(px(16.))
             .border_t_1()
             .border_color(p.line)
             .child(
@@ -1133,6 +1193,13 @@ impl AppShell {
                 .on_click(cx.listener(|this, _, window, cx| this.close_library_dialog(window, cx))),
             )
             .child(submit);
+        let viewport = window.viewport_size();
+        let max_w = px((f32::from(viewport.width) - 32.).max(280.));
+        let max_h = px((f32::from(viewport.height) - 60.).max(220.));
+        let scrim = Hsla {
+            a: p.scrim.a * progress,
+            ..p.scrim
+        };
         div()
             .absolute()
             .inset_0()
@@ -1140,34 +1207,34 @@ impl AppShell {
             .flex()
             .items_center()
             .justify_center()
-            .bg(Rgba {
-                r: 0.0,
-                g: 0.0,
-                b: 0.0,
-                a: 0.52 * progress,
-            })
+            .bg(scrim)
             .text_color(p.text)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| this.close_library_dialog(window, cx)),
+            )
             .child(
                 v_flex()
                     .relative()
                     .top(motion::overlay_offset(progress))
                     .opacity(progress)
                     .w(px(560.))
-                    .max_w_full()
-                    .max_h(window.viewport_size().height - px(60.))
+                    .max_w(max_w)
+                    .max_h(max_h)
                     .rounded(p.style.radius_sheet())
                     .overflow_hidden()
-                    .bg(p.bg)
+                    .bg(p.popover)
                     .border_1()
                     .border_color(p.line2)
                     .shadow_lg()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(header)
                     .child(
                         div()
                             .id("library-dialog-scroll")
                             .min_h_0()
                             .overflow_y_scroll()
-                            .child(body.px(px(24.)).py(px(20.)).gap(px(15.)))
+                            .child(body.px(px(24.)).py(px(20.)).gap(px(16.)))
                             .test_support(),
                     )
                     .child(footer),

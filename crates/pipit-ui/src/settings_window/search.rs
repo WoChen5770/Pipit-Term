@@ -41,14 +41,14 @@ settings! {
     // General
     Language => General, "Language", "界面语言", "locale 中文 english",
     SidebarMode => General, "Sidebar Mode", "侧边栏模式", "图标导轨 仅图标 隐藏 icon rail hidden expanded",
-    ShowTerminalStatusStrip => General, "Show Terminal Status Bar", "显示终端底部状态栏", "status strip 状态细条 24px",
+    ShowTerminalStatusStrip => General, "Show Terminal Status Bar", "显示终端底部状态栏", "status strip 状态细条 status bar",
     ConfirmBeforeClosingActiveSession => General, "Confirm Before Closing Active Session", "关闭活跃会话前确认", "close tab prompt",
     DefaultLocalShell => General, "Default Local Shell", "默认本地 Shell", "local terminal 本地终端 zsh bash fish pwsh",
 
     // Appearance
     AppearanceMode => Appearance, "Appearance Mode", "外观模式", "dark light system 深色 浅色 跟随系统",
     ThemeGallery => Appearance, "Color Schemes", "主题配色方案", "cloud linen graphite abyss theme 主题",
-    AccentColor => Appearance, "Accent Color", "强调色", "iris mint sky amber rose color 配色",
+    AccentColor => Appearance, "Accent Color", "强调色", "iris mint sky amber rose color custom color 自定义颜色 跟随主题 follow theme 配色",
     UiFontFamily => Appearance, "Interface Font", "界面字体", "ui font family system typeface 全局字体 界面字体",
     UiFontSize => Appearance, "Interface Font Size", "界面字号", "ui font size scale zoom 文字大小 界面字号 缩放",
     CornerStyle => Appearance, "Corner Style", "边角样式", "corner radius sharp subtle rounded 直角 微圆角 圆角 边角",
@@ -56,7 +56,7 @@ settings! {
     ReduceMotion => Appearance, "Reduce Motion", "减弱动态效果", "animation 动画",
 
     // Terminal
-    FontFamily => Terminal, "Terminal Font", "终端字体", "jetbrains mono sf mono cascadia fira hack inconsolata plex 字体与排列 字体与排版 fonts",
+    FontFamily => Terminal, "Terminal Font", "终端字体", "jetbrains mono sf mono cascadia fira hack inconsolata plex monospace 等宽字体 字体与排版 fonts",
     FontSize => Terminal, "Font Size", "字体大小", "zoom 字号",
     LineHeightMultiplier => Terminal, "Line Height", "行高", "line spacing 行距",
     CellWidthMultiplier => Terminal, "Cell Width", "字符宽度", "cell width letter spacing 字间距 字符间距",
@@ -93,7 +93,7 @@ settings! {
     SftpAutoUploadOnLocalSave => SshNetwork, "SFTP Auto-Upload on Local Save", "SFTP 本地保存后自动上传", "sftp upload",
     ExternalEditorCommand => SshNetwork, "External Editor", "外部编辑器", "code zed vim editor 编辑器",
     MonitorMetricsInterval => SshNetwork, "CPU, Memory, Disk & Network", "CPU、内存、磁盘与网络", "remote monitor poll interval 远程监控 采样 轮询",
-    MonitorContainersInterval => SshNetwork, "Containers", "容器监控频率", "docker podman containers 容器",
+    MonitorContainersInterval => SshNetwork, "Containers", "容器", "docker podman containers 容器 监控频率",
     MonitorProcessesInterval => SshNetwork, "Processes & Listening Ports", "进程与监听端口", "processes ports socket 进程 端口",
     MonitorAcceleratorsInterval => SshNetwork, "GPU & NPU", "GPU 与 NPU", "nvidia gpu npu 显卡 加速器",
 
@@ -109,7 +109,7 @@ settings! {
     CloudDestinations => Cloud, "Cloud Sync Destinations", "云同步目标", "webdav gist gitlab gitea s3 r2 minio google drive 多云 同步",
     CloudAutoSync => Cloud, "Background Auto-Sync", "后台自动同步", "auto sync background 定时同步 自动同步",
     CloudSyncInterval => Cloud, "Auto-Sync Interval", "自动同步间隔", "sync interval 同步频率 同步间隔",
-    CloudSyncScope => Cloud, "Sync Content", "同步内容", "hosts credentials passwords snippets notes known hosts ai api key mcp token 主机 密码 快捷命令 笔记 固定令牌",
+    CloudSyncScope => Cloud, "Sync Content", "同步内容", "hosts credentials passwords snippets notes known hosts ai api key mcp token 主机 密码 凭据 快捷片段 笔记 固定令牌",
 
     // Session History & Recording
     SaveVerifiedCommands => SessionHistory, "Save Verified Commands Locally", "在本机保存已核实命令", "session history command history 会话历史 命令历史",
@@ -130,10 +130,15 @@ settings! {
     McpAllowAllSessions => Mcp, "Host Authorization Scope", "主机授权范围", "mcp authorize hosts connected selected 授权 允许所有主机 指定主机",
     McpAuthorizedSessions => Mcp, "Authorized Scope", "授权范围", "mcp host scope transfer root 目录",
 
-    // Keybindings & About
-    KeyboardShortcuts => KeybindingsAbout, "Keyboard Shortcuts", "键盘快捷键", "keybindings hotkeys 快捷键",
-    SoftwareUpdates => KeybindingsAbout, "Software Updates", "软件更新", "auto update mirror check release 更新 镜像",
-    AboutAndDiagnostics => KeybindingsAbout, "Configuration & Diagnostics", "配置目录与诊断", "about version config reveal diagnostics reset defaults 关于 重置 诊断",
+    // Plugins
+    PluginManagement => ExternalTools, "Plugin Management", "插件管理", "plugin management plugins external tools xshell putty winscp filezilla xftp bastion import upgrade 插件管理 插件 外部工具 导入 升级 启用 停用 卸载",
+
+    // Keybindings
+    KeyboardShortcuts => Keybindings, "Keyboard Shortcuts", "键盘快捷键", "keybindings hotkeys 快捷键",
+
+    // About
+    SoftwareUpdates => About, "Software Updates", "软件更新", "software update auto update mirror check release official 更新 检查更新 自动更新 官方源 镜像",
+    AboutAndDiagnostics => About, "Configuration & Diagnostics", "配置目录与诊断", "about version config reveal diagnostics reset defaults 关于 版本 恢复默认 重置 诊断 配置目录",
 }
 
 pub(super) fn normalize(text: &str) -> String {
@@ -150,7 +155,7 @@ pub(super) fn matching_settings(query: &str) -> Vec<SettingItem> {
 
 pub(super) fn matching_settings_for(
     query: &str,
-    _settings: Option<&AppSettings>,
+    settings: Option<&AppSettings>,
 ) -> Vec<SettingItem> {
     let query = normalize(query);
     if query.is_empty() {
@@ -160,6 +165,18 @@ pub(super) fn matching_settings_for(
         .iter()
         .copied()
         .filter(|item| cfg!(target_os = "macos") || *item != SettingItem::MacOSOptionKeyAsMeta)
+        .filter(|item| {
+            let Some(s) = settings else {
+                return true;
+            };
+            match item {
+                SettingItem::AutoLockAfterInactivity | SettingItem::LockOnSystemSleepAndWake => {
+                    s.vault_security.workspace_lock_enabled
+                }
+                SettingItem::BiometricUnlock => pipit_vault::biometric_platform_supported(),
+                _ => true,
+            }
+        })
         .filter(|item| {
             item.searchable_labels()
                 .iter()
@@ -201,18 +218,27 @@ impl SettingsWindow {
         content: impl IntoElement,
     ) -> impl IntoElement {
         let label = item.label(self.lang());
+        let located = self.located_setting == Some(item);
         div()
             .id(item.id())
             .role(Role::Group)
+            .relative()
             .w_full()
             .min_w_0()
             .aria_label(label)
-            .when(self.located_setting == Some(item), |block| {
+            .when(located, |block| {
                 block
                     .anchor_scroll(Some(self.setting_scroll_anchor.clone()))
-                    .rounded(palette.radius_card())
-                    .border_1()
-                    .border_color(palette.accent_line)
+                    .child(
+                        div()
+                            .absolute()
+                            .left(px(-8.0))
+                            .top(px(2.0))
+                            .bottom(px(2.0))
+                            .w(px(3.0))
+                            .rounded(palette.radius_badge())
+                            .bg(palette.accent),
+                    )
             })
             .child(content)
             .test_support()
@@ -259,6 +285,26 @@ mod tests {
         assert!(matching_settings("界面字体").contains(&SettingItem::UiFontFamily));
         assert!(matching_settings("界面字号").contains(&SettingItem::UiFontSize));
         assert!(matching_settings("界面密度").contains(&SettingItem::UiDensity));
+        assert_eq!(
+            matching_settings("快捷键"),
+            [SettingItem::KeyboardShortcuts]
+        );
+        assert_eq!(
+            matching_settings("配置目录"),
+            [SettingItem::AboutAndDiagnostics]
+        );
+        assert_eq!(
+            SettingItem::KeyboardShortcuts.section(),
+            SettingsSection::Keybindings
+        );
+        assert_eq!(
+            SettingItem::SoftwareUpdates.section(),
+            SettingsSection::About
+        );
+        assert_eq!(
+            SettingItem::AboutAndDiagnostics.section(),
+            SettingsSection::About
+        );
         assert!(matching_settings("missing pref").is_empty());
     }
 
@@ -378,7 +424,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn all_twelve_sections_render_cleanly_at_default_and_minimum_widths(cx: &mut TestAppContext) {
+    fn all_sections_render_cleanly_at_default_and_minimum_widths(cx: &mut TestAppContext) {
         cx.update(gpui_kit::init);
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -409,6 +455,25 @@ mod tests {
                 settings.update(cx, |win, cx| win.select_section(section, cx));
                 window.render_frame(cx);
                 assert_eq!(settings.read(cx).active_section, section);
+                match section {
+                    SettingsSection::Keybindings => {
+                        assert!(window.find(SettingItem::KeyboardShortcuts.id()).visible());
+                        assert!(
+                            window
+                                .try_find(SettingItem::AboutAndDiagnostics.id())
+                                .is_none()
+                        );
+                    }
+                    SettingsSection::About => {
+                        assert!(
+                            window
+                                .try_find(SettingItem::KeyboardShortcuts.id())
+                                .is_none()
+                        );
+                        assert!(window.find(SettingItem::AboutAndDiagnostics.id()).visible());
+                    }
+                    _ => {}
+                }
             }
             // Verify long panes (e.g. Terminal) have positive scroll range and can scroll.
             settings.update(cx, |win, cx| {
@@ -520,7 +585,7 @@ mod tests {
             window.render_frame(cx);
             let search = window.within("settings-search").find("input-state");
             assert_eq!(search.label(), Some("搜索偏好设置"));
-            assert_eq!(search.placeholder(), Some("搜索偏好设置..."));
+            assert_eq!(search.placeholder(), Some("搜索偏好设置…"));
         })
         .unwrap();
         cx.update_window(handle, |_, window, _| window.remove_window())

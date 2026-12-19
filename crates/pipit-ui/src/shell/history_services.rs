@@ -1,7 +1,8 @@
 use std::sync::Arc;
 
 use gpui_kit::component::Disableable;
-use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::button::ButtonVariants;
+use pipit_ui_controls::Button;
 use gpui_kit::component::{Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -12,9 +13,21 @@ use pipit_terminal::{CapturedCommand, SessionRecordingIndex, TerminalSession};
 use pipit_vault::HistoryDelete;
 
 use super::{ActiveModal, AppShell};
+use crate::actions::ui_mono_font;
+use crate::design_tokens::{SPACE_1, SPACE_2, SPACE_3};
 use crate::i18n::tr;
-use crate::ui_kit::{modal_shell, small_switch};
+use pipit_core::ResolvedLanguage;
+use crate::ui_kit::{
+    modal_header_title, modal_shell, segmented_option, segmented_shell, small_switch,
+};
 use crate::ui_theme::UiSemanticPalette;
+
+pub(super) fn localize_history_error(lang: ResolvedLanguage, error: &str) -> String {
+    match error {
+        "History worker stopped" => tr(lang, "History worker stopped", "历史后台线程已停止").into(),
+        other => other.to_owned(),
+    }
+}
 
 pub(super) async fn wait_worker<T>(
     mut reply: tokio::sync::oneshot::Receiver<T>,
@@ -368,11 +381,14 @@ impl AppShell {
     ) -> AnyElement {
         let palette = UiSemanticPalette::current(cx);
         let lang = self.lang();
-        let body = div().text_sm().child(tr(lang,
+        let body = div()
+            .text_size(palette.font_body())
+            .text_color(palette.text_secondary)
+            .child(tr(lang,
             "Recordings save terminal output and sizes locally as standard .cast files. Output may include passwords, tokens or other secrets. These files are not encrypted by Vault locking. Recording is visible and can be stopped at any time.",
             "录像只在本机保存终端输出和尺寸，使用标准 .cast 文件。输出可能包含密码、令牌或其他秘密；Vault 锁定不会加密这些文件。录制状态始终可见，可随时停止。"));
         let footer = h_flex()
-            .gap(px(8.))
+            .gap(px(SPACE_2))
             .justify_end()
             .child(
                 Button::new("recording-consent-cancel")
@@ -385,7 +401,7 @@ impl AppShell {
                 Button::new("recording-consent-accept")
                     .primary()
                     .small()
-                    .label(tr(lang, "Enable recording", "同意并开启录制"))
+                    .label(tr(lang, "Enable Recording", "同意录制"))
                     .on_click(cx.listener(move |shell, _, window, cx| {
                         let result = shell.settings_store.update(|settings| {
                             settings.session_history.recording_notice_accepted = true;
@@ -416,11 +432,7 @@ impl AppShell {
             px(520.),
             viewport,
             &palette,
-            div().font_weight(FontWeight::SEMIBOLD).child(tr(
-                lang,
-                "Recording privacy",
-                "录制告知",
-            )),
+            modal_header_title(tr(lang, "Recording Privacy", "录制告知"), &palette),
             body,
             Some(footer.into_any_element()),
         )
@@ -435,15 +447,23 @@ impl AppShell {
         let palette = UiSemanticPalette::current(cx);
         let lang = self.lang();
         let settings = &self.settings.session_history;
-        let mut body = v_flex().gap(px(12.)).text_sm().child(div().text_color(palette.text_muted).child(tr(lang,
-            "Only verified single-line SSH commands are saved in a separate encrypted local store. Sensitive or uncertain inputs are skipped. History is excluded from sync and diagnostics. Changes apply to new submissions; reconnect if shell integration was unavailable.",
-            "仅保存可核实的 SSH 单行命令，使用独立本机加密存储。敏感或无法核对的输入会跳过，不进入同步或诊断。设置影响后续提交；缺少 Shell 集成时请重新连接。")));
+        let mut body = v_flex()
+            .gap(px(SPACE_3))
+            .text_size(palette.font_body())
+            .child(
+                div()
+                    .text_size(palette.font_item())
+                    .text_color(palette.text_muted)
+                    .child(tr(lang,
+                    "Only verified single-line SSH commands are saved in a separate encrypted local store. Sensitive or uncertain inputs are skipped. History is excluded from sync and diagnostics. Changes apply to new submissions; reconnect if shell integration was unavailable.",
+                    "仅保存可核实的 SSH 单行命令，使用独立本机加密存储。敏感或无法核对的输入会跳过，不进入同步或诊断。设置影响后续提交；缺少 Shell 集成时请重新连接。")),
+            );
         for (key, label, value) in [
             (
                 0,
                 tr(
                     lang,
-                    "Save verified commands on this Mac",
+                    "Save verified commands on this device",
                     "在本机保存已核实命令",
                 ),
                 settings.save_commands,
@@ -460,99 +480,137 @@ impl AppShell {
             ),
         ] {
             body = body.child(
-                h_flex().justify_between().gap(px(8.)).child(label).child(
-                    small_switch(SharedString::from(format!("history-pref-{key}")))
-                        .checked(value)
-                        .on_click(cx.listener(move |shell, checked: &bool, _, cx| {
-                            if key == 2
-                                && *checked
-                                && !shell.settings.session_history.recording_notice_accepted
-                            {
-                                shell.active_modal = Some(ActiveModal::RecordingConsent {
-                                    session: None,
-                                    host: None,
-                                });
+                h_flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(SPACE_2))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .text_size(palette.font_item())
+                            .text_color(palette.text_primary)
+                            .child(label),
+                    )
+                    .child(
+                        small_switch(SharedString::from(format!("history-pref-{key}")))
+                            .checked(value)
+                            .on_click(cx.listener(move |shell, checked: &bool, _, cx| {
+                                if key == 2
+                                    && *checked
+                                    && !shell.settings.session_history.recording_notice_accepted
+                                {
+                                    shell.active_modal = Some(ActiveModal::RecordingConsent {
+                                        session: None,
+                                        host: None,
+                                    });
+                                    cx.notify();
+                                    return;
+                                }
+                                if let Err(error) = shell.settings_store.update(|settings| match key {
+                                    0 => settings.session_history.save_commands = *checked,
+                                    1 => settings.session_history.show_suggestions = *checked,
+                                    _ => settings.session_history.auto_record = *checked,
+                                }) {
+                                    shell.toast_message = Some(error.to_string());
+                                }
+                                shell.settings = (*shell.settings_store.snapshot()).clone();
+                                shell.local_history.configure(
+                                    shell.settings.session_history.save_commands,
+                                    shell.settings.session_history.retention(),
+                                );
+                                shell.refresh_history_sessions(cx);
                                 cx.notify();
-                                return;
-                            }
-                            if let Err(error) = shell.settings_store.update(|settings| match key {
-                                0 => settings.session_history.save_commands = *checked,
-                                1 => settings.session_history.show_suggestions = *checked,
-                                _ => settings.session_history.auto_record = *checked,
-                            }) {
-                                shell.toast_message = Some(error.to_string());
-                            }
-                            shell.settings = (*shell.settings_store.snapshot()).clone();
-                            shell.local_history.configure(
-                                shell.settings.session_history.save_commands,
-                                shell.settings.session_history.retention(),
-                            );
-                            shell.refresh_history_sessions(cx);
-                            cx.notify();
-                        })),
-                ),
+                            })),
+                    ),
             );
         }
         body = body.child(
             div()
-                .text_xs()
+                .pt(px(SPACE_1))
+                .border_t_1()
+                .border_color(palette.border_hairline)
+                .font_family(ui_mono_font())
+                .text_size(palette.font_caption())
                 .text_color(palette.text_muted)
                 .child(format!(
-                    "{}: {} · {}: {} · {}: {} · {}: {} MiB",
-                    tr(lang, "Commands / identity", "每身份命令"),
+                    "{} {} · {} {}d · {} {}d · {} {} MiB",
+                    tr(lang, "Commands:", "命令上限："),
                     settings.command_max_count,
-                    tr(lang, "Command days", "命令天数"),
+                    tr(lang, "Retention:", "命令留存："),
                     settings.command_retention_days,
-                    tr(lang, "Recording days", "录像天数"),
+                    tr(lang, "Recordings:", "录像留存："),
                     settings.recording_retention_days,
-                    tr(lang, "Recording capacity", "录像容量"),
+                    tr(lang, "Cap:", "容量："),
                     settings.recording_max_mib
                 )),
         );
-        for (key, label, values) in [
+        for (key, label, current, values) in [
             (
                 0,
-                tr(lang, "Command limit", "命令上限"),
+                tr(lang, "Command Limit", "命令上限"),
+                settings.command_max_count as u32,
                 vec![1000u32, 5000, 10000],
             ),
             (
                 1,
-                tr(lang, "Command retention (days)", "命令留存（天）"),
+                tr(lang, "Command Retention (days)", "命令留存（天）"),
+                settings.command_retention_days,
                 vec![30, 90, 180, 365],
             ),
             (
                 2,
-                tr(lang, "Recording retention (days)", "录像留存（天）"),
+                tr(lang, "Recording Retention (days)", "录像留存（天）"),
+                settings.recording_retention_days,
                 vec![7, 30, 90],
             ),
             (
                 3,
-                tr(lang, "Recording capacity (MiB)", "录像容量（MiB）"),
+                tr(lang, "Recording Capacity (MiB)", "录像容量（MiB）"),
+                settings.recording_max_mib,
                 vec![512, 2048, 8192],
             ),
         ] {
-            body = body.child(h_flex().gap(px(6.)).flex_wrap().child(label).children(
-                values.into_iter().map(|value| {
-                    Button::new(SharedString::from(format!("history-limit-{key}-{value}")))
-                        .outline()
-                        .xsmall()
-                        .label(value.to_string())
-                        .on_click(cx.listener(move |shell, _, _, cx| {
-                            let _ = shell.settings_store.update(|settings| match key {
-                                0 => settings.session_history.command_max_count = value as usize,
-                                1 => settings.session_history.command_retention_days = value,
-                                2 => settings.session_history.recording_retention_days = value,
-                                _ => settings.session_history.recording_max_mib = value,
-                            });
-                            shell.settings = (*shell.settings_store.snapshot()).clone();
-                            shell.local_history.configure(
-                                shell.settings.session_history.save_commands,
-                                shell.settings.session_history.retention(),
-                            );
-                            cx.notify();
-                        }))
-                }),
-            ));
+            let mut seg = segmented_shell(&palette);
+            for value in values {
+                seg = seg.child(
+                    segmented_option(
+                        SharedString::from(format!("history-limit-{key}-{value}")),
+                        value.to_string(),
+                        current == value,
+                        &palette,
+                    )
+                    .on_click(cx.listener(move |shell, _, _, cx| {
+                        let _ = shell.settings_store.update(|settings| match key {
+                            0 => settings.session_history.command_max_count = value as usize,
+                            1 => settings.session_history.command_retention_days = value,
+                            2 => settings.session_history.recording_retention_days = value,
+                            _ => settings.session_history.recording_max_mib = value,
+                        });
+                        shell.settings = (*shell.settings_store.snapshot()).clone();
+                        shell.local_history.configure(
+                            shell.settings.session_history.save_commands,
+                            shell.settings.session_history.retention(),
+                        );
+                        cx.notify();
+                    })),
+                );
+            }
+            body = body.child(
+                h_flex()
+                    .w_full()
+                    .min_w_0()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(SPACE_2))
+                    .flex_wrap()
+                    .child(
+                        div()
+                            .text_size(palette.font_item())
+                            .text_color(palette.text_primary)
+                            .child(label),
+                    )
+                    .child(seg),
+            );
         }
         if let Some(host_id) = self.recent_page.filter.host_id {
             let preference = settings
@@ -560,85 +618,102 @@ impl AppShell {
                 .get(&host_id)
                 .copied()
                 .unwrap_or_default();
+            let mut seg = segmented_shell(&palette);
+            for (value, id_slug, label) in [
+                (
+                    pipit_core::settings::AutoRecordingPreference::Inherit,
+                    "inherit",
+                    tr(lang, "Inherit", "继承"),
+                ),
+                (
+                    pipit_core::settings::AutoRecordingPreference::On,
+                    "on",
+                    tr(lang, "On", "开启"),
+                ),
+                (
+                    pipit_core::settings::AutoRecordingPreference::Off,
+                    "off",
+                    tr(lang, "Off", "关闭"),
+                ),
+            ] {
+                seg = seg.child(
+                    segmented_option(
+                        SharedString::from(format!("history-host-{id_slug}")),
+                        label,
+                        preference == value,
+                        &palette,
+                    )
+                    .on_click(cx.listener(move |shell, _, _, cx| {
+                        if value == pipit_core::settings::AutoRecordingPreference::On
+                            && !shell.settings.session_history.recording_notice_accepted
+                        {
+                            shell.active_modal = Some(ActiveModal::RecordingConsent {
+                                session: None,
+                                host: Some(host_id),
+                            });
+                            cx.notify();
+                            return;
+                        }
+                        let _ = shell.settings_store.update(|settings| {
+                            settings
+                                .session_history
+                                .host_recording
+                                .insert(host_id, value);
+                        });
+                        shell.settings = (*shell.settings_store.snapshot()).clone();
+                        cx.notify();
+                    })),
+                );
+            }
             body = body.child(
                 h_flex()
-                    .gap(px(6.))
-                    .child(tr(lang, "Selected host recording", "选中主机录制"))
-                    .children(
-                        [
-                            (
-                                pipit_core::settings::AutoRecordingPreference::Inherit,
-                                tr(lang, "Inherit", "继承"),
-                            ),
-                            (
-                                pipit_core::settings::AutoRecordingPreference::On,
-                                tr(lang, "On", "开启"),
-                            ),
-                            (
-                                pipit_core::settings::AutoRecordingPreference::Off,
-                                tr(lang, "Off", "关闭"),
-                            ),
-                        ]
-                        .into_iter()
-                        .map(|(value, label)| {
-                            Button::new(SharedString::from(format!("history-host-{label}")))
-                                .xsmall()
-                                .map(|button| {
-                                    if preference == value {
-                                        button.primary()
-                                    } else {
-                                        button.ghost()
-                                    }
-                                })
-                                .label(label)
-                                .on_click(cx.listener(move |shell, _, _, cx| {
-                                    if value == pipit_core::settings::AutoRecordingPreference::On
-                                        && !shell.settings.session_history.recording_notice_accepted
-                                    {
-                                        shell.active_modal = Some(ActiveModal::RecordingConsent {
-                                            session: None,
-                                            host: Some(host_id),
-                                        });
-                                        cx.notify();
-                                        return;
-                                    }
-                                    let _ = shell.settings_store.update(|settings| {
-                                        settings
-                                            .session_history
-                                            .host_recording
-                                            .insert(host_id, value);
-                                    });
-                                    shell.settings = (*shell.settings_store.snapshot()).clone();
-                                    cx.notify();
-                                }))
-                        }),
-                    ),
+                    .w_full()
+                    .min_w_0()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(SPACE_2))
+                    .flex_wrap()
+                    .child(
+                        div()
+                            .text_size(palette.font_item())
+                            .text_color(palette.text_primary)
+                            .child(tr(lang, "Selected Host Recording", "选中主机录制")),
+                    )
+                    .child(seg),
             );
         }
         let footer = h_flex()
-            .gap(px(6.))
+            .w_full()
+            .gap(px(SPACE_2))
             .flex_wrap()
+            .items_center()
             .justify_between()
             .child(
-                Button::new("history-clear-host")
-                    .outline()
-                    .small()
-                    .label(tr(lang, "Clear selected host", "清理选中主机"))
-                    .disabled(self.recent_page.filter.host_id.is_none())
-                    .on_click(cx.listener(|shell, _, _, cx| {
-                        if let Some(id) = shell.recent_page.filter.host_id {
-                            shell.request_history_cleanup(HistoryDelete::Host(id), cx);
-                        }
-                    })),
-            )
-            .child(
-                Button::new("history-clear-all")
-                    .outline()
-                    .small()
-                    .label(tr(lang, "Clear all commands", "清理全部命令"))
-                    .on_click(cx.listener(|shell, _, _, cx| {
-                        shell.request_history_cleanup(HistoryDelete::All, cx)
-                    })),
+                h_flex()
+                    .gap(px(SPACE_2))
+                    .flex_wrap()
+                    .items_center()
+                    .child(
+                        Button::new("history-clear-host")
+                            .outline()
+                            .small()
+                            .label(tr(lang, "Clear Selected Host", "清理所选"))
+                            .disabled(self.recent_page.filter.host_id.is_none())
+                            .on_click(cx.listener(|shell, _, _, cx| {
+                                if let Some(id) = shell.recent_page.filter.host_id {
+                                    shell.request_history_cleanup(HistoryDelete::Host(id), cx);
+                                }
+                            })),
+                    )
+                    .child(
+                        Button::new("history-clear-all")
+                            .outline()
+                            .small()
+                            .label(tr(lang, "Clear All Commands", "清理全部"))
+                            .on_click(cx.listener(|shell, _, _, cx| {
+                                shell.request_history_cleanup(HistoryDelete::All, cx)
+                            })),
+                    ),
             )
             .child(
                 Button::new("history-pref-close")
@@ -652,11 +727,7 @@ impl AppShell {
             px(620.),
             viewport,
             &palette,
-            div().font_weight(FontWeight::SEMIBOLD).child(tr(
-                lang,
-                "History and recording",
-                "历史与录制",
-            )),
+            modal_header_title(tr(lang, "History and Recording", "历史与录制"), &palette),
             body,
             Some(footer.into_any_element()),
         )
@@ -687,13 +758,68 @@ impl AppShell {
         let palette = UiSemanticPalette::current(cx);
         let whole_session = matches!(selector, HistoryDelete::Session(_));
         let selected = selector.clone();
-        let body=v_flex().gap(px(12.)).text_sm().child(tr(lang,"Clearing commands updates search, suggestions and usage counts. Recordings may retain echoed commands unless you remove them too.","清理命令会更新搜索、候选和使用次数。录像可能保留命令回显，可同时删除关联录像。"))
-            .child(h_flex().gap(px(8.)).child(small_switch("history-cleanup-recordings").checked(include_recordings).disabled(whole_session).on_click(cx.listener(|shell,checked:&bool,_,cx|{
-                if let Some(ActiveModal::HistoryCleanup{include_recordings,..})=shell.active_modal.as_mut(){*include_recordings=*checked;}cx.notify();
-            }))).child(tr(lang,"Remove related managed recordings","同时删除关联受管录像")));
+        let body = v_flex()
+            .gap(px(SPACE_3))
+            .text_size(palette.font_body())
+            .child(
+                div()
+                    .text_size(palette.font_item())
+                    .text_color(palette.text_secondary)
+                    .child(tr(
+                        lang,
+                        "Clearing commands updates search, suggestions and usage counts. Recordings may retain echoed commands unless you remove them too.",
+                        "清理命令会更新搜索、候选和使用次数。录像可能保留命令回显，可同时删除关联录像。",
+                    )),
+            )
+            .child(
+                v_flex()
+                    .gap(px(SPACE_1))
+                    .child(
+                        h_flex()
+                            .items_center()
+                            .gap(px(SPACE_2))
+                            .child(
+                                small_switch("history-cleanup-recordings")
+                                    .checked(include_recordings)
+                                    .disabled(whole_session)
+                                    .on_click(cx.listener(|shell, checked: &bool, _, cx| {
+                                        if let Some(ActiveModal::HistoryCleanup {
+                                            include_recordings,
+                                            ..
+                                        }) = shell.active_modal.as_mut()
+                                        {
+                                            *include_recordings = *checked;
+                                        }
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                div()
+                                    .text_size(palette.font_item())
+                                    .text_color(palette.text_primary)
+                                    .child(tr(
+                                        lang,
+                                        "Remove related managed recordings",
+                                        "同时删除关联受管录像",
+                                    )),
+                            ),
+                    )
+                    .when(whole_session, |col| {
+                        col.child(
+                            div()
+                                .text_size(palette.font_caption())
+                                .text_color(palette.text_muted)
+                                .child(tr(
+                                    lang,
+                                    "Whole-session cleanup always removes related recordings.",
+                                    "清理整个会话时将同时移除关联录像。",
+                                )),
+                        )
+                    }),
+            );
         let footer = h_flex()
             .justify_end()
-            .gap(px(8.))
+            .gap(px(SPACE_2))
             .child(
                 Button::new("history-cleanup-cancel")
                     .ghost()
@@ -703,9 +829,9 @@ impl AppShell {
             )
             .child(
                 Button::new("history-cleanup-confirm")
-                    .primary()
+                    .danger()
                     .small()
-                    .label(tr(lang, "Clear selected history", "清理所选历史"))
+                    .label(tr(lang, "Clear Selected History", "清理所选"))
                     .on_click(cx.listener(move |shell, _, window, cx| {
                         shell.dismiss_modal(window, cx);
                         shell.execute_history_cleanup(selected.clone(), include_recordings, cx);
@@ -716,9 +842,7 @@ impl AppShell {
             px(500.),
             viewport,
             &palette,
-            div()
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(tr(lang, "Clear history", "清理历史")),
+            modal_header_title(tr(lang, "Clear History", "清理历史"), &palette),
             body,
             Some(footer.into_any_element()),
         )
@@ -921,13 +1045,11 @@ impl AppShell {
                     shell.recent_page.seek_task = None;
                 }
                 if let Some(error) = error {
+                    let lang = shell.lang();
+                    let localized = localize_history_error(lang, &error);
                     shell.toast_message = Some(format!(
-                        "{error} · {}",
-                        tr(
-                            shell.lang(),
-                            "Retry cleanup from this page",
-                            "可在当前页面重试清理"
-                        )
+                        "{localized} · {}",
+                        tr(lang, "Retry cleanup from this page", "可在当前页面重试清理")
                     ));
                 } else {
                     for index in &selected_indexes {
@@ -945,7 +1067,13 @@ impl AppShell {
                     }
                     if let Some(id) = session {
                         if let Err(error) = shell.activity.remove_attempt(id) {
-                            shell.toast_message = Some(error.to_string());
+                            let lang = shell.lang();
+                            shell.toast_message = Some(
+                                super::session_activity::localize_activity_error(
+                                    lang,
+                                    &error.to_string(),
+                                ),
+                            );
                             cx.notify();
                             return;
                         } else {

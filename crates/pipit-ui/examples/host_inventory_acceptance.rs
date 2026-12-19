@@ -331,12 +331,12 @@ fn main() {
                             window.click("home-mode-list", cx);
                             for (key, count) in [("replicas", 2), ("data", 4), ("prod", 10), ("data", 6)] {
                                 click_content(window, format!("home-folder-select-{}", groups[key]).into(), cx);
-                                assert!(window.find("inventory-batch-edit").label().unwrap().ends_with(&format!("({count})")));
+                                assert!(window.find("inventory-move-to-group").label().unwrap().ends_with(&format!("({count})")));
                                 window.render_to_image().unwrap().save(capture.join(format!("selection-{count}-list.png"))).unwrap();
                             }
                             window.click("home-mode-grid", cx);
                             window.render_frame(cx);
-                            assert!(window.find("inventory-batch-edit").label().unwrap().ends_with("(6)"));
+                            assert!(window.find("inventory-move-to-group").label().unwrap().ends_with("(6)"));
                             window.click("home-mode-list", cx);
                             window.click("inventory-clear-selection", cx);
                             for (key, count) in [("data", 24), ("prod", 18), ("prod", 24), ("data", 28)] {
@@ -410,21 +410,25 @@ fn main() {
                             })).unwrap()).unwrap();
                             assert_eq!(visible_host_count(window, false), 28);
                             window.click(SharedString::from(format!("home-src-group-{}", groups["prod"])), cx);
-                            window.click(SharedString::from(format!("home-direct-select-{}", groups["prod"])), cx);
+                            let direct_heading: SharedString = format!("home-direct-heading-{}", groups["prod"]).into();
+                            reveal(window, direct_heading.clone(), cx);
+                            window.hover(direct_heading, cx);
+                            window.render_frame(cx);
+                            click_content(window, format!("home-direct-select-{}", groups["prod"]).into(), cx);
                         }).unwrap());
                         cx.background_executor().timer(Duration::from_millis(120)).await;
                         cx.update(|cx| cx.update_window(handle.into(), |_, window, cx| {
                             window.render_frame(cx);
-                            assert!(window.find("inventory-batch-edit").label().unwrap().ends_with("(3)"));
-                            window.click("inventory-batch-edit", cx);
+                            assert!(window.find("inventory-move-to-group").label().unwrap().ends_with("(3)"));
+                            window.click("inventory-move-to-group", cx);
                         }).unwrap());
                         cx.background_executor().timer(Duration::from_millis(120)).await;
                         cx.update(|cx| cx.update_window(handle.into(), |_, window, cx| {
                             window.render_frame(cx);
-                            window.render_to_image().unwrap().save(capture.join("direct-batch-editor.png")).unwrap();
-                            assert!(window.try_find("batch-add-tags-trigger").is_some(), "native direct selection must open the existing batch editor");
-                            assert!(window.find("batch-host-apply").visible());
-                            window.click("batch-host-cancel", cx);
+                            window.render_to_image().unwrap().save(capture.join("direct-move-menu.png")).unwrap();
+                            assert!(window.try_find("popup-menu").is_some(), "native direct selection must open the move-to-group menu");
+                            assert!(window.try_find("batch-host-apply").is_none());
+                            window.press("escape", cx);
                         }).unwrap());
                         cx.background_executor().timer(Duration::from_millis(120)).await;
                         cx.update(|cx| cx.update_window(handle.into(), |_, window, cx| {
@@ -457,16 +461,22 @@ fn main() {
                             assert!(window.find("recent-page").visible());
                             assert_eq!(acceptance_registry.len(), 1);
                             window.render_to_image().unwrap().save(capture.join("recent-native-timeline.png")).unwrap();
+                            window.click("rail-hosts", cx);
+                            window.render_frame(cx);
                             window.click("home-src-all", cx);
                             window.click(SharedString::from(format!("home-src-group-{}", groups["prod"])), cx);
                             window.render_frame(cx);
-                            window.click(SharedString::from(format!("home-direct-select-{}", groups["prod"])), cx);
+                            let direct_heading: SharedString = format!("home-direct-heading-{}", groups["prod"]).into();
+                            reveal(window, direct_heading.clone(), cx);
+                            window.hover(direct_heading, cx);
+                            window.render_frame(cx);
+                            click_content(window, format!("home-direct-select-{}", groups["prod"]).into(), cx);
                             click_content(window, format!("host-more-{}", host_ids[3]).into(), cx);
                             acceptance_vault.lock();
                             window.render_frame(cx);
                             assert!(window.find("home-vault-form").visible());
                             assert!(window.try_find("home-title-count").is_none());
-                            assert!(window.try_find("inventory-batch-edit").is_none());
+                            assert!(window.try_find("inventory-move-to-group").is_none());
                             assert!(window.try_find("ctx-host-edit").is_none());
                             assert_eq!(visible_host_count(window, true), 0);
                             assert_eq!(acceptance_registry.list()[0].id, owned_session);

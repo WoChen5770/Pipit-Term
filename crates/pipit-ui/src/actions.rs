@@ -22,9 +22,13 @@ pub const fn ui_mono_font() -> &'static str {
     {
         "Consolas"
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "macos")]
     {
         "Menlo"
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        "monospace"
     }
 }
 

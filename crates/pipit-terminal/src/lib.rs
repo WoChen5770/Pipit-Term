@@ -31,7 +31,7 @@ pub use encoding::TerminalEncoding;
 pub use engine::{CommandBlockSummary, SYNC_UPDATE_SAFETY_TIMEOUT, TerminalEngine};
 pub use events::TerminalEvent;
 pub use graphics::{InlineImage, InlinePlacement};
-pub use highlight::HighlightMatcher;
+pub use highlight::{HighlightMatcher, readable_highlight_fg};
 pub use input::{
     KeyCode, Modifiers, MouseAction, MouseButton, encode_key, encode_mouse, encode_paste,
 };

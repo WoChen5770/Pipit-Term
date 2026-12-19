@@ -9,6 +9,7 @@ async-channel.workspace = true
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 dirs.workspace = true
 gpui-kit.workspace = true
+pipit-ui-controls.workspace = true
 image = { workspace = true, features = ["png", "jpeg", "webp"] }
 parking_lot.workspace = true
 pipit-core.workspace = true

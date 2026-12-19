@@ -143,28 +143,52 @@ impl AppShell {
             ),
             _ => return,
         };
-        self.clear_vault_password_inputs(window, cx);
         let lang = self.lang();
         let validation = if password.is_empty() {
-            Some(tr(lang, "Enter your master password", "请输入主密码"))
+            Some((
+                false,
+                tr(lang, "Enter your master password.", "请输入主密码。"),
+            ))
         } else if entry == VaultPasswordEntry::Setup
             && password.expose().chars().count() < pipit_vault::MIN_MASTER_PASSWORD_CHARS
         {
-            Some(tr(
-                lang,
-                "Master password must be at least 6 characters",
-                "主密码长度至少为 6 个字符",
+            Some((
+                false,
+                tr(
+                    lang,
+                    "Master password must be at least 6 characters.",
+                    "主密码长度至少为 6 个字符。",
+                ),
             ))
         } else if confirm.as_ref().is_some_and(|value| value != &password) {
-            Some(tr(lang, "Passwords do not match", "两次输入的密码不一致"))
+            Some((
+                true,
+                tr(lang, "Passwords do not match.", "两次输入的密码不一致。"),
+            ))
         } else {
             None
         };
         drop(confirm);
-        if let Some(error) = validation {
+        if let Some((confirm_mismatch, error)) = validation {
+            if confirm_mismatch {
+                if let Some(ActiveModal::VaultSetup { confirm_input, .. }) = &self.active_modal {
+                    reset_password_input(
+                        confirm_input,
+                        tr(lang, "Confirm Master Password", "确认主密码"),
+                        window,
+                        cx,
+                    );
+                }
+            }
             self.set_vault_password_error(entry, Some(error.to_owned()), window, cx);
+            if confirm_mismatch {
+                if let Some(ActiveModal::VaultSetup { confirm_input, .. }) = &self.active_modal {
+                    window.focus(&confirm_input.focus_handle(cx), cx);
+                }
+            }
             return;
         }
+        self.clear_vault_password_inputs(window, cx);
         self.set_vault_password_error(entry, None, window, cx);
         let attempt = self.vault.begin_unlock_attempt();
         self.vault_auth_attempt = Some((attempt, entry));
@@ -190,7 +214,12 @@ impl AppShell {
             .await
             .unwrap_or_else(|_| {
                 Err(VaultError::Crypto(
-                    "password verification could not complete".to_owned(),
+                    tr(
+                        lang,
+                        "Password verification could not complete.",
+                        "密码验证未能完成。",
+                    )
+                    .to_owned(),
                 ))
             });
             let _ = tx
@@ -310,7 +339,12 @@ impl AppShell {
                     )
                     .to_owned()
                 } else {
-                    error.to_string()
+                    tr(
+                        self.lang(),
+                        "Could not verify the master password. Please try again.",
+                        "无法验证主密码，请重试。",
+                    )
+                    .to_owned()
                 };
                 self.set_vault_password_error(entry, Some(message), window, cx);
             }

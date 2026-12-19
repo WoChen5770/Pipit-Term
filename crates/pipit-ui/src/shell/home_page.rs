@@ -6,7 +6,8 @@ use std::net::{IpAddr, Ipv6Addr};
 
 use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::base::Disableable;
-use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::button::ButtonVariants;
+use pipit_ui_controls::Button;
 use gpui_kit::component::input::Input;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, IconName, Sizable, h_flex, v_flex};
@@ -20,17 +21,18 @@ use uuid::Uuid;
 
 use crate::actions::ui_mono_font;
 use crate::design_tokens::{
-    COMPACT_HOST_ROW_HEIGHT_PX, CONTROL_HEIGHT_SMALL_PX, FONT_BODY_PX, FONT_CAPTION_PX,
-    FONT_ITEM_PX, FONT_MICRO_PX, HOST_CARD_FOOTER_HEIGHT_PX, HOST_CARD_GAP_PX, HOST_CARD_HEIGHT_PX,
-    HOST_CARD_ICON_PX, HOST_CARD_MIN_WIDTH_PX, HOST_ENDPOINT_PX, HOST_GALLERY_NARROW_PX,
+    COMPACT_HOST_ROW_HEIGHT_PX, CONTROL_HEIGHT_SMALL_PX, HOST_CARD_FOOTER_HEIGHT_PX,
+    HOST_CARD_GAP_PX, HOST_CARD_HEIGHT_PX, HOST_CARD_ICON_PX, HOST_CARD_MIN_WIDTH_PX,
+    HOST_ENDPOINT_PX, HOST_GALLERY_NARROW_PX,
     HOST_GROUP_HEADER_HEIGHT_PX, HOST_LIST_ACTIONS_WIDTH_PX, HOST_LIST_CHECK_TRACK_PX,
     HOST_LIST_HEADER_HEIGHT_PX, HOST_LIST_ICON_PX, HOST_LIST_IDENTITY_MIN_PX, HOST_LIST_INDENT_PX,
     HOST_LIST_NARROW_IDENTITY_PX, HOST_LIST_PADDING_PX, HOST_METRIC_COLUMN_WIDTHS_PX,
-    HOST_OMNIBOX_HEIGHT_PX, HOST_TITLE_PX, SPACE_1, SPACE_2, SPACE_3, SPACE_4, SPACE_5, SPACE_6,
-    SPACE_8, environment_colors,
+    HOST_TITLE_PX, SPACE_1, SPACE_2, SPACE_3, SPACE_4, SPACE_5, SPACE_6, SPACE_8,
+    environment_colors,
 };
 use crate::i18n::tr;
 use crate::motion;
+use crate::themes::contrast_ratio;
 use crate::ui_kit::{kbd_cap, library_create_button, protocol_badge, segmented_shell, small_input};
 use crate::ui_theme::UiSemanticPalette;
 use crate::vault_bridge::host_matches_query;
@@ -39,7 +41,7 @@ use super::host_inventory::{
     CheckState, InventoryEntry, InventoryProjection, InventoryScope, InventoryTree,
     SelectionTarget, inventory_paths, selection_delta, selection_summary,
 };
-use super::{ActiveContextMenu, AppShell, DragPreview, host_os_icon::host_os_svg};
+use super::{ActiveContextMenu, AppShell, DragPreview, host_os_icon::host_os_image};
 
 /// Active filter selection in the Hosts Home Page left Source List.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -222,10 +224,8 @@ impl AppShell {
             .flatten();
         let search_width = if narrow {
             width
-        } else if selection_actions.is_some() {
-            (width - 640.0).clamp(200.0, 320.0)
         } else {
-            320.0
+            (width - 800.0).clamp(200.0, 320.0)
         };
         let (tree, projection) = self.home_inventory_projection(filter, &hosts, cx);
         let title = match filter {
@@ -270,7 +270,7 @@ impl AppShell {
                                 .xsmall()
                                 .tab_stop(true)
                                 .tooltip(label.clone())
-                                .child(div().min_w_0().max_w(px(180.0)).truncate().child(label))
+                                .label(label)
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.set_home_group(HomeGroupFilter::Group(ancestor), cx);
                                 })),
@@ -287,7 +287,7 @@ impl AppShell {
             .pb(px(SPACE_5))
             .when(
                 matches!(filter, HomeGroupFilter::Group(_)) && unlocked,
-                |header| header.child(breadcrumbs.mb(px(7.0))),
+                |header| header.child(breadcrumbs.mb(px(SPACE_2))),
             )
             .child(
                 h_flex()
@@ -300,26 +300,21 @@ impl AppShell {
                     .child(
                         h_flex()
                             .min_w_0()
-                            .gap(px(10.0))
+                            .gap(px(SPACE_3))
                             .items_center()
                             .child(
-                                div()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_size(palette.font_page_title())
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(palette.text_primary)
-                                    .child(title),
+                                crate::ui_kit::workspace_page_title(title, &palette),
                             )
                             .when(unlocked, |row| {
                                 row.child(
                                     div()
                                         .id("home-title-count")
                                         .flex_shrink_0()
-                                        .px(px(7.0))
+                                        .px(px(SPACE_2))
                                         .py(px(2.0))
                                         .rounded(palette.radius_badge())
-                                        .bg(palette.border_hairline)
+                                        .bg(palette.bg_4)
+                                        .font_family(ui_mono_font())
                                         .text_color(palette.text_secondary)
                                         .text_size(palette.font_item())
                                         .role(Role::Label)
@@ -350,17 +345,18 @@ impl AppShell {
         let protocol = self
             .home_connect_protocol(cx)
             .map(|target| target.protocol_label());
+        let omnibox_h = palette.style.omnibox_h();
         let search = h_flex()
             .id("home-search-field")
             .min_w_0()
             .flex_shrink_0()
             .w(px(search_width))
-            .h(palette.style.omnibox_h())
-            .px(px(10.0))
+            .h(omnibox_h)
+            .px(px(SPACE_3))
             .gap(px(SPACE_2))
             .items_center()
             .rounded(palette.radius_control())
-            .bg(palette.card)
+            .bg(palette.input_bg)
             .border_1()
             .border_color(
                 if protocol.is_some()
@@ -381,17 +377,19 @@ impl AppShell {
                     .text_color(palette.text_secondary),
             )
             .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .child(small_input(&self.host_filter_input).appearance(false).p_0()),
+                div().flex_1().min_w_0().child(
+                    small_input(&self.host_filter_input)
+                        .appearance(false)
+                        .cleanable(true)
+                        .p_0(),
+                ),
             )
             .when_some(protocol, |search, label| {
                 search.child(protocol_badge(label, &palette)).child(
                     h_flex()
                         .id("home-omnibox-connect")
                         .flex_shrink_0()
-                        .h(px(27.0))
+                        .h(omnibox_h - px(8.0))
                         .px(px(SPACE_2))
                         .gap(px(SPACE_1))
                         .items_center()
@@ -403,6 +401,13 @@ impl AppShell {
                         .cursor_pointer()
                         .focusable()
                         .tab_stop(true)
+                        .hover(move |style| style.bg(palette.accent_hover))
+                        .focus_visible(move |style| {
+                            style
+                                .border_1()
+                                .border_color(palette.accent_fg)
+                                .bg(palette.accent_hover)
+                        })
                         .role(Role::Button)
                         .aria_label(tr(lang, "Connect", "连接"))
                         .on_click(cx.listener(|this, _, window, cx| {
@@ -430,9 +435,10 @@ impl AppShell {
                     .ghost()
                     .small()
                     .tab_stop(true)
-                    .h(px(HOST_OMNIBOX_HEIGHT_PX))
-                    .w(px(HOST_OMNIBOX_HEIGHT_PX))
+                    .h(omnibox_h)
+                    .w(omnibox_h)
                     .p_0()
+                    .rounded(palette.radius_control())
                     .icon(
                         Icon::new(if expand {
                             LucideIcon::ChevronsUpDown
@@ -458,48 +464,53 @@ impl AppShell {
                         cx.notify();
                     }))
             });
-        let segments = segmented_shell(&palette).bg(palette.segmented_bg).children(
-            [
-                (
-                    "home-mode-grid",
-                    tr(lang, "Cards", "卡片"),
-                    LucideIcon::LayoutGrid,
-                    HostsViewMode::CardGrid,
-                ),
-                (
-                    "home-mode-list",
-                    tr(lang, "List", "列表"),
-                    LucideIcon::List,
-                    HostsViewMode::CompactList,
-                ),
-            ]
-            .into_iter()
-            .map(|(id, label, icon, value)| {
-                Button::new(id)
-                    .ghost()
-                    .small()
-                    .h(px(27.0))
-                    .w(px(30.0))
-                    .p_0()
-                    .tab_stop(true)
-                    .icon(Icon::new(icon).size(px(15.0)))
-                    .accessibility_label(label)
-                    .tooltip(label)
-                    .when(mode == value, |button| {
-                        button.bg(palette.card).text_color(palette.accent)
-                    })
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if this
-                            .settings_store
-                            .update(|settings| settings.hosts_view_mode = value)
-                            .is_ok()
-                        {
-                            this.settings.hosts_view_mode = value;
-                            cx.notify();
-                        }
-                    }))
-            }),
-        );
+        let segment_active_ink = palette.accent_ink(palette.card);
+        let segments = segmented_shell(&palette)
+            .h(omnibox_h)
+            .bg(palette.segmented_bg)
+            .children(
+                [
+                    (
+                        "home-mode-grid",
+                        tr(lang, "Cards", "卡片"),
+                        LucideIcon::LayoutGrid,
+                        HostsViewMode::CardGrid,
+                    ),
+                    (
+                        "home-mode-list",
+                        tr(lang, "List", "列表"),
+                        LucideIcon::List,
+                        HostsViewMode::CompactList,
+                    ),
+                ]
+                .into_iter()
+                .map(|(id, label, icon, value)| {
+                    Button::new(id)
+                        .ghost()
+                        .small()
+                        .h(omnibox_h - px(6.0))
+                        .w(px(30.0))
+                        .p_0()
+                        .rounded(palette.radius_control_inner())
+                        .tab_stop(true)
+                        .icon(Icon::new(icon).size(px(15.0)))
+                        .accessibility_label(label)
+                        .tooltip(label)
+                        .when(mode == value, |button| {
+                            button.bg(palette.card).text_color(segment_active_ink)
+                        })
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if this
+                                .settings_store
+                                .update(|settings| settings.hosts_view_mode = value)
+                                .is_ok()
+                            {
+                                this.settings.hosts_view_mode = value;
+                                cx.notify();
+                            }
+                        }))
+                }),
+            );
         let has_filters =
             self.home_inventory_searching(cx) || (unlocked && self.inventory_filters.is_active());
         let toolbar = h_flex()
@@ -527,6 +538,10 @@ impl AppShell {
                             Button::new("home-toolbar-clear-filters")
                                 .ghost()
                                 .small()
+                                .h(omnibox_h)
+                                .w(omnibox_h)
+                                .p_0()
+                                .rounded(palette.radius_control())
                                 .icon(IconName::Close)
                                 .accessibility_label(tr(lang, "Reset Filters", "重置筛选"))
                                 .tooltip(tr(lang, "Reset Filters", "重置筛选"))
@@ -965,27 +980,82 @@ impl AppShell {
             .id("home-empty-state")
             .test_support()
             .w_full()
-            .py(px(48.0))
+            .py(px(88.0))
             .items_center()
             .justify_center()
-            .gap(px(10.0))
+            .gap(px(SPACE_3))
             .child(
                 div()
-                    .text_size(px(FONT_BODY_PX))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(palette.text_secondary)
-                    .child(if empty {
-                        tr(lang, "No saved hosts", "暂无已保存主机")
-                    } else if recent_empty {
-                        tr(lang, "No recent connections", "暂无最近连接")
-                    } else {
-                        tr(lang, "No matching hosts", "没有匹配的主机")
-                    }),
+                    .size(px(44.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(palette.radius_control())
+                    .bg(palette.bg_2)
+                    .border_1()
+                    .border_color(palette.border_hairline)
+                    .child(
+                        Icon::new(if empty {
+                            LucideIcon::Server
+                        } else if recent_empty {
+                            LucideIcon::Clock
+                        } else {
+                            LucideIcon::Search
+                        })
+                        .size(px(20.0))
+                        .text_color(palette.accent_ink(palette.bg_2)),
+                    ),
+            )
+            .child(
+                v_flex()
+                    .items_center()
+                    .gap(px(SPACE_1))
+                    .text_center()
+                    .child(
+                        div()
+                            .text_size(palette.font_body())
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(palette.text_primary)
+                            .child(if empty {
+                                tr(lang, "No saved hosts", "暂无已保存主机")
+                            } else if recent_empty {
+                                tr(lang, "No recent connections", "暂无最近连接")
+                            } else {
+                                tr(lang, "No matching hosts", "没有匹配的主机")
+                            }),
+                    )
+                    .child(
+                        div()
+                            .max_w(px(360.0))
+                            .text_size(palette.font_caption())
+                            .text_color(palette.text_muted)
+                            .child(if empty {
+                                tr(
+                                    lang,
+                                    "Add a host to connect, browse files, and monitor resources.",
+                                    "添加主机后即可连接、浏览文件与监控资源。",
+                                )
+                            } else if recent_empty {
+                                tr(
+                                    lang,
+                                    "Connections you start will appear here in timeline order.",
+                                    "建立连接后，会按时间线显示在这里。",
+                                )
+                            } else {
+                                tr(
+                                    lang,
+                                    "Try a different keyword, protocol, or tag.",
+                                    "试试调整关键词、协议或标签筛选。",
+                                )
+                            }),
+                    ),
             )
             .when(empty, |container| {
                 container.child(
                     h_flex().gap(px(SPACE_2)).child(
                         library_create_button("home-empty-new-host", &palette, cx)
+                            .h(palette.style.omnibox_h())
+                            .icon(IconName::Plus)
                             .label(tr(lang, "New Host", "新建主机"))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.open_host_editor(None, window, cx)
@@ -998,7 +1068,9 @@ impl AppShell {
                     Button::new("home-clear-filter")
                         .outline()
                         .small()
-                        .label(tr(lang, "Clear Filters", "清除筛选"))
+                        .h(palette.style.omnibox_h())
+                        .rounded(palette.radius_control())
+                        .label(tr(lang, "Reset Filters", "重置筛选"))
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.inventory_filters = Default::default();
                             this.host_filter_input
@@ -1091,10 +1163,10 @@ impl AppShell {
                             .w_full()
                             .mt(px(SPACE_5))
                             .items_center()
-                            .gap(px(6.0))
+                            .gap(px(SPACE_2))
                             .child(
                                 div()
-                                    .text_size(px(20.0))
+                                    .text_size(palette.font_px(20.0))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(palette.text_primary)
                                     .text_center()
@@ -1106,7 +1178,7 @@ impl AppShell {
                             )
                             .child(
                                 div()
-                                    .text_size(px(FONT_BODY_PX))
+                                    .text_size(palette.font_body())
                                     .line_height(relative(1.5))
                                     .text_center()
                                     .text_color(palette.text_muted)
@@ -1114,7 +1186,7 @@ impl AppShell {
                                         tr(
                                             lang,
                                             "Create a master password to protect saved hosts, credentials, snippets, and notes.",
-                                            "设置主密码以保护已保存的主机、凭据、代码片段和笔记。",
+                                            "设置主密码以保护已保存的主机、凭据、快捷片段和笔记。",
                                         )
                                     } else if ui_only_lock {
                                         tr(
@@ -1163,7 +1235,7 @@ impl AppShell {
                                             .items_center()
                                             .gap(px(6.0))
                                             .px(px(2.0))
-                                            .text_size(px(FONT_ITEM_PX))
+                                            .text_size(palette.font_item())
                                             .text_color(palette.danger_fg)
                                             .child(
                                                 Icon::new(LucideIcon::CircleAlert)
@@ -1181,7 +1253,7 @@ impl AppShell {
                                             Button::new("home-unlock-submit")
                                                 .primary()
                                                 .w_full()
-                                                .h(px(38.0))
+                                                .h(palette.style.row_height(38.0, 34.0))
                                                 .rounded(palette.radius_control())
                                                 .font_weight(FontWeight::MEDIUM)
                                                 .loading(is_authenticating)
@@ -1189,7 +1261,7 @@ impl AppShell {
                                                 .label(tr(
                                                     lang,
                                                     "Unlock Workspace",
-                                                    "解锁工作台",
+                                                    "解锁",
                                                 ))
                                                 .on_click(cx.listener(|this, _, window, cx| {
                                                     this.submit_vault_password(
@@ -1200,11 +1272,20 @@ impl AppShell {
                                                 })),
                                         )
                                         .when(self.vault.has_biometric_unlock(), |el| {
+                                            let bio_label = pipit_vault::biometric_label();
+                                            let biometric_text = match lang {
+                                                ResolvedLanguage::En => {
+                                                    format!("Unlock with {bio_label}")
+                                                }
+                                                ResolvedLanguage::ZhCn => {
+                                                    format!("使用 {bio_label} 解锁")
+                                                }
+                                            };
                                             el.child(
                                                 Button::new("home-biometric-unlock")
                                                     .outline()
                                                     .w_full()
-                                                    .h(px(36.0))
+                                                    .h(palette.style.row_height(38.0, 34.0))
                                                     .rounded(palette.radius_control())
                                                     .font_weight(FontWeight::MEDIUM)
                                                     .icon(
@@ -1212,7 +1293,7 @@ impl AppShell {
                                                             .size(px(15.0)),
                                                     )
                                                     .disabled(is_authenticating)
-                                                    .label(pipit_vault::biometric_label())
+                                                    .label(biometric_text)
                                                     .on_click(cx.listener(|this, _, window, cx| {
                                                         this.submit_biometric_unlock(
                                                             super::vault_password::VaultPasswordEntry::Workspace,
@@ -1231,10 +1312,10 @@ impl AppShell {
                                 Button::new("home-setup-vault-btn")
                                     .primary()
                                     .w_full()
-                                    .h(px(38.0))
+                                    .h(palette.style.row_height(38.0, 34.0))
                                     .rounded(palette.radius_control())
                                     .font_weight(FontWeight::MEDIUM)
-                                    .label(tr(lang, "Set Master Password", "设置主密码"))
+                                    .label(tr(lang, "Set Master Password", "设置密码"))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.open_vault_modal(window, cx);
                                     })),
@@ -1444,12 +1525,14 @@ impl AppShell {
 
     fn host_menu_button(&self, host: &HostProfile, cx: &mut Context<Self>) -> Button {
         let lang = self.lang();
+        let palette = UiSemanticPalette::current(cx);
         let target = host.clone();
         Button::new(SharedString::from(format!("host-more-{}", host.meta.id)))
             .xsmall()
             .ghost()
             .size(px(30.0))
-            .label("⋯")
+            .rounded(palette.radius_control())
+            .icon(IconName::Ellipsis)
             .tab_stop(true)
             .accessibility_label(tr(lang, "Host Actions", "主机操作"))
             .tooltip(tr(lang, "Host Actions", "主机操作"))
@@ -1495,12 +1578,12 @@ impl AppShell {
                 Some(HostOs::Alpine.name()),
                 0x328DBC,
             ),
-            Some(HostOs::Linux) => (
+            Some(system) if system != HostOs::Server => (
                 IconName::SquareTerminal,
-                Some(HostOs::Linux.name()),
+                Some(system.name()),
                 0x728D50,
             ),
-            Some(HostOs::Server) | None => {
+            _ => {
                 let icon = match host.protocol {
                     ProtocolConfig::Rdp(_) | ProtocolConfig::Vnc(_) => IconName::LayoutDashboard,
                     ProtocolConfig::Serial(_) => IconName::Network,
@@ -1518,7 +1601,15 @@ impl AppShell {
     }
 
     pub(super) fn host_os(&self, host: &HostProfile) -> Option<HostOs> {
-        self.settings.detected_host_os.get(&host.meta.id).copied()
+        host.appearance
+            .icon
+            .or_else(|| {
+                if matches!(host.protocol, ProtocolConfig::Rdp(_)) {
+                    Some(HostOs::Windows)
+                } else {
+                    self.settings.detected_host_os.get(&host.meta.id).copied()
+                }
+            })
     }
 
     fn selection_checkbox_box(state: CheckState, palette: &UiSemanticPalette) -> Div {
@@ -1574,10 +1665,12 @@ impl AppShell {
         };
         let id = SharedString::from(format!("host-connect-{}", host.meta.id));
         let palette = UiSemanticPalette::current(cx);
+        let connect_ink = palette.accent_ink(palette.card.blend(palette.accent_soft));
         let button = Button::new(id)
             .ghost()
+            .rounded(palette.radius_control())
             .bg(palette.accent_soft)
-            .text_color(palette.accent);
+            .text_color(connect_ink);
         button
             .xsmall()
             .h(px(30.0))
@@ -1727,6 +1820,13 @@ impl AppShell {
         let lang = self.lang();
         let (tree, projection) = self.home_inventory_projection(filter, hosts, cx);
         let compact = self.settings.hosts_view_mode == HostsViewMode::CompactList;
+        let last_host_index = projection.entries.iter().rev().find_map(|entry| {
+            if let InventoryEntry::HostBatch { indices, .. } = entry {
+                indices.last().copied()
+            } else {
+                None
+            }
+        });
         let mut root = v_flex()
             .flex_shrink_0()
             .min_w_0()
@@ -1736,7 +1836,6 @@ impl AppShell {
                     .rounded_b(palette.radius_card())
                     .border_l_1()
                     .border_r_1()
-                    .border_b_1()
                     .border_color(palette.border_hairline)
                     .overflow_hidden()
             });
@@ -1773,6 +1872,7 @@ impl AppShell {
                             edge,
                             card_opacity(index),
                             *depth,
+                            compact && Some(index) == last_host_index,
                             cx,
                         )
                     })));
@@ -1815,16 +1915,17 @@ impl AppShell {
                             ))
                             .child(
                                 div()
-                                    .text_size(px(12.0))
+                                    .text_size(palette.font_caption())
                                     .text_color(palette.text_muted)
                                     .child(tr(lang, "Direct hosts", "直属主机")),
                             )
                             .child(
                                 div()
                                     .id(SharedString::from(format!("home-direct-count-{group_id}")))
-                                    .px(px(5.0))
+                                    .px(px(SPACE_1))
                                     .rounded(palette.radius_badge())
-                                    .bg(palette.border_hairline)
+                                    .bg(palette.bg_4)
+                                    .font_family(ui_mono_font())
                                     .text_size(palette.font_caption())
                                     .text_color(palette.text_secondary)
                                     .role(Role::Label)
@@ -1852,25 +1953,47 @@ impl AppShell {
                     let stats = &projection.groups[&id];
                     let collapsed = projection.effective_collapsed_groups.contains(&id);
                     let labels = tree.path_labels(id);
-                    let full_path = labels.join(" › ");
+                    let full_path = labels.join(" / ");
                     let name = tree.labels[&id].clone();
+                    let host_unit = |count: usize| {
+                        if count == 1 {
+                            tr(lang, "host", "台")
+                        } else {
+                            tr(lang, "hosts", "台")
+                        }
+                    };
+                    let subgroup_unit = |count: usize| {
+                        if count == 1 {
+                            tr(lang, "subgroup", "个子分组")
+                        } else {
+                            tr(lang, "subgroups", "个子分组")
+                        }
+                    };
                     let description = if stats.matching_child_count > 0 {
                         format!(
                             "{} {} {} · {} {}",
                             tr(lang, "Direct", "直属"),
                             stats.direct_count(),
-                            tr(lang, "hosts", "台"),
+                            host_unit(stats.direct_count()),
                             stats.matching_child_count,
-                            tr(lang, "subgroups", "个子分组")
+                            subgroup_unit(stats.matching_child_count)
                         )
                     } else {
                         String::new()
                     };
-                    let tooltip = format!(
-                        "{full_path} · {} {} · {description}",
-                        stats.subtree_count,
-                        tr(lang, "hosts", "台")
-                    );
+                    let tooltip = if description.is_empty() {
+                        format!(
+                            "{full_path} · {} {}",
+                            stats.subtree_count,
+                            host_unit(stats.subtree_count)
+                        )
+                    } else {
+                        format!(
+                            "{full_path} · {} {} · {description}",
+                            stats.subtree_count,
+                            host_unit(stats.subtree_count)
+                        )
+                    };
                     let targets = projection.targets(SelectionTarget::Group(id));
                     let hover_group = SharedString::from(format!("home-folder-hover-{id}"));
                     let hover_reveal = (selection_summary(&targets, &self.home_selected_hosts)
@@ -1884,9 +2007,9 @@ impl AppShell {
                                 div()
                                     .min_w_0()
                                     .truncate()
-                                    .text_size(px(12.0))
+                                    .text_size(palette.font_caption())
                                     .text_color(palette.text_muted)
-                                    .child(labels[..labels.len() - 1].join(" › ")),
+                                    .child(labels[..labels.len() - 1].join(" / ")),
                             )
                             .child(
                                 Icon::new(IconName::ChevronRight)
@@ -1900,7 +2023,7 @@ impl AppShell {
                                 .min_w_0()
                                 .max_w(px((width * 0.4).max(60.0)))
                                 .truncate()
-                                .text_size(px(13.0))
+                                .text_size(palette.font_body())
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(palette.text_secondary)
                                 .child(name),
@@ -1908,9 +2031,10 @@ impl AppShell {
                         .child(
                             div()
                                 .flex_shrink_0()
-                                .px(px(5.0))
+                                .px(px(SPACE_1))
                                 .rounded(palette.radius_badge())
-                                .bg(palette.border_hairline)
+                                .bg(palette.bg_4)
+                                .font_family(ui_mono_font())
                                 .text_size(palette.font_caption())
                                 .text_color(palette.text_secondary)
                                 .id(SharedString::from(format!("home-folder-count-{id}")))
@@ -1926,7 +2050,7 @@ impl AppShell {
                                     div()
                                         .min_w_0()
                                         .truncate()
-                                        .text_size(px(12.0))
+                                        .text_size(palette.font_caption())
                                         .text_color(palette.text_muted)
                                         .child(description),
                                 )
@@ -1938,6 +2062,7 @@ impl AppShell {
                         0.0
                     };
                     let button = Button::new(SharedString::from(format!("home-folder-{id}")))
+                        .preserve_layout()
                         .ghost()
                         .small()
                         .w_full()
@@ -1993,9 +2118,23 @@ impl AppShell {
                                     .text_color(palette.text_secondary),
                                 )
                                 .child(
-                                    Icon::new(IconName::Folder)
-                                        .size(px(16.0))
-                                        .text_color(palette.accent.opacity(0.9)),
+                                    Icon::new(if collapsed {
+                                        IconName::Folder
+                                    } else {
+                                        IconName::FolderOpen
+                                    })
+                                    .size(px(16.0))
+                                    .text_color(
+                                        palette
+                                            .accent_ink(if compact {
+                                                palette.canvas.blend(palette.card.opacity(
+                                                    if *depth == 0 { 0.25 } else { 0.65 },
+                                                ))
+                                            } else {
+                                                palette.canvas
+                                            })
+                                            .opacity(0.9),
+                                    ),
                                 )
                                 .child(label)
                                 .when(!compact, |row| {
@@ -2032,7 +2171,7 @@ impl AppShell {
                                     .border_b_1()
                                     .border_color(palette.border_hairline)
                             })
-                            .when(!compact, |row| row.mt(px(10.0)).mb(px(4.0)))
+                            .when(!compact, |row| row.mt(px(SPACE_3)).mb(px(SPACE_1)))
                             .child(div().w(px(HOST_LIST_CHECK_TRACK_PX)).flex_shrink_0().child(
                                 self.render_inventory_checkbox(
                                     format!("home-folder-select-{id}").into(),
@@ -2093,6 +2232,7 @@ impl AppShell {
         let lang = self.lang();
         let sort = self.home_host_sort;
         let active = sort.column == Some(column);
+        let header_accent = palette.accent_ink(palette.canvas.blend(palette.card.opacity(0.3)));
         let accessible_label = label;
         header
             .cursor_pointer()
@@ -2109,9 +2249,9 @@ impl AppShell {
             } else {
                 accessible_label.to_owned()
             })
-            .when(active, |header| header.text_color(palette.accent))
-            .hover(move |style| style.text_color(palette.accent).underline())
-            .focus_visible(move |style| style.text_color(palette.accent).underline())
+            .when(active, |header| header.text_color(header_accent))
+            .hover(move |style| style.text_color(header_accent).underline())
+            .focus_visible(move |style| style.text_color(header_accent).underline())
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.home_host_sort.toggle(column);
                 cx.notify();
@@ -2124,7 +2264,7 @@ impl AppShell {
                     } else {
                         IconName::ArrowUp
                     })
-                    .size(px(9.0)),
+                    .size(px(11.0)),
                 )
             })
     }
@@ -2160,6 +2300,8 @@ impl AppShell {
                 Button::new(id)
                     .ghost()
                     .xsmall()
+                    .size(palette.style.row_height(24.0, 24.0))
+                    .p_0()
                     .icon(icon)
                     .tab_stop(true)
                     .tooltip(label)
@@ -2180,7 +2322,7 @@ impl AppShell {
             .border_1()
             .border_color(palette.border_hairline)
             .h(px(HOST_LIST_HEADER_HEIGHT_PX))
-            .text_size(px(FONT_CAPTION_PX))
+            .text_size(palette.font_caption())
             .font_weight(FontWeight::MEDIUM)
             .text_color(palette.text_muted)
             .child(
@@ -2206,7 +2348,7 @@ impl AppShell {
                         .child(
                             self.render_host_column_header(
                                 "home-sort-address",
-                                "IP",
+                                tr(lang, "Address", "地址"),
                                 Some(HostSortColumn::Address),
                                 cx,
                             )
@@ -2250,14 +2392,17 @@ impl AppShell {
         host: &HostProfile,
         compact: bool,
         width: f32,
-        group_edge: Option<crate::design_tokens::EnvironmentColors>,
+        _group_edge: Option<crate::design_tokens::EnvironmentColors>,
         opacity: f32,
         depth: usize,
+        last_in_list: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let palette = UiSemanticPalette::current(cx);
         let lang = self.lang();
-        let (icon, system_label, icon_color) = self.host_icon_meta(host);
+        let (icon, system_label, _) = self.host_icon_meta(host);
+        let raw_icon_color = super::host_color::resolved_host_color(host.appearance.color, palette.accent);
+        let icon_color = contrast_safe_icon_color(raw_icon_color.into(), &[palette.card], palette.text_primary);
         let id = host.meta.id;
         let key = id.to_string();
         let hostname = network_hostname(&host.protocol)
@@ -2285,17 +2430,8 @@ impl AppShell {
         };
         let selected = self.host_is_selected(host);
         let metrics = self.host_telemetry(host);
-        let edge = host.appearance.color.map_or_else(
-            || {
-                host.tags
-                    .iter()
-                    .filter_map(|tag| environment_colors(tag, palette.is_dark))
-                    .chain(group_edge)
-                    .min_by_key(|colors| colors.priority)
-                    .map_or(palette.border_strong, |colors| colors.edge)
-            },
-            |color| rgb(color.to_u32()).into(),
-        );
+        let edge = super::host_color::resolved_host_color(host.appearance.color, palette.accent);
+        let copy_accent = palette.accent_ink(palette.card);
         let copy_address = |label: Stateful<Div>, hostname: &str, cx: &mut Context<Self>| {
             let action = tr(lang, "Copy Address", "复制地址");
             let hostname = hostname.to_owned();
@@ -2306,8 +2442,8 @@ impl AppShell {
                 .role(Role::Button)
                 .aria_label(format!("{action} {hostname}"))
                 .cursor_pointer()
-                .hover(move |style| style.text_color(palette.accent).underline())
-                .focus_visible(move |style| style.text_color(palette.accent).underline())
+                .hover(move |style| style.text_color(copy_accent).underline())
+                .focus_visible(move |style| style.text_color(copy_accent).underline())
                 .tooltip(move |window, cx| {
                     let help = help.clone();
                     Tooltip::element(move |_, _| {
@@ -2352,10 +2488,11 @@ impl AppShell {
             div()
                 .id(SharedString::from(format!("host-copy-name-{key}")))
                 .min_w_0()
+                .when(!compact, |title| title.flex_1())
                 .truncate()
-                .text_size(px(HOST_TITLE_PX))
+                .text_size(palette.font_px(HOST_TITLE_PX))
                 .font_weight(FontWeight::SEMIBOLD)
-                .line_height(px(18.0))
+                .line_height(palette.style.line_height(18.0))
                 .text_color(palette.text_primary)
                 .tooltip(move |window, cx| Tooltip::new(name_hint.clone()).build(window, cx))
                 .child(name.to_owned())
@@ -2364,10 +2501,13 @@ impl AppShell {
         let protocol = div()
             .id(SharedString::from(format!("host-protocol-{key}")))
             .flex_shrink_0()
+            .when(!compact, |badge| badge.ml_auto())
             .child(
                 protocol_badge(host.protocol.protocol_label(), &palette)
-                    .text_size(px(FONT_MICRO_PX))
-                    .line_height(px(14.0)),
+                    .bg(edge)
+                    .text_color(crate::ui_theme::on_fill(edge))
+                    .text_size(palette.font_micro())
+                    .line_height(palette.style.line_height(14.0)),
             )
             .test_support();
         let tag = host.tags.first().map(|tag| {
@@ -2381,7 +2521,7 @@ impl AppShell {
                 .px(px(SPACE_1))
                 .bg(palette.canvas)
                 .text_size(palette.font_micro())
-                .line_height(px(13.0))
+                .line_height(palette.style.line_height(13.0))
                 .text_color(palette.text_muted)
                 .child(div().size(px(4.0)).flex_shrink_0().rounded_full().bg(edge))
                 .child(div().min_w_0().truncate().child(tag.clone()))
@@ -2396,11 +2536,18 @@ impl AppShell {
             .when(
                 !compact || !has_name || layout.name_width - indent >= 158.0,
                 |line| line.child(protocol),
-            )
-            .when(
-                !compact || !has_name || layout.name_width - indent >= 224.0,
-                |line| line.children(tag),
             );
+        let (details, address_tag) = if compact {
+            (
+                details.when(
+                    !has_name || layout.name_width - indent >= 224.0,
+                    |line| line.children(tag),
+                ),
+                None,
+            )
+        } else {
+            (details, tag)
+        };
         let address_hint = endpoint.clone();
         let address = div()
             .id(SharedString::from(format!("host-copy-address-{key}")))
@@ -2408,8 +2555,8 @@ impl AppShell {
             .max_w_full()
             .truncate()
             .font_family(ui_mono_font())
-            .text_size(px(HOST_ENDPOINT_PX))
-            .line_height(px(18.0))
+            .text_size(palette.font_px(HOST_ENDPOINT_PX))
+            .line_height(palette.style.line_height(18.0))
             .text_color(palette.text_secondary)
             .when_some(hostname, |address, hostname| {
                 copy_address(address, hostname, cx)
@@ -2423,15 +2570,17 @@ impl AppShell {
         let address_line = h_flex()
             .id(SharedString::from(format!("host-address-line-{key}")))
             .when(compact, |line| line.w(px(layout.address)).flex_shrink_0())
-            .when(!compact, |line| line.w_full())
+            .when(!compact, |line| {
+                line.w_full().justify_between().gap(px(6.0))
+            })
             .min_w_0()
             .child(address)
+            .when_some(address_tag, |line, tag| line.child(tag))
             .test_support();
-        let system_mark = if let Some(data) = host_os_svg(self.host_os(host)) {
-            svg()
-                .data(data)
+        let system_mark = if let Some(image) = self.host_os(host).and_then(host_os_image) {
+            img(image)
                 .size(px(if compact { 17.0 } else { 20.0 }))
-                .text_color(icon_color)
+                .object_fit(ObjectFit::Contain)
                 .into_any_element()
         } else {
             Icon::new(icon)
@@ -2449,8 +2598,6 @@ impl AppShell {
             .flex_shrink_0()
             .items_center()
             .justify_center()
-            .rounded(palette.radius_control())
-            .bg(palette.card.blend(Hsla::from(icon_color).opacity(0.09)))
             .child(
                 div()
                     .id(SharedString::from(format!("host-os-icon-{key}")))
@@ -2472,7 +2619,7 @@ impl AppShell {
                         .border_2()
                         .border_color(palette.card)
                         .role(Role::Label)
-                        .aria_label(tr(lang, "Active session", "有活动会话")),
+                        .aria_label(tr(lang, "Active session", "活跃会话")),
                 )
             });
         let row_hover_group = SharedString::from(format!("inventory-hover-{key}"));
@@ -2534,6 +2681,7 @@ impl AppShell {
                 .ghost()
                 .xsmall()
                 .size(px(30.0))
+                .rounded(palette.radius_control())
                 .icon(IconName::FolderOpen)
                 .accessibility_label(sftp_label)
                 .tooltip(sftp_label)
@@ -2548,7 +2696,7 @@ impl AppShell {
             .flex_shrink_0()
             .justify_end()
             .items_center()
-            .gap(px(3.0));
+            .gap(px(SPACE_1));
         if compact {
             actions = actions
                 .child(self.host_connect_button(host, true, cx))
@@ -2558,9 +2706,9 @@ impl AppShell {
                 .child(self.host_menu_button(host, cx));
         } else {
             actions = actions
-                .children(sftp)
-                .child(self.host_menu_button(host, cx))
-                .child(self.host_connect_button(host, false, cx));
+                .child(self.host_connect_button(host, width < 230.0, cx))
+                .when(width >= 230.0, |row| row.children(sftp))
+                .child(self.host_menu_button(host, cx));
         }
         let actions = actions.test_support();
         let connect_host = host.clone();
@@ -2581,7 +2729,8 @@ impl AppShell {
             .min_w_0()
             .relative()
             .overflow_hidden()
-            .when(compact, |row| row.border_b_1())
+            .when(compact && !last_in_list, |row| row.border_b_1())
+            .when(compact && last_in_list, |row| row.rounded_b(palette.radius_card()))
             .when(!compact, |card| card.border_1())
             .border_color(if selected {
                 palette.accent_line
@@ -2684,7 +2833,7 @@ impl AppShell {
                     .min_w_0()
                     .min_h(px(HOST_CARD_HEIGHT_PX - 2.0))
                     .px(palette.style.card_pad())
-                    .pt(px(10.0))
+                    .pt(px(8.0))
                     .child(identity)
                     .child(self.render_host_card_metrics(host, &metrics, cx))
                     .child(
@@ -2707,10 +2856,49 @@ impl AppShell {
     }
 }
 
+fn opaque_rgb(color: Hsla) -> u32 {
+    (u32::from(Rgba::from(color)) >> 8) & 0x00FF_FFFF
+}
+
+fn mix_rgb(from: u32, to: u32, amount: f32) -> u32 {
+    let amount = amount.clamp(0.0, 1.0);
+    let channel = |shift: u32| {
+        let from = ((from >> shift) & 0xFF) as f32;
+        let to = ((to >> shift) & 0xFF) as f32;
+        (from + (to - from) * amount).round() as u32
+    };
+    (channel(16) << 16) | (channel(8) << 8) | channel(0)
+}
+
+pub(super) fn contrast_safe_icon_color(raw: Rgba, surfaces: &[Hsla], fallback: Hsla) -> Hsla {
+    let base: Hsla = raw.into();
+    let base = Hsla { a: 1.0, ..base };
+    let base_rgb = (u32::from(raw) >> 8) & 0x00FF_FFFF;
+    let min_contrast = |candidate: u32| {
+        surfaces
+            .iter()
+            .map(|surface| contrast_ratio(candidate, opaque_rgb(*surface)))
+            .fold(f64::INFINITY, f64::min)
+    };
+    if min_contrast(base_rgb) >= 3.0 {
+        return base;
+    }
+
+    let fallback = Hsla { a: 1.0, ..fallback };
+    let fallback_rgb = opaque_rgb(fallback);
+    for step in 1..=10 {
+        let candidate = mix_rgb(base_rgb, fallback_rgb, step as f32 / 10.0);
+        if min_contrast(candidate) >= 3.0 {
+            return rgb(candidate).into();
+        }
+    }
+    fallback
+}
+
 fn host_card_width(width: f32) -> f32 {
     let columns = ((width + HOST_CARD_GAP_PX) / (HOST_CARD_MIN_WIDTH_PX + HOST_CARD_GAP_PX))
         .floor()
-        .max(1.0);
+        .clamp(1.0, 4.0);
     ((width + HOST_CARD_GAP_PX) / columns - HOST_CARD_GAP_PX)
         .floor()
         .max(1.0)

@@ -2,7 +2,8 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use gpui_kit::base::Disableable;
-use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::button::ButtonVariants;
+use pipit_ui_controls::Button;
 use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::component::input::{Editor, EditorState, GutterStyle, InputEvent, InputState};
 use gpui_kit::component::spinner::Spinner;
@@ -21,7 +22,9 @@ use super::sftp_browser::valid_component;
 use crate::actions::{CloseTab, Quit, SaveFile, ToggleSearch, shortcut_label, ui_mono_font};
 use crate::design_tokens::{SPACE_2, SPACE_3, SPACE_4};
 use crate::i18n::tr;
-use crate::ui_kit::{StatusChip, small_input, status_chip, truncate_text};
+use crate::ui_kit::{
+    StatusChip, modal_header_title, modal_shell, small_input, status_chip, truncate_text,
+};
 use crate::ui_theme::UiSemanticPalette;
 
 const EDITOR_WINDOW_WIDTH: f32 = 1000.0;
@@ -1141,14 +1144,20 @@ impl EditorWindow {
         #[cfg(not(target_os = "macos"))]
         let bar = TitleBar::new().bg(palette.canvas).border_b_0();
         #[cfg(target_os = "macos")]
+        let chrome_state = crate::mac_window_controls::WindowChromeState::current(
+            window,
+            palette.is_dark,
+        );
+        #[cfg(target_os = "macos")]
+        let on_close = cx.listener(|this, _, window, cx| this.close_from_titlebar(window, cx));
+        #[cfg(target_os = "macos")]
         let leading_controls = Some(
             crate::mac_window_controls::render(
                 lang,
-                crate::mac_window_controls::WindowChromeState::current(
-                    window,
-                    palette.is_dark,
-                ),
-                cx.listener(|this, _, window, cx| this.close_from_titlebar(window, cx)),
+                chrome_state,
+                window,
+                cx,
+                on_close,
             )
             .into_any_element(),
         );
@@ -1187,10 +1196,11 @@ impl EditorWindow {
                 .entry(split_remote_path(&tab.remote).0)
                 .or_insert(0usize) += 1;
         }
+        let tab_h = px((36.0 * palette.style.font_scale.max(1.0)).round());
         let mut strip = h_flex()
             .id("editor-tab-strip")
             .w_full()
-            .h(px(41.0))
+            .h(tab_h + px(6.0))
             .flex_shrink_0()
             .items_end()
             .gap(px(2.0))
@@ -1213,7 +1223,7 @@ impl EditorWindow {
                 .flex_shrink_0()
                 .min_w(px(140.0))
                 .max_w(px(238.0))
-                .h(px(35.0))
+                .h(tab_h)
                 .items_center()
                 .gap(px(6.0))
                 .pl(px(10.0))
@@ -1229,6 +1239,7 @@ impl EditorWindow {
                 tab_element = tab_element
                     .bg(palette.card)
                     .border_color(palette.border_hairline)
+                    .border_b_0()
                     .mb(px(-1.0))
                     .pb(px(1.0));
             } else {
@@ -1246,7 +1257,7 @@ impl EditorWindow {
                 Icon::new(IconName::FileText)
                     .size(px(13.0))
                     .text_color(if active {
-                        palette.accent
+                        palette.accent_ink(palette.card)
                     } else {
                         palette.text_faint
                     })
@@ -1309,15 +1320,24 @@ impl EditorWindow {
                         .bg(palette.accent),
                 );
             }
+            let close_label = if lang.is_zh() {
+                format!("关闭 {file_name}")
+            } else {
+                format!("Close {file_name}")
+            };
             tab_element = tab_element.child(
                 Button::new(("editor-tab-close", element_key(id)))
                     .ghost()
                     .xsmall()
-                    .label("×")
-                    .accessibility_label(format!("Close {file_name}"))
+                    .icon(IconName::Close)
+                    .accessibility_label(close_label)
                     .size(px(18.0))
                     .p(px(0.0))
-                    .opacity(if active { 0.75 } else { 0.45 })
+                    .text_color(if active {
+                        palette.text_secondary
+                    } else {
+                        palette.text_muted
+                    })
                     .on_click(cx.listener(move |editor, _, window, cx| {
                         cx.stop_propagation();
                         editor.request_close_tab(id, window, cx);
@@ -1347,11 +1367,19 @@ impl EditorWindow {
         let save_disabled = tab.readonly || tab.loading || tab.saving || tab.revision.is_none();
         let save_button = Button::new(("editor-save", element_key(id)))
             .xsmall()
-            .label(format!("{save_label}  {save_shortcut}"));
+            .label(save_label)
+            .tooltip(format!("{save_label} ({save_shortcut})"));
         let save_button = if tab.conflict {
             save_button.danger()
         } else {
             save_button.primary()
+        };
+        let host_dot = if tab.conflict || tab.status_is_error {
+            palette.danger_dot
+        } else if tab.dirty {
+            palette.warning_dot
+        } else {
+            palette.success_dot
         };
 
         let mut crumbs = h_flex()
@@ -1371,7 +1399,7 @@ impl EditorWindow {
                     .font_family(ui_mono_font())
                     .text_size(palette.font_micro())
                     .text_color(palette.text_secondary)
-                    .child(div().size(px(5.0)).rounded_full().bg(palette.success_dot))
+                    .child(div().size(px(5.0)).rounded_full().bg(host_dot))
                     .child(host),
             )
             .child(
@@ -1448,8 +1476,9 @@ impl EditorWindow {
                             .ghost()
                             .xsmall()
                             .icon(IconName::Search)
-                            .label(format!(
-                                "{}  {find_shortcut}",
+                            .label(tr(lang, "Find and Replace", "查找替换"))
+                            .tooltip(format!(
+                                "{} ({find_shortcut})",
                                 tr(lang, "Find and Replace", "查找和替换")
                             ))
                             .disabled(tab.loading)
@@ -1603,8 +1632,6 @@ impl EditorWindow {
             .min_w_0()
             .items_center()
             .gap(px(6.0))
-            .font_family(ui_mono_font())
-            .font_features(super::sftp_browser::tabular_features())
             .text_size(palette.font_micro());
         if tab.loading {
             left = left
@@ -1661,11 +1688,19 @@ impl EditorWindow {
             .child(format!("{language} · UTF-8 · LF"));
         if tab.revision.is_some() && !tab.loading {
             right = right.child(div().w(px(1.0)).h(px(11.0)).bg(palette.border_hairline));
-            right = right.child(format!(
-                "Ln {}, Col {}",
-                position.line + 1,
-                position.character + 1
-            ));
+            right = right.child(if lang.is_zh() {
+                format!(
+                    "第 {} 行，第 {} 列",
+                    position.line + 1,
+                    position.character + 1
+                )
+            } else {
+                format!(
+                    "Ln {}, Col {}",
+                    position.line + 1,
+                    position.character + 1
+                )
+            });
         }
 
         h_flex()
@@ -1684,7 +1719,7 @@ impl EditorWindow {
             .into_any_element()
     }
 
-    fn render_confirm(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_confirm(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let palette = UiSemanticPalette::current(cx);
         let lang = self.lang();
         let (title, body, discard_label, save_label) = match self.close_confirm {
@@ -1719,10 +1754,15 @@ impl EditorWindow {
                 (
                     tr(lang, "Close the editor window?", "关闭编辑器窗口？").to_owned(),
                     match lang {
-                        pipit_core::ResolvedLanguage::En => format!(
-                            "{count} file{} have unsaved changes. Discarding will lose them.",
-                            if count == 1 { "" } else { "s" }
-                        ),
+                        pipit_core::ResolvedLanguage::En => {
+                            if count == 1 {
+                                "1 file has unsaved changes. Discarding will lose them.".to_owned()
+                            } else {
+                                format!(
+                                    "{count} files have unsaved changes. Discarding will lose them."
+                                )
+                            }
+                        }
                         pipit_core::ResolvedLanguage::ZhCn => {
                             format!("有 {count} 个文件尚未保存。不保存将丢失这些修改。")
                         }
@@ -1734,6 +1774,43 @@ impl EditorWindow {
             None => return div().into_any_element(),
         };
 
+        let header = modal_header_title(title, &palette);
+        let content = div()
+            .text_size(palette.font_item())
+            .text_color(palette.text_secondary)
+            .child(body);
+        let footer = h_flex()
+            .w_full()
+            .justify_end()
+            .gap(px(6.0))
+            .child(
+                Button::new("editor-confirm-cancel")
+                    .ghost()
+                    .small()
+                    .label(tr(lang, "Cancel", "取消"))
+                    .on_click(cx.listener(|editor, _, window, cx| {
+                        editor.cancel_close_confirm(window, cx);
+                    })),
+            )
+            .child(
+                Button::new("editor-confirm-discard")
+                    .danger()
+                    .small()
+                    .label(discard_label)
+                    .on_click(cx.listener(|editor, _, window, cx| {
+                        editor.confirm_discard(window, cx);
+                    })),
+            )
+            .child(
+                Button::new("editor-confirm-save")
+                    .primary()
+                    .small()
+                    .label(save_label)
+                    .on_click(cx.listener(|editor, _, window, cx| {
+                        editor.confirm_save(window, cx);
+                    })),
+            );
+
         div()
             .id("editor-confirm-overlay")
             .absolute()
@@ -1742,66 +1819,17 @@ impl EditorWindow {
             .flex()
             .items_center()
             .justify_center()
-            .bg(gpui_kit::rgba(0x00000057))
+            .bg(palette.scrim())
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(
-                v_flex()
-                    .w(px(352.0))
-                    .p(px(SPACE_4))
-                    .gap(px(SPACE_2))
-                    .rounded(palette.radius_card())
-                    .bg(palette.popover)
-                    .border_1()
-                    .border_color(palette.border_subtle)
-                    .shadow_lg()
-                    .child(
-                        div()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_size(palette.font_body())
-                            .text_color(palette.text_primary)
-                            .child(title),
-                    )
-                    .child(
-                        div()
-                            .mb(px(4.0))
-                            .text_size(palette.font_item())
-                            .text_color(palette.text_muted)
-                            .child(body),
-                    )
-                    .child(
-                        h_flex()
-                            .w_full()
-                            .justify_end()
-                            .gap(px(6.0))
-                            .child(
-                                Button::new("editor-confirm-cancel")
-                                    .ghost()
-                                    .xsmall()
-                                    .label(tr(lang, "Cancel", "取消"))
-                                    .on_click(cx.listener(|editor, _, window, cx| {
-                                        editor.cancel_close_confirm(window, cx);
-                                    })),
-                            )
-                            .child(
-                                Button::new("editor-confirm-discard")
-                                    .danger()
-                                    .xsmall()
-                                    .label(discard_label)
-                                    .on_click(cx.listener(|editor, _, window, cx| {
-                                        editor.confirm_discard(window, cx);
-                                    })),
-                            )
-                            .child(
-                                Button::new("editor-confirm-save")
-                                    .primary()
-                                    .xsmall()
-                                    .label(save_label)
-                                    .on_click(cx.listener(|editor, _, window, cx| {
-                                        editor.confirm_save(window, cx);
-                                    })),
-                            ),
-                    ),
-            )
+            .child(modal_shell(
+                "editor-confirm-scroll",
+                px(440.0),
+                window.viewport_size(),
+                &palette,
+                header,
+                content,
+                Some(footer.into_any_element()),
+            ))
             .into_any_element()
     }
 
@@ -1824,14 +1852,14 @@ impl EditorWindow {
             )
             .child(
                 div()
-                    .text_base()
+                    .text_size(palette.font_title())
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(palette.text_primary)
                     .child(tr(lang, "Workspace Locked", "工作台已锁定")),
             )
             .child(
                 div()
-                    .text_sm()
+                    .text_size(palette.font_body())
                     .text_color(palette.text_secondary)
                     .child(tr(
                         lang,
@@ -1881,7 +1909,7 @@ impl Render for EditorWindow {
                 .child(self.render_status_bar(tab, cx));
         }
         if self.close_confirm.is_some() {
-            root = root.child(self.render_confirm(cx));
+            root = root.child(self.render_confirm(window, cx));
         }
         root.test_support().into_any_element()
     }

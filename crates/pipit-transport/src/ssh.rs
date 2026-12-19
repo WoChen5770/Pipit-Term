@@ -25,6 +25,7 @@ use crate::ssh_route::{SshAttempt, SshFailure, SshRoute, SshStage, inline_jump};
 
 const SSH_OUTPUT_CAPACITY: usize = 64;
 const SSH_CMD_CAPACITY: usize = 256;
+const SFTP_SERVER_COMMAND: &str = "for server in /usr/lib/sftp-server /usr/lib/openssh/sftp-server /usr/libexec/sftp-server /usr/lib/ssh/sftp-server /opt/libexec/sftp-server; do if [ -x \"$server\" ]; then exec \"$server\"; fi; done; exit 127";
 
 /// Known host key entry returned by `HostKeyStore`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -172,6 +173,16 @@ impl SshConnectionHandle {
             .await
             .map_err(|e| CoreError::Transport(format!("SFTP subsystem request failed: {e}")))?;
         await_channel_request(&mut channel, "SFTP subsystem", None, false).await?;
+        Ok(channel)
+    }
+
+    pub(crate) async fn open_sftp_exec_channel(&self) -> CoreResult<russh::Channel<client::Msg>> {
+        let mut channel = self.open_session_channel().await?;
+        channel
+            .exec(true, SFTP_SERVER_COMMAND)
+            .await
+            .map_err(|error| CoreError::Transport(format!("SFTP server exec request failed: {error}")))?;
+        await_channel_request(&mut channel, "SFTP server exec", None, false).await?;
         Ok(channel)
     }
 
@@ -1446,6 +1457,8 @@ mod tests {
         shell_requests: Arc<AtomicUsize>,
         pty_requests: Arc<AtomicUsize>,
         exec_requests: Arc<AtomicUsize>,
+        #[cfg(target_os = "macos")]
+        scp_enabled: Arc<AtomicBool>,
         keyboard_interactive: Arc<AtomicBool>,
         send_async_channel_notices: Arc<AtomicBool>,
         reject_exec: Arc<AtomicBool>,
@@ -1453,6 +1466,8 @@ mod tests {
         sftp_enabled: Arc<AtomicBool>,
         #[cfg(any(target_os = "macos", target_os = "windows"))]
         sftp_stalled: Arc<AtomicBool>,
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        sftp_exec_enabled: Arc<AtomicBool>,
         #[cfg(any(target_os = "macos", target_os = "windows"))]
         sftp_readonly: Arc<AtomicBool>,
         #[cfg(any(target_os = "macos", target_os = "windows"))]
@@ -1598,6 +1613,13 @@ mod tests {
                 session.channel_failure(channel)?;
                 return Ok(());
             };
+            #[cfg(target_os = "macos")]
+            if self.state.scp_enabled.load(Ordering::Relaxed)
+                && !self.state.sftp_stalled.load(Ordering::Relaxed)
+            {
+                session.channel_failure(channel)?;
+                return Ok(());
+            }
             if self.state.sftp_only.load(Ordering::Relaxed) {
                 self.state.sftp_subsystems.fetch_add(1, Ordering::SeqCst);
                 self.forwarded_channels.insert(channel);
@@ -1701,6 +1723,32 @@ mod tests {
             session: &mut Session,
         ) -> Result<(), Self::Error> {
             self.state.exec_requests.fetch_add(1, Ordering::SeqCst);
+            #[cfg(target_os = "macos")]
+            if self.state.scp_enabled.load(Ordering::Relaxed) && _data == SFTP_SERVER_COMMAND.as_bytes() {
+                session.channel_failure(channel)?;
+                return Ok(());
+            }
+            #[cfg(target_os = "macos")]
+            if self.state.scp_enabled.load(Ordering::Relaxed) && _data != SFTP_SERVER_COMMAND.as_bytes() {
+                let ssh_channel = self.subsystem_channels.remove(&channel).unwrap();
+                self.forwarded_channels.insert(channel);
+                session.channel_success(channel)?;
+                external_sftp::run_scp_fixture(ssh_channel, session.handle(), _data).await;
+                return Ok(());
+            }
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            if self.state.sftp_exec_enabled.load(Ordering::Relaxed)
+                && _data == SFTP_SERVER_COMMAND.as_bytes()
+            {
+                let ssh_channel = self.subsystem_channels.remove(&channel).unwrap();
+                self.forwarded_channels.insert(channel);
+                session.channel_success(channel)?;
+                russh_sftp::server::run(
+                    ssh_channel.into_stream(),
+                    external_sftp::SftpOnly::new(self.state.clone()),
+                ).await;
+                return Ok(());
+            }
             #[cfg(any(target_os = "macos", target_os = "windows"))]
             if self.state.sftp_only.load(Ordering::Relaxed) {
                 session.channel_failure(channel)?;
@@ -1799,6 +1847,8 @@ mod tests {
             shell_requests: Arc::new(AtomicUsize::new(0)),
             pty_requests: Arc::new(AtomicUsize::new(0)),
             exec_requests: Arc::new(AtomicUsize::new(0)),
+            #[cfg(target_os = "macos")]
+            scp_enabled: Arc::new(AtomicBool::new(false)),
             keyboard_interactive: Arc::new(AtomicBool::new(false)),
             send_async_channel_notices: Arc::new(AtomicBool::new(false)),
             reject_exec: Arc::new(AtomicBool::new(false)),
@@ -1806,6 +1856,8 @@ mod tests {
             sftp_enabled: Arc::new(AtomicBool::new(false)),
             #[cfg(any(target_os = "macos", target_os = "windows"))]
             sftp_stalled: Arc::new(AtomicBool::new(false)),
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            sftp_exec_enabled: Arc::new(AtomicBool::new(false)),
             #[cfg(any(target_os = "macos", target_os = "windows"))]
             sftp_readonly: Arc::new(AtomicBool::new(false)),
             #[cfg(any(target_os = "macos", target_os = "windows"))]

@@ -4,42 +4,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use gpui_kit::{App, FontFeatures, FontStyle, FontWeight, Global, Pixels, Window, font, px};
 
-pub const BUNDLED_FONT_FAMILIES: [&str; 6] = [
-    "JetBrains Mono",
-    "Fira Code",
-    "Hack",
-    "IBM Plex Mono",
-    "Source Code Pro",
-    "Inconsolata",
-];
+pub const BUNDLED_FONT_FAMILIES: [&str; 0] = [];
 pub const SYMBOL_FONT_FAMILY: &str = "JetBrainsMono Nerd Font Mono";
 
 // Retain upstream notices in the executable as well as beside the assets.
-pub const FONT_LICENSES: [(&str, &str); 9] = [
-    (
-        "JetBrains Mono",
-        include_str!("../../../assets/fonts/jetbrains-mono/OFL.txt"),
-    ),
-    (
-        "Fira Code",
-        include_str!("../../../assets/fonts/fira-code/OFL.txt"),
-    ),
-    (
-        "Hack",
-        include_str!("../../../assets/fonts/hack/LICENSE.txt"),
-    ),
-    (
-        "IBM Plex Mono",
-        include_str!("../../../assets/fonts/ibm-plex-mono/OFL.txt"),
-    ),
-    (
-        "Source Code Pro",
-        include_str!("../../../assets/fonts/source-code-pro/OFL.txt"),
-    ),
-    (
-        "Inconsolata",
-        include_str!("../../../assets/fonts/inconsolata/OFL.txt"),
-    ),
+pub const FONT_LICENSES: [(&str, &str); 3] = [
     (
         "Nerd Fonts",
         include_str!("../../../assets/fonts/nerd-symbols/LICENSE.txt"),
@@ -131,25 +100,6 @@ pub fn register_terminal_fonts(cx: &mut App) {
         return;
     }
     let files: &[&'static [u8]] = &[
-        include_bytes!("../../../assets/fonts/jetbrains-mono/JetBrainsMono-Regular.ttf"),
-        include_bytes!("../../../assets/fonts/jetbrains-mono/JetBrainsMono-Bold.ttf"),
-        include_bytes!("../../../assets/fonts/jetbrains-mono/JetBrainsMono-Italic.ttf"),
-        include_bytes!("../../../assets/fonts/jetbrains-mono/JetBrainsMono-BoldItalic.ttf"),
-        include_bytes!("../../../assets/fonts/fira-code/FiraCode-Regular.ttf"),
-        include_bytes!("../../../assets/fonts/fira-code/FiraCode-Bold.ttf"),
-        include_bytes!("../../../assets/fonts/hack/Hack-Regular.ttf"),
-        include_bytes!("../../../assets/fonts/hack/Hack-Bold.ttf"),
-        include_bytes!("../../../assets/fonts/hack/Hack-Italic.ttf"),
-        include_bytes!("../../../assets/fonts/hack/Hack-BoldItalic.ttf"),
-        include_bytes!("../../../assets/fonts/ibm-plex-mono/IBMPlexMono-Regular.ttf"),
-        include_bytes!("../../../assets/fonts/ibm-plex-mono/IBMPlexMono-Bold.ttf"),
-        include_bytes!("../../../assets/fonts/ibm-plex-mono/IBMPlexMono-Italic.ttf"),
-        include_bytes!("../../../assets/fonts/ibm-plex-mono/IBMPlexMono-BoldItalic.ttf"),
-        include_bytes!("../../../assets/fonts/source-code-pro/SourceCodePro-Regular.otf"),
-        include_bytes!("../../../assets/fonts/source-code-pro/SourceCodePro-Bold.otf"),
-        include_bytes!("../../../assets/fonts/source-code-pro/SourceCodePro-Italic.otf"),
-        include_bytes!("../../../assets/fonts/source-code-pro/SourceCodePro-BoldItalic.otf"),
-        include_bytes!("../../../assets/fonts/inconsolata/Inconsolata.ttf"),
         include_bytes!("../../../assets/fonts/nerd-symbols/JetBrainsMonoNerdFontMono-Regular.ttf"),
     ];
     match cx
@@ -336,7 +286,7 @@ mod tests {
     use super::resolve_terminal_font;
 
     #[test]
-    fn resolves_case_and_prefers_bundled_fallback() {
+    fn resolves_case_and_falls_back_to_platform_font() {
         let names = vec!["Menlo".into(), "JetBrains Mono".into(), "Hack".into()];
         assert_eq!(
             resolve_terminal_font("hack", &names).as_deref(),
@@ -344,7 +294,7 @@ mod tests {
         );
         assert_eq!(
             resolve_terminal_font("missing", &names).as_deref(),
-            Some("JetBrains Mono")
+            Some("Menlo")
         );
         assert_eq!(resolve_terminal_font("missing", &[]), None);
     }

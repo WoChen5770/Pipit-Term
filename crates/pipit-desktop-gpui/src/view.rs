@@ -2,13 +2,17 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use gpui_kit::component::{ActiveTheme, h_flex, v_flex};
+use gpui_kit::assets::IconName as LucideIcon;
+use gpui_kit::component::button::ButtonVariants;
+use pipit_ui_controls::Button;
+use gpui_kit::component::spinner::Spinner;
+use gpui_kit::component::{ActiveTheme, Disableable, Icon, IconName, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use image::{Frame, RgbaImage};
 use pipit_core::{
-    DesktopFrameFormat, DesktopInputEvent, DesktopScalingMode, DesktopSessionHandle, SessionId,
-    SessionRegistry, SessionState,
+    DesktopFrameFormat, DesktopInputEvent, DesktopScalingMode, DesktopSessionHandle,
+    ResolvedLanguage, SessionId, SessionRegistry, SessionState, detect_system_language,
 };
 use pipit_desktop::DesktopFrameBuffer;
 
@@ -22,6 +26,7 @@ pub struct DesktopView {
     session_id: SessionId,
     registry: Arc<SessionRegistry>,
     scaling_mode: DesktopScalingMode,
+    language: ResolvedLanguage,
     framebuffer: Arc<DesktopFrameBuffer>,
     has_frame: bool,
     rendered_generation: u64,
@@ -140,6 +145,7 @@ impl DesktopView {
             session_id,
             registry,
             scaling_mode: DesktopScalingMode::FitToPane,
+            language: detect_system_language(),
             framebuffer,
             has_frame: false,
             rendered_generation: 0,
@@ -156,6 +162,13 @@ impl DesktopView {
 
     pub fn framebuffer(&self) -> Arc<DesktopFrameBuffer> {
         Arc::clone(&self.framebuffer)
+    }
+
+    pub fn set_language(&mut self, language: ResolvedLanguage, cx: &mut Context<Self>) {
+        if self.language != language {
+            self.language = language;
+            cx.notify();
+        }
     }
 
     fn handle(&self) -> Option<DesktopSessionHandle> {
@@ -407,13 +420,27 @@ impl Focusable for DesktopView {
 impl Render for DesktopView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
+        let is_zh = self.language.is_zh();
+        let font_base = f32::from(theme.font_size);
+        let font_body = px(font_base.max(12.0));
+        let font_caption = px((font_base - 1.0).max(11.0));
+        let font_micro = px((font_base - 2.0).max(11.0));
+        let radius = theme.radius;
         let meta = self.registry.get(self.session_id).map(|h| h.metadata());
         let (proto, title, state) = meta
             .map(|m| (m.protocol_label, m.title, m.state))
             .unwrap_or_else(|| {
                 (
-                    "Desktop".to_string(),
-                    "Remote Desktop".to_string(),
+                    if is_zh {
+                        "桌面".to_string()
+                    } else {
+                        "Desktop".to_string()
+                    },
+                    if is_zh {
+                        "远程桌面".to_string()
+                    } else {
+                        "Remote Desktop".to_string()
+                    },
                     SessionState::Connecting,
                 )
             });
@@ -427,6 +454,7 @@ impl Render for DesktopView {
             .handle()
             .map_or(&[][..], |handle| handle.transport().controls());
         let image_opt = self.refresh_render_image(window);
+        let interactive = matches!(state, SessionState::Running) && image_opt.is_some();
         let bounds_cell = Rc::clone(&self.canvas_bounds);
 
         let surface: AnyElement = match (&state, image_opt) {
@@ -439,34 +467,66 @@ impl Render for DesktopView {
                 .gap(px(8.0))
                 .px(px(24.0))
                 .child(
+                    Icon::new(IconName::TriangleAlert)
+                        .size(px(24.0))
+                        .text_color(theme.danger),
+                )
+                .child(
                     div()
-                        .text_sm()
+                        .text_size(font_body)
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(theme.danger)
-                        .child(format!("{proto} Disconnected")),
+                        .text_center()
+                        .child(if is_zh {
+                            format!("{proto} 已断开")
+                        } else {
+                            format!("{proto} Disconnected")
+                        }),
                 )
                 .child(
                     div()
                         .max_w(px(520.0))
-                        .text_xs()
+                        .text_size(font_caption)
                         .text_color(theme.muted_foreground)
-                        .child(
-                            reason
-                                .clone()
-                                .unwrap_or_else(|| "Connection closed".to_string()),
-                        ),
+                        .text_center()
+                        .child(reason.clone().unwrap_or_else(|| {
+                            if is_zh {
+                                "连接已关闭".to_string()
+                            } else {
+                                "Connection closed".to_string()
+                            }
+                        })),
                 )
                 .into_any_element(),
-            (SessionState::Exited { code }, _) => v_flex()
-                .flex_1()
-                .min_h_0()
-                .w_full()
-                .items_center()
-                .justify_center()
-                .text_xs()
-                .text_color(theme.muted_foreground)
-                .child(format!("{proto} session ended (code: {code:?})"))
-                .into_any_element(),
+            (SessionState::Exited { code }, _) => {
+                let ended = match (code, is_zh) {
+                    (Some(c), true) => format!("{proto} 会话已结束（退出码：{c}）"),
+                    (Some(c), false) => format!("{proto} session ended (exit code {c})"),
+                    (None, true) => format!("{proto} 会话已结束"),
+                    (None, false) => format!("{proto} session ended"),
+                };
+                v_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(8.0))
+                    .px(px(24.0))
+                    .child(
+                        Icon::new(IconName::Info)
+                            .size(px(20.0))
+                            .text_color(theme.muted_foreground),
+                    )
+                    .child(
+                        div()
+                            .text_size(font_caption)
+                            .text_color(theme.muted_foreground)
+                            .text_center()
+                            .child(ended),
+                    )
+                    .into_any_element()
+            }
             (_, Some(render_img)) => {
                 let image_el = match self.scaling_mode {
                     DesktopScalingMode::Actual1to1 => img(render_img)
@@ -483,7 +543,7 @@ impl Render for DesktopView {
                     .min_h_0()
                     .w_full()
                     .overflow_hidden()
-                    .bg(rgb(0x000000))
+                    .bg(theme.background)
                     .flex()
                     .items_center()
                     .justify_center()
@@ -532,11 +592,27 @@ impl Render for DesktopView {
                 .w_full()
                 .items_center()
                 .justify_center()
-                .gap(px(6.0))
-                .text_xs()
+                .gap(px(8.0))
+                .px(px(24.0))
+                .text_size(font_caption)
                 .text_color(theme.muted_foreground)
-                .child(format!("Connecting to {proto} ({title})..."))
-                .child(format!("Requested viewport: {geom}"))
+                .child(Spinner::new().small().color(theme.accent))
+                .child(div().text_center().child(if is_zh {
+                    format!("正在连接 {proto}（{title}）…")
+                } else {
+                    format!("Connecting to {proto} ({title})…")
+                }))
+                .child(
+                    div()
+                        .text_size(font_micro)
+                        .font_features(FontFeatures(Arc::new(vec![("tnum".into(), 1)])))
+                        .text_center()
+                        .child(if is_zh {
+                            format!("请求分辨率：{geom}")
+                        } else {
+                            format!("Requested viewport: {geom}")
+                        }),
+                )
                 .into_any_element(),
             (SessionState::Running, None) => v_flex()
                 .flex_1()
@@ -544,13 +620,24 @@ impl Render for DesktopView {
                 .w_full()
                 .items_center()
                 .justify_center()
-                .gap(px(6.0))
-                .text_xs()
+                .gap(px(8.0))
+                .px(px(24.0))
+                .text_size(font_caption)
                 .text_color(theme.muted_foreground)
-                .child(format!(
-                    "Connected to {proto} ({title}), waiting for initial frame..."
-                ))
+                .child(Spinner::new().small().color(theme.accent))
+                .child(div().text_center().child(if is_zh {
+                    format!("已连接 {proto}（{title}），正在等待首帧画面…")
+                } else {
+                    format!("Connected to {proto} ({title}), waiting for initial frame…")
+                }))
                 .into_any_element(),
+        };
+
+        let scale_mode_label = match (self.scaling_mode, is_zh) {
+            (DesktopScalingMode::FitToPane, true) => "自适应",
+            (DesktopScalingMode::Actual1to1, true) => "1:1",
+            (DesktopScalingMode::DynamicResize, true) => "动态分辨率",
+            _ => self.scaling_mode.label(),
         };
 
         v_flex()
@@ -576,7 +663,7 @@ impl Render for DesktopView {
                     .bg(theme.title_bar)
                     .border_b_1()
                     .border_color(theme.border)
-                    .text_xs()
+                    .text_size(font_caption)
                     .child(
                         h_flex()
                             .flex_1()
@@ -589,8 +676,12 @@ impl Render for DesktopView {
                                     .flex_shrink_0()
                                     .px(px(6.0))
                                     .py(px(1.0))
-                                    .rounded(px(4.0))
+                                    .rounded(radius)
                                     .bg(theme.secondary)
+                                    .border_1()
+                                    .border_color(theme.border)
+                                    .text_size(font_micro)
+                                    .font_weight(FontWeight::MEDIUM)
                                     .text_color(theme.foreground)
                                     .whitespace_nowrap()
                                     .child(proto),
@@ -609,6 +700,9 @@ impl Render for DesktopView {
                                 div()
                                     .flex_shrink_0()
                                     .whitespace_nowrap()
+                                    .font_family(theme.mono_font_family.clone())
+                                    .font_features(FontFeatures(Arc::new(vec![("tnum".into(), 1)])))
+                                    .text_size(font_micro)
                                     .text_color(theme.muted_foreground)
                                     .child(geom),
                             ),
@@ -621,99 +715,106 @@ impl Render for DesktopView {
                             .when(controls.is_empty(), |toolbar| {
                                 toolbar
                                     .child(
-                                        div()
-                                            .id(("rdp-macro-cad", self.session_id.0.as_u128() as usize))
-                                            .flex_shrink_0()
-                                            .px(px(6.0))
-                                            .py(px(2.0))
-                                            .rounded(px(4.0))
-                                            .bg(theme.secondary)
-                                            .hover(|s| s.bg(theme.secondary_hover))
-                                            .text_color(theme.foreground)
-                                            .whitespace_nowrap()
-                                            .cursor_pointer()
-                                            .on_click(cx.listener(|this, _, _, _| {
-                                                this.send_macro_ctrl_alt_del();
-                                            }))
-                                            .child("Ctrl+Alt+Del"),
+                                        Button::new((
+                                            "rdp-macro-cad",
+                                            self.session_id.0.as_u128() as usize,
+                                        ))
+                                        .outline()
+                                        .xsmall()
+                                        .disabled(!interactive)
+                                        .label("Ctrl+Alt+Del")
+                                        .tooltip(if is_zh {
+                                            "发送 Ctrl+Alt+Del"
+                                        } else {
+                                            "Send Ctrl+Alt+Del"
+                                        })
+                                        .on_click(cx.listener(|this, _, _, _| {
+                                            this.send_macro_ctrl_alt_del();
+                                        })),
                                     )
                                     .child(
-                                        div()
-                                            .id(("rdp-macro-win", self.session_id.0.as_u128() as usize))
-                                            .flex_shrink_0()
-                                            .px(px(6.0))
-                                            .py(px(2.0))
-                                            .rounded(px(4.0))
-                                            .bg(theme.secondary)
-                                            .hover(|s| s.bg(theme.secondary_hover))
-                                            .text_color(theme.foreground)
-                                            .whitespace_nowrap()
-                                            .cursor_pointer()
-                                            .on_click(cx.listener(|this, _, _, _| {
-                                                this.send_macro_win_key();
-                                            }))
-                                            .child("Win"),
+                                        Button::new((
+                                            "rdp-macro-win",
+                                            self.session_id.0.as_u128() as usize,
+                                        ))
+                                        .outline()
+                                        .xsmall()
+                                        .disabled(!interactive)
+                                        .label("Win")
+                                        .tooltip(if is_zh {
+                                            "发送 Win 键"
+                                        } else {
+                                            "Send Windows key"
+                                        })
+                                        .on_click(cx.listener(|this, _, _, _| {
+                                            this.send_macro_win_key();
+                                        })),
                                     )
                             })
                             .children(controls.iter().copied().enumerate().map(
                                 |(index, control)| {
                                     use pipit_core::DesktopControl::*;
-                                    let language = pipit_core::detect_system_language();
-                                    let label = match (control, language.is_zh()) {
-                                        (Back, true) => "返回",
-                                        (Back, false) => "Back",
-                                        (Home, true) => "主页",
-                                        (Home, false) => "Home",
-                                        (Recents, true) => "多任务",
-                                        (Recents, false) => "Recents",
-                                        (Power, true) => "电源",
-                                        (Power, false) => "Power",
-                                        (VolumeDown, true) => "音量−",
-                                        (VolumeDown, false) => "Vol−",
-                                        (VolumeUp, true) => "音量＋",
-                                        (VolumeUp, false) => "Vol+",
-                                    };
-                                    div()
-                                        .id((
-                                            "desktop-control",
-                                            (self.session_id.0.as_u128() as usize)
-                                                .wrapping_mul(31)
-                                                .wrapping_add(index),
-                                        ))
-                                        .px(px(5.0))
-                                        .py(px(2.0))
-                                        .rounded(px(4.0))
-                                        .bg(theme.secondary)
-                                        .hover(|style| style.bg(theme.secondary_hover))
-                                        .text_color(theme.foreground)
-                                        .whitespace_nowrap()
-                                        .cursor_pointer()
+                                    let control_id = (
+                                        "desktop-control",
+                                        (self.session_id.0.as_u128() as usize)
+                                            .wrapping_mul(31)
+                                            .wrapping_add(index),
+                                    );
+                                    let btn = Button::new(control_id)
+                                        .ghost()
+                                        .xsmall()
+                                        .disabled(!interactive)
                                         .on_click(cx.listener(move |this, _, _, _| {
                                             if let Some(handle) = this.handle() {
                                                 let _ =
                                                     handle.transport().activate_control(control);
                                             }
-                                        }))
-                                        .child(label)
+                                        }));
+                                    match control {
+                                        VolumeDown => {
+                                            let tip = if is_zh { "音量-" } else { "Volume Down" };
+                                            btn.icon(LucideIcon::Volume1)
+                                                .tooltip(tip)
+                                                .accessibility_label(tip)
+                                        }
+                                        VolumeUp => {
+                                            let tip = if is_zh { "音量+" } else { "Volume Up" };
+                                            btn.icon(LucideIcon::Volume2)
+                                                .tooltip(tip)
+                                                .accessibility_label(tip)
+                                        }
+                                        Back => btn.label(if is_zh { "返回" } else { "Back" }),
+                                        Home => btn.label(if is_zh { "主页" } else { "Home" }),
+                                        Recents => {
+                                            btn.label(if is_zh { "多任务" } else { "Recents" })
+                                        }
+                                        Power => btn.label(if is_zh { "电源" } else { "Power" }),
+                                    }
                                 },
                             ))
                             .child(
                                 div()
                                     .id("rdp-scale-toggle")
                                     .flex_shrink_0()
-                                    .px(px(6.0))
-                                    .py(px(2.0))
-                                    .rounded(px(4.0))
-                                    .bg(theme.primary)
-                                    .hover(|s| s.bg(theme.primary_hover))
-                                    .text_color(theme.primary_foreground)
-                                    .whitespace_nowrap()
-                                    .cursor_pointer()
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.scaling_mode = this.scaling_mode.cycle_next();
-                                        cx.notify();
-                                    }))
-                                    .child(format!("Scale: {}", self.scaling_mode.label()))
+                                    .child(
+                                        Button::new("rdp-scale-toggle-button")
+                                            .outline()
+                                            .xsmall()
+                                            .label(if is_zh {
+                                                scale_mode_label.to_owned()
+                                            } else {
+                                                format!("Scale: {scale_mode_label}")
+                                            })
+                                            .tooltip(if is_zh {
+                                                "切换画面缩放模式"
+                                            } else {
+                                                "Switch viewport scaling mode"
+                                            })
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.scaling_mode = this.scaling_mode.cycle_next();
+                                                cx.notify();
+                                            })),
+                                    )
                                     .test_support(),
                             ),
                     ),

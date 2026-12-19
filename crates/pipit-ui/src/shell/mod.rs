@@ -48,12 +48,13 @@ use std::time::Duration;
 
 use gpui_kit::base::Placement;
 use gpui_kit::base::dock::{DockAreaRenderer, DockContext, TabGroupContext, TabGroupRenderer};
-use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::button::ButtonVariants;
+use pipit_ui_controls::Button;
 use gpui_kit::component::dock::{
     DockArea, DockPlacement, DockSkin, InsertTarget, PaneNode, PaneRef, PanelHandle, PanelId,
 };
 use gpui_kit::component::input::{InputEvent, InputState};
-use gpui_kit::component::{IconName, Sizable, ThemeMode, h_flex, v_flex};
+use gpui_kit::component::{Icon, IconName, Sizable, ThemeMode, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use parking_lot::RwLock;
@@ -94,6 +95,7 @@ use crate::motion::{self, PresenceKind};
 use crate::session_panel::{SessionPanel, SessionPanelEvent};
 use crate::settings_window::{SettingsSection, SettingsWindow};
 use crate::themes::ThemeRegistry;
+use crate::ui_kit::{ConfirmAction, ConfirmTone};
 use crate::ui_theme::UiSemanticPalette;
 use crate::vault_bridge::VaultHostKeyStore;
 
@@ -101,6 +103,96 @@ use self::credential_fill::CredentialFillSource;
 use self::drawers::{DrawerTab, RightRailTool, SessionDrawerState};
 use self::home_page::{HomeGroupFilter, HostSort};
 use self::vault_password::VaultPasswordEntry;
+
+/// Build the localized native application menu bar shared by app startup and live language switches.
+pub fn build_app_menus(
+    lang: pipit_core::ResolvedLanguage,
+    workspace_lock_enabled: bool,
+) -> Vec<Menu> {
+    let mut app_items = vec![
+        MenuItem::action(tr(lang, "Settings…", "偏好设置…"), OpenSettings),
+        MenuItem::separator(),
+    ];
+    if workspace_lock_enabled {
+        app_items.push(MenuItem::action(
+            tr(lang, "Lock / Unlock Workspace", "锁定 / 解锁工作台"),
+            ToggleVaultLock,
+        ));
+    }
+    app_items.extend([
+        MenuItem::action(
+            tr(lang, "Cloud Sync Settings…", "云同步设置…"),
+            OpenSyncSettings,
+        ),
+        MenuItem::action(
+            tr(lang, "Toggle Light / Dark Appearance", "切换浅色 / 深色外观"),
+            ToggleAppearance,
+        ),
+        MenuItem::action(tr(lang, "Cycle Theme", "切换下一个主题"), CycleTheme),
+        MenuItem::separator(),
+        MenuItem::action(tr(lang, "Quit Pipit Term", "退出 Pipit Term"), Quit),
+    ]);
+
+    vec![
+        Menu {
+            name: "Pipit Term".into(),
+            items: app_items,
+            disabled: false,
+        },
+        Menu {
+            name: tr(lang, "Shell", "终端").into(),
+            items: vec![
+                MenuItem::action(tr(lang, "Quick Connect…", "快速连接…"), QuickConnect),
+                MenuItem::action(
+                    tr(lang, "Command Palette…", "命令面板…"),
+                    ToggleCommandPalette,
+                ),
+                MenuItem::action(tr(lang, "Fill Credential…", "填充凭据…"), FillCredential),
+                MenuItem::action(
+                    tr(lang, "Open Remote Files", "打开远程文件"),
+                    ToggleSftpDrawer,
+                ),
+                MenuItem::action(
+                    tr(lang, "Start / Stop Recording", "开始 / 停止会话录制"),
+                    ToggleRecording,
+                ),
+                MenuItem::separator(),
+                MenuItem::action(tr(lang, "New Local Tab", "新建本地标签页"), NewTab),
+                MenuItem::action(tr(lang, "Split Right", "向右分屏"), SplitRight),
+                MenuItem::action(tr(lang, "Split Down", "向下分屏"), SplitDown),
+                MenuItem::separator(),
+                MenuItem::action(tr(lang, "New Host…", "新建主机…"), NewHost),
+                MenuItem::action(tr(lang, "New Host Group…", "新建主机分组…"), NewGroup),
+                MenuItem::separator(),
+                MenuItem::action(tr(lang, "Close Tab", "关闭标签页"), CloseTab),
+            ],
+            disabled: false,
+        },
+        Menu {
+            name: tr(lang, "View", "视图").into(),
+            items: vec![
+                MenuItem::action(tr(lang, "Hosts Home", "主机首页"), FocusHostsHome),
+                MenuItem::action(
+                    tr(lang, "Toggle Left Panel", "显示 / 隐藏左侧面板"),
+                    ToggleSidebar,
+                ),
+                MenuItem::action(
+                    tr(lang, "Sync Input Group", "同步输入组"),
+                    ToggleBroadcast,
+                ),
+                MenuItem::action(
+                    tr(lang, "Find in Terminal", "终端内查找"),
+                    ToggleSearch,
+                ),
+                MenuItem::separator(),
+                MenuItem::action(tr(lang, "Zoom In", "放大字号"), ZoomIn),
+                MenuItem::action(tr(lang, "Zoom Out", "缩小字号"), ZoomOut),
+                MenuItem::action(tr(lang, "Reset Zoom", "重置字号"), ZoomReset),
+            ],
+            disabled: false,
+        },
+    ]
+}
 
 /// Floating preview painted by GPUI at the pointer during an in-window drag.
 pub(super) struct DragPreview {
@@ -111,7 +203,11 @@ pub(super) struct DragPreview {
 impl DragPreview {
     pub(super) fn new(label: impl Into<SharedString>) -> Self {
         let label = label.into();
-        let width = (label.chars().count() as f32 * 8.0 + 52.0).clamp(128.0, 264.0);
+        let display_units: f32 = label
+            .chars()
+            .map(|ch| if ch.is_ascii() { 1.0 } else { 1.85 })
+            .sum();
+        let width = (display_units * 8.0 + 52.0).clamp(128.0, 264.0);
         Self { label, width }
     }
 }
@@ -119,14 +215,15 @@ impl DragPreview {
 impl Render for DragPreview {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = UiSemanticPalette::current(cx);
+        let shadow_color = Hsla::from(rgb(0x000000)).opacity(if palette.is_dark { 0.45 } else { 0.16 });
         h_flex()
             .id("drag-preview")
             .aria_label(self.label.clone())
             .items_center()
             .gap(px(8.0))
             .w(px(self.width))
-            .h(px(34.0))
-            .px(px(10.0))
+            .h(palette.style.control_h_primary())
+            .px(px(12.0))
             .overflow_hidden()
             .rounded(palette.radius_control())
             .border_1()
@@ -135,17 +232,16 @@ impl Render for DragPreview {
             .text_color(palette.text_primary)
             .text_size(palette.font_item())
             .font_weight(FontWeight::SEMIBOLD)
-            .cursor_grab()
+            .cursor_grabbing()
             .shadow(vec![
-                BoxShadow::new(px(0.0), px(7.0), palette.border_strong.opacity(0.4))
-                    .blur_radius(px(16.0)),
+                BoxShadow::new(px(0.0), px(7.0), shadow_color).blur_radius(px(16.0)),
             ])
             .child(
                 div()
                     .w(px(3.0))
                     .h(px(16.0))
                     .flex_shrink_0()
-                    .rounded_full()
+                    .rounded(palette.radius_indicator())
                     .bg(palette.accent),
             )
             .child(
@@ -421,6 +517,10 @@ pub(crate) enum ActiveModal {
     ConfirmDeleteHost {
         host_id: Uuid,
         host_name: String,
+    },
+    ConfirmPrompt {
+        action: ConfirmAction,
+        reply: Option<oneshot::Sender<bool>>,
     },
     HostKeyChallenge {
         source: ssh_sessions::PromptSource,
@@ -826,7 +926,8 @@ impl AppShell {
             settings.session_history.retention(),
         );
         let shared_history = Arc::new(RwLock::new(None));
-        let recent_page = recent_page::RecentPage::new(window, cx);
+        let lang = settings.language.resolve();
+        let recent_page = recent_page::RecentPage::new(lang, window, cx);
         let recordings_directory = settings_store.path().with_file_name("recordings");
         let workspaces = workspaces::WorkspaceStore::open(
             settings_store.path().with_file_name("workspaces.json"),
@@ -870,7 +971,6 @@ impl AppShell {
         dock_skin.set_close_button_visible(true, cx);
         dock_skin.set_toggle_button_visible(false, cx);
 
-        let lang = settings.language.resolve();
         let focus_handle = cx.focus_handle();
         let host_filter_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder(tr(
@@ -902,7 +1002,7 @@ impl AppShell {
                 .default_value("127.0.0.1:5432")
         });
         let cred_name_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder(tr(lang, "Credential name", "凭证名称"))
+            InputState::new(window, cx).placeholder(tr(lang, "Credential name", "凭据名称"))
         });
         let cred_user_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder(tr(
@@ -1171,8 +1271,9 @@ impl AppShell {
                                 shell.command_bar = input_tools::CommandBar::new(window, cx);
                                 let notes_open = shell.notes.library;
                                 let snippets_open = shell.snippets.library;
-                                shell.notes = notes::Notes::new(window, cx);
-                                shell.snippets = snippets::Snippets::new(window, cx);
+                                let lang = shell.lang();
+                                shell.notes = notes::Notes::new(lang, window, cx);
+                                shell.snippets = snippets::Snippets::new(lang, window, cx);
                                 shell.notes.library = notes_open;
                                 shell.snippets.library = snippets_open;
                                 shell.vault_lock_screen = shell
@@ -1534,15 +1635,15 @@ impl AppShell {
             broadcast_targets: Arc::new(RwLock::new(HashSet::new())),
             paused_sync_group: HashSet::new(),
             command_bar: input_tools::CommandBar::new(window, cx),
-            ai_panel: ai_panel::AssistantState::new(window, cx),
+            ai_panel: ai_panel::AssistantState::new(lang, window, cx),
             command_control: command_control::CommandControl::new(
                 mcp_tx,
                 Arc::clone(&mcp_vault),
                 mcp_token_mode,
             ),
-            remote_views: remote_ops::RemoteViews::new(window, cx),
-            notes: notes::Notes::new(window, cx),
-            snippets: snippets::Snippets::new(window, cx),
+            remote_views: remote_ops::RemoteViews::new(lang, window, cx),
+            notes: notes::Notes::new(lang, window, cx),
+            snippets: snippets::Snippets::new(lang, window, cx),
             snippet_index,
             sidebar_mode,
             active_view: ActiveWorkspaceView::HostsHome,
@@ -2095,6 +2196,18 @@ impl AppShell {
             return;
         }
         if let Some(modal) = &self.active_modal {
+            if matches!(modal, ActiveModal::ConfirmPrompt { .. }) {
+                match ev.keystroke.key.as_str() {
+                    "enter" => {
+                        self.resolve_confirmation(true, window, cx);
+                        window.prevent_default();
+                    }
+                    "escape" => self.dismiss_modal(window, cx),
+                    _ => {}
+                }
+                cx.stop_propagation();
+                return;
+            }
             if matches!(modal, ActiveModal::QuickConnect { .. }) {
                 self.handle_quick_connect_key(ev, window, cx);
                 return;
@@ -2356,6 +2469,11 @@ impl AppShell {
         self.settings.language.resolve()
     }
 
+    pub(super) fn show_toast(&mut self, message: impl Into<String>, cx: &mut Context<Self>) {
+        self.toast_message = Some(message.into());
+        cx.notify();
+    }
+
     pub(super) fn begin_sftp_resize(&mut self, start_x: f32, cx: &mut Context<Self>) {
         let start_w = self.settings.clamped_sftp_width();
         self.sftp_resizing = Some((start_x, start_w));
@@ -2465,6 +2583,10 @@ impl AppShell {
                 self.home_vault_error = None;
                 self.vault_lock_screen = false;
             }
+            cx.set_menus(build_app_menus(
+                next.language.resolve(),
+                next.vault_security.workspace_lock_enabled,
+            ));
             self.refresh_command_control(window, cx);
             cx.notify();
         }
@@ -2481,9 +2603,46 @@ impl AppShell {
         let next_lang = next.language.resolve();
         if prev_lang != next_lang {
             gpui_kit::component::set_locale(next_lang.gpui_locale());
+            cx.set_menus(build_app_menus(
+                next_lang,
+                next.vault_security.workspace_lock_enabled,
+            ));
             self.host_filter_input.update(cx, |s, cx| {
                 s.set_placeholder(
                     tr(next_lang, "Search hosts, IP or tags", "搜索主机、IP 或标签"),
+                    window,
+                    cx,
+                );
+            });
+            self.recent_page.search.update(cx, |s, cx| {
+                s.set_placeholder(
+                    tr(
+                        next_lang,
+                        "Search hosts, addresses, or saved commands",
+                        "搜索主机、地址或已保存命令",
+                    ),
+                    window,
+                    cx,
+                );
+            });
+            self.ai_panel.prompt.update(cx, |s, cx| {
+                s.set_placeholder(
+                    tr(
+                        next_lang,
+                        "Ask AI about this terminal…",
+                        "询问当前终端相关问题…",
+                    ),
+                    window,
+                    cx,
+                );
+            });
+            self.files.refresh_placeholder(next_lang, window, cx);
+            for drawer in self.session_drawers.values() {
+                drawer.browser.refresh_placeholder(next_lang, window, cx);
+            }
+            self.home_vault_password_input.update(cx, |s, cx| {
+                s.set_placeholder(
+                    tr(next_lang, "Enter Master Password", "输入主密码"),
                     window,
                     cx,
                 );
@@ -2492,15 +2651,53 @@ impl AppShell {
                 s.set_placeholder(
                     tr(
                         next_lang,
-                        "Rule name (e.g. Postgres)",
-                        "规则名称（如 Postgres）",
+                        "Tunnel name (e.g. Postgres)",
+                        "隧道名称（如 Postgres）",
                     ),
                     window,
                     cx,
                 );
             });
+            self.remote_views.filter.update(cx, |s, cx| {
+                s.set_placeholder(tr(next_lang, "Filter…", "筛选…"), window, cx);
+            });
             self.cred_name_input.update(cx, |s, cx| {
-                s.set_placeholder(tr(next_lang, "Credential name", "凭证名称"), window, cx);
+                s.set_placeholder(tr(next_lang, "Credential name", "凭据名称"), window, cx);
+            });
+            self.notes.search.update(cx, |s, cx| {
+                s.set_placeholder(
+                    tr(
+                        next_lang,
+                        "Search title, content, or tags…",
+                        "搜索标题、正文或标签…",
+                    ),
+                    window,
+                    cx,
+                );
+            });
+            self.notes.folder_name.update(cx, |s, cx| {
+                s.set_placeholder(tr(next_lang, "Folder name", "文件夹名称"), window, cx);
+            });
+            self.notes.host_search.update(cx, |s, cx| {
+                s.set_placeholder(
+                    tr(next_lang, "Search host name…", "搜索主机名称…"),
+                    window,
+                    cx,
+                );
+            });
+            self.snippets.search.update(cx, |s, cx| {
+                s.set_placeholder(
+                    tr(
+                        next_lang,
+                        "Search name, command, or tags…",
+                        "搜索名称、命令或标签…",
+                    ),
+                    window,
+                    cx,
+                );
+            });
+            self.snippets.folder_name.update(cx, |s, cx| {
+                s.set_placeholder(tr(next_lang, "Folder name", "文件夹名称"), window, cx);
             });
             self.cred_user_input.update(cx, |s, cx| {
                 s.set_placeholder(
@@ -2702,10 +2899,15 @@ impl AppShell {
                     return;
                 };
                 let resume_editor = self.replace_pending_connection_modal(resume_editor, window, cx);
+                let lang = self.lang();
                 let placeholder = match request.kind {
-                    AuthPromptKind::Password => "Enter SSH password...",
-                    AuthPromptKind::KeyPassphrase => "Enter key passphrase...",
-                    AuthPromptKind::KeyboardInteractive => "Enter authentication response...",
+                    AuthPromptKind::Password => tr(lang, "Enter SSH password…", "输入 SSH 密码…"),
+                    AuthPromptKind::KeyPassphrase => {
+                        tr(lang, "Enter key passphrase…", "输入密钥口令…")
+                    }
+                    AuthPromptKind::KeyboardInteractive => {
+                        tr(lang, "Enter authentication response…", "输入认证响应…")
+                    }
                 };
                 let secret_input = cx.new(|cx| {
                     InputState::new(window, cx)
@@ -2747,6 +2949,10 @@ impl AppShell {
                 {
                     let _ = self.settings_store.update(|settings| {
                         settings.detected_host_os.insert(profile_id, system);
+                        settings.detected_host_os_versions.insert(
+                            profile_id,
+                            host_os_icon::HOST_OS_PROBE_VERSION,
+                        );
                     });
                 }
             }
@@ -2937,9 +3143,6 @@ impl AppShell {
         let id = SessionId::new();
         let mut meta = SessionMetadata::new_terminal(id, title, transport.protocol_label());
         meta.group = group;
-        meta.tab_color = destination
-            .as_ref()
-            .and_then(|target| self.profile_tab_color(target));
         meta.destination = destination;
         meta.terminal_size = Some(initial_size);
         meta.state = state;
@@ -3231,7 +3434,6 @@ impl AppShell {
         let id = SessionId::new();
         let mut meta = SessionMetadata::new_desktop(id, title, transport.protocol_label());
         meta.group = group;
-        meta.tab_color = self.profile_tab_color(&destination);
         meta.destination = Some(destination);
         if let Err(err) = self
             .registry
@@ -3380,8 +3582,13 @@ impl AppShell {
             Ok(t) => Arc::new(t),
             Err(err) => {
                 error!("failed to spawn local PTY: {err}");
-                self.toast_message = Some(format!("Local PTY error: {err}"));
-                cx.notify();
+                self.show_toast(
+                    format!(
+                        "{}: {err}",
+                        tr(self.lang(), "Local terminal error", "本地终端错误")
+                    ),
+                    cx,
+                );
                 return;
             }
         };
@@ -3468,12 +3675,23 @@ impl AppShell {
                     .vault
                     .list_hosts()
                     .map_err(|_| {
-                        CoreError::Transport("Unlock the workspace to use saved jump hosts".into())
+                        CoreError::Transport(
+                            tr(
+                                self.lang(),
+                                "Unlock the workspace to use saved jump hosts",
+                                "请先解锁工作台以使用已保存的跳板机",
+                            )
+                            .into(),
+                        )
                     })?
                     .into_iter()
                     .find(|host| &host.meta.id == id)
                     .ok_or_else(|| {
-                        CoreError::Transport(format!("Saved SSH jump host {id} was not found"))
+                        CoreError::Transport(if self.lang().is_zh() {
+                            format!("未找到已保存的 SSH 跳板机 {id}")
+                        } else {
+                            format!("Saved SSH jump host {id} was not found")
+                        })
                     })?,
                 ProxyJumpSpec::OpenSshAlias { alias, .. } => {
                     let message = tr(
@@ -3486,7 +3704,12 @@ impl AppShell {
             };
             let ProtocolConfig::Ssh(ssh) = host.protocol else {
                 return Err(CoreError::Transport(
-                    "A jump host requires an SSH profile".into(),
+                    tr(
+                        self.lang(),
+                        "A jump host requires an SSH profile",
+                        "跳板机必须使用 SSH 主机配置",
+                    )
+                    .into(),
                 ));
             };
             self.resolve_ssh_auth(ssh)
@@ -3497,7 +3720,10 @@ impl AppShell {
     fn resolve_ssh_auth(&self, mut ssh: SshHostConfig) -> CoreResult<SshHostConfig> {
         if matches!(ssh.auth, AuthMethod::CredentialRef { .. }) {
             let (username, auth) = self.vault.resolve_auth(&ssh.auth).map_err(|error| {
-                CoreError::Transport(format!("Credential lookup failed: {error}"))
+                CoreError::Transport(format!(
+                    "{}: {error}",
+                    tr(self.lang(), "Credential lookup failed", "读取凭据失败")
+                ))
             })?;
             if ssh.username.is_empty()
                 && let Some(username) = username
@@ -3587,8 +3813,13 @@ impl AppShell {
                     );
                 }
                 Err(e) => {
-                    self.toast_message = Some(format!("Serial open failed: {e}"));
-                    cx.notify();
+                    self.show_toast(
+                        format!(
+                            "{}: {e}",
+                            tr(self.lang(), "Serial open failed", "串口打开失败")
+                        ),
+                        cx,
+                    );
                 }
             },
             ProtocolConfig::Telnet(telnet) => {
@@ -3600,11 +3831,15 @@ impl AppShell {
                 let grp = group_name.or_else(|| Some("Telnet".to_string()));
                 let tx = self.async_tx.clone();
                 let rt = self.tokio_handle.clone();
-                self.toast_message = Some(format!(
-                    "Connecting telnet {}:{}...",
-                    cfg.hostname, cfg.port
-                ));
-                cx.notify();
+                let telnet_failed_prefix = tr(self.lang(), "Telnet failed", "Telnet 连接失败");
+                self.show_toast(
+                    if self.lang().is_zh() {
+                        format!("正在连接 Telnet {}:{}…", cfg.hostname, cfg.port)
+                    } else {
+                        format!("Connecting telnet {}:{}…", cfg.hostname, cfg.port)
+                    },
+                    cx,
+                );
                 self.tokio_handle.spawn(async move {
                     let initial_size = TerminalSize::default();
                     match TelnetTransport::connect(&cfg, initial_size, &rt).await {
@@ -3624,7 +3859,7 @@ impl AppShell {
                             let _ = tx
                                 .send(ShellAsyncMessage::TelnetFailed {
                                     workspace_slot,
-                                    error: format!("Telnet failed: {e}"),
+                                    error: format!("{telnet_failed_prefix}: {e}"),
                                 })
                                 .await;
                         }
@@ -3701,7 +3936,9 @@ impl AppShell {
         address: String,
         connection: SshConnectionHandle,
     ) {
-        if self.settings.detected_host_os.contains_key(&profile_id)
+        if (self.settings.detected_host_os.contains_key(&profile_id)
+            && self.settings.detected_host_os_versions.get(&profile_id)
+                == Some(&host_os_icon::HOST_OS_PROBE_VERSION))
             || !self.host_probes.insert(profile_id)
         {
             return;
@@ -3710,8 +3947,8 @@ impl AppShell {
         self.tokio_handle.spawn(async move {
             let system = tokio::time::timeout(Duration::from_secs(6), async {
                 let output = connection.exec_stdout_capped(
-                    "uname -s 2>/dev/null; if [ -r /etc/os-release ]; then head -n 24 /etc/os-release; fi",
-                    4096,
+                    host_os_icon::HOST_OS_PROBE,
+                    8192,
                 ).await.unwrap_or_default();
                 if let Some(system) = HostOs::from_ssh_probe(&output) {
                     return Some(system);
@@ -3744,15 +3981,17 @@ impl AppShell {
                 "Closing this tab will terminate the active terminal or SSH session.",
                 "关闭此标签将终止当前正在运行的终端或 SSH 会话。",
             );
-            let answer = window.prompt(
-                PromptLevel::Warning,
-                &title,
-                Some(detail),
-                &[tr(lang, "Cancel", "取消"), tr(lang, "Close", "关闭")],
+            let answer = self.request_confirmation(
+                ConfirmAction::new(
+                    title,
+                    tr(lang, "Close", "关闭"),
+                    ConfirmTone::Danger,
+                )
+                .message(detail),
                 cx,
             );
             cx.spawn_in(window, async move |this, cx| {
-                if answer.await.ok() == Some(1) {
+                if answer.await.ok() == Some(true) {
                     let _ = this.update_in(cx, |shell, window, cx| {
                         shell.force_close_session_tab(id, window, cx);
                     });
@@ -3799,8 +4038,9 @@ impl AppShell {
                         active_count
                     )
                 } else {
+                    let pane_word = if sessions.len() == 1 { "pane" } else { "panes" };
                     format!(
-                        "Close this tab and its {} panes ({} active)?",
+                        "Close this tab and its {} {pane_word} ({} active)?",
                         sessions.len(),
                         active_count
                     )
@@ -3810,15 +4050,17 @@ impl AppShell {
                     "Closing this tab will terminate all active terminal or SSH sessions inside it.",
                     "关闭此标签页将终止其中所有正在运行的终端或 SSH 会话。",
                 );
-                let answer = window.prompt(
-                    PromptLevel::Warning,
-                    &title,
-                    Some(detail),
-                    &[tr(lang, "Cancel", "取消"), tr(lang, "Close", "关闭")],
+                let answer = self.request_confirmation(
+                    ConfirmAction::new(
+                        title,
+                        tr(lang, "Close", "关闭"),
+                        ConfirmTone::Danger,
+                    )
+                    .message(detail),
                     cx,
                 );
                 cx.spawn_in(window, async move |this, cx| {
-                    if answer.await.ok() == Some(1) {
+                    if answer.await.ok() == Some(true) {
                         let _ = this.update_in(cx, |shell, window, cx| {
                             for sid in sessions {
                                 shell.force_close_session_tab(sid, window, cx);
@@ -3950,13 +4192,14 @@ impl AppShell {
                 let lang = self.lang();
                 let title = if lang.is_zh() {
                     format!(
-                        "关闭其余 {} 个标签（含 {} 个活跃会话）？",
+                        "关闭其余 {} 个标签页（含 {} 个活跃会话）？",
                         others.len(),
                         active_count
                     )
                 } else {
+                    let tab_word = if others.len() == 1 { "tab" } else { "tabs" };
                     format!(
-                        "Close {} other tab(s) ({} active)?",
+                        "Close {} other {tab_word} ({} active)?",
                         others.len(),
                         active_count
                     )
@@ -3964,17 +4207,19 @@ impl AppShell {
                 let detail = tr(
                     lang,
                     "Closing these tabs will terminate all active terminal or SSH sessions in them.",
-                    "关闭这些标签将终止其中所有正在运行的终端或 SSH 会话。",
+                    "关闭这些标签页将终止其中所有正在运行的终端或 SSH 会话。",
                 );
-                let answer = window.prompt(
-                    PromptLevel::Warning,
-                    &title,
-                    Some(detail),
-                    &[tr(lang, "Cancel", "取消"), tr(lang, "Close", "关闭")],
+                let answer = self.request_confirmation(
+                    ConfirmAction::new(
+                        title,
+                        tr(lang, "Close", "关闭"),
+                        ConfirmTone::Danger,
+                    )
+                    .message(detail),
                     cx,
                 );
                 cx.spawn_in(window, async move |this, cx| {
-                    if answer.await.ok() == Some(1) {
+                    if answer.await.ok() == Some(true) {
                         let _ = this.update_in(cx, |shell, window, cx| {
                             for sid in others {
                                 shell.force_close_session_tab(sid, window, cx);
@@ -4367,6 +4612,7 @@ impl Render for AppShell {
             }
             self.closing_modal = None;
         }
+        self.remote_views.sync_filter(window, cx);
         self.sync_remote_ops(window.is_visible(), cx);
         self.sync_file_conflict(window, cx);
         let palette = crate::ui_theme::UiSemanticPalette::current(cx);
@@ -4376,7 +4622,6 @@ impl Render for AppShell {
         let border_color = palette.border_strong;
         let viewport = window.viewport_size();
         let reduced = motion::reduced_motion(self.settings.reduce_motion, cx);
-        let toast_max_w = px((f32::from(viewport.width) - 28.0).clamp(240.0, 420.0));
 
         // Contextual Apple Full-Height Split View Body:
         // Left Contextual Panel (Home Group Source List | Auto-Left SFTP on SSH | Hidden on non-SSH)
@@ -4555,8 +4800,13 @@ impl Render for AppShell {
         } else if notes_page {
             page_content = page_content.child(self.render_notes_library(window, cx));
         } else if files_page {
-            let width =
-                f32::from(viewport.width) - left_rail_width_px - RIGHT_UTILITY_RAIL_WIDTH_PX;
+            let width = f32::from(viewport.width)
+                - left_rail_width_px
+                - if show_session_rail {
+                    RIGHT_UTILITY_RAIL_WIDTH_PX
+                } else {
+                    0.0
+                };
             page_content = page_content.child(self.render_file_workspace(width, cx));
         } else if recent_page {
             let width = viewport.width - px(left_rail_width_px);
@@ -4797,7 +5047,22 @@ impl Render for AppShell {
 
         let toast_active = self.toast_message.is_some();
         if toast_active {
-            self.last_toast.clone_from(&self.toast_message);
+            if self.toast_message != self.last_toast {
+                self.last_toast.clone_from(&self.toast_message);
+                let expected = self.toast_message.clone();
+                self.toast_dismiss_task = Some(cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(Duration::from_secs(4)).await;
+                    let _ = this.update(cx, |shell, cx| {
+                        if shell.toast_message == expected {
+                            shell.toast_message = None;
+                            shell.toast_dismiss_task = None;
+                            cx.notify();
+                        }
+                    });
+                }));
+            }
+        } else {
+            self.toast_dismiss_task = None;
         }
         let toast_sample = motion::presence(
             "shell-toast-motion",
@@ -4810,32 +5075,50 @@ impl Render for AppShell {
         if !toast_sample.should_render() {
             self.last_toast = None;
         }
+        let toast_right_base = if show_session_rail {
+            RIGHT_UTILITY_RAIL_WIDTH_PX + 12.0
+        } else {
+            12.0
+        };
+        let toast_max_w =
+            px((f32::from(viewport.width) - toast_right_base - 16.0).clamp(240.0, 420.0));
         if let Some(ref toast) = self.last_toast {
+            let lang = self.lang();
             root = root.child(
                 h_flex()
                     .id("pipit-toast")
                     .absolute()
                     .bottom(px(36.0))
-                    .right(px(14.0 - 16.0 * (1.0 - toast_sample.progress)))
+                    .right(px(toast_right_base - 16.0 * (1.0 - toast_sample.progress)))
                     .opacity(toast_sample.progress)
                     .max_w(toast_max_w)
                     .overflow_hidden()
                     .gap(px(8.0))
                     .px(px(12.0))
-                    .py(px(7.0))
+                    .py(px(8.0))
                     .rounded(palette.radius_control())
                     .bg(popover_bg)
                     .border_1()
                     .border_color(border_color)
                     .shadow_md()
-                    .items_start()
-                    .text_xs()
+                    .items_center()
+                    .text_size(palette.font_item())
                     .text_color(fg)
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .flex_shrink_0()
+                            .text_color(palette.info_fg)
+                            .child(Icon::new(IconName::Info).small()),
+                    )
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
                             .overflow_hidden()
+                            .whitespace_nowrap()
+                            .truncate()
                             .child(toast.clone()),
                     )
                     .child(
@@ -4844,8 +5127,10 @@ impl Render for AppShell {
                                 .ghost()
                                 .xsmall()
                                 .icon(IconName::Close)
+                                .accessibility_label(tr(lang, "Dismiss", "关闭"))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.toast_message = None;
+                                    this.toast_dismiss_task = None;
                                     cx.notify();
                                 })),
                         ),
@@ -4969,6 +5254,7 @@ fn drawer_layer(
         .w(width * progress)
         .overflow_hidden()
         .opacity(progress)
+        .when(progress > 0.0, |el| el.shadow_lg())
         .map(|el| match right_offset {
             Some(offset) => el.right(offset),
             None => el.left_0(),

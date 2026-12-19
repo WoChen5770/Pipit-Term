@@ -1,8 +1,10 @@
 use std::collections::{HashMap, HashSet};
 
-use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::button::ButtonVariants;
+use pipit_ui_controls::Button;
 use gpui_kit::component::dock::DockPlacement;
 use gpui_kit::component::input::{InputEvent, InputState};
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -12,12 +14,13 @@ use pipit_core::{
 
 use crate::actions::shortcut_label;
 use crate::i18n::tr;
+use crate::motion;
 use crate::ui_kit::{kbd_cap, small_input};
 use crate::ui_theme::UiSemanticPalette;
 
 use super::{
     ActiveContextMenu, ActiveModal, ActiveWorkspaceView, AppShell, DragPreview, PanelId, Placement,
-    host_os_icon::host_os_svg,
+    host_os_icon::host_os_image,
 };
 
 pub(crate) struct TabRename {
@@ -199,30 +202,23 @@ fn measure_tab_text(
         .width()
 }
 
-fn session_tab_chrome_width(
-    has_host_icon: bool,
-    pane_count: usize,
-    has_keyboard_badge: bool,
-) -> Pixels {
-    let mut width = 16.0 + 2.0;
-    let mut gaps = 0usize;
-    if has_host_icon {
-        width += 14.0;
-        gaps += 1;
+const INACTIVE_IP_UNDERLINE_CHARS: usize = 4;
+const ACTIVE_IP_UNDERLINE_TRIM_CHARS: usize = 2;
+
+fn session_tab_ip_underline_target_width(ip: &str, ip_width: Pixels, active: bool) -> Pixels {
+    let char_count = ip.chars().count();
+    if char_count == 0 || ip_width <= px(0.0) {
+        return px(0.0);
     }
-    width += 6.0;
-    gaps += 1;
-    if pane_count > 1 {
-        width += 20.0;
-        gaps += 1;
-    }
-    if has_keyboard_badge {
-        width += 43.0;
-        gaps += 1;
-    }
-    width += 16.0;
-    gaps += 1;
-    px(width + gaps as f32 * 5.0)
+    let active_chars = char_count
+        .saturating_sub(ACTIVE_IP_UNDERLINE_TRIM_CHARS)
+        .max(1);
+    let target_chars = if active {
+        active_chars
+    } else {
+        INACTIVE_IP_UNDERLINE_CHARS.min(active_chars)
+    };
+    (ip_width * target_chars as f32) / char_count as f32
 }
 
 #[derive(Clone, Copy)]
@@ -276,29 +272,9 @@ impl SessionTabAction {
 
 impl AppShell {
     pub(super) fn session_tab_dot(&self, meta: &SessionMetadata, p: UiSemanticPalette) -> Hsla {
-        fn is_production(value: &str) -> bool {
-            matches!(
-                value.trim().to_ascii_lowercase().as_str(),
-                "prod" | "production" | "生产"
-            )
-        }
-
         match meta.state {
             SessionState::Running if meta.destination.is_none() => p.text_faint,
-            SessionState::Running => {
-                let production = meta.group.as_deref().is_some_and(is_production)
-                    || meta
-                        .destination
-                        .as_ref()
-                        .and_then(|destination| destination.host_profile_id)
-                        .and_then(|id| self.vault.get_host(id).ok())
-                        .is_some_and(|host| host.tags.iter().any(|tag| is_production(tag)));
-                if production {
-                    p.danger_dot
-                } else {
-                    p.success_dot
-                }
-            }
+            SessionState::Running => p.success_dot,
             SessionState::Connecting => p.warning_dot,
             SessionState::Disconnected { .. } => p.danger_dot,
             SessionState::Exited { .. } => p.text_faint,
@@ -308,18 +284,41 @@ impl AppShell {
     fn session_tab_host_icon(
         &self,
         meta: &SessionMetadata,
+        palette: &UiSemanticPalette,
     ) -> Option<(AnyElement, Option<&'static str>)> {
         let host = meta
             .destination
-            .as_ref()?
-            .host_profile_id
-            .and_then(|id| self.vault.get_host(id).ok())?;
-        let (fallback_icon, system_label, color) = self.host_icon_meta(&host);
-        let mark = if let Some(data) = host_os_svg(self.host_os(&host)) {
-            svg()
-                .data(data)
+            .as_ref()
+            .and_then(|destination| destination.host_profile_id)
+            .and_then(|id| self.vault.get_host(id).ok());
+        let Some(host) = host else {
+            return (meta.protocol_label == "RDP").then(|| {
+                let image = host_os_image(pipit_core::HostOs::Windows).unwrap();
+                (
+                    img(image)
+                        .size(px(14.0))
+                        .object_fit(ObjectFit::Contain)
+                        .into_any_element(),
+                    Some("Windows"),
+                )
+            });
+        };
+        let (fallback_icon, system_label, _) = self.host_icon_meta(&host);
+        let raw_color = super::host_color::resolved_host_color(host.appearance.color, palette.accent);
+        let color = super::home_page::contrast_safe_icon_color(
+            raw_color.into(),
+            &[
+                palette.tab_active,
+                palette.title_bar,
+                palette.tab_bar,
+                palette.hover,
+            ],
+            palette.text_primary,
+        );
+        let mark = if let Some(image) = self.host_os(&host).and_then(host_os_image) {
+            img(image)
                 .size(px(14.0))
-                .text_color(color)
+                .object_fit(ObjectFit::Contain)
                 .into_any_element()
         } else {
             Icon::new(fallback_icon)
@@ -339,12 +338,14 @@ impl AppShell {
         let p = UiSemanticPalette::current(cx);
         let lang = self.lang();
         let tab_font_family = cx.theme().font_family.clone();
+        let reduced = motion::reduced_motion(self.settings.reduce_motion, cx);
+        let tab_bar_h = p.style.row_height(32.0, 30.0);
         let mut strip = h_flex()
             .id("workspace-tab-strip")
             .flex_1()
             .min_w_0()
-            .h(px(30.0))
-            .gap(px(2.0))
+            .h(tab_bar_h)
+            .gap(px(4.0))
             .overflow_x_scroll()
             .overflow_y_hidden();
 
@@ -386,9 +387,15 @@ impl AppShell {
                 ActiveWorkspaceView::Session(active_id) if tab.sessions.contains(&active_id)
             );
             let dot = self.session_tab_dot(&meta, p);
-            let host_icon = self.session_tab_host_icon(&meta);
+            let tab_color = meta
+                .tab_color
+                .or_else(|| meta.destination.as_ref().and_then(|target| self.profile_tab_color(target)))
+                .map(|color| Hsla::from(rgb(color.to_u32())))
+                .or_else(|| meta.destination.as_ref().map(|_| p.accent));
+            let host_icon = self.session_tab_host_icon(&meta, &p);
             let ip_label = session_tab_ip(&meta).map(str::to_owned);
             let title = self.session_tab_title(&meta);
+            let tooltip_title = title.clone();
             let drag_preview_label = title.clone();
             let tab_text_size = p.font_item();
             let tab_text_weight = if active {
@@ -404,24 +411,30 @@ impl AppShell {
             let keyboard_badge = (badge_index < 9 && !narrow && rename.is_none())
                 .then(|| format!("{}{}", shortcut_label("⌘", "Alt+"), badge_index + 1));
             let ip_layout = ip_label.is_some() && rename.is_none();
-            let ip_tab_basis = if let Some(ip) = ip_label.as_deref().filter(|_| ip_layout) {
-                let label_width = measure_tab_text(
+            let ip_title_layout = ip_label.filter(|_| rename.is_none()).map(|ip| {
+                let ip_width = measure_tab_text(
                     window,
                     &tab_font_family,
                     tab_text_size,
                     tab_text_weight,
-                    ip,
+                    &ip,
                 );
-                label_width
-                    + session_tab_chrome_width(
-                        host_icon.is_some(),
-                        pane_count,
-                        keyboard_badge.is_some(),
-                    )
-                    + px(2.0)
-            } else {
-                px(0.0)
-            };
+                let title_width = ip_width + px(2.0);
+                let underline = tab_color.map(|color| {
+                    let target_width = session_tab_ip_underline_target_width(&ip, ip_width, active);
+                    let animated_width = px(motion::animate_f32(
+                        SharedString::from(format!("top-tab-ip-color-width-{sid}")),
+                        f32::from(target_width),
+                        reduced,
+                        window,
+                        cx,
+                    ))
+                    .clamp(px(0.0), title_width);
+                    let left = ((title_width - animated_width) * 0.5).max(px(0.0));
+                    (color, left, animated_width)
+                });
+                (ip, title_width, underline)
+            });
 
             strip = strip.child(
                 h_flex()
@@ -436,10 +449,11 @@ impl AppShell {
                     } else {
                         96.0
                     }))
-                    .when(ip_layout, |tab| tab.flex_basis(ip_tab_basis))
+                    .when(ip_layout, |tab| tab.w_auto().flex_shrink_0())
                     .when(!ip_layout, |tab| {
                         tab.flex_1().max_w(px(if narrow { 144.0 } else { 192.0 }))
                     })
+                    .relative()
                     .h_full()
                     .px(px(8.0))
                     .gap(px(5.0))
@@ -452,11 +466,7 @@ impl AppShell {
                     } else {
                         Hsla::transparent_black()
                     })
-                    .bg(if active {
-                        p.bg_3
-                    } else {
-                        Hsla::transparent_black()
-                    })
+                    .bg(if active { p.tab_active } else { p.bg_2 })
                     .text_color(if active {
                         p.text_primary
                     } else {
@@ -466,8 +476,11 @@ impl AppShell {
                         if active {
                             style
                         } else {
-                            style.bg(p.border_hairline).text_color(p.text_primary)
+                            style.bg(p.hover).text_color(p.text_primary)
                         }
+                    })
+                    .tooltip(move |window, cx| {
+                        Tooltip::new(tooltip_title.clone()).build(window, cx)
                     })
                     .on_drag(
                         TabDrag {
@@ -480,7 +493,9 @@ impl AppShell {
                             .downcast_ref::<TabDrag>()
                             .is_some_and(|drag| drag.tab != TopTabId::Session(sid))
                     })
-                    .drag_over::<TabDrag>(move |style, _, _, _| style.bg(p.accent_soft))
+                    .drag_over::<TabDrag>(move |style, _, _, _| {
+                        style.bg(p.accent_soft).border_l_2().border_color(p.accent)
+                    })
                     .on_drop(cx.listener(move |this, drag: &TabDrag, _, cx| {
                         this.reorder_top_tab(drag.tab, TopTabId::Session(sid), cx);
                     }))
@@ -510,6 +525,17 @@ impl AppShell {
                             this.begin_tab_rename(sid, window, cx);
                         }
                     }))
+                    .when(rename.is_none(), |row| {
+                        row.child(
+                            div()
+                                .id(SharedString::from(format!("top-tab-status-{sid}")))
+                                .flex_shrink_0()
+                                .size(px(6.0))
+                                .rounded_full()
+                                .bg(dot)
+                                .test_support(),
+                        )
+                    })
                     .when_some(host_icon, |row, (mark, system_label)| {
                         row.child(
                             div()
@@ -527,17 +553,31 @@ impl AppShell {
                     })
                     .when(rename.is_none(), |row| {
                         let title_id = SharedString::from(format!("top-tab-title-{sid}"));
-                        let title_content = if let Some(ip) = ip_label {
+                        let title_content = if let Some((ip, title_width, underline)) = ip_title_layout {
                             div()
                                 .id(title_id)
-                                .flex_1()
+                                .relative()
+                                .flex_none()
+                                .w(title_width)
                                 .min_w_0()
-                                .overflow_hidden()
-                                .whitespace_nowrap()
-                                .truncate()
                                 .text_size(tab_text_size)
                                 .font_weight(tab_text_weight)
-                                .child(ip)
+                                .child(div().overflow_hidden().whitespace_nowrap().truncate().child(ip))
+                                .when_some(underline, |title, (color, left, width)| {
+                                    title.child(
+                                        div()
+                                            .id(SharedString::from(format!("top-tab-ip-color-{sid}")))
+                                            .absolute()
+                                            .left(left)
+                                            .w(width)
+                                            .top_full()
+                                            .mt(px(0.0))
+                                            .h(px(3.0))
+                                            .rounded_full()
+                                            .bg(color)
+                                            .test_support(),
+                                    )
+                                })
                                 .test_support()
                                 .into_any_element()
                         } else {
@@ -554,20 +594,32 @@ impl AppShell {
                                 .test_support()
                                 .into_any_element()
                         };
-                        row.child(div().flex_shrink_0().size(px(6.0)).rounded_full().bg(dot))
-                            .child(title_content)
+                        row.child(title_content)
                     })
                     .when_some(rename, |row, rename| {
                         row.child(div().flex_1().min_w_0().child(
                             small_input(&rename.input).aria_label(tr(
                                 lang,
                                 "Rename Tab",
-                                "重命名标签",
+                                "重命名标签页",
                             )),
                         ))
                     })
                     .when(rename.is_none() && pane_count > 1, |row| {
-                        row.child(kbd_cap(format!("{pane_count}"), false, &p))
+                        row.child(
+                            h_flex()
+                                .flex_shrink_0()
+                                .h(px(16.0))
+                                .px(px(5.0))
+                                .items_center()
+                                .justify_center()
+                                .rounded_full()
+                                .bg(p.hover)
+                                .text_size(p.font_micro())
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(p.text_muted)
+                                .child(format!("{pane_count}")),
+                        )
                     })
                     .when_some(keyboard_badge, |row, label| {
                         row.child(kbd_cap(label, false, &p))
@@ -582,11 +634,11 @@ impl AppShell {
                                     Button::new(SharedString::from(format!("top-tab-close-{sid}")))
                                         .ghost()
                                         .xsmall()
-                                        .size(px(16.0))
+                                        .size(px(24.0))
                                         .p_0()
                                         .rounded(p.radius_badge())
                                         .tab_stop(false)
-                                        .icon(Icon::new(IconName::Close).size(px(10.0)))
+                                        .icon(Icon::new(IconName::Close).size(px(12.0)))
                                         .accessibility_label(tr(lang, "Close Tab", "关闭标签页"))
                                         .on_click(cx.listener(move |this, _, window, cx| {
                                             cx.stop_propagation();
@@ -627,8 +679,9 @@ impl AppShell {
         let p = UiSemanticPalette::current(cx);
         let lang = self.lang();
         let active = self.active_view == ActiveWorkspaceView::Settings;
-        let title = tr(lang, "Preferences", "偏好设置");
+        let title = tr(lang, "Settings", "偏好设置");
         let drag_preview_label: SharedString = title.into();
+        let tooltip_title = title;
         h_flex()
             .id("top-tab-settings")
             .aria_label(title)
@@ -648,11 +701,7 @@ impl AppShell {
             } else {
                 Hsla::transparent_black()
             })
-            .bg(if active {
-                p.bg_3
-            } else {
-                Hsla::transparent_black()
-            })
+            .bg(if active { p.tab_active } else { p.bg_2 })
             .text_color(if active {
                 p.text_primary
             } else {
@@ -662,9 +711,10 @@ impl AppShell {
                 if active {
                     style
                 } else {
-                    style.bg(p.border_hairline).text_color(p.text_primary)
+                    style.bg(p.hover).text_color(p.text_primary)
                 }
             })
+            .tooltip(move |window, cx| Tooltip::new(tooltip_title).build(window, cx))
             .on_drag(
                 TabDrag {
                     tab: TopTabId::Settings,
@@ -676,7 +726,9 @@ impl AppShell {
                     .downcast_ref::<TabDrag>()
                     .is_some_and(|drag| drag.tab != TopTabId::Settings)
             })
-            .drag_over::<TabDrag>(move |style, _, _, _| style.bg(p.accent_soft))
+            .drag_over::<TabDrag>(move |style, _, _, _| {
+                style.bg(p.accent_soft).border_l_2().border_color(p.accent)
+            })
             .on_drop(cx.listener(move |this, drag: &TabDrag, _, cx| {
                 this.reorder_top_tab(drag.tab, TopTabId::Settings, cx);
             }))
@@ -699,7 +751,11 @@ impl AppShell {
             .child(
                 Icon::new(IconName::Settings)
                     .xsmall()
-                    .text_color(if active { p.accent } else { p.text_muted }),
+                    .text_color(if active {
+                        p.accent_ink(p.tab_active)
+                    } else {
+                        p.text_muted
+                    }),
             )
             .child(
                 div()
@@ -725,14 +781,14 @@ impl AppShell {
                         Button::new("top-tab-close-settings")
                             .ghost()
                             .xsmall()
-                            .size(px(16.0))
+                            .size(px(24.0))
                             .p_0()
                             .rounded(p.radius_badge())
                             .tab_stop(false)
-                            .icon(Icon::new(IconName::Close).size(px(10.0)))
+                            .icon(Icon::new(IconName::Close).size(px(12.0)))
                             .accessibility_label(tr(
                                 lang,
-                                "Close Preferences Tab",
+                                "Close Settings Tab",
                                 "关闭偏好设置标签页",
                             ))
                             .on_click(cx.listener(|this, _, window, cx| {
@@ -1051,15 +1107,16 @@ impl AppShell {
 mod tests {
     use std::sync::Arc;
 
+    use gpui_kit::component::ActiveTheme as _;
     use gpui_kit::test::{TestEventExt, TestWindowExt};
     use gpui_kit::{
-        AppContext, Bounds, MouseButton, SharedString, TestAppContext, WindowBounds, WindowOptions,
-        point, px, size,
+        AppContext, Bounds, Hsla, MouseButton, Rgba, SharedString, TestAppContext, WindowBounds,
+        WindowOptions, point, px, rgb, size,
     };
     use parking_lot::RwLock;
     use pipit_core::{
-        CoreResult, HostOs, HostProfile, ProtocolConfig, SessionDestination, SessionId,
-        SessionMetadata, SessionRegistry, SettingsStore, SshHostConfig, TerminalSize,
+        CoreResult, HostAppearance, HostOs, HostProfile, ProtocolConfig, RgbColor, SessionDestination, SessionId,
+        SessionMetadata, SessionRegistry, SessionState, SettingsStore, SshHostConfig, TerminalSize,
         TerminalTransport, TransportOutput, VaultRecordMeta,
     };
     use pipit_vault::VaultService;
@@ -1067,8 +1124,27 @@ mod tests {
 
     use super::settings_tab_open_position;
     use super::{TopTabId, format_session_tab_title, reorder_top_tabs, session_host_address};
+    use crate::shell::home_page::contrast_safe_icon_color;
     use crate::shell::{ActiveWorkspaceView, AppShell};
-    use crate::themes::ThemeRegistry;
+    use crate::themes::{ThemeRegistry, contrast_ratio};
+
+    #[test]
+    fn custom_host_icon_colors_fall_back_when_they_blend_into_the_surface() {
+        for (raw, surface, fallback) in [
+            (0xFFFFFF, 0x11151C, 0xDCE3EC),
+            (0x000000, 0xF5F6F8, 0x20242C),
+        ] {
+            let surface: Hsla = rgb(surface).into();
+            let fallback: Hsla = rgb(fallback).into();
+            let safe = contrast_safe_icon_color(rgb(raw), &[surface], fallback);
+            let fg = u32::from(Rgba::from(safe)) >> 8;
+            let bg = u32::from(Rgba::from(surface)) >> 8;
+            assert!(
+                contrast_ratio(fg, bg) >= 3.0,
+                "#{raw:06X} should not disappear on its surface"
+            );
+        }
+    }
 
     fn destination_meta(protocol: &str, address: &str, temporary_ssh: bool) -> SessionMetadata {
         let mut meta = SessionMetadata::new_terminal(SessionId::new(), "Example", protocol);
@@ -1417,7 +1493,7 @@ mod tests {
             window.pointer_move(triggered, Some(MouseButton::Left), cx);
             let preview = window.find("drag-preview");
             assert!(preview.visible());
-            assert_eq!(preview.label(), Some("Preferences"));
+            assert_eq!(preview.label(), Some("Settings"));
             let cancel = point(px(2.0), px(2.0));
             window.pointer_move(cancel, Some(MouseButton::Left), cx);
             window.pointer_up(cancel, MouseButton::Left, cx);
@@ -1609,7 +1685,10 @@ mod tests {
                 tags: Vec::new(),
                 protocol: ProtocolConfig::Ssh(SshHostConfig::new(address, 22, "root")),
                 notes: None,
-                appearance: Default::default(),
+                appearance: HostAppearance {
+                    color: Some(RgbColor::new(17, 34, 51)),
+                    ..Default::default()
+                },
             })
             .unwrap();
         let registry = Arc::new(SessionRegistry::new());
@@ -1682,6 +1761,24 @@ mod tests {
             );
             let initial_tab_width = tab.bounds().size.width;
             let initial_title_width = title.bounds().size.width;
+            let underline = window
+                .find(SharedString::from(format!("top-tab-ip-color-{id}")))
+                .bounds();
+            let palette = crate::ui_theme::UiSemanticPalette::current(cx);
+            let expected_ip_width = super::measure_tab_text(
+                window,
+                &cx.theme().font_family,
+                palette.font_item(),
+                gpui_kit::FontWeight::MEDIUM,
+                address,
+            );
+            let expected_inactive_underline =
+                super::session_tab_ip_underline_target_width(address, expected_ip_width, false);
+            assert!((underline.size.width - expected_inactive_underline).abs() <= px(1.0));
+            assert!((underline.center().x - title.bounds().center().x).abs() <= px(1.0));
+            assert_eq!(underline.top() - title.bounds().bottom(), px(0.0));
+            assert_eq!(underline.size.height, px(3.0));
+            assert!(underline.bottom() <= tab.bounds().bottom());
 
             let mut long_name_host = vault.get_host(host.meta.id).unwrap();
             long_name_host.name = "A very long host display name ".repeat(8);
@@ -1799,6 +1896,44 @@ mod tests {
             let icon = window.find(SharedString::from(format!("top-tab-host-icon-{sid}")));
             assert!(icon.visible());
             assert_eq!(icon.label(), Some("Debian"));
+            assert!(window.try_find(SharedString::from(format!("top-tab-ip-color-{sid}"))).is_some());
+            let icon_bounds = icon.bounds();
+            let title = window
+                .find(SharedString::from(format!("top-tab-title-{sid}")))
+                .bounds();
+            let palette = crate::ui_theme::UiSemanticPalette::current(cx);
+            let expected_width = super::measure_tab_text(
+                window,
+                &cx.theme().font_family,
+                palette.font_item(),
+                gpui_kit::FontWeight::MEDIUM,
+                "192.168.123.5",
+            );
+            assert!(
+                title.size.width >= expected_width,
+                "IPv4 must not be truncated: {title:?}"
+            );
+            let tab = window.find(SharedString::from(format!("top-tab-{sid}"))).bounds();
+            let close = window.find(SharedString::from(format!("top-tab-close-{sid}"))).bounds();
+            assert!(
+                tab.right() - close.right() <= px(10.0),
+                "trailing blank space must stay within tab padding"
+            );
+            shell.update(cx, |shell, _| {
+                let rdp = SessionMetadata::new_desktop(SessionId::new(), "192.0.2.3", "RDP");
+                assert_eq!(shell.session_tab_host_icon(&rdp, &palette).unwrap().1, Some("Windows"));
+            });
+            for state in [SessionState::Running, SessionState::Disconnected { reason: None }] {
+                registry.set_state(sid, state).unwrap();
+                shell.update(cx, |_, cx| cx.notify());
+                window.render_frame(cx);
+                let status = window
+                    .find(SharedString::from(format!("top-tab-status-{sid}")))
+                    .bounds();
+                assert_eq!(status.size, size(px(6.0), px(6.0)));
+                assert_eq!(icon_bounds.left() - status.right(), px(5.0));
+                assert!(icon_bounds.right() <= title.left());
+            }
             assert!(
                 window
                     .try_find(SharedString::from(format!("top-tab-host-icon-{local}")))
@@ -1871,6 +2006,257 @@ mod tests {
             meta.destination = None;
             meta.title = "zsh 1".into();
             assert_eq!(shell.read(cx).session_tab_title(&meta), "zsh 1");
+            window.remove_window();
+        })
+        .unwrap();
+    }
+
+    #[::core::prelude::v1::test]
+    fn ip_underline_target_width_uses_four_chars_inactive_and_len_minus_two_active() {
+        let assert_close = |actual: gpui_kit::Pixels, expected: gpui_kit::Pixels| {
+            assert!(
+                (actual - expected).abs() <= px(0.01),
+                "actual={actual:?} expected={expected:?}"
+            );
+        };
+        assert_close(
+            super::session_tab_ip_underline_target_width("192.168.123.254", px(150.0), false),
+            px(40.0),
+        );
+        assert_close(
+            super::session_tab_ip_underline_target_width("192.168.123.254", px(150.0), true),
+            px(130.0),
+        );
+        assert_close(
+            super::session_tab_ip_underline_target_width("192.168.123.5", px(130.0), false),
+            px(40.0),
+        );
+        assert_close(
+            super::session_tab_ip_underline_target_width("192.168.123.5", px(130.0), true),
+            px(110.0),
+        );
+        assert_close(
+            super::session_tab_ip_underline_target_width("1.1.1.1", px(70.0), false),
+            px(40.0),
+        );
+        assert_close(
+            super::session_tab_ip_underline_target_width("1.1.1.1", px(70.0), true),
+            px(50.0),
+        );
+        assert_close(
+            super::session_tab_ip_underline_target_width("::1", px(30.0), false),
+            px(10.0),
+        );
+        assert_close(
+            super::session_tab_ip_underline_target_width("::1", px(30.0), true),
+            px(10.0),
+        );
+        assert_close(
+            super::session_tab_ip_underline_target_width("::", px(20.0), false),
+            px(10.0),
+        );
+        assert_close(
+            super::session_tab_ip_underline_target_width("", px(100.0), true),
+            px(0.0),
+        );
+    }
+
+    #[gpui_kit::test]
+    fn ip_tab_underline_animates_from_four_chars_to_ip_len_minus_two_on_foreground(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(gpui_kit::init);
+        let directory = tempfile::tempdir().unwrap();
+        let settings = Arc::new(SettingsStore::open(directory.path().join("settings.json")));
+        settings
+            .update(|settings| settings.reduce_motion = false)
+            .unwrap();
+        let vault = Arc::new(VaultService::open(&directory.path().join("vault.db")).unwrap());
+        vault.initialize("test password").unwrap();
+        let address_a = "192.168.123.254";
+        let address_b = "192.168.123.5";
+        let registry = Arc::new(SessionRegistry::new());
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let (handle, shell) = cx.update(|cx| {
+            let bounds = Bounds::centered(None, size(px(1280.0), px(820.0)), cx);
+            let mut options = gpui_kit::component::TitleBar::window_options();
+            options.window_bounds = Some(WindowBounds::Windowed(bounds));
+            gpui_kit::open_window(options, cx, |window, cx| {
+                cx.new(|cx| {
+                    AppShell::new(
+                        registry.clone(),
+                        vault.clone(),
+                        settings.clone(),
+                        Arc::new(RwLock::new(ThemeRegistry::new())),
+                        runtime.handle().clone(),
+                        window,
+                        cx,
+                    )
+                })
+            })
+            .unwrap()
+        });
+        let register = |address: &str| {
+            let mut meta = SessionMetadata::new_terminal(
+                SessionId::new(),
+                format!("root@{address}: ~"),
+                "SSH",
+            );
+            meta.destination = Some(SessionDestination {
+                host_profile_id: None,
+                address: format!("root@{address}:22"),
+                temporary_ssh: true,
+            });
+            registry
+                .register_terminal(meta, Arc::new(OfflineTransport), None)
+                .unwrap()
+        };
+        let tab_a = register(address_a);
+        let tab_b = register(address_b);
+        let underline_a_id = SharedString::from(format!("top-tab-ip-color-{tab_a}"));
+        let title_a_id = SharedString::from(format!("top-tab-title-{tab_a}"));
+        let underline_b_id = SharedString::from(format!("top-tab-ip-color-{tab_b}"));
+        let title_b_id = SharedString::from(format!("top-tab-title-{tab_b}"));
+
+        let (inactive_b_width, active_b_width, inactive_a_width, active_a_width) = cx
+            .update_window(handle, |_, window, cx| {
+                shell.update(cx, |shell, cx| {
+                    let dock = shell.create_dock_area(window, cx);
+                    for id in [tab_a, tab_b] {
+                        shell.push_session_tab(crate::shell::SessionTab {
+                            id,
+                            dock_area: dock.clone(),
+                            sessions: vec![id],
+                            active_session: id,
+                        });
+                    }
+                    shell.active_session = Some(tab_a);
+                    shell.active_view = ActiveWorkspaceView::Session(tab_a);
+                    shell.dock_area = dock;
+                    cx.notify();
+                });
+                window.render_frame(cx);
+
+                let palette = crate::ui_theme::UiSemanticPalette::current(cx);
+                let font_family = cx.theme().font_family.clone();
+                let font_size = palette.font_item();
+                let inactive_a = super::session_tab_ip_underline_target_width(
+                    address_a,
+                    super::measure_tab_text(
+                        window,
+                        &font_family,
+                        font_size,
+                        gpui_kit::FontWeight::MEDIUM,
+                        address_a,
+                    ),
+                    false,
+                );
+                let active_a = super::session_tab_ip_underline_target_width(
+                    address_a,
+                    super::measure_tab_text(
+                        window,
+                        &font_family,
+                        font_size,
+                        gpui_kit::FontWeight::SEMIBOLD,
+                        address_a,
+                    ),
+                    true,
+                );
+                let inactive_b = super::session_tab_ip_underline_target_width(
+                    address_b,
+                    super::measure_tab_text(
+                        window,
+                        &font_family,
+                        font_size,
+                        gpui_kit::FontWeight::MEDIUM,
+                        address_b,
+                    ),
+                    false,
+                );
+                let active_b = super::session_tab_ip_underline_target_width(
+                    address_b,
+                    super::measure_tab_text(
+                        window,
+                        &font_family,
+                        font_size,
+                        gpui_kit::FontWeight::SEMIBOLD,
+                        address_b,
+                    ),
+                    true,
+                );
+
+                let underline_a = window.find(underline_a_id.clone()).bounds();
+                let title_a = window.find(title_a_id.clone()).bounds();
+                assert!((underline_a.size.width - active_a).abs() <= px(1.0));
+                assert!((underline_a.center().x - title_a.center().x).abs() <= px(1.0));
+
+                let underline_b = window.find(underline_b_id.clone()).bounds();
+                let title_b = window.find(title_b_id.clone()).bounds();
+                assert!((underline_b.size.width - inactive_b).abs() <= px(1.0));
+                assert!((underline_b.center().x - title_b.center().x).abs() <= px(1.0));
+
+                shell.update(cx, |shell, cx| {
+                    shell.active_session = Some(tab_b);
+                    shell.active_view = ActiveWorkspaceView::Session(tab_b);
+                    cx.notify();
+                });
+                window.render_frame(cx);
+
+                let start_b = window.find(underline_b_id.clone()).bounds();
+                assert!(
+                    (start_b.size.width - inactive_b).abs() <= px(1.0),
+                    "tab B underline should start expanding from the 4-char width: {start_b:?}"
+                );
+                (inactive_b, active_b, inactive_a, active_a)
+            })
+            .unwrap();
+
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(60));
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            let mid_b = window.find(underline_b_id.clone()).bounds();
+            let title_b = window.find(title_b_id.clone()).bounds();
+            assert!(
+                mid_b.size.width > inactive_b_width + px(1.0)
+                    && mid_b.size.width < active_b_width - px(1.0),
+                "tab B underline should widen smoothly mid-animation: mid={:?} inactive={:?} active={:?}",
+                mid_b.size.width,
+                inactive_b_width,
+                active_b_width
+            );
+            assert!((mid_b.center().x - title_b.center().x).abs() <= px(1.0));
+        })
+        .unwrap();
+
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(250));
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            let settled_b = window.find(underline_b_id.clone()).bounds();
+            let title_b = window.find(title_b_id.clone()).bounds();
+            assert!((settled_b.size.width - active_b_width).abs() <= px(1.0));
+            assert!((settled_b.center().x - title_b.center().x).abs() <= px(1.0));
+
+            let settled_a = window.find(underline_a_id.clone()).bounds();
+            let title_a = window.find(title_a_id.clone()).bounds();
+            assert!((settled_a.size.width - inactive_a_width).abs() <= px(1.0));
+            assert!((settled_a.center().x - title_a.center().x).abs() <= px(1.0));
+
+            shell.update(cx, |shell, cx| {
+                shell.settings.reduce_motion = true;
+                shell.active_session = Some(tab_a);
+                shell.active_view = ActiveWorkspaceView::Session(tab_a);
+                cx.notify();
+            });
+            window.render_frame(cx);
+            let immediate_a = window.find(underline_a_id.clone()).bounds();
+            assert!((immediate_a.size.width - active_a_width).abs() <= px(1.0));
+            let immediate_b = window.find(underline_b_id.clone()).bounds();
+            assert!((immediate_b.size.width - inactive_b_width).abs() <= px(1.0));
             window.remove_window();
         })
         .unwrap();

@@ -4,7 +4,8 @@ use std::time::Duration;
 
 use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::base::Disableable;
-use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::button::ButtonVariants;
+use pipit_ui_controls::Button;
 use gpui_kit::component::{Icon, IconName, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -18,12 +19,12 @@ use uuid::Uuid;
 use super::sftp_browser::SftpBrowser;
 use super::{ActiveContextMenu, ActiveWorkspaceView, AppShell, DragPreview, ShellAsyncMessage};
 use crate::design_tokens::{
-    FONT_CAPTION_PX, FONT_MICRO_PX, RIGHT_INSPECTOR_DEFAULT_WIDTH_PX, RIGHT_UTILITY_RAIL_WIDTH_PX,
-    SPACE_1, SPACE_2,
+    RIGHT_INSPECTOR_DEFAULT_WIDTH_PX, RIGHT_UTILITY_RAIL_WIDTH_PX, SPACE_1, SPACE_2, SPACE_3,
 };
 use crate::i18n::tr;
 use crate::ui_kit::{
-    ProgressTone, StatusChip, progress_bar, small_input, small_switch, status_chip, surface_card,
+    ConfirmAction, ConfirmTone, ProgressTone, StatusChip, progress_bar, small_input, small_switch,
+    status_chip, surface_card,
 };
 use crate::ui_theme::UiSemanticPalette;
 
@@ -82,8 +83,8 @@ impl RightRailTool {
             Self::Containers => tr(lang, "Containers and Compose", "容器与 Compose"),
             Self::Processes => tr(lang, "Processes and Ports", "进程与端口"),
             Self::Notes => tr(lang, "Notes", "笔记"),
-            Self::Snippets => tr(lang, "Snippets", "代码片段"),
-            Self::Credentials => tr(lang, "Credentials", "密钥与凭证"),
+            Self::Snippets => tr(lang, "Snippets", "快捷片段"),
+            Self::Credentials => tr(lang, "Credentials", "凭据"),
         }
     }
 
@@ -145,7 +146,7 @@ impl DrawerTab {
 
     pub fn label(self, lang: pipit_core::ResolvedLanguage) -> &'static str {
         match self {
-            Self::Sftp => "SFTP",
+            Self::Sftp => tr(lang, "Files", "文件"),
             Self::Monitor => tr(lang, "Monitor", "监控"),
             Self::Tunnels => tr(lang, "Tunnels", "隧道"),
             Self::Recordings => tr(lang, "Rec", "录像"),
@@ -597,6 +598,7 @@ impl AppShell {
         st.sftp_error = None;
         st.browser.clear_selection();
         let tx = self.async_tx.clone();
+        let lang = self.lang();
         cx.notify();
 
         self.tokio_handle.spawn(async move {
@@ -642,7 +644,12 @@ impl AppShell {
                     request_id,
                     error: match other {
                         Ok(Err(error)) => error.to_string(),
-                        _ => "Remote directory request timed out".to_owned(),
+                        _ => tr(
+                            lang,
+                            "Remote directory request timed out.",
+                            "远程目录请求超时。",
+                        )
+                        .to_owned(),
                     },
                 },
             };
@@ -687,6 +694,11 @@ impl AppShell {
         let lang = self.lang();
         let width = self.settings.clamped_sftp_width();
         let is_resizing = self.sftp_resizing.is_some();
+        let protocol = self.contextual_session()
+            .map(|id| self.sftp_drawer_session(id))
+            .and_then(|id| self.session_drawers.get(&id))
+            .and_then(|state| state.sftp.as_ref())
+            .map_or(tr(lang, "Auto", "自动"), |service| service.protocol_label());
 
         v_flex()
             .id("left-sftp-panel")
@@ -727,14 +739,16 @@ impl AppShell {
                             .gap(px(SPACE_1))
                             .items_center()
                             .child(
-                                div()
-                                    .flex_shrink_0()
-                                    .child(Icon::new(IconName::FolderOpen).xsmall()),
+                                div().flex_shrink_0().child(
+                                    Icon::new(IconName::FolderOpen)
+                                        .xsmall()
+                                        .text_color(palette.text_secondary),
+                                ),
                             )
                             .child(
                                 div()
                                     .flex_shrink_0()
-                                    .text_size(px(FONT_CAPTION_PX))
+                                    .text_size(palette.font_item())
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(palette.text_primary)
                                     .child(tr(lang, "Files", "文件")),
@@ -742,9 +756,9 @@ impl AppShell {
                             .child(
                                 div()
                                     .flex_shrink_0()
-                                    .text_size(px(FONT_MICRO_PX))
+                                    .text_size(palette.font_micro())
                                     .text_color(palette.text_muted)
-                                    .child("SFTP"),
+                                    .child(protocol),
                             ),
                     )
                     .child(
@@ -800,9 +814,16 @@ impl AppShell {
                     )
                     .child(self.render_sftp_drawer(cx)),
             )
-            .child(
+            .child({
+                let accent_line = palette.accent_line;
+                let line_bg = if is_resizing {
+                    accent_line
+                } else {
+                    transparent_black()
+                };
                 div()
                     .id("sftp-resize-handle")
+                    .group("sftp-resize-handle-group")
                     .absolute()
                     .top_0()
                     .bottom_0()
@@ -810,20 +831,24 @@ impl AppShell {
                     .w(px(6.0))
                     .occlude()
                     .cursor_col_resize()
-                    .bg(if is_resizing {
-                        palette.border_strong.opacity(0.65)
-                    } else {
-                        hsla(0.0, 0.0, 0.0, 0.0)
-                    })
-                    .hover(move |el| el.bg(palette.border_strong.opacity(0.45)))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        div()
+                            .w(px(2.0))
+                            .h_full()
+                            .bg(line_bg)
+                            .group_hover("sftp-resize-handle-group", move |s| s.bg(accent_line)),
+                    )
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|this, event: &MouseDownEvent, _, cx| {
                             cx.stop_propagation();
                             this.begin_sftp_resize(f32::from(event.position.x), cx);
                         }),
-                    ),
-            )
+                    )
+            })
     }
 
     /// Collapsible `280px` Right Inspector Drawer bound to the selected `RightRailTool`.
@@ -946,7 +971,7 @@ impl AppShell {
                                     .overflow_hidden()
                                     .whitespace_nowrap()
                                     .truncate()
-                                    .text_size(px(FONT_CAPTION_PX))
+                                    .text_size(palette.font_item())
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(palette.text_primary)
                                     .child(tool.title(lang)),
@@ -958,6 +983,7 @@ impl AppShell {
                                 .ghost()
                                 .xsmall()
                                 .icon(IconName::Close)
+                                .tooltip(tr(lang, "Close Inspector", "收起检查器"))
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.toggle_right_tool(None, cx);
                                     this.restore_workspace_focus(window, cx);
@@ -973,7 +999,6 @@ impl AppShell {
                         | RightRailTool::Processes
                         | RightRailTool::Tunnels
                         | RightRailTool::Recordings
-                        | RightRailTool::Snippets
                 ),
                 |panel| {
                     let target = self
@@ -987,9 +1012,12 @@ impl AppShell {
                         });
                     panel.child(
                         div()
-                            .px(px(10.0))
-                            .py(px(4.0))
-                            .text_xs()
+                            .w_full()
+                            .px(px(SPACE_2))
+                            .py(px(SPACE_1))
+                            .border_b_1()
+                            .border_color(palette.border_hairline)
+                            .text_size(palette.font_caption())
                             .truncate()
                             .text_color(palette.text_muted)
                             .child(target.unwrap_or_else(|| {
@@ -999,9 +1027,16 @@ impl AppShell {
                 },
             )
             .child(content_area)
-            .child(
+            .child({
+                let accent_line = palette.accent_line;
+                let line_bg = if is_resizing {
+                    accent_line
+                } else {
+                    transparent_black()
+                };
                 div()
                     .id("right-inspector-resize-handle")
+                    .group("right-inspector-resize-handle-group")
                     .absolute()
                     .top_0()
                     .bottom_0()
@@ -1009,20 +1044,26 @@ impl AppShell {
                     .w(px(6.0))
                     .occlude()
                     .cursor_col_resize()
-                    .bg(if is_resizing {
-                        palette.border_strong.opacity(0.65)
-                    } else {
-                        hsla(0.0, 0.0, 0.0, 0.0)
-                    })
-                    .hover(move |el| el.bg(palette.border_strong.opacity(0.45)))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        div()
+                            .w(px(2.0))
+                            .h_full()
+                            .bg(line_bg)
+                            .group_hover("right-inspector-resize-handle-group", move |s| {
+                                s.bg(accent_line)
+                            }),
+                    )
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|this, event: &MouseDownEvent, _, cx| {
                             cx.stop_propagation();
                             this.begin_right_inspector_resize(f32::from(event.position.x), cx);
                         }),
-                    ),
-            )
+                    )
+            })
     }
 
     fn right_tool_badge_color(
@@ -1088,50 +1129,56 @@ impl AppShell {
         let rail_btn = |tool: RightRailTool, cx: &mut Context<Self>| {
             let selected = self.is_right_tool_selected(tool);
             let badge = self.right_tool_badge_color(tool, &palette);
+            let label = tool.tooltip(lang);
+            let hover_bg = palette.hover;
+            let active_bg = palette.active_pill;
+            let active_fg = palette.active_pill_fg;
+            let idle_fg = palette.text_secondary;
+            let hover_fg = palette.text_primary;
             div()
                 .id(SharedString::from(format!("right-rail-{}", tool.id_key())))
                 .relative()
                 .flex_shrink_0()
                 .size(px(28.0))
-                .rounded(palette.radius_control())
-                .flex()
-                .items_center()
-                .justify_center()
-                .bg(if selected {
-                    palette.active_pill
-                } else {
-                    hsla(0.0, 0.0, 0.0, 0.0)
-                })
-                .text_color(if selected {
-                    palette.active_pill_fg
-                } else {
-                    palette.text_secondary
-                })
-                .hover(move |s| {
-                    if selected {
-                        s
-                    } else {
-                        s.bg(palette.hover).text_color(palette.text_primary)
-                    }
-                })
                 .child(
-                    Button::new(SharedString::from(format!(
-                        "right-rail-btn-{}",
-                        tool.id_key()
-                    )))
-                    .ghost()
-                    .xsmall()
-                    .w(px(28.0))
-                    .h(px(28.0))
-                    .icon(tool.icon())
-                    .tooltip(tool.tooltip(lang))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        let closing = this.is_right_tool_selected(tool);
-                        this.toggle_right_tool(Some(tool), cx);
-                        if closing {
-                            this.restore_workspace_focus(window, cx);
-                        }
-                    })),
+                    div()
+                        .id(SharedString::from(format!(
+                            "right-rail-btn-{}",
+                            tool.id_key()
+                        )))
+                        .role(Role::Button)
+                        .aria_label(label.clone())
+                        .size(px(28.0))
+                        .rounded(palette.radius_control())
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor_pointer()
+                        .bg(if selected {
+                            active_bg
+                        } else {
+                            transparent_black()
+                        })
+                        .text_color(if selected { active_fg } else { idle_fg })
+                        .hover(move |s| {
+                            if selected {
+                                s.bg(active_bg)
+                            } else {
+                                s.bg(hover_bg).text_color(hover_fg)
+                            }
+                        })
+                        .tooltip(move |window, cx| {
+                            gpui_kit::component::tooltip::Tooltip::new(label.clone())
+                                .build(window, cx)
+                        })
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            let closing = this.is_right_tool_selected(tool);
+                            this.toggle_right_tool(Some(tool), cx);
+                            if closing {
+                                this.restore_workspace_focus(window, cx);
+                            }
+                        }))
+                        .child(Icon::new(tool.icon()).xsmall()),
                 )
                 .when_some(badge, |el, dot_color| {
                     el.child(
@@ -1143,8 +1190,9 @@ impl AppShell {
                             .absolute()
                             .top(px(2.0))
                             .right(px(2.0))
-                            .size(px(8.0))
+                            .size(px(9.0))
                             .rounded_full()
+                            .bg(palette.sidebar)
                             .flex()
                             .items_center()
                             .justify_center()
@@ -1159,8 +1207,8 @@ impl AppShell {
                 .flex_shrink_0()
                 .w(px(18.0))
                 .h(px(1.0))
-                .my(px(4.0))
-                .bg(palette.border_subtle)
+                .my(px(SPACE_1))
+                .bg(palette.border_hairline)
         };
 
         let mut rail = v_flex()
@@ -1172,9 +1220,9 @@ impl AppShell {
             .overflow_y_scroll()
             .bg(palette.sidebar)
             .border_l_1()
-            .border_color(palette.border_subtle)
-            .py(px(8.0))
-            .gap(px(6.0))
+            .border_color(palette.border_hairline)
+            .py(px(SPACE_2))
+            .gap(px(SPACE_1))
             .items_center();
 
         if !session_tools.is_empty() {
@@ -1246,7 +1294,7 @@ impl AppShell {
                                     .justify_center()
                                     .cursor_pointer()
                                     .overflow_hidden()
-                                    .text_xs()
+                                    .text_size(palette.font_caption())
                                     .font_weight(if selected {
                                         FontWeight::SEMIBOLD
                                     } else {
@@ -1255,7 +1303,7 @@ impl AppShell {
                                     .bg(if selected {
                                         palette.active_pill
                                     } else {
-                                        hsla(0.0, 0.0, 0.0, 0.0)
+                                        transparent_black()
                                     })
                                     .text_color(if selected {
                                         palette.active_pill_fg
@@ -1319,7 +1367,7 @@ impl AppShell {
                         .flex_shrink_0()
                         .px(px(10.0))
                         .pb(px(8.0))
-                        .text_xs()
+                        .text_size(palette.font_caption())
                         .text_color(muted)
                         .child(tr(lang, "No active session.", "当前无活跃会话。")),
                 )
@@ -1353,7 +1401,7 @@ impl AppShell {
             return v_flex()
                 .w_full()
                 .min_w_0()
-                .text_xs()
+                .text_size(palette.font_caption())
                 .text_color(muted)
                 .child(tr(
                     lang,
@@ -1367,7 +1415,7 @@ impl AppShell {
             return v_flex()
                 .w_full()
                 .min_w_0()
-                .text_xs()
+                .text_size(palette.font_caption())
                 .text_color(muted)
                 .child(tr(
                     lang,
@@ -1381,7 +1429,7 @@ impl AppShell {
             return v_flex()
                 .w_full()
                 .min_w_0()
-                .text_xs()
+                .text_size(palette.font_caption())
                 .text_color(muted)
                 .child(tr(
                     lang,
@@ -1430,21 +1478,37 @@ impl AppShell {
             super::sftp_browser::effective_sftp_columns(columns, panel_width);
 
         let mut list = v_flex().w_full().min_w_0().gap(px(2.0));
+        let row_h = palette.style.row_height(28.0, 24.0);
+        let active_pill = palette.active_pill;
         if st.sftp_navigation.pending.is_some() {
-            list = list.child(div().text_xs().text_color(muted).child(tr(
-                lang,
-                "Loading remote directory...",
-                "正在加载远程目录...",
-            )));
+            list = list.child(
+                div()
+                    .text_size(palette.font_caption())
+                    .text_color(muted)
+                    .child(tr(
+                        lang,
+                        "Loading remote directory…",
+                        "正在加载远程目录…",
+                    )),
+            );
         } else if let Some(ref err) = st.sftp_error {
             list = list.child(
                 div()
                     .w_full()
                     .min_w_0()
-                    .text_xs()
+                    .text_size(palette.font_caption())
                     .text_color(palette.danger_fg)
                     .child(err.clone()),
             );
+            if st.sftp.is_none() {
+                list = list.child(
+                    div().w_full().min_w_0().text_size(palette.font_caption())
+                        .text_color(palette.text_muted)
+                        .child(tr(lang,
+                            "SFTP and SCP were both unavailable. SCP requires an existing scp command and a compatible shell; no server packages are installed automatically.",
+                            "SFTP 和 SCP 均不可用。SCP 需要主机已有 scp 命令和兼容的 Shell；不会自动安装服务。")),
+                );
+            }
         } else {
             if cwd != "/" {
                 let up_dir = parent_dir.clone();
@@ -1453,7 +1517,7 @@ impl AppShell {
                         .id("sftp-ent-parent")
                         .w_full()
                         .min_w_0()
-                        .h(px(28.0))
+                        .h(row_h)
                         .overflow_hidden()
                         .px(px(SPACE_2))
                         .gap(px(SPACE_1))
@@ -1480,17 +1544,19 @@ impl AppShell {
                                 )
                                 .child(
                                     div()
-                                        .text_xs()
+                                        .text_size(palette.font_item())
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(fg)
                                         .child(".."),
                                 ),
                         )
-                        .child(div().flex_shrink_0().text_xs().text_color(muted).child(tr(
-                            lang,
-                            "Parent",
-                            "上级目录",
-                        )))
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .text_size(palette.font_caption())
+                                .text_color(muted)
+                                .child(tr(lang, "Parent", "上级目录")),
+                        )
                         .test_support(),
                 );
             }
@@ -1498,8 +1564,8 @@ impl AppShell {
                 list = list.child(
                     div()
                         .px(px(6.0))
-                        .py(px(4.0))
-                        .text_xs()
+                        .py(px(SPACE_1))
+                        .text_size(palette.font_caption())
                         .text_color(muted)
                         .child(if st.sftp_entries.is_empty() {
                             tr(lang, "(Empty directory)", "（空目录）")
@@ -1533,14 +1599,14 @@ impl AppShell {
                         .id(SharedString::from(format!("sftp-ent-{}", entry.path)))
                         .w_full()
                         .min_w_0()
-                        .h(px(28.0))
+                        .h(row_h)
                         .overflow_hidden()
                         .px(px(SPACE_2))
                         .gap(px(SPACE_1))
                         .rounded(palette.radius_control())
                         .items_center()
                         .cursor_pointer()
-                        .when(is_selected, |el| el.bg(palette.active_pill))
+                        .when(is_selected, |el| el.bg(active_pill))
                         .when(workspace, |el| {
                             el.on_drag(
                                 super::file_workspace::RemoteDrag {
@@ -1557,7 +1623,13 @@ impl AppShell {
                                 },
                             )
                         })
-                        .hover(move |s| s.bg(hover_bg))
+                        .hover(move |s| {
+                            if is_selected {
+                                s.bg(active_pill)
+                            } else {
+                                s.bg(hover_bg)
+                            }
+                        })
                         .on_mouse_down(
                             MouseButton::Right,
                             cx.listener(move |this, event: &MouseDownEvent, window, cx| {
@@ -1626,7 +1698,7 @@ impl AppShell {
                                         .overflow_hidden()
                                         .whitespace_nowrap()
                                         .truncate()
-                                        .text_xs()
+                                        .text_size(palette.font_item())
                                         .text_color(fg)
                                         .child(entry.name.clone()),
                                 ),
@@ -1640,7 +1712,8 @@ impl AppShell {
                                     .child(
                                         div()
                                             .whitespace_nowrap()
-                                            .text_xs()
+                                            .font_family(crate::actions::ui_mono_font())
+                                            .text_size(palette.font_caption())
                                             .text_color(muted)
                                             .child(size_str),
                                     ),
@@ -1651,12 +1724,13 @@ impl AppShell {
                                 h_flex()
                                     .w(px(super::sftp_browser::SFTP_COL_MODE_WIDTH))
                                     .flex_shrink_0()
-                                    .justify_end()
+                                    .justify_center()
                                     .child(
                                         div()
                                             .whitespace_nowrap()
                                             .font_family(crate::actions::ui_mono_font())
-                                            .text_xs()
+                                            .font_features(super::sftp_browser::tabular_features())
+                                            .text_size(palette.font_caption())
                                             .text_color(muted)
                                             .child(mode_str),
                                     ),
@@ -1672,7 +1746,7 @@ impl AppShell {
                                         div()
                                             .whitespace_nowrap()
                                             .font_family(crate::actions::ui_mono_font())
-                                            .text_xs()
+                                            .text_size(palette.font_caption())
                                             .text_color(muted)
                                             .child(mtime_str),
                                     ),
@@ -1684,14 +1758,18 @@ impl AppShell {
         }
 
         let drop_directory = cwd.clone();
+        let accent_line = palette.accent_line;
         v_flex()
             .id("sftp-transfer-drop")
             .w_full()
             .min_w_0()
             .gap(px(6.0))
+            .rounded(palette.radius_control())
             .when(can_transfer && !workspace, |element| {
                 element
-                    .drag_over::<ExternalPaths>(move |style, _, _, _| style.bg(hover_bg))
+                    .drag_over::<ExternalPaths>(move |style, _, _, _| {
+                        style.bg(hover_bg).border_1().border_color(accent_line)
+                    })
                     .on_drop(cx.listener(move |this, paths: &ExternalPaths, _, cx| {
                         this.drop_sftp_upload(sid, &drop_directory, paths.paths().to_vec(), cx);
                     }))
@@ -1710,33 +1788,38 @@ impl AppShell {
         let lang = self.lang();
         let fg = palette.text_primary;
         let muted = palette.text_muted;
-        let border = palette.border_subtle;
 
         let Some(sid) = self.contextual_session() else {
             return v_flex().w_full().min_w_0().gap(px(6.0)).child(
-                div().text_xs().text_color(muted).child(tr(
-                    lang,
-                    "Open an SSH session to inspect remote host telemetry.",
-                    "请先打开一个 SSH 会话以查看远程主机监控指标。",
-                )),
+                div()
+                    .text_size(palette.font_caption())
+                    .text_color(muted)
+                    .child(tr(
+                        lang,
+                        "Open an SSH session to inspect remote host telemetry.",
+                        "请先打开一个 SSH 会话以查看远程主机监控指标。",
+                    )),
             );
         };
 
         let Some(mon) = self.remote_views.monitors.view(sid) else {
             return v_flex().w_full().min_w_0().gap(px(6.0)).child(
-                div().text_xs().text_color(muted).child(tr(
-                    lang,
-                    "Remote Host Monitor requires an active SSH session.",
-                    "远程主机监控需要活跃的 SSH 会话。",
-                )),
+                div()
+                    .text_size(palette.font_caption())
+                    .text_color(muted)
+                    .child(tr(
+                        lang,
+                        "Remote Host Monitor requires an active SSH session.",
+                        "远程主机监控需要活跃的 SSH 会话。",
+                    )),
             );
         };
 
         let (status_label, status_tone) = match &mon.status {
-            MonitorStatus::Unsupported => (tr(lang, "UNSUPPORTED", "不支持"), StatusChip::Neutral),
-            MonitorStatus::Error(_) => (tr(lang, "ERROR", "错误"), StatusChip::Error),
-            _ if mon.samples.is_empty() => (tr(lang, "WAITING", "采样中"), StatusChip::Neutral),
-            _ => (tr(lang, "LIVE", "实时"), StatusChip::Ok),
+            MonitorStatus::Unsupported => (tr(lang, "Unsupported", "不支持"), StatusChip::Neutral),
+            MonitorStatus::Error(_) => (tr(lang, "Error", "错误"), StatusChip::Error),
+            _ if mon.samples.is_empty() => (tr(lang, "Waiting", "采样中"), StatusChip::Neutral),
+            _ => (tr(lang, "Live", "实时"), StatusChip::Ok),
         };
 
         let status_bar = h_flex()
@@ -1764,7 +1847,7 @@ impl AppShell {
                 .w_full()
                 .min_w_0()
                 .gap(px(6.0))
-                .text_xs()
+                .text_size(palette.font_caption())
                 .text_color(muted)
                 .child(tr(
                     lang,
@@ -1779,8 +1862,8 @@ impl AppShell {
                 .bg(palette.danger_bg)
                 .border_1()
                 .border_color(palette.danger_fg.opacity(0.45))
-                .gap(px(4.0))
-                .text_xs()
+                .gap(px(SPACE_1))
+                .text_size(palette.font_caption())
                 .text_color(palette.danger_fg)
                 .child(format!("{}: {err}", tr(lang, "Monitor error", "监控错误"))),
             _ => {
@@ -1804,17 +1887,25 @@ impl AppShell {
                     0.0
                 };
 
-                // Obsidian Aurora gauge: card row with a 5px gradient meter. Hairline border only.
+                // Unified recessed sub-card style for all 4 telemetry blocks (no nested shadows).
+                let sub_card = || {
+                    v_flex()
+                        .w_full()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .p(px(SPACE_2))
+                        .rounded(palette.radius_control())
+                        .bg(palette.bg_2)
+                        .border_1()
+                        .border_color(palette.border_hairline)
+                };
                 let gauge = |label: &str, value_str: String, pct: f32| {
                     let tone = if pct >= 90.0 {
                         ProgressTone::Error
                     } else {
                         ProgressTone::Default
                     };
-                    surface_card(&palette)
-                        .w_full()
-                        .min_w_0()
-                        .p(px(SPACE_2))
+                    sub_card()
                         .gap(px(SPACE_1))
                         .child(
                             h_flex()
@@ -1829,7 +1920,7 @@ impl AppShell {
                                         .overflow_hidden()
                                         .whitespace_nowrap()
                                         .truncate()
-                                        .text_size(px(FONT_CAPTION_PX))
+                                        .text_size(palette.font_caption())
                                         .text_color(palette.text_secondary)
                                         .child(label.to_string()),
                                 )
@@ -1838,7 +1929,7 @@ impl AppShell {
                                         .flex_shrink_0()
                                         .whitespace_nowrap()
                                         .font_family(crate::actions::ui_mono_font())
-                                        .text_size(px(FONT_CAPTION_PX))
+                                        .text_size(palette.font_caption())
                                         .text_color(palette.text_primary)
                                         .child(value_str),
                                 ),
@@ -1852,17 +1943,17 @@ impl AppShell {
                         .w_full()
                         .items_center()
                         .justify_center()
-                        .px(px(8.0))
+                        .px(px(SPACE_2))
                         .rounded(palette.radius_control())
-                        .bg(palette.card)
+                        .bg(palette.bg_2)
                         .border_1()
-                        .border_color(border)
-                        .text_xs()
+                        .border_color(palette.border_hairline)
+                        .text_size(palette.font_caption())
                         .text_color(muted)
                         .child(tr(
                             lang,
-                            "Waiting for CPU telemetry samples...",
-                            "正在等待 CPU 监控采样数据...",
+                            "Waiting for CPU telemetry samples…",
+                            "正在等待 CPU 监控采样数据…",
                         ))
                         .into_any_element()
                 } else {
@@ -1872,11 +1963,11 @@ impl AppShell {
                         .overflow_hidden()
                         .items_end()
                         .gap(px(2.0))
-                        .p(px(4.0))
+                        .p(px(SPACE_1))
                         .rounded(palette.radius_control())
-                        .bg(palette.card)
+                        .bg(palette.bg_2)
                         .border_1()
-                        .border_color(border)
+                        .border_color(palette.border_hairline)
                         .children(samples.iter().rev().take(30).rev().map(|s| {
                             let h = (s.cpu_percent / 100.0).clamp(0.08, 1.0);
                             div()
@@ -1894,7 +1985,7 @@ impl AppShell {
                     .gap(px(SPACE_2))
                     .child(gauge(
                         &format!("CPU · {}", tr(lang, "load", "负载")),
-                        format!("{cpu:.1}%  ·  {load:.2}"),
+                        format!("{cpu:.1}% · {load:.2}"),
                         cpu,
                     ))
                     .child(sparkline)
@@ -1910,40 +2001,37 @@ impl AppShell {
                         disk,
                     ))
                     .child(
-                        h_flex()
-                            .w_full()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .gap(px(SPACE_2))
-                            .px(px(SPACE_2))
-                            .py(px(6.0))
-                            .rounded(palette.radius_control())
-                            .bg(palette.bg_4)
-                            .justify_between()
-                            .items_center()
-                            .child(
-                                div()
-                                    .flex_shrink_0()
-                                    .whitespace_nowrap()
-                                    .text_size(px(FONT_CAPTION_PX))
-                                    .text_color(palette.text_muted)
-                                    .child(tr(lang, "Network", "网络")),
-                            )
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .overflow_hidden()
-                                    .whitespace_nowrap()
-                                    .truncate()
-                                    .font_family(crate::actions::ui_mono_font())
-                                    .text_size(px(FONT_CAPTION_PX))
-                                    .text_color(fg)
-                                    .child(format!(
-                                        "↓ {}/s  ↑ {}/s",
-                                        format_bytes(rx),
-                                        format_bytes(tx)
-                                    )),
-                            ),
+                        sub_card().child(
+                            h_flex()
+                                .w_full()
+                                .min_w_0()
+                                .gap(px(SPACE_2))
+                                .justify_between()
+                                .items_center()
+                                .child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .whitespace_nowrap()
+                                        .text_size(palette.font_caption())
+                                        .text_color(palette.text_secondary)
+                                        .child(tr(lang, "Network", "网络")),
+                                )
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .overflow_hidden()
+                                        .whitespace_nowrap()
+                                        .truncate()
+                                        .font_family(crate::actions::ui_mono_font())
+                                        .text_size(palette.font_caption())
+                                        .text_color(fg)
+                                        .child(format!(
+                                            "↑ {}/s ↓ {}/s",
+                                            format_bytes(tx),
+                                            format_bytes(rx)
+                                        )),
+                                ),
+                        ),
                     )
             }
         };
@@ -2002,7 +2090,7 @@ impl AppShell {
                         "Set a Master Password to save and manage port forwarding tunnel rules.",
                         "设置主密码后即可保存与管理端口转发隧道规则。",
                     ),
-                    tr(lang, "Set Master Password", "设置主密码"),
+                    tr(lang, "Set Master Password", "设置密码"),
                 ),
                 VaultStatus::Locked | VaultStatus::Unlocked => (
                     tr(lang, "Workspace is Locked", "工作台已锁定"),
@@ -2011,30 +2099,37 @@ impl AppShell {
                         "Unlock the workspace to view saved tunnel rules or create new port forwards.",
                         "解锁工作台以查看已保存的隧道规则或创建新的端口转发。",
                     ),
-                    tr(lang, "Unlock Workspace", "解锁工作台"),
+                    tr(lang, "Unlock Workspace", "解锁"),
                 ),
             };
             return v_flex()
                 .w_full()
                 .min_w_0()
-                .p(px(10.0))
+                .p(px(SPACE_3))
                 .rounded(palette.radius_control())
-                .bg(palette.card)
+                .bg(palette.bg_2)
                 .border_1()
-                .border_color(border)
-                .gap(px(8.0))
+                .border_color(palette.border_hairline)
+                .gap(px(SPACE_2))
                 .child(
                     div()
-                        .text_xs()
+                        .text_size(palette.font_item())
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(fg)
                         .child(title),
                 )
-                .child(div().text_xs().text_color(muted).child(hint))
+                .child(
+                    div()
+                        .text_size(palette.font_caption())
+                        .line_height(palette.style.line_height(17.0))
+                        .text_color(muted)
+                        .child(hint),
+                )
                 .child(
                     Button::new("tun-vault-unlock-btn")
                         .primary()
                         .small()
+                        .w_full()
                         .label(action_label)
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.open_vault_modal(window, cx);
@@ -2074,11 +2169,16 @@ impl AppShell {
                     )
                 });
         if rules.is_empty() {
-            list = list.child(div().text_xs().text_color(muted).child(tr(
-                lang,
-                "No saved tunnel rules yet. Create a Local (-L) forward below.",
-                "暂无已保存隧道规则，可在下方创建本地转发 (-L)。",
-            )));
+            list = list.child(
+                div()
+                    .text_size(palette.font_caption())
+                    .text_color(muted)
+                    .child(tr(
+                        lang,
+                        "No saved tunnel rules yet. Create a Local (-L) forward below.",
+                        "暂无已保存隧道规则，可在下方创建本地转发 (-L)。",
+                    )),
+            );
         } else {
             for rule in rules {
                 let rid = rule.meta.id;
@@ -2107,17 +2207,20 @@ impl AppShell {
                 let rule_clone = rule.clone();
                 let conn_c = conn_opt.clone();
 
+                let rule_name_prompt = rule.name.clone();
+                let danger_fg = palette.danger_fg;
+                let danger_bg = palette.danger_bg;
                 list = list.child(
                     v_flex()
                         .w_full()
                         .min_w_0()
                         .overflow_hidden()
-                        .p(px(8.0))
+                        .p(px(SPACE_2))
                         .rounded(palette.radius_control())
-                        .bg(palette.card)
+                        .bg(palette.bg_2)
                         .border_1()
-                        .border_color(border)
-                        .gap(px(4.0))
+                        .border_color(palette.border_hairline)
+                        .gap(px(SPACE_1))
                         .child(
                             h_flex()
                                 .w_full()
@@ -2132,7 +2235,7 @@ impl AppShell {
                                         .overflow_hidden()
                                         .whitespace_nowrap()
                                         .truncate()
-                                        .text_xs()
+                                        .text_size(palette.font_item())
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(fg)
                                         .child(rule.name.clone()),
@@ -2199,25 +2302,67 @@ impl AppShell {
                                             )),
                                         )
                                         .child(
-                                            Button::new(SharedString::from(format!(
-                                                "tun-del-{rid}"
-                                            )))
-                                            .ghost()
-                                            .xsmall()
-                                            .icon(IconName::Delete)
-                                            .tooltip(tr(lang, "Delete Rule", "删除规则"))
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                if let Some(st) = sid.and_then(|sid| this.session_drawers.get(&sid)) {
-                                                    st.tunnel_manager.stop_tunnel(rid);
-                                                }
-                                                if let Err(e) = this.vault.delete_tunnel(rid) {
-                                                    this.toast_message = Some(format!(
-                                                        "{}: {e}",
-                                                        tr(this.lang(), "Failed to delete tunnel", "删除隧道失败")
-                                                    ));
-                                                }
-                                                cx.notify();
-                                            })),
+                                            div()
+                                                .rounded(palette.radius_control_inner())
+                                                .hover(move |s| s.bg(danger_bg))
+                                                .child(
+                                                    Button::new(SharedString::from(format!(
+                                                        "tun-del-{rid}"
+                                                    )))
+                                                    .ghost()
+                                                    .xsmall()
+                                                    .icon(
+                                                        Icon::new(IconName::Delete)
+                                                            .xsmall()
+                                                            .text_color(danger_fg),
+                                                    )
+                                                    .tooltip(tr(lang, "Delete Rule", "删除规则"))
+                                                    .on_click(cx.listener(
+                                                        move |this, _, _, cx| {
+                                                            let lang = this.lang();
+                                                            let answer = this.request_confirmation(
+                                                                ConfirmAction::new(
+                                                                    tr(
+                                                                        lang,
+                                                                        "Delete this tunnel rule?",
+                                                                        "删除此隧道规则？",
+                                                                    ),
+                                                                    tr(lang, "Delete", "删除"),
+                                                                    ConfirmTone::Danger,
+                                                                )
+                                                                .code(rule_name_prompt.clone()),
+                                                                cx,
+                                                            );
+                                                            cx.spawn(async move |this, cx| {
+                                                                if answer.await.ok() != Some(true) {
+                                                                    return;
+                                                                }
+                                                                let _ = this.update(cx, |this, cx| {
+                                                                    if let Some(st) = sid.and_then(|sid| {
+                                                                        this.session_drawers.get(&sid)
+                                                                    }) {
+                                                                        st.tunnel_manager
+                                                                            .stop_tunnel(rid);
+                                                                    }
+                                                                    if let Err(e) =
+                                                                        this.vault.delete_tunnel(rid)
+                                                                    {
+                                                                        this.toast_message = Some(format!(
+                                                                            "{}: {e}",
+                                                                            tr(
+                                                                                this.lang(),
+                                                                                "Failed to delete tunnel",
+                                                                                "删除隧道失败"
+                                                                            )
+                                                                        ));
+                                                                    }
+                                                                    cx.notify();
+                                                                });
+                                                            })
+                                                            .detach();
+                                                        },
+                                                    )),
+                                                ),
                                         ),
                                 ),
                         )
@@ -2227,7 +2372,8 @@ impl AppShell {
                                 .overflow_hidden()
                                 .whitespace_nowrap()
                                 .truncate()
-                                .text_xs()
+                                .font_family(crate::actions::ui_mono_font())
+                                .text_size(palette.font_caption())
                                 .text_color(muted)
                                 .child(summary),
                         )
@@ -2239,7 +2385,7 @@ impl AppShell {
                                     .items_center()
                                     .gap(px(6.0))
                                     .child(status_chip(
-                                        tr(lang, "ACTIVE", "运行中"),
+                                        tr(lang, "Active", "运行中"),
                                         StatusChip::Ok,
                                         &palette,
                                     ))
@@ -2251,7 +2397,7 @@ impl AppShell {
                                             .whitespace_nowrap()
                                             .truncate()
                                             .font_family(crate::actions::ui_mono_font())
-                                            .text_size(px(FONT_MICRO_PX))
+                                            .text_size(palette.font_micro())
                                             .text_color(palette.success_fg)
                                             .child(format!(
                                                 "{} · ↑ {} ↓ {}",
@@ -2279,15 +2425,22 @@ impl AppShell {
                         .gap(px(6.0))
                         .child(
                             div()
-                                .text_xs()
+                                .text_size(palette.font_caption())
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(muted)
-                                .child(tr(lang, "QUICK LOCAL FORWARD (-L)", "快速本地转发 (-L)")),
+                                .child(tr(lang, "Quick Local Forward (-L)", "快速本地转发 (-L)")),
                         )
                         .child(
-                            div()
+                            v_flex()
                                 .w_full()
                                 .min_w_0()
+                                .gap(px(2.0))
+                                .child(
+                                    div()
+                                        .text_size(palette.font_micro())
+                                        .text_color(muted)
+                                        .child(tr(lang, "Rule Name", "规则名称")),
+                                )
                                 .child(small_input(&self.tunnel_name_input)),
                         )
                         .child(
@@ -2296,15 +2449,29 @@ impl AppShell {
                                 .min_w_0()
                                 .gap(px(6.0))
                                 .child(
-                                    div()
+                                    v_flex()
                                         .w(px(84.0))
                                         .flex_shrink_0()
+                                        .gap(px(2.0))
+                                        .child(
+                                            div()
+                                                .text_size(palette.font_micro())
+                                                .text_color(muted)
+                                                .child(tr(lang, "Local Port", "本地端口")),
+                                        )
                                         .child(small_input(&self.tunnel_local_port_input)),
                                 )
                                 .child(
-                                    div()
+                                    v_flex()
                                         .flex_1()
                                         .min_w_0()
+                                        .gap(px(2.0))
+                                        .child(
+                                            div()
+                                                .text_size(palette.font_micro())
+                                                .text_color(muted)
+                                                .child(tr(lang, "Remote Address", "远程地址")),
+                                        )
                                         .child(small_input(&self.tunnel_remote_addr_input)),
                                 ),
                         )
@@ -2312,7 +2479,8 @@ impl AppShell {
                             Button::new("tun-add-btn")
                                 .primary()
                                 .small()
-                                .label(tr(lang, "Save Tunnel Rule", "保存隧道规则"))
+                                .w_full()
+                                .label(tr(lang, "Save Tunnel Rule", "保存规则"))
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     let name =
                                         this.tunnel_name_input.read(cx).value().trim().to_string();
@@ -2399,7 +2567,6 @@ impl AppShell {
         let lang = self.lang();
         let fg = palette.text_primary;
         let muted = palette.text_muted;
-        let border = palette.border_subtle;
         let recording = self.is_active_session_recording();
 
         let rec_dir = self.recordings_directory.clone();
@@ -2414,13 +2581,19 @@ impl AppShell {
         files.sort();
         files.reverse();
 
+        let rec_shortcut = crate::actions::shortcut_label("⌘⇧R", "Ctrl+Shift+R");
         let mut list = v_flex().w_full().min_w_0().gap(px(6.0));
         if files.is_empty() {
-            list = list.child(div().text_xs().text_color(muted).child(tr(
-                lang,
-                "No local .cast recordings yet. Press ⌘⇧R to record.",
-                "暂无本地 .cast 录像文件，按 ⌘⇧R 开始录制。",
-            )));
+            list = list.child(
+                div()
+                    .text_size(palette.font_caption())
+                    .text_color(muted)
+                    .child(if lang.is_zh() {
+                        format!("暂无本地 .cast 录像文件，按 {rec_shortcut} 开始录制。")
+                    } else {
+                        format!("No local .cast recordings yet. Press {rec_shortcut} to record.")
+                    }),
+            );
         } else {
             for path in files.into_iter().take(20) {
                 let fname = path
@@ -2433,6 +2606,9 @@ impl AppShell {
                     .unwrap_or_default();
                 let p_play = path.clone();
                 let p_del = path.clone();
+                let fname_prompt = fname.clone();
+                let danger_fg = palette.danger_fg;
+                let danger_bg = palette.danger_bg;
 
                 list = list.child(
                     h_flex()
@@ -2440,11 +2616,11 @@ impl AppShell {
                         .min_w_0()
                         .overflow_hidden()
                         .gap(px(6.0))
-                        .p(px(7.0))
+                        .p(px(SPACE_2))
                         .rounded(palette.radius_control())
-                        .bg(palette.card)
+                        .bg(palette.bg_2)
                         .border_1()
-                        .border_color(border)
+                        .border_color(palette.border_hairline)
                         .items_center()
                         .justify_between()
                         .child(
@@ -2459,7 +2635,7 @@ impl AppShell {
                                         .overflow_hidden()
                                         .whitespace_nowrap()
                                         .truncate()
-                                        .text_xs()
+                                        .text_size(palette.font_item())
                                         .text_color(fg)
                                         .child(fname.clone()),
                                 )
@@ -2467,7 +2643,7 @@ impl AppShell {
                                     col.child(
                                         div()
                                             .font_family(crate::actions::ui_mono_font())
-                                            .text_size(px(FONT_MICRO_PX))
+                                            .text_size(palette.font_micro())
                                             .text_color(muted)
                                             .child(size_label),
                                     )
@@ -2476,7 +2652,7 @@ impl AppShell {
                         .child(
                             h_flex()
                                 .flex_shrink_0()
-                                .gap(px(4.0))
+                                .gap(px(SPACE_1))
                                 .child(
                                     Button::new(SharedString::from(format!("rec-play-{fname}")))
                                         .ghost()
@@ -2489,15 +2665,64 @@ impl AppShell {
                                         })),
                                 )
                                 .child(
-                                    Button::new(SharedString::from(format!("rec-del-{fname}")))
-                                        .ghost()
-                                        .xsmall()
-                                        .icon(IconName::Delete)
-                                        .tooltip(tr(lang, "Delete Recording", "删除录像"))
-                                        .on_click(cx.listener(move |_, _, _, cx| {
-                                            let _ = std::fs::remove_file(&p_del);
-                                            cx.notify();
-                                        })),
+                                    div()
+                                        .rounded(palette.radius_control_inner())
+                                        .hover(move |s| s.bg(danger_bg))
+                                        .child(
+                                            Button::new(SharedString::from(format!(
+                                                "rec-del-{fname}"
+                                            )))
+                                            .ghost()
+                                            .xsmall()
+                                            .icon(
+                                                Icon::new(IconName::Delete)
+                                                    .xsmall()
+                                                    .text_color(danger_fg),
+                                            )
+                                            .tooltip(tr(lang, "Delete Recording", "删除录像"))
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                let lang = this.lang();
+                                                let answer = this.request_confirmation(
+                                                    ConfirmAction::new(
+                                                        tr(
+                                                            lang,
+                                                            "Delete this recording?",
+                                                            "删除此录像？",
+                                                        ),
+                                                        tr(lang, "Delete", "删除"),
+                                                        ConfirmTone::Danger,
+                                                    )
+                                                    .message(tr(
+                                                        lang,
+                                                        "This will permanently remove the local .cast file.",
+                                                        "此操作将永久删除本地 .cast 文件。",
+                                                    ))
+                                                    .code(fname_prompt.clone()),
+                                                    cx,
+                                                );
+                                                let path = p_del.clone();
+                                                cx.spawn(async move |this, cx| {
+                                                    if answer.await.ok() != Some(true) {
+                                                        return;
+                                                    }
+                                                    let result = std::fs::remove_file(&path);
+                                                    let _ = this.update(cx, |this, cx| {
+                                                        if let Err(err) = result {
+                                                            this.toast_message = Some(format!(
+                                                                "{}: {err}",
+                                                                tr(
+                                                                    this.lang(),
+                                                                    "Failed to delete recording",
+                                                                    "删除录像失败"
+                                                                )
+                                                            ));
+                                                        }
+                                                        cx.notify();
+                                                    });
+                                                })
+                                                .detach();
+                                            })),
+                                        ),
                                 ),
                         ),
                 );
@@ -2523,7 +2748,7 @@ impl AppShell {
                         .items_center()
                         .justify_between()
                         .child(status_chip(
-                            tr(lang, "RECORDING", "正在录制"),
+                            tr(lang, "Recording", "正在录制"),
                             StatusChip::Error,
                             &palette,
                         )),
@@ -2532,7 +2757,7 @@ impl AppShell {
             .child(
                 Button::new("rec-toggle-btn")
                     .w_full()
-                    .map(|b| if recording { b.outline() } else { b.primary() })
+                    .map(|b| if recording { b.danger() } else { b.primary() })
                     .small()
                     .disabled(!has_terminal_session)
                     .icon(if recording {
@@ -2541,9 +2766,9 @@ impl AppShell {
                         IconName::Play
                     })
                     .label(if recording {
-                        tr(lang, "Stop Recording (⌘⇧R)", "停止录制 (⌘⇧R)")
+                        format!("{} ({rec_shortcut})", tr(lang, "Stop Recording", "停止录制"))
                     } else {
-                        tr(lang, "Start Recording (⌘⇧R)", "开始录制 (⌘⇧R)")
+                        format!("{} ({rec_shortcut})", tr(lang, "Start Recording", "开始录制"))
                     })
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.toggle_recording_for(recording_target, cx);
@@ -2551,11 +2776,16 @@ impl AppShell {
                     })),
             )
             .when(!has_terminal_session, |el| {
-                el.child(div().text_xs().text_color(muted).child(tr(
-                    lang,
-                    "Open a terminal session to start recording.",
-                    "请先打开一个终端会话后再开始录制。",
-                )))
+                el.child(
+                    div()
+                        .text_size(palette.font_caption())
+                        .text_color(muted)
+                        .child(tr(
+                            lang,
+                            "Open a terminal session to start recording.",
+                            "请先打开一个终端会话后再开始录制。",
+                        )),
+                )
             })
             .child(list)
     }

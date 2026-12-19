@@ -4,7 +4,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use gpui_kit::base::Disableable;
-use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::button::ButtonVariants;
+use pipit_ui_controls::Button;
+use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::{Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -14,8 +16,9 @@ use pipit_core::{
 };
 use pipit_terminal::TerminalSession;
 
+use crate::design_tokens::{MODAL_WIDTH_LG_PX, MODAL_WIDTH_MD_PX, SPACE_1, SPACE_2, SPACE_3};
 use crate::i18n::tr;
-use crate::ui_kit::modal_shell;
+use crate::ui_kit::{inset_group_card, inset_group_divider, modal_header_title, modal_shell};
 use crate::ui_theme::UiSemanticPalette;
 
 use super::{ActiveModal, AppShell};
@@ -253,112 +256,195 @@ impl AppShell {
         let sessions = self.sync_eligible();
         let ids: HashSet<_> = sessions.iter().map(|meta| meta.id).collect();
         let selected = ids.intersection(members).count();
+        let all_selected = !ids.is_empty() && selected == ids.len();
         let header = h_flex()
-            .gap(px(8.0))
+            .gap(px(SPACE_2))
             .justify_between()
             .items_center()
             .w_full()
-            .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(tr(
-                lang,
-                "Sync Input Group",
-                "同步输入组",
-            )))
+            .child(modal_header_title(
+                tr(lang, "Sync Input Group", "同步输入组"),
+                &palette,
+            ))
             .child(
                 Button::new("sync-group-select-all")
                     .small()
                     .outline()
-                    .label(tr(lang, "Select All", "全选"))
+                    .label(if all_selected {
+                        tr(lang, "Clear", "清空")
+                    } else {
+                        tr(lang, "Select All", "全选")
+                    })
                     .disabled(ids.is_empty())
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if let Some(ActiveModal::SyncGroup { members }) = this.active_modal.as_mut()
                         {
-                            *members = ids.clone();
+                            if all_selected {
+                                members.clear();
+                            } else {
+                                *members = ids.clone();
+                            }
                             cx.notify();
                         }
                     })),
             );
+        let session_count = sessions.len();
+        let hover_bg = palette.hover;
+        let active_bg = palette.active_pill;
         let body = v_flex()
             .w_full()
-            .gap(px(5.0))
-            .when(sessions.len() < 2, |body| {
-                body.child(div().text_xs().text_color(palette.text_muted).child(tr(
-                    lang,
-                    "Open two terminal panes to sync their input.",
-                    "打开两个终端窗格后即可同步输入。",
-                )))
+            .gap(px(SPACE_2))
+            .when(session_count < 2, |body| {
+                body.child(
+                    div()
+                        .text_size(palette.font_caption())
+                        .text_color(palette.text_muted)
+                        .child(tr(
+                            lang,
+                            "Open two terminal panes to sync their input.",
+                            "打开两个终端窗格后即可同步输入。",
+                        )),
+                )
             })
-            .children(sessions.into_iter().map(|session| {
-                let id = session.id;
-                let checked = members.contains(&id);
-                let destination = session
-                    .destination
-                    .as_ref()
-                    .map(|target| target.address.as_str())
-                    .unwrap_or("");
-                Button::new(SharedString::from(format!("sync-group-{id}")))
-                    .small()
-                    .w_full()
-                    .map(|button| {
-                        if checked {
-                            button.primary()
-                        } else {
-                            button.outline()
-                        }
-                    })
-                    .label(format!(
-                        "{} {} {destination}",
-                        if checked { "✓" } else { "○" },
-                        session.display_title()
-                    ))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if let Some(ActiveModal::SyncGroup { members }) = this.active_modal.as_mut()
-                        {
-                            if !members.remove(&id) {
-                                members.insert(id);
-                            }
-                            cx.notify();
-                        }
-                    }))
-            }));
+            .when(session_count > 0, |body| {
+                let mut card = inset_group_card(&palette);
+                for (idx, session) in sessions.into_iter().enumerate() {
+                    if idx > 0 {
+                        card = card.child(inset_group_divider(&palette));
+                    }
+                    let id = session.id;
+                    let checked = members.contains(&id);
+                    let title = session.display_title().to_owned();
+                    let destination = session
+                        .destination
+                        .as_ref()
+                        .map(|target| target.address.clone())
+                        .unwrap_or_default();
+                    card = card.child(
+                        h_flex()
+                            .id(SharedString::from(format!("sync-group-{id}")))
+                            .w_full()
+                            .min_w_0()
+                            .min_h(palette.style.row_height(38.0, 32.0))
+                            .px(px(SPACE_3))
+                            .py(px(SPACE_2))
+                            .gap(px(SPACE_2))
+                            .items_center()
+                            .cursor_pointer()
+                            .bg(if checked {
+                                active_bg
+                            } else {
+                                transparent_black()
+                            })
+                            .hover(move |style| {
+                                if checked {
+                                    style.bg(active_bg)
+                                } else {
+                                    style.bg(hover_bg)
+                                }
+                            })
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if let Some(ActiveModal::SyncGroup { members }) =
+                                    this.active_modal.as_mut()
+                                {
+                                    if !members.remove(&id) {
+                                        members.insert(id);
+                                    }
+                                    cx.notify();
+                                }
+                            }))
+                            .child(
+                                Checkbox::new(SharedString::from(format!("sync-group-check-{id}")))
+                                    .checked(checked)
+                                    .small()
+                                    .flex_shrink_0(),
+                            )
+                            .child(
+                                v_flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .gap(px(2.0))
+                                    .child(
+                                        div()
+                                            .min_w_0()
+                                            .overflow_hidden()
+                                            .whitespace_nowrap()
+                                            .truncate()
+                                            .text_size(palette.font_item())
+                                            .font_weight(if checked {
+                                                FontWeight::SEMIBOLD
+                                            } else {
+                                                FontWeight::MEDIUM
+                                            })
+                                            .text_color(palette.text_primary)
+                                            .child(title),
+                                    )
+                                    .when(!destination.is_empty(), |col| {
+                                        col.child(
+                                            div()
+                                                .min_w_0()
+                                                .overflow_hidden()
+                                                .whitespace_nowrap()
+                                                .truncate()
+                                                .font_family(crate::actions::ui_mono_font())
+                                                .text_size(palette.font_caption())
+                                                .text_color(palette.text_muted)
+                                                .child(destination),
+                                        )
+                                    }),
+                            ),
+                    );
+                }
+                body.child(card)
+            });
+        let has_existing_group =
+            !self.broadcast_targets.read().is_empty() || !self.paused_sync_group.is_empty();
         let footer = h_flex()
             .w_full()
-            .gap(px(8.0))
-            .justify_end()
-            .when(
-                !self.broadcast_targets.read().is_empty() || !self.paused_sync_group.is_empty(),
-                |footer| {
-                    footer.child(
-                        Button::new("sync-group-end")
+            .gap(px(SPACE_2))
+            .items_center()
+            .justify_between()
+            .child(div().when(has_existing_group, |left| {
+                left.child(
+                    Button::new("sync-group-end")
+                        .small()
+                        .danger()
+                        .label(tr(lang, "End Group", "结束同步"))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.broadcast_targets.write().clear();
+                            this.paused_sync_group.clear();
+                            this.dismiss_modal(window, cx);
+                            this.sync_broadcast_borders(cx);
+                        })),
+                )
+            }))
+            .child(
+                h_flex()
+                    .gap(px(SPACE_2))
+                    .items_center()
+                    .child(
+                        Button::new("sync-group-cancel")
                             .small()
                             .ghost()
-                            .label(tr(lang, "End Group", "结束同步组"))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.broadcast_targets.write().clear();
-                                this.paused_sync_group.clear();
-                                this.dismiss_modal(window, cx);
-                                this.sync_broadcast_borders(cx);
-                            })),
+                            .label(tr(lang, "Cancel", "取消"))
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.dismiss_modal(window, cx)),
+                            ),
                     )
-                },
-            )
-            .child(
-                Button::new("sync-group-cancel")
-                    .small()
-                    .ghost()
-                    .label(tr(lang, "Cancel", "取消"))
-                    .on_click(cx.listener(|this, _, window, cx| this.dismiss_modal(window, cx))),
-            )
-            .child(
-                Button::new("sync-group-apply")
-                    .small()
-                    .primary()
-                    .disabled(selected < 2)
-                    .label(tr(lang, "Start Sync", "开始同步"))
-                    .on_click(cx.listener(|this, _, window, cx| this.apply_sync_group(window, cx))),
+                    .child(
+                        Button::new("sync-group-apply")
+                            .small()
+                            .primary()
+                            .disabled(selected < 2)
+                            .label(tr(lang, "Start Sync", "开始同步"))
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.apply_sync_group(window, cx)),
+                            ),
+                    ),
             );
         modal_shell(
             "sync-group-scroll",
-            px(460.0),
+            px(MODAL_WIDTH_MD_PX),
             viewport,
             &palette,
             header,
@@ -482,55 +568,111 @@ impl AppShell {
             .map(|handle| handle.metadata().title)
             .collect::<Vec<_>>()
             .join(", ");
-        let header = div()
-            .font_weight(FontWeight::SEMIBOLD)
-            .child(if lang.is_zh() {
+        let header = modal_header_title(
+            if lang.is_zh() {
                 format!("确认逐行发送（{count} 行）")
             } else {
                 format!("Confirm line-by-line send ({count} lines)")
-            });
+            },
+            &palette,
+        );
         let preview = if unlocked {
             text.expose().replace("\r\n", "\n").replace('\r', "\n")
         } else {
             String::new()
         };
         let body = v_flex()
-            .gap(px(10.))
-            .child(format!("{}: {target}", tr(lang, "Terminal", "终端")))
-            .child(tr(
-                lang,
-                if request.is_some() {
-                    "This replaces the current input and submits each command separately."
-                } else {
-                    "Each command will be submitted separately to this terminal."
-                },
-                if request.is_some() {
-                    "将替换当前输入，并逐行提交以下命令。"
-                } else {
-                    "将向以上终端逐行提交以下命令。"
-                },
-            ))
+            .w_full()
+            .min_w_0()
+            .gap(px(SPACE_2))
+            .child(
+                h_flex()
+                    .w_full()
+                    .min_w_0()
+                    .gap(px(SPACE_1))
+                    .items_center()
+                    .text_size(palette.font_item())
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .text_color(palette.text_muted)
+                            .child(tr(lang, "Terminal:", "终端：")),
+                    )
+                    .child(
+                        div()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .truncate()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(palette.text_primary)
+                            .child(target),
+                    ),
+            )
             .child(
                 div()
-                    .id("snippet-lines-preview")
-                    .w_full()
-                    .max_h(px(220.))
-                    .overflow_y_scroll()
-                    .p(px(10.))
-                    .rounded(palette.radius_control())
-                    .bg(palette.canvas)
-                    .border_1()
-                    .border_color(palette.border_subtle)
-                    .font_family(crate::actions::ui_mono_font())
-                    .text_sm()
-                    .child(preview),
-            );
+                    .text_size(palette.font_body())
+                    .line_height(palette.style.line_height(19.0))
+                    .text_color(palette.text_secondary)
+                    .child(tr(
+                        lang,
+                        if request.is_some() {
+                            "This replaces the current input and submits each command separately."
+                        } else {
+                            "Each command will be submitted separately to this terminal."
+                        },
+                        if request.is_some() {
+                            "将替换当前输入，并逐行提交以下命令。"
+                        } else {
+                            "将向以上终端逐行提交以下命令。"
+                        },
+                    )),
+            )
+            .when(!unlocked, |col| {
+                col.child(
+                    div()
+                        .w_full()
+                        .px(px(SPACE_3))
+                        .py(px(SPACE_2))
+                        .rounded(palette.radius_control())
+                        .bg(palette.warning_bg)
+                        .border_1()
+                        .border_color(palette.warning_fg.opacity(0.35))
+                        .text_size(palette.font_item())
+                        .text_color(palette.warning_fg)
+                        .child(tr(
+                            lang,
+                            "Unlock the workspace first to preview and send this snippet.",
+                            "请先解锁工作台，再预览并逐行发送此快捷片段。",
+                        )),
+                )
+            })
+            .when(unlocked, |col| {
+                col.child(
+                    div()
+                        .id("snippet-lines-preview")
+                        .w_full()
+                        .max_h(px(220.))
+                        .overflow_y_scroll()
+                        .overflow_x_scroll()
+                        .p(px(SPACE_3))
+                        .rounded(palette.radius_control())
+                        .bg(palette.canvas)
+                        .border_1()
+                        .border_color(palette.border_subtle)
+                        .font_family(crate::actions::ui_mono_font())
+                        .text_size(palette.font_caption())
+                        .line_height(palette.style.line_height(17.5))
+                        .text_color(palette.text_primary)
+                        .child(preview),
+                )
+            });
         let selected = request.cloned();
         let selected_text = text.clone();
         let selected_targets = draft_targets.to_vec();
         let footer = h_flex()
             .justify_end()
-            .gap(px(8.))
+            .gap(px(SPACE_2))
             .child(
                 Button::new("snippet-lines-cancel")
                     .ghost()
@@ -543,7 +685,7 @@ impl AppShell {
                     .primary()
                     .small()
                     .disabled(!unlocked)
-                    .label(tr(lang, "Confirm and send", "确认逐行发送"))
+                    .label(tr(lang, "Confirm and send", "逐行发送"))
                     .on_click(cx.listener(move |shell, _, window, cx| {
                         if let Some(request) = &selected {
                             shell.send_confirmed_snippet_lines(
@@ -565,7 +707,7 @@ impl AppShell {
             );
         modal_shell(
             "snippet-lines-confirmation",
-            px(580.),
+            px(MODAL_WIDTH_LG_PX),
             viewport,
             &palette,
             header,
@@ -776,18 +918,26 @@ impl AppShell {
             cancel,
             _task: task,
         });
+        let lang = self.lang();
         self.tokio_handle.spawn(async move {
             let mut submitted = 0;
             let mut error = None;
             for item in &plan.items {
                 if worker_cancel.load(Ordering::Acquire) {
-                    error = Some("Canceled".into());
+                    error = Some(tr(lang, "Canceled", "已取消").into());
                     break;
                 }
                 if vault.status() != VaultStatus::Unlocked
                     || vault_epoch.load(Ordering::Acquire) != observed_epoch
                 {
-                    error = Some("Vault authorization changed".into());
+                    error = Some(
+                        tr(
+                            lang,
+                            "Workspace unlock status changed",
+                            "工作台解锁状态已变化",
+                        )
+                        .into(),
+                    );
                     break;
                 }
                 if let Some((snippet_id, snippet_revision)) = source
@@ -797,7 +947,7 @@ impl AppShell {
                         })
                     })
                 {
-                    error = Some("Snippet changed".into());
+                    error = Some(tr(lang, "Snippet changed", "快捷片段已变化").into());
                     break;
                 }
                 if !registry
@@ -806,13 +956,20 @@ impl AppShell {
                     .and_then(|handle| handle.runtime_as::<TerminalSession>())
                     .is_some_and(|current| Arc::ptr_eq(&current, &runtime))
                 {
-                    error = Some("Connection changed".into());
+                    error = Some(tr(lang, "Connection changed", "连接状态已变化").into());
                     break;
                 }
                 let line = item.strip_suffix('\r').unwrap_or(item);
                 let modes = runtime.engine().modes();
                 if line.contains('\t') && !modes.bracketed_paste {
-                    error = Some("Bracketed paste is unavailable".into());
+                    error = Some(
+                        tr(
+                            lang,
+                            "Bracketed paste is unavailable",
+                            "当前终端不支持安全粘贴",
+                        )
+                        .into(),
+                    );
                     break;
                 }
                 let mut payload = pipit_terminal::encode_paste(line, modes);
@@ -901,7 +1058,8 @@ impl AppShell {
                 .is_some_and(|id| !snippets.iter().any(|s| s.meta.id == id))
             {
                 let open = self.snippets.library;
-                self.snippets = super::snippets::Snippets::new(window, cx);
+                let lang = self.lang();
+                self.snippets = super::snippets::Snippets::new(lang, window, cx);
                 self.snippets.library = open;
             }
             if self
@@ -910,7 +1068,8 @@ impl AppShell {
                 .is_some_and(|id| !notes.iter().any(|n| n.meta.id == id))
             {
                 let open = self.notes.library;
-                self.notes = super::notes::Notes::new(window, cx);
+                let lang = self.lang();
+                self.notes = super::notes::Notes::new(lang, window, cx);
                 self.notes.library = open;
             }
         }

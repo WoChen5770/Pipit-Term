@@ -3,11 +3,14 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui_kit::base::Disableable;
-use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::button::ButtonVariants;
+use pipit_ui_controls::Button;
 use gpui_kit::component::input::{Editor, EditorState, GutterStyle, InputState};
+use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{Icon, IconName, Sizable, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use pipit_core::SessionId;
+use pipit_core::{ResolvedLanguage, SessionId};
 use pipit_transport::{
     LocalEditWatcher, MAX_EDIT_BYTES, RemoteEditPolicy, RemoteText, SftpEntry, SftpRevision,
     SftpService, TransferError,
@@ -20,7 +23,7 @@ use super::editor_window::{EditorOpenRequest, EditorWindowManager, readonly_from
 use super::sftp_browser::{tabular_features, valid_component};
 use super::{ActiveModal, AppShell, ShellAsyncMessage};
 use crate::actions::ui_mono_font;
-use crate::design_tokens::{CONTROL_HEIGHT_SMALL_PX, SPACE_1, SPACE_2};
+use crate::design_tokens::{SPACE_1, SPACE_2};
 use crate::i18n::tr;
 use crate::ui_kit::{StatusChip, modal_shell, small_input, status_chip, truncate_text};
 use crate::ui_theme::UiSemanticPalette;
@@ -119,6 +122,7 @@ impl AppShell {
                 self.toast_message = launch_editor(
                     &self.settings.ssh_defaults.external_editor_command,
                     &local.path,
+                    self.lang(),
                     cx,
                 )
                 .err();
@@ -249,6 +253,7 @@ impl AppShell {
                                 launch_editor(
                                     &self.settings.ssh_defaults.external_editor_command,
                                     &local.path,
+                                    lang,
                                     cx,
                                 )?;
                                 Ok(local)
@@ -349,8 +354,16 @@ impl AppShell {
                     }
                     Err(error) => {
                         edit.pending = false;
+                        let was_conflict = edit.conflict;
                         edit.conflict |= matches!(error, TransferError::RemoteChanged);
                         let is_conflict = edit.conflict;
+                        if is_conflict && !was_conflict && edit.copy_name.read(cx).value().is_empty()
+                        {
+                            let suggested = default_remote_copy_name(&edit.remote);
+                            edit.copy_name.update(cx, |input, cx| {
+                                input.set_value(suggested, window, cx);
+                            });
+                        }
                         let is_external = edit.external.is_some();
                         edit.status_is_error = true;
                         edit.status = Some(error.to_string());
@@ -428,9 +441,13 @@ impl AppShell {
                             .await
                             .map_err(|error| TransferError::Failed(error.to_string()))?;
                         if meta.len() > MAX_EDIT_BYTES {
-                            return Err(TransferError::Failed(format!(
-                                "File exceeds the {MAX_EDIT_BYTES} byte remote editing limit"
-                            )));
+                            return Err(TransferError::Failed(if lang.is_zh() {
+                                format!("文件超过 {MAX_EDIT_BYTES} 字节的远端编辑限制")
+                            } else {
+                                format!(
+                                    "File exceeds the {MAX_EDIT_BYTES} byte remote editing limit"
+                                )
+                            }));
                         }
                         let mut text = String::new();
                         file.take(MAX_EDIT_BYTES.saturating_add(1))
@@ -438,9 +455,13 @@ impl AppShell {
                             .await
                             .map_err(|error| TransferError::Failed(error.to_string()))?;
                         if (text.len() as u64) > MAX_EDIT_BYTES {
-                            return Err(TransferError::Failed(format!(
-                                "File exceeds the {MAX_EDIT_BYTES} byte remote editing limit"
-                            )));
+                            return Err(TransferError::Failed(if lang.is_zh() {
+                                format!("文件超过 {MAX_EDIT_BYTES} 字节的远端编辑限制")
+                            } else {
+                                format!(
+                                    "File exceeds the {MAX_EDIT_BYTES} byte remote editing limit"
+                                )
+                            }));
                         }
                         text
                     }
@@ -519,7 +540,7 @@ impl AppShell {
                     .child(
                         Icon::new(IconName::FileText)
                             .xsmall()
-                            .text_color(palette.accent),
+                            .text_color(palette.accent_ink(palette.card.blend(palette.accent_soft))),
                     ),
             )
             .child(
@@ -555,8 +576,11 @@ impl AppShell {
             let language = editor_language_for_path(&edit.remote);
             let row_height = f32::from(palette.font_body()) * 1.5;
             let max_editor_height = (f32::from(viewport.height) - 300.0).clamp(160.0, 420.0);
-            let editor_height = ((edit.line_count.max(1) as f32) * row_height + 32.0)
-                .clamp(160.0, max_editor_height);
+            let editor_height = if edit.busy && readonly {
+                max_editor_height.min(280.0)
+            } else {
+                ((edit.line_count.max(1) as f32) * row_height + 32.0).clamp(160.0, max_editor_height)
+            };
             let editor = Editor::new(buffer)
                 .appearance(false)
                 .bordered(false)
@@ -589,7 +613,7 @@ impl AppShell {
                         h_flex()
                             .w_full()
                             .min_w_0()
-                            .h(px(CONTROL_HEIGHT_SMALL_PX))
+                            .h(palette.style.control_h_sm())
                             .flex_shrink_0()
                             .items_center()
                             .gap(px(SPACE_1))
@@ -602,7 +626,7 @@ impl AppShell {
                                     .ghost()
                                     .xsmall()
                                     .icon(IconName::Search)
-                                    .label(tr(lang, "Find and Replace", "查找和替换"))
+                                    .label(tr(lang, "Find and Replace", "查找替换"))
                                     .disabled(readonly)
                                     .on_click(cx.listener(move |_, _, _, cx| {
                                         search.update(cx, |state, cx| state.open_search(true, cx));
@@ -619,12 +643,33 @@ impl AppShell {
                             ),
                     )
                     .child(
-                        v_flex()
+                        div()
+                            .relative()
                             .w_full()
                             .min_w_0()
                             .h(px(editor_height))
                             .overflow_hidden()
-                            .child(editor),
+                            .child(
+                                v_flex()
+                                    .size_full()
+                                    .overflow_hidden()
+                                    .child(editor),
+                            )
+                            .when(edit.busy && readonly, |wrap| {
+                                wrap.child(
+                                    h_flex()
+                                        .absolute()
+                                        .inset_0()
+                                        .items_center()
+                                        .justify_center()
+                                        .gap(px(SPACE_2))
+                                        .bg(palette.card.opacity(0.92))
+                                        .text_size(palette.font_item())
+                                        .text_color(palette.text_muted)
+                                        .child(Spinner::new().small().color(palette.accent))
+                                        .child(tr(lang, "Reading file…", "正在读取文件…")),
+                                )
+                            }),
                     ),
             );
         } else if edit.external.is_some() && !edit.conflict {
@@ -638,10 +683,12 @@ impl AppShell {
                     .bg(palette.bg_2)
                     .border_1()
                     .border_color(palette.border_hairline)
+                    .text_size(palette.font_item())
+                    .text_color(palette.text_secondary)
                     .child(
                         Icon::new(IconName::ExternalLink)
                             .xsmall()
-                            .text_color(palette.accent),
+                            .text_color(palette.accent_ink(palette.bg_2)),
                     )
                     .child(truncate_text(tr(
                         lang,
@@ -652,10 +699,9 @@ impl AppShell {
         }
         if edit.conflict {
             body = body.child(
-                h_flex()
+                v_flex()
                     .w_full()
                     .min_w_0()
-                    .items_center()
                     .gap(px(SPACE_1))
                     .p(px(SPACE_2))
                     .rounded(palette.radius_control())
@@ -663,27 +709,56 @@ impl AppShell {
                     .border_1()
                     .border_color(palette.danger_dot.opacity(0.55))
                     .child(
-                        Icon::new(IconName::TriangleAlert)
-                            .xsmall()
-                            .text_color(palette.danger_fg),
+                        h_flex()
+                            .w_full()
+                            .items_start()
+                            .gap(px(SPACE_1))
+                            .text_size(palette.font_item())
+                            .text_color(palette.danger_fg)
+                            .child(
+                                Icon::new(IconName::TriangleAlert)
+                                    .xsmall()
+                                    .flex_shrink_0()
+                                    .mt(px(2.0))
+                                    .text_color(palette.danger_fg),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .whitespace_normal()
+                                    .line_height(palette.style.line_height(18.0))
+                                    .child(tr(
+                                        lang,
+                                        "The remote file changed. Save a copy with a new name or overwrite it.",
+                                        "远端文件已更改，你可以另存为副本或直接覆盖远端文件。",
+                                    )),
+                            ),
                     )
-                    .child(div().flex_1().min_w_0().child(small_input(&edit.copy_name)))
                     .child(
-                        Button::new("remote-save-copy")
-                            .outline()
-                            .xsmall()
-                            .label(tr(lang, "Save Copy", "另存为"))
-                            .disabled(edit.busy)
-                            .on_click(cx.listener(move |shell, _, _, cx| {
-                                shell.save_remote_editor(id, Save::Copy, cx)
-                            })),
+                        h_flex()
+                            .w_full()
+                            .min_w_0()
+                            .items_center()
+                            .gap(px(SPACE_2))
+                            .child(div().flex_1().min_w_0().child(small_input(&edit.copy_name)))
+                            .child(
+                                Button::new("remote-save-copy")
+                                    .outline()
+                                    .small()
+                                    .label(tr(lang, "Save Copy", "另存为"))
+                                    .disabled(edit.busy)
+                                    .on_click(cx.listener(move |shell, _, _, cx| {
+                                        shell.save_remote_editor(id, Save::Copy, cx)
+                                    })),
+                            ),
                     ),
             );
         }
 
         let (status_icon, status_color, status_label) = if edit.busy {
             (
-                Some(IconName::LoaderCircle),
+                None,
                 palette.text_muted,
                 Some(
                     if readonly {
@@ -717,11 +792,11 @@ impl AppShell {
             .min_w_0()
             .items_center()
             .gap(px(SPACE_1))
-            .font_family(ui_mono_font())
-            .font_features(tabular_features())
             .text_size(palette.font_micro())
             .text_color(status_color);
-        if let Some(icon) = status_icon {
+        if edit.busy {
+            footer_info = footer_info.child(Spinner::new().xsmall().color(palette.accent));
+        } else if let Some(icon) = status_icon {
             footer_info = footer_info.child(Icon::new(icon).xsmall().text_color(status_color));
         }
         if let Some(label) = status_label {
@@ -754,27 +829,32 @@ impl AppShell {
                     .child(
                         Button::new("remote-editor-close")
                             .ghost()
-                            .xsmall()
+                            .small()
                             .label(tr(lang, "Close", "关闭"))
                             .on_click(
                                 cx.listener(|shell, _, window, cx| shell.dismiss_modal(window, cx)),
                             ),
                     )
-                    .child(
-                        Button::new("remote-editor-save")
-                            .primary()
-                            .xsmall()
+                    .child({
+                        let save_button = Button::new("remote-editor-save");
+                        let save_button = if edit.conflict {
+                            save_button.danger()
+                        } else {
+                            save_button.primary()
+                        };
+                        save_button
+                            .small()
                             .icon(IconName::Check)
                             .label(if edit.conflict {
-                                tr(lang, "Overwrite Remote File", "覆盖远端文件")
+                                tr(lang, "Overwrite Remote File", "覆盖远端")
                             } else {
                                 tr(lang, "Save", "保存")
                             })
                             .disabled(edit.busy || edit.revision.is_none())
                             .on_click(cx.listener(move |shell, _, _, cx| {
                                 shell.save_remote_editor(id, decision, cx)
-                            })),
-                    ),
+                            }))
+                    }),
             );
         modal_shell(
             "remote-editor",
@@ -931,7 +1011,20 @@ fn local_document(
     })
 }
 
-fn launch_editor(command: &str, path: &Path, cx: &App) -> Result<(), String> {
+fn default_remote_copy_name(remote: &str) -> String {
+    let (file_name, _) = split_remote_path(remote);
+    match file_name.rsplit_once('.') {
+        Some((stem, extension)) if !stem.is_empty() => format!("{stem}-copy.{extension}"),
+        _ => format!("{file_name}-copy"),
+    }
+}
+
+fn launch_editor(
+    command: &str,
+    path: &Path,
+    lang: ResolvedLanguage,
+    cx: &App,
+) -> Result<(), String> {
     let trimmed = command.trim();
     if trimmed.is_empty() {
         cx.open_with_system(path);
@@ -966,7 +1059,14 @@ fn launch_editor(command: &str, path: &Path, cx: &App) -> Result<(), String> {
         }
     } else {
         let words = shell_words::split(trimmed).map_err(|error| error.to_string())?;
-        let (program, args) = words.split_first().ok_or("Set a valid editor command")?;
+        let (program, args) = words.split_first().ok_or_else(|| {
+            tr(
+                lang,
+                "Set a valid editor command",
+                "请设置有效的外部编辑器命令",
+            )
+            .to_owned()
+        })?;
         std::process::Command::new(program)
             .args(args)
             .arg(path)

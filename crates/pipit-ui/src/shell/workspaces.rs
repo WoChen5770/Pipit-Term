@@ -3,14 +3,16 @@ use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::base::Disableable;
-use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::button::ButtonVariants;
+use pipit_ui_controls::Button;
 use gpui_kit::component::dock::{
     DockAreaState, DockPlacement, InsertTarget, PaneRef, PanelHandle, PanelId, PanelInfo,
     PanelState, register_panel,
 };
 use gpui_kit::component::input::InputState;
-use gpui_kit::component::{Sizable, h_flex, v_flex};
+use gpui_kit::component::{Icon, Sizable, h_flex, v_flex};
 use gpui_kit::*;
 use pipit_core::{
     CoreError, CoreResult, ProtocolConfig, SessionId, SessionState, TerminalSize,
@@ -21,9 +23,39 @@ use uuid::Uuid;
 
 use super::session_activity::{timestamp_ms, write_json_atomic};
 use super::{ActiveModal, AppShell};
+use crate::actions::ui_mono_font;
+use crate::design_tokens::{SPACE_1, SPACE_2, SPACE_3, SPACE_4};
 use crate::i18n::tr;
-use crate::ui_kit::{modal_shell, small_input};
+use pipit_core::ResolvedLanguage;
+use crate::ui_kit::{
+    ConfirmAction, ConfirmTone, inset_group_card, inset_group_divider, modal_header_title,
+    modal_shell, small_input,
+};
 use crate::ui_theme::UiSemanticPalette;
+
+fn localize_workspace_error(lang: ResolvedLanguage, error: &str) -> String {
+    match error {
+        "workspace data exceeds the supported size" => tr(
+            lang,
+            "Workspace data exceeds the supported size",
+            "工作区数据超出支持的大小限制",
+        )
+        .into(),
+        "unsupported workspace version" => tr(
+            lang,
+            "Unsupported workspace version",
+            "不支持的工作区版本",
+        )
+        .into(),
+        "invalid saved workspace layout" => tr(
+            lang,
+            "Invalid saved workspace layout",
+            "已保存的工作区布局无效",
+        )
+        .into(),
+        other => other.to_owned(),
+    }
+}
 
 const VERSION: u32 = 1;
 const MAX_LAYOUT_FILE: u64 = 8 * 1024 * 1024;
@@ -482,10 +514,13 @@ impl AppShell {
         let pane = self.workspace_panes.get(&id)?;
         let lang = self.lang();
         let palette = UiSemanticPalette::current(cx);
-        let (message, repair) = match &pane.pane.target {
+        let (message, repair, banner_bg, banner_fg, dot_color) = match &pane.pane.target {
             WorkspaceTarget::Local { .. } => (
                 tr(lang, "Local shell ready to start", "本地 Shell 待启动"),
                 false,
+                palette.info_bg,
+                palette.info_fg,
+                palette.info_dot,
             ),
             WorkspaceTarget::Empty => (
                 tr(
@@ -494,6 +529,9 @@ impl AppShell {
                     "为此窗格选择已保存主机",
                 ),
                 true,
+                palette.warning_bg,
+                palette.warning_fg,
+                palette.warning_dot,
             ),
             WorkspaceTarget::Host { .. } if !self.workspace_ui_unlocked() => (
                 if self.vault.status() == VaultStatus::Uninitialized {
@@ -502,6 +540,9 @@ impl AppShell {
                     tr(lang, "Unlock the workspace to connect", "解锁工作台后连接")
                 },
                 false,
+                palette.warning_bg,
+                palette.warning_fg,
+                palette.warning_dot,
             ),
             WorkspaceTarget::Host { profile, .. } => match self.vault.get_host(*profile) {
                 Ok(host) if matches!(host.protocol, ProtocolConfig::Mosh(_)) => (
@@ -511,14 +552,23 @@ impl AppShell {
                         "此 Mosh 目标需要替换为受支持的协议",
                     ),
                     true,
+                    palette.warning_bg,
+                    palette.warning_fg,
+                    palette.warning_dot,
                 ),
                 Ok(_) => (
                     tr(lang, "Offline · ready to connect", "离线 · 可连接"),
                     false,
+                    palette.info_bg,
+                    palette.info_fg,
+                    palette.info_dot,
                 ),
                 Err(_) => (
                     tr(lang, "Saved host is missing", "已引用的主机不存在"),
                     true,
+                    palette.danger_bg,
+                    palette.danger_fg,
+                    palette.danger_dot,
                 ),
             },
         };
@@ -527,13 +577,27 @@ impl AppShell {
             .get(id)
             .is_some_and(|session| session.metadata().state == SessionState::Connecting);
         let mut banner = h_flex()
-            .gap(px(6.0))
-            .px(px(10.0))
-            .py(px(4.0))
+            .items_center()
+            .gap(px(SPACE_2))
+            .px(px(SPACE_3))
+            .py(px(SPACE_1))
             .flex_wrap()
-            .text_xs()
+            .bg(if busy { palette.info_bg } else { banner_bg })
             .border_b_1()
-            .border_color(palette.border_subtle)
+            .border_color(if busy {
+                palette.info_fg.opacity(0.24)
+            } else {
+                banner_fg.opacity(0.24)
+            })
+            .text_size(palette.font_caption())
+            .text_color(if busy { palette.info_fg } else { banner_fg })
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .size(px(6.0))
+                    .rounded(palette.radius_pill())
+                    .bg(if busy { palette.info_dot } else { dot_color }),
+            )
             .child(if busy {
                 tr(lang, "Connecting…", "正在连接…")
             } else {
@@ -544,6 +608,7 @@ impl AppShell {
                 Button::new("workspace-repair")
                     .outline()
                     .xsmall()
+                    .icon(Icon::new(LucideIcon::Wrench).xsmall())
                     .label(tr(lang, "Repair Reference", "修复引用"))
                     .on_click(cx.listener(move |shell, _, _, cx| {
                         shell.active_modal = Some(ActiveModal::RepairWorkspacePane(id));
@@ -558,13 +623,14 @@ impl AppShell {
         let lang = self.lang();
         let palette = UiSemanticPalette::current(cx);
         let mut body = v_flex()
-            .gap(px(8.0))
-            .text_xs()
+            .gap(px(SPACE_2))
+            .text_size(palette.font_item())
             .child(
                 Button::new("workspace-save")
                     .outline()
                     .xsmall()
-                    .label(tr(lang, "Save Current Layout", "保存当前布局"))
+                    .icon(Icon::new(LucideIcon::Plus).xsmall())
+                    .label(tr(lang, "Save Current Workspace", "保存布局"))
                     .disabled(self.workspaces.read_only || self.panels.is_empty())
                     .on_click(cx.listener(|shell, _, window, cx| {
                         shell.prompt_workspace_name(None, window, cx)
@@ -574,7 +640,8 @@ impl AppShell {
                 Button::new("workspace-connect-all")
                     .outline()
                     .xsmall()
-                    .label(tr(lang, "Connect All Ready Targets", "连接全部已就绪目标"))
+                    .icon(Icon::new(LucideIcon::Plug).xsmall())
+                    .label(tr(lang, "Connect All Ready Targets", "连接就绪"))
                     .disabled(
                         !self
                             .workspace_panes
@@ -595,70 +662,151 @@ impl AppShell {
             );
         if let Some(error) = &self.workspaces.error {
             body = body
-                .child(div().text_color(palette.danger_fg).child(error.clone()))
+                .child(
+                    h_flex()
+                        .items_center()
+                        .gap(px(SPACE_2))
+                        .px(px(SPACE_2))
+                        .py(px(SPACE_1))
+                        .rounded(palette.radius_control())
+                        .bg(palette.danger_bg)
+                        .border_1()
+                        .border_color(palette.danger_fg.opacity(0.24))
+                        .text_size(palette.font_caption())
+                        .text_color(palette.danger_fg)
+                        .child(Icon::new(LucideIcon::CircleAlert).xsmall())
+                        .child(div().flex_1().min_w_0().child(localize_workspace_error(lang, error))),
+                )
                 .child(
                     Button::new("workspace-return-home")
                         .ghost()
                         .xsmall()
-                        .label(tr(lang, "Return to Hosts", "返回主机页"))
+                        .label(tr(lang, "Return to Hosts", "返回主机"))
                         .on_click(
                             cx.listener(|shell, _, window, cx| shell.focus_hosts_home(window, cx)),
                         ),
                 );
         }
         if self.workspaces.file.templates.is_empty() {
-            body = body.child(div().text_color(palette.text_muted).child(tr(
-                lang,
-                "No saved layouts.",
-                "没有保存的布局。",
-            )));
-        }
-        for template in &self.workspaces.file.templates {
-            let id = template.id;
-            let (columns, rows, hosts) = layout_summary(&template.layout);
-            let updated = chrono::DateTime::from_timestamp_millis(
-                template.updated_ms.try_into().unwrap_or(i64::MAX),
-            )
-            .map(|time| time.format("%Y-%m-%d %H:%M UTC").to_string())
-            .unwrap_or_default();
-            let name = template.name.clone();
             body = body.child(
                 v_flex()
-                    .gap(px(4.0))
-                    .py(px(6.0))
-                    .border_t_1()
-                    .border_color(palette.border_subtle)
+                    .items_center()
+                    .justify_center()
+                    .gap(px(SPACE_1))
+                    .py(px(SPACE_4))
+                    .text_size(palette.font_caption())
+                    .text_color(palette.text_muted)
                     .child(
-                        Button::new(SharedString::from(format!("workspace-open-{id}")))
-                            .outline()
-                            .xsmall()
-                            .label(name)
-                            .on_click(cx.listener(move |shell, _, window, cx| {
-                                shell.confirm_open_workspace(id, window, cx)
-                            })),
+                        Icon::new(LucideIcon::LayoutGrid)
+                            .small()
+                            .text_color(palette.text_faint),
                     )
-                    .child(div().text_color(palette.text_muted).child(format!(
-                        "{columns}×{rows} · {hosts} {}",
-                        tr(lang, "hosts", "台主机")
-                    )))
-                    .child(div().text_color(palette.text_muted).child(updated))
-                    .child(
-                        h_flex()
-                            .gap(px(4.0))
-                            .flex_wrap()
-                            .child(
-                                Button::new(SharedString::from(format!("workspace-rename-{id}")))
+                    .child(tr(
+                        lang,
+                        "No saved workspaces.",
+                        "没有保存的工作区。",
+                    )),
+            );
+        } else {
+            let mut list_card = inset_group_card(&palette);
+            for (idx, template) in self.workspaces.file.templates.iter().enumerate() {
+                if idx > 0 {
+                    list_card = list_card.child(inset_group_divider(&palette));
+                }
+                let id = template.id;
+                let (columns, rows, hosts) = layout_summary(&template.layout);
+                let hosts_label = if hosts == 1 {
+                    tr(lang, "host", "台主机")
+                } else {
+                    tr(lang, "hosts", "台主机")
+                };
+                let updated = chrono::DateTime::from_timestamp_millis(
+                    template.updated_ms.try_into().unwrap_or(i64::MAX),
+                )
+                .map(|time| {
+                    time.with_timezone(&chrono::Local)
+                        .format("%Y-%m-%d %H:%M")
+                        .to_string()
+                })
+                .unwrap_or_default();
+                let name = template.name.clone();
+                list_card = list_card.child(
+                    v_flex()
+                        .w_full()
+                        .min_w_0()
+                        .gap(px(SPACE_1))
+                        .p(px(SPACE_2))
+                        .child(
+                            h_flex()
+                                .w_full()
+                                .min_w_0()
+                                .items_center()
+                                .gap(px(SPACE_2))
+                                .child(
+                                    Icon::new(LucideIcon::LayoutGrid)
+                                        .xsmall()
+                                        .text_color(palette.accent_ink(palette.card)),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .child(
+                                            Button::new(SharedString::from(format!(
+                                                "workspace-open-{id}"
+                                            )))
+                                            .w_full()
+                                            .outline()
+                                            .xsmall()
+                                            .label(name)
+                                            .on_click(cx.listener(move |shell, _, window, cx| {
+                                                shell.confirm_open_workspace(id, window, cx)
+                                            })),
+                                        ),
+                                ),
+                        )
+                        .child(
+                            h_flex()
+                                .w_full()
+                                .min_w_0()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(SPACE_2))
+                                .text_size(palette.font_caption())
+                                .text_color(palette.text_muted)
+                                .child(div().child(format!("{columns}×{rows} · {hosts} {hosts_label}")))
+                                .child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .font_family(ui_mono_font())
+                                        .text_size(palette.font_micro())
+                                        .child(updated),
+                                ),
+                        )
+                        .child(
+                            h_flex()
+                                .gap(px(SPACE_1))
+                                .flex_wrap()
+                                .items_center()
+                                .child(
+                                    Button::new(SharedString::from(format!(
+                                        "workspace-rename-{id}"
+                                    )))
                                     .ghost()
                                     .xsmall()
+                                    .icon(Icon::new(LucideIcon::Pencil).xsmall())
                                     .label(tr(lang, "Rename", "重命名"))
                                     .on_click(cx.listener(move |shell, _, window, cx| {
                                         shell.prompt_workspace_name(Some(id), window, cx)
                                     })),
-                            )
-                            .child(
-                                Button::new(SharedString::from(format!("workspace-copy-{id}")))
+                                )
+                                .child(
+                                    Button::new(SharedString::from(format!(
+                                        "workspace-copy-{id}"
+                                    )))
                                     .ghost()
                                     .xsmall()
+                                    .icon(Icon::new(LucideIcon::Copy).xsmall())
                                     .label(tr(lang, "Duplicate", "复制"))
                                     .on_click(cx.listener(move |shell, _, _, cx| {
                                         let mut next = shell.workspaces.file.clone();
@@ -670,9 +818,9 @@ impl AppShell {
                                         {
                                             copy.id = Uuid::new_v4();
                                             copy.name = format!(
-                                                "{} {}",
+                                                "{}{}",
                                                 copy.name,
-                                                tr(lang, "(Copy)", "（副本）")
+                                                tr(lang, " (Copy)", "（副本）")
                                             );
                                             copy.updated_ms = timestamp_ms();
                                             next.templates.push(copy);
@@ -680,29 +828,35 @@ impl AppShell {
                                             cx.notify();
                                         }
                                     })),
-                            )
-                            .child(
-                                Button::new(SharedString::from(format!("workspace-delete-{id}")))
-                                    .ghost()
+                                )
+                                .child(
+                                    Button::new(SharedString::from(format!(
+                                        "workspace-delete-{id}"
+                                    )))
+                                    .danger()
                                     .xsmall()
+                                    .icon(Icon::new(LucideIcon::Trash).xsmall())
                                     .label(tr(lang, "Delete", "删除"))
-                                    .on_click(cx.listener(move |_, _, window, cx| {
-                                        let prompt = window.prompt(
-                                            PromptLevel::Warning,
-                                            tr(
-                                                lang,
-                                                "Delete this saved workspace?",
-                                                "删除此工作区模板？",
-                                            ),
-                                            None,
-                                            &[
-                                                tr(lang, "Cancel", "取消"),
+                                    .on_click(cx.listener(move |shell, _, _, cx| {
+                                        let answer = shell.request_confirmation(
+                                            ConfirmAction::new(
+                                                tr(
+                                                    lang,
+                                                    "Delete this saved workspace?",
+                                                    "删除此工作区模板？",
+                                                ),
                                                 tr(lang, "Delete", "删除"),
-                                            ],
+                                                ConfirmTone::Danger,
+                                            )
+                                            .message(tr(
+                                                lang,
+                                                "This deletes the saved template only. Hosts and credentials are not affected.",
+                                                "仅删除保存的模板，主机和凭据不会受到影响。",
+                                            )),
                                             cx,
                                         );
                                         cx.spawn(async move |shell, cx| {
-                                            if prompt.await.ok() == Some(1) {
+                                            if answer.await.ok() == Some(true) {
                                                 let _ = shell.update(cx, |shell, cx| {
                                                     let mut next = shell.workspaces.file.clone();
                                                     next.templates.retain(|entry| entry.id != id);
@@ -716,9 +870,11 @@ impl AppShell {
                                         })
                                         .detach();
                                     })),
-                            ),
-                    ),
-            );
+                                ),
+                        ),
+                );
+            }
+            body = body.child(list_card);
         }
         body
     }
@@ -734,22 +890,21 @@ impl AppShell {
             return;
         }
         let lang = self.lang();
-        let prompt = window.prompt(
-            PromptLevel::Warning,
-            tr(lang, "Open the saved workspace?", "打开保存的工作区？"),
-            Some(tr(
+        let answer = self.request_confirmation(
+            ConfirmAction::new(
+                tr(lang, "Open the saved workspace?", "打开保存的工作区？"),
+                tr(lang, "Open Workspace", "打开布局"),
+                ConfirmTone::Warning,
+            )
+            .message(tr(
                 lang,
                 "This closes the existing sessions in this window.",
                 "这会关闭当前窗口中的现有会话。",
             )),
-            &[
-                tr(lang, "Cancel", "取消"),
-                tr(lang, "Open Workspace", "打开工作区"),
-            ],
             cx,
         );
         cx.spawn_in(window, async move |shell, cx| {
-            if prompt.await.ok() == Some(1) {
+            if answer.await.ok() == Some(true) {
                 let _ = shell.update_in(cx, |shell, window, cx| {
                     shell.open_workspace_template(id, window, cx)
                 });
@@ -785,6 +940,55 @@ impl AppShell {
         cx.notify();
     }
 
+    fn save_workspace_name(
+        &mut self,
+        existing: Option<Uuid>,
+        input: &Entity<InputState>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let name = input
+            .read(cx)
+            .value()
+            .trim()
+            .chars()
+            .filter(|ch| !ch.is_control())
+            .take(100)
+            .collect::<String>();
+        if name.is_empty() {
+            return;
+        }
+        let mut next = self.workspaces.file.clone();
+        if let Some(id) = existing {
+            if let Some(template) = next.templates.iter_mut().find(|template| template.id == id) {
+                template.name = name;
+                template.updated_ms = timestamp_ms();
+            }
+        } else if let Some(layout) = self.capture_workspace(cx) {
+            let id = Uuid::new_v4();
+            next.templates.push(Template {
+                id,
+                name,
+                updated_ms: timestamp_ms(),
+                layout,
+            });
+            next.last = Some(id);
+        } else {
+            return;
+        }
+        if self.workspaces.save(next) {
+            self.dismiss_modal(window, cx);
+        } else {
+            let lang = self.lang();
+            self.toast_message = self
+                .workspaces
+                .error
+                .as_deref()
+                .map(|e| localize_workspace_error(lang, e));
+            cx.notify();
+        }
+    }
+
     pub(super) fn render_workspace_name(
         &self,
         existing: Option<Uuid>,
@@ -794,64 +998,52 @@ impl AppShell {
     ) -> AnyElement {
         let lang = self.lang();
         let palette = UiSemanticPalette::current(cx);
-        let input_entity = input.clone();
-        let header = div()
-            .font_weight(FontWeight::SEMIBOLD)
-            .child(if existing.is_some() {
+        let input_for_save = input.clone();
+        let input_for_enter = input.clone();
+        let is_empty = input.read(cx).value().trim().is_empty();
+        let header = modal_header_title(
+            if existing.is_some() {
                 tr(lang, "Rename Workspace", "重命名工作区")
             } else {
-                tr(lang, "Save Layout", "保存布局")
-            });
-        let footer = Button::new("workspace-name-save")
-            .primary()
-            .small()
-            .label(tr(lang, "Save", "保存"))
-            .on_click(cx.listener(move |shell, _, window, cx| {
-                let name = input_entity
-                    .read(cx)
-                    .value()
-                    .trim()
-                    .chars()
-                    .filter(|ch| !ch.is_control())
-                    .take(100)
-                    .collect::<String>();
-                if name.is_empty() {
-                    return;
+                tr(lang, "Save Workspace", "保存工作区")
+            },
+            &palette,
+        );
+        let body = div()
+            .w_full()
+            .on_key_down(cx.listener(move |shell, event: &KeyDownEvent, window, cx| {
+                if event.keystroke.key == "enter" {
+                    shell.save_workspace_name(existing, &input_for_enter, window, cx);
                 }
-                let mut next = shell.workspaces.file.clone();
-                if let Some(id) = existing {
-                    if let Some(template) =
-                        next.templates.iter_mut().find(|template| template.id == id)
-                    {
-                        template.name = name;
-                        template.updated_ms = timestamp_ms();
-                    }
-                } else if let Some(layout) = shell.capture_workspace(cx) {
-                    let id = Uuid::new_v4();
-                    next.templates.push(Template {
-                        id,
-                        name,
-                        updated_ms: timestamp_ms(),
-                        layout,
-                    });
-                    next.last = Some(id);
-                } else {
-                    return;
-                }
-                if shell.workspaces.save(next) {
-                    shell.dismiss_modal(window, cx);
-                } else {
-                    shell.toast_message = shell.workspaces.error.clone();
-                    cx.notify();
-                }
-            }));
+            }))
+            .child(small_input(input));
+        let footer = h_flex()
+            .justify_end()
+            .gap(px(SPACE_2))
+            .child(
+                Button::new("workspace-name-cancel")
+                    .ghost()
+                    .small()
+                    .label(tr(lang, "Cancel", "取消"))
+                    .on_click(cx.listener(|shell, _, window, cx| shell.dismiss_modal(window, cx))),
+            )
+            .child(
+                Button::new("workspace-name-save")
+                    .primary()
+                    .small()
+                    .disabled(is_empty)
+                    .label(tr(lang, "Save", "保存"))
+                    .on_click(cx.listener(move |shell, _, window, cx| {
+                        shell.save_workspace_name(existing, &input_for_save, window, cx);
+                    })),
+            );
         modal_shell(
             "workspace-name",
             px(400.0),
             viewport,
             &palette,
             header,
-            small_input(input),
+            body,
             Some(footer.into_any_element()),
         )
         .into_any_element()
@@ -901,45 +1093,84 @@ impl AppShell {
     ) -> AnyElement {
         let lang = self.lang();
         let palette = UiSemanticPalette::current(cx);
-        let header = div().font_weight(FontWeight::SEMIBOLD).child(tr(
-            lang,
-            "Repair Saved Host Reference",
-            "修复已保存的主机引用",
-        ));
-        let mut body = v_flex().gap(px(4.0));
-        for host in self.vault.list_hosts().unwrap_or_default() {
-            let profile = host.meta.id;
-            if matches!(host.protocol, ProtocolConfig::Mosh(_)) {
-                continue;
-            }
-            let title = format!("{} · {}", host.name, host.connection_address());
+        let header = modal_header_title(
+            tr(lang, "Repair Saved Host Reference", "修复已保存的主机引用"),
+            &palette,
+        );
+        let candidates: Vec<_> = self
+            .vault
+            .list_hosts()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|host| !matches!(host.protocol, ProtocolConfig::Mosh(_)))
+            .collect();
+        let mut body = v_flex().gap(px(SPACE_1));
+        if candidates.is_empty() {
             body = body.child(
-                Button::new(SharedString::from(format!("repair-workspace-{profile}")))
-                    .outline()
+                v_flex()
+                    .w_full()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(SPACE_2))
+                    .py(px(SPACE_4))
+                    .text_size(palette.font_item())
+                    .text_color(palette.text_muted)
+                    .child(
+                        Icon::new(LucideIcon::Server)
+                            .small()
+                            .text_color(palette.text_faint),
+                    )
+                    .child(tr(
+                        lang,
+                        "No compatible saved hosts available.",
+                        "暂无可用的已保存主机。",
+                    )),
+            );
+        } else {
+            for host in candidates {
+                let profile = host.meta.id;
+                let title = format!("{} · {}", host.name, host.connection_address());
+                body = body.child(
+                    Button::new(SharedString::from(format!("repair-workspace-{profile}")))
+                        .w_full()
+                        .outline()
+                        .small()
+                        .label(title)
+                        .on_click(cx.listener(move |shell, _, window, cx| {
+                            if let Ok(host) = shell.vault.get_host(profile) {
+                                shell.update_workspace_reference(
+                                    id,
+                                    WorkspaceTarget::Host {
+                                        profile,
+                                        label: Some(host.name),
+                                    },
+                                    window,
+                                    cx,
+                                );
+                            }
+                        })),
+                );
+            }
+        }
+        let footer = h_flex()
+            .justify_end()
+            .gap(px(SPACE_2))
+            .child(
+                Button::new("workspace-repair-cancel")
+                    .ghost()
                     .small()
-                    .label(title)
+                    .label(tr(lang, "Cancel", "取消"))
+                    .on_click(cx.listener(|shell, _, window, cx| shell.dismiss_modal(window, cx))),
+            )
+            .child(
+                Button::new("remove-workspace-reference")
+                    .danger()
+                    .small()
+                    .label(tr(lang, "Remove Reference", "移除引用"))
                     .on_click(cx.listener(move |shell, _, window, cx| {
-                        if let Ok(host) = shell.vault.get_host(profile) {
-                            shell.update_workspace_reference(
-                                id,
-                                WorkspaceTarget::Host {
-                                    profile,
-                                    label: Some(host.name),
-                                },
-                                window,
-                                cx,
-                            );
-                        }
+                        shell.update_workspace_reference(id, WorkspaceTarget::Empty, window, cx)
                     })),
             );
-        }
-        let footer = Button::new("remove-workspace-reference")
-            .ghost()
-            .small()
-            .label(tr(lang, "Remove Reference", "移除引用"))
-            .on_click(cx.listener(move |shell, _, window, cx| {
-                shell.update_workspace_reference(id, WorkspaceTarget::Empty, window, cx)
-            }));
         modal_shell(
             "workspace-repair",
             px(510.0),

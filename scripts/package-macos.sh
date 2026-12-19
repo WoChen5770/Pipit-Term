@@ -5,7 +5,8 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 APP_NAME="Pipit Term"
 BIN_NAME="pipit-term"
 MCP_BIN_NAME="pipit-mcp"
-VERSION="${PIPIT_VERSION:-0.1.0}"
+WORKSPACE_VERSION="$(sed -nE 's/^version[[:space:]]*=[[:space:]]*"([^"]+)"/\1/p' "${ROOT_DIR}/Cargo.toml" | head -n 1)"
+VERSION="${PIPIT_VERSION:-${WORKSPACE_VERSION:-0.1.0}}"
 export PIPIT_VERSION="$VERSION"
 VERSION="${VERSION#v}"
 if [[ ! "${VERSION}" =~ ^[A-Za-z0-9][A-Za-z0-9.+_-]*$ ]]; then
@@ -29,7 +30,7 @@ MACOS_DIR="${CONTENTS_DIR}/MacOS"
 RESOURCES_DIR="${CONTENTS_DIR}/Resources"
 DMG_PATH="${DIST_DIR}/Pipit-Term-${VERSION}-macos-${ARCH}.dmg"
 
-CARGO_FLAGS=(--release --locked --package pipit-app --package pipit-mcp --bin "${BIN_NAME}" --bin "${MCP_BIN_NAME}" --manifest-path "${ROOT_DIR}/Cargo.toml")
+CARGO_FLAGS=(--release --locked --package pipit-app --bin "${BIN_NAME}" --manifest-path "${ROOT_DIR}/Cargo.toml")
 if [[ "${PIPIT_OFFLINE:-0}" == "1" ]]; then
     CARGO_FLAGS+=(--offline)
 fi
@@ -38,14 +39,8 @@ echo "==> Building release binary (${BIN_NAME})..."
 cargo build "${CARGO_FLAGS[@]}"
 
 BIN_PATH="${ROOT_DIR}/target/release/${BIN_NAME}"
-MCP_BIN_PATH="${ROOT_DIR}/target/release/${MCP_BIN_NAME}"
 if [[ ! -f "${BIN_PATH}" ]]; then
     echo "Error: release binary not found at ${BIN_PATH}" >&2
-    exit 1
-fi
-
-if [[ ! -f "${MCP_BIN_PATH}" ]]; then
-    echo "Error: MCP helper not found at ${MCP_BIN_PATH}" >&2
     exit 1
 fi
 
@@ -54,8 +49,8 @@ rm -rf "${APP_DIR}"
 mkdir -p "${MACOS_DIR}" "${RESOURCES_DIR}"
 
 cp "${BIN_PATH}" "${MACOS_DIR}/${BIN_NAME}"
-cp "${MCP_BIN_PATH}" "${MACOS_DIR}/${MCP_BIN_NAME}"
-chmod +x "${MACOS_DIR}/${BIN_NAME}" "${MACOS_DIR}/${MCP_BIN_NAME}"
+chmod +x "${MACOS_DIR}/${BIN_NAME}"
+ln -sf "${BIN_NAME}" "${MACOS_DIR}/${MCP_BIN_NAME}"
 
 ICON_PNG="${ROOT_DIR}/assets/icons/pipit-term-1024.png"
 ICON_ICNS="${RESOURCES_DIR}/AppIcon.icns"
@@ -151,7 +146,6 @@ EOF
 
 echo "==> Ad-hoc code signing ${APP_DIR}..."
 if command -v codesign >/dev/null 2>&1; then
-    codesign --force --sign - "${MACOS_DIR}/${MCP_BIN_NAME}"
     codesign --force --deep --sign - "${APP_DIR}"
 fi
 
@@ -161,7 +155,7 @@ if command -v hdiutil >/dev/null 2>&1; then
     STAGING_DIR="$(mktemp -d /tmp/pipit-dmg.XXXXXX)"
     cp -R "${APP_DIR}" "${STAGING_DIR}/"
     ln -s /Applications "${STAGING_DIR}/Applications"
-    hdiutil create -volname "${APP_NAME}" -srcfolder "${STAGING_DIR}" -ov -format UDZO "${DMG_PATH}"
+    hdiutil create -volname "${APP_NAME}" -srcfolder "${STAGING_DIR}" -ov -format ULMO "${DMG_PATH}"
 fi
 
 echo ""

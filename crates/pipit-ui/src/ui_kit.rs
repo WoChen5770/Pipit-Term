@@ -1,17 +1,18 @@
 //! Shared pure-Rust UI safety utilities and consistent GPUI layout primitives.
 
-use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariant, ButtonVariants};
+use gpui_kit::assets::IconName as LucideIcon;
+use gpui_kit::component::button::{ButtonVariant, ButtonVariants};
+use pipit_ui_controls::Button;
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::switch::Switch;
-use gpui_kit::component::{Sizable, h_flex, v_flex};
+use gpui_kit::component::{Disableable, Icon, Sizable, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
 use crate::actions::ui_mono_font;
 use crate::design_tokens::{
-    CONTROL_HEIGHT_PRIMARY_PX, DARK_LIBRARY_ACTION_ACTIVE, DARK_LIBRARY_ACTION_BG,
-    DARK_LIBRARY_ACTION_HOVER, LIBRARY_ACTION_DARK_FG, LIBRARY_ACTION_LIGHT_FG,
-    LIGHT_LIBRARY_ACTION_ACTIVE, LIGHT_LIBRARY_ACTION_BG, LIGHT_LIBRARY_ACTION_HOVER, RADIUS_BADGE,
-    SPACE_1, SPACE_2, SPACE_3, SPACE_4, SPACE_8, environment_colors, protocol_badge_colors,
+    CONTROL_HEIGHT_PRIMARY_PX, MODAL_WIDTH_MD_PX, PROGRESS_BAR_HEIGHT_PX, SPACE_1, SPACE_2,
+    SPACE_3, SPACE_4, SPACE_8, environment_colors, protocol_badge_colors,
 };
 use crate::ui_theme::UiSemanticPalette;
 
@@ -136,6 +137,19 @@ pub fn truncate_text(text: impl Into<SharedString>) -> Div {
         .child(text.into())
 }
 
+pub(crate) fn workspace_page_title(
+    title: impl Into<SharedString>,
+    palette: &UiSemanticPalette,
+) -> Div {
+    div()
+        .min_w_0()
+        .truncate()
+        .text_size(palette.font_title())
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(palette.text_primary)
+        .child(title.into())
+}
+
 /// Standardized modal dialog shell with bounded height, pinned header/footer, and scrollable body.
 #[allow(clippy::too_many_arguments)]
 pub fn modal_shell(
@@ -201,6 +215,139 @@ pub fn modal_shell(
     shell
 }
 
+/// Visual tone for a themed confirmation dialog.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ConfirmTone {
+    Primary,
+    Warning,
+    Danger,
+}
+
+/// Content shared by the workspace shell and Preferences confirmation dialogs.
+#[derive(Debug, Clone)]
+pub(crate) struct ConfirmAction {
+    pub(crate) title: SharedString,
+    pub(crate) message: Option<SharedString>,
+    pub(crate) code: Option<SharedString>,
+    pub(crate) confirm_label: SharedString,
+    pub(crate) tone: ConfirmTone,
+}
+
+impl ConfirmAction {
+    pub(crate) fn new(
+        title: impl Into<SharedString>,
+        confirm_label: impl Into<SharedString>,
+        tone: ConfirmTone,
+    ) -> Self {
+        Self {
+            title: title.into(),
+            message: None,
+            code: None,
+            confirm_label: confirm_label.into(),
+            tone,
+        }
+    }
+
+    pub(crate) fn message(mut self, message: impl Into<SharedString>) -> Self {
+        self.message = Some(message.into());
+        self
+    }
+
+    pub(crate) fn code(mut self, code: impl Into<SharedString>) -> Self {
+        self.code = Some(code.into());
+        self
+    }
+}
+
+/// Render the standard themed confirmation dialog header and body.
+pub(crate) fn confirm_dialog_shell(
+    scroll_id: impl Into<ElementId>,
+    viewport: Size<Pixels>,
+    palette: &UiSemanticPalette,
+    action: &ConfirmAction,
+    footer: AnyElement,
+) -> Div {
+    let (icon, icon_bg, icon_fg) = match action.tone {
+        ConfirmTone::Primary => (
+            LucideIcon::Info,
+            palette.accent_soft,
+            palette.accent_ink(palette.accent_soft),
+        ),
+        ConfirmTone::Warning => (
+            LucideIcon::TriangleAlert,
+            palette.warning_bg,
+            palette.warning_fg,
+        ),
+        ConfirmTone::Danger => (
+            LucideIcon::TriangleAlert,
+            palette.danger_bg,
+            palette.danger_fg,
+        ),
+    };
+
+    let header = h_flex()
+        .w_full()
+        .min_w_0()
+        .items_center()
+        .gap(px(SPACE_2))
+        .child(
+            div()
+                .flex_shrink_0()
+                .size(px(22.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(palette.radius_badge())
+                .bg(icon_bg)
+                .child(Icon::new(icon).xsmall().text_color(icon_fg)),
+        )
+        .child(modal_header_title(action.title.clone(), palette));
+
+    let mut body = v_flex().w_full().min_w_0().gap(px(SPACE_2));
+    if let Some(message) = action.message.as_ref() {
+        body = body.child(
+            div()
+                .w_full()
+                .min_w_0()
+                .text_size(palette.font_item())
+                .line_height(palette.style.line_height(18.0))
+                .text_color(palette.text_secondary)
+                .child(message.clone()),
+        );
+    }
+    if let Some(code) = action.code.as_ref() {
+        body = body.child(
+            v_flex()
+                .id("confirm-dialog-code-scroll")
+                .w_full()
+                .min_w_0()
+                .max_h(px(132.0))
+                .overflow_y_scroll()
+                .overflow_x_hidden()
+                .p(px(SPACE_2))
+                .rounded(palette.radius_control())
+                .bg(palette.canvas)
+                .border_1()
+                .border_color(palette.border_subtle)
+                .font_family(ui_mono_font())
+                .text_size(palette.font_caption())
+                .line_height(palette.style.line_height(17.5))
+                .text_color(palette.text_primary)
+                .child(code.clone()),
+        );
+    }
+
+    modal_shell(
+        scroll_id,
+        px(MODAL_WIDTH_MD_PX),
+        viewport,
+        palette,
+        header,
+        body,
+        Some(footer),
+    )
+}
+
 /// Elevated setting card styled from `UiSemanticPalette`.
 pub fn setting_card(palette: &UiSemanticPalette) -> Div {
     surface_card(palette)
@@ -226,7 +373,7 @@ pub fn inset_group_divider(palette: &UiSemanticPalette) -> Div {
     div().w_full().h(px(1.0)).bg(palette.border_hairline)
 }
 
-/// Compact segmented control container.
+/// Compact segmented control container with a recessed well so the active option clearly elevates.
 pub fn segmented_shell(palette: &UiSemanticPalette) -> Div {
     h_flex()
         .flex_shrink_0()
@@ -234,9 +381,9 @@ pub fn segmented_shell(palette: &UiSemanticPalette) -> Div {
         .p(px(2.0))
         .gap(px(2.0))
         .rounded(palette.radius_control())
-        .bg(palette.card)
+        .bg(palette.bg_2)
         .border_1()
-        .border_color(palette.border_subtle)
+        .border_color(palette.border_hairline)
 }
 
 /// Interactive option inside a `segmented_shell`, visually distinct from primary action buttons.
@@ -246,15 +393,33 @@ pub fn segmented_option(
     active: bool,
     palette: &UiSemanticPalette,
 ) -> Stateful<Div> {
-    let hover_bg = palette.hover;
-    h_flex()
+    segmented_option_with_state(id, label, active, false, palette)
+}
+
+/// Interactive option inside a `segmented_shell` with optional disabled state.
+pub fn segmented_option_with_state(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    active: bool,
+    disabled: bool,
+    palette: &UiSemanticPalette,
+) -> Stateful<Div> {
+    let label: SharedString = label.into();
+    let active_surface = if palette.is_dark {
+        palette.hover
+    } else {
+        palette.card
+    };
+    let hover_bg = palette.hover.opacity(if palette.is_dark { 0.65 } else { 0.75 });
+    let mut opt = h_flex()
         .id(id)
-        .h(palette.style.control_h_sm() - px(SPACE_1))
+        .role(Role::Button)
+        .aria_label(label.clone())
+        .h(palette.style.control_h_sm() - px(6.0))
         .px(px(SPACE_2))
         .rounded(palette.radius_control_inner())
         .items_center()
         .justify_center()
-        .cursor_pointer()
         .text_size(palette.font_item())
         .whitespace_nowrap()
         .font_weight(if active {
@@ -263,7 +428,7 @@ pub fn segmented_option(
             FontWeight::MEDIUM
         })
         .bg(if active {
-            palette.segmented_bg
+            active_surface
         } else {
             transparent_black()
         })
@@ -278,8 +443,17 @@ pub fn segmented_option(
         } else {
             palette.text_secondary
         })
-        .hover(move |s| if active { s } else { s.bg(hover_bg) })
-        .child(label.into())
+        .when(active && !palette.is_dark, |el| el.shadow_xs())
+        .child(label);
+
+    if disabled {
+        opt = opt.cursor_default().opacity(0.5);
+    } else {
+        opt = opt
+            .cursor_pointer()
+            .hover(move |s| if active { s } else { s.bg(hover_bg) });
+    }
+    opt
 }
 
 /// Subtle uppercase/section group header placed directly above an `inset_group_card`.
@@ -330,26 +504,31 @@ pub fn status_chip(
     status: StatusChip,
     p: &UiSemanticPalette,
 ) -> Div {
-    let (fill, ink) = match status {
-        StatusChip::Neutral => (p.bg_4, p.text_secondary),
-        StatusChip::Ok => (p.success_bg, p.success_fg),
-        StatusChip::Warn => (p.warning_bg, p.warning_fg),
-        StatusChip::Error => (p.danger_bg, p.danger_fg),
-        StatusChip::Accent => (p.accent_soft, p.accent_ink(p.bg_4.blend(p.accent_soft))),
+    let (fill, ink, border) = match status {
+        StatusChip::Neutral => (p.bg_4, p.text_secondary, p.border_hairline),
+        StatusChip::Ok => (p.success_bg, p.success_fg, p.success_fg.opacity(0.24)),
+        StatusChip::Warn => (p.warning_bg, p.warning_fg, p.warning_fg.opacity(0.26)),
+        StatusChip::Error => (p.danger_bg, p.danger_fg, p.danger_fg.opacity(0.26)),
+        StatusChip::Accent => {
+            let accent_ink = p.accent_ink(p.card.blend(p.accent_soft));
+            (p.accent_soft, accent_ink, p.accent_line.opacity(0.75))
+        }
     };
     badge_label(label, p)
         .px(px(SPACE_2))
-        .py(px(SPACE_1))
-        .text_size(p.font_caption())
+        .py(px(2.0))
+        .text_size(p.font_micro())
         .bg(fill)
         .text_color(ink)
         .border_1()
-        .border_color(p.border_hairline)
+        .border_color(border)
 }
 
 pub fn env_badge(label: &str, p: &UiSemanticPalette) -> Div {
     let Some(colors) = environment_colors(label, p.is_dark) else {
-        return status_chip(label.to_owned(), StatusChip::Neutral, p);
+        return badge_label(label.to_owned(), p)
+            .bg(p.bg_4)
+            .text_color(p.text_secondary);
     };
     badge_label(label.to_owned(), p)
         .bg(colors.edge.opacity(0.12))
@@ -390,14 +569,17 @@ pub fn filter_pill(
     palette: &UiSemanticPalette,
 ) -> Stateful<Div> {
     let hover_edge = palette.border_strong;
+    let label: SharedString = label.into();
     h_flex()
         .id(id)
+        .role(Role::Button)
+        .aria_label(label.clone())
         .h(palette.style.control_h_sm())
         .flex_shrink_0()
         .items_center()
         .justify_center()
-        .px(px(SPACE_3))
-        .rounded(palette.radius_pill())
+        .px(px(10.0))
+        .rounded(palette.radius_control())
         .border_1()
         .border_color(if active {
             transparent_black()
@@ -415,11 +597,7 @@ pub fn filter_pill(
             palette.text_secondary
         })
         .text_size(palette.font_item())
-        .font_weight(if active {
-            FontWeight::SEMIBOLD
-        } else {
-            FontWeight::NORMAL
-        })
+        .font_weight(FontWeight::MEDIUM)
         .whitespace_nowrap()
         .cursor_pointer()
         .hover(move |style| {
@@ -429,7 +607,7 @@ pub fn filter_pill(
                 style.border_color(hover_edge)
             }
         })
-        .child(label.into())
+        .child(label)
 }
 
 pub fn section_header_rule(label: &str, count: usize, p: &UiSemanticPalette) -> Div {
@@ -480,7 +658,7 @@ pub fn progress_bar(fraction: f32, tone: ProgressTone, p: &UiSemanticPalette) ->
     };
     div()
         .w_full()
-        .h(px(RADIUS_BADGE))
+        .h(px(PROGRESS_BAR_HEIGHT_PX))
         .rounded(p.radius_badge())
         .bg(p.bg_4)
         .overflow_hidden()
@@ -517,56 +695,27 @@ pub fn action_button(id: impl Into<ElementId>, variant: ButtonVariant) -> Button
         .with_size(px(CONTROL_HEIGHT_PRIMARY_PX))
 }
 
-/// Code toolbars use a dark surface in either application theme.
-pub fn code_action_style(cx: &App) -> ButtonCustomVariant {
-    ButtonCustomVariant::new(cx)
-        .color(rgb(0x45465a).into())
-        .foreground(rgb(0xdce0ee).into())
-        .hover(rgb(0x303244).into())
-        .active(rgb(0x45415f).into())
-}
-
-/// Shared neutral primary action colors `[bg, hover, active, fg]` for Hosts, Notes, and Snippets.
-pub fn library_action_colors(is_dark: bool) -> [Hsla; 4] {
-    if is_dark {
-        [
-            DARK_LIBRARY_ACTION_BG,
-            DARK_LIBRARY_ACTION_HOVER,
-            DARK_LIBRARY_ACTION_ACTIVE,
-            LIBRARY_ACTION_DARK_FG,
-        ]
-    } else {
-        [
-            LIGHT_LIBRARY_ACTION_BG,
-            LIGHT_LIBRARY_ACTION_HOVER,
-            LIGHT_LIBRARY_ACTION_ACTIVE,
-            LIBRARY_ACTION_LIGHT_FG,
-        ]
-    }
-    .map(rgb)
-    .map(Hsla::from)
-}
-
-/// Compact create action used by Hosts, Notes and Snippets with fixed neutral colors.
+/// Unified theme-accent primary creation button for Hosts, Notes, and Snippets.
 pub fn library_create_button(
     id: impl Into<ElementId>,
     palette: &UiSemanticPalette,
-    cx: &App,
+    _cx: &App,
 ) -> Button {
-    let [bg, hover, active, fg] = library_action_colors(palette.is_dark);
-    let variant = ButtonCustomVariant::new(cx)
-        .color(bg)
-        .foreground(fg)
-        .hover_foreground(fg)
-        .hover(hover)
-        .active(active);
     Button::new(id)
-        .custom(variant)
+        .primary()
         .small()
         .rounded(palette.radius_control())
-        .bg(bg)
-        .border_color(bg)
-        .text_color(fg)
+}
+
+/// Standardized modal header typography for consistent dialog titles.
+pub fn modal_header_title(title: impl Into<SharedString>, palette: &UiSemanticPalette) -> Div {
+    div()
+        .min_w_0()
+        .truncate()
+        .text_size(palette.font_subtitle())
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(palette.text_primary)
+        .child(title.into())
 }
 
 /// Responsive setting row: renders label/description + compact control inline when `stacked == false`,
@@ -579,16 +728,22 @@ pub fn setting_row(
     control: impl IntoElement,
 ) -> AnyElement {
     let mut label_col = v_flex().min_w_0().gap(px(2.0)).child(
-        truncate_text(label.to_string())
+        div()
+            .w_full()
+            .min_w_0()
             .text_size(palette.font_item())
             .font_weight(FontWeight::MEDIUM)
-            .text_color(palette.text_primary),
+            .text_color(palette.text_primary)
+            .child(label.to_string()),
     );
     if !desc.is_empty() {
         label_col = label_col.child(
-            truncate_text(desc.to_string())
+            div()
+                .w_full()
+                .min_w_0()
                 .text_size(palette.font_caption())
-                .text_color(palette.text_muted),
+                .text_color(palette.text_muted)
+                .child(desc.to_string()),
         );
     }
 
@@ -596,7 +751,7 @@ pub fn setting_row(
         v_flex()
             .w_full()
             .min_w_0()
-            .gap(px(8.0))
+            .gap(px(SPACE_2))
             .child(label_col)
             .child(
                 h_flex()
@@ -604,7 +759,7 @@ pub fn setting_row(
                     .min_w_0()
                     .flex_wrap()
                     .items_center()
-                    .gap(px(6.0))
+                    .gap(px(SPACE_2))
                     .child(control),
             )
             .into_any_element()
@@ -614,17 +769,19 @@ pub fn setting_row(
             .min_w_0()
             .items_center()
             .justify_between()
-            .gap(px(14.0))
+            .gap(px(SPACE_3))
             .child(label_col.flex_1())
             .child(div().flex_shrink_0().child(control))
             .into_any_element()
     }
 }
 
-/// Uniform centered numeric stepper control (`-` | centered value | `+`).
+/// Uniform centered numeric stepper control (`−` | centered value | `+`).
 pub fn stepper<F1, F2>(
     id_prefix: &'static str,
     value_text: impl Into<SharedString>,
+    dec_label: impl Into<SharedString>,
+    inc_label: impl Into<SharedString>,
     palette: &UiSemanticPalette,
     on_dec: F1,
     on_inc: F2,
@@ -633,21 +790,52 @@ where
     F1: Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     F2: Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 {
+    stepper_bounded(
+        id_prefix, value_text, dec_label, inc_label, false, false, palette, on_dec, on_inc,
+    )
+}
+
+/// Numeric stepper with explicit boundary disabled states and Lucide icons.
+pub fn stepper_bounded<F1, F2>(
+    id_prefix: &'static str,
+    value_text: impl Into<SharedString>,
+    dec_label: impl Into<SharedString>,
+    inc_label: impl Into<SharedString>,
+    dec_disabled: bool,
+    inc_disabled: bool,
+    palette: &UiSemanticPalette,
+    on_dec: F1,
+    on_inc: F2,
+) -> Div
+where
+    F1: Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    F2: Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+{
+    let min_val_w = px((76.0 * palette.style.font_scale.max(1.0)).round());
     h_flex()
         .flex_shrink_0()
         .items_center()
-        .gap(px(4.0))
-        .child(
-            Button::new((id_prefix, 0usize))
-                .xsmall()
-                .outline()
-                .label("−")
-                .on_click(on_dec),
-        )
+        .gap(px(SPACE_1))
+        .child(stepper_button(
+            (id_prefix, 0usize),
+            LucideIcon::Minus,
+            dec_label,
+            dec_disabled,
+            palette,
+            on_dec,
+        ))
         .child(
             div()
-                .min_w(px(52.0))
-                .px(px(SPACE_1))
+                .h(palette.style.control_h_sm())
+                .min_w(min_val_w)
+                .px(px(SPACE_2))
+                .rounded(palette.radius_control())
+                .bg(palette.card)
+                .border_1()
+                .border_color(palette.border_subtle)
+                .flex()
+                .items_center()
+                .justify_center()
                 .text_size(palette.font_item())
                 .font_family(ui_mono_font())
                 .font_weight(FontWeight::MEDIUM)
@@ -656,13 +844,38 @@ where
                 .text_color(palette.text_primary)
                 .child(value_text.into()),
         )
-        .child(
-            Button::new((id_prefix, 1usize))
-                .xsmall()
-                .outline()
-                .label("+")
-                .on_click(on_inc),
-        )
+        .child(stepper_button(
+            (id_prefix, 1usize),
+            LucideIcon::Plus,
+            inc_label,
+            inc_disabled,
+            palette,
+            on_inc,
+        ))
+}
+
+/// Shared square icon button used by numeric steppers throughout Preferences.
+pub fn stepper_button<F>(
+    id: impl Into<ElementId>,
+    icon: LucideIcon,
+    accessibility_label: impl Into<SharedString>,
+    disabled: bool,
+    palette: &UiSemanticPalette,
+    on_click: F,
+) -> Button
+where
+    F: Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+{
+    Button::new(id)
+        .small()
+        .outline()
+        .h(palette.style.control_h_sm())
+        .w(palette.style.control_h_sm())
+        .rounded(palette.radius_control())
+        .disabled(disabled)
+        .icon(Icon::new(icon).xsmall())
+        .accessibility_label(accessibility_label)
+        .on_click(on_click)
 }
 
 /// Uniform `Size::Small` (24px) form input so `.mask_toggle()` and labels align cleanly.

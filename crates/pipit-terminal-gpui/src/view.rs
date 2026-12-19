@@ -4,8 +4,9 @@ use std::ops::Range;
 use std::sync::Arc;
 use std::time::Duration;
 
-use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::{ActiveTheme, Sizable, h_flex};
+use gpui_kit::component::button::ButtonVariants;
+use pipit_ui_controls::Button;
+use gpui_kit::component::{ActiveTheme, Icon, IconName, Sizable, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use parking_lot::RwLock;
@@ -19,7 +20,7 @@ use pipit_terminal::{
     encode_key, encode_mouse, encode_paste,
 };
 
-use crate::element::{TerminalElement, TerminalLayoutMetrics};
+use crate::element::{SCROLLBAR_LANE_PX, TerminalElement, TerminalLayoutMetrics};
 use crate::grid::{
     TerminalFontGrid, load_font_grid, preedit_column_for_utf16, preedit_utf16_for_column,
 };
@@ -264,6 +265,8 @@ pub struct TerminalView {
     layout_metrics: TerminalLayoutMetrics,
     ime_preedit: Option<String>,
     dragging_selection: bool,
+    scrollbar_hovered: bool,
+    scrollbar_drag: Option<f32>,
     defer_resize: bool,
     hovered_link: Option<HoveredLink>,
     broadcast_targets: Option<BroadcastTargets>,
@@ -460,6 +463,8 @@ impl TerminalView {
             layout_metrics: TerminalLayoutMetrics::default(),
             ime_preedit: None,
             dragging_selection: false,
+            scrollbar_hovered: false,
+            scrollbar_drag: None,
             defer_resize: false,
             hovered_link: None,
             broadcast_targets: None,
@@ -609,6 +614,83 @@ impl TerminalView {
 
     pub fn set_layout_metrics(&mut self, metrics: TerminalLayoutMetrics) {
         self.layout_metrics = metrics;
+        if metrics.scrollbar.is_none() {
+            self.scrollbar_hovered = false;
+            // Keep capture until release even if a remote app switches screens
+            // mid-drag; otherwise its release would become a terminal report.
+        }
+    }
+
+    pub(crate) fn scrollbar_active(&self) -> bool {
+        self.scrollbar_hovered || self.scrollbar_drag.is_some()
+    }
+
+    fn scrollbar_at(&self, position: Point<Pixels>) -> bool {
+        self.layout_metrics
+            .scrollbar
+            .is_some_and(|bar| bar.track.contains(&position))
+            && self
+                .engine()
+                .is_some_and(|engine| !engine.modes().alt_screen)
+    }
+
+    fn scroll_to_pointer(&self, position: Point<Pixels>, grab_offset: f32) {
+        let Some(engine) = self.engine() else {
+            return;
+        };
+        let snapshot = engine.snapshot(false);
+        if snapshot.modes.alt_screen {
+            return;
+        }
+        // Rebuild from current history, since output may have arrived mid-drag.
+        let Some(bar) = crate::element::TerminalScrollbar::new(
+            self.layout_metrics.bounds,
+            self.layout_metrics.padding_px,
+            snapshot.history_size,
+            snapshot.rows,
+            snapshot.display_offset,
+            false,
+        ) else {
+            return;
+        };
+        let target = bar.offset_for_pointer(position.y, grab_offset);
+        let delta = (target as i64 - snapshot.display_offset as i64)
+            .clamp(i32::MIN as i64, i32::MAX as i64) as i32;
+        engine.scroll_display(delta);
+    }
+
+    pub(crate) fn handle_scrollbar_drag(
+        &mut self,
+        event: &MouseMoveEvent,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(grab) = self.scrollbar_drag else {
+            return false;
+        };
+        if event.pressed_button == Some(gpui_kit::MouseButton::Left) {
+            self.scroll_to_pointer(event.position, grab);
+        } else {
+            self.scrollbar_drag = None;
+        }
+        cx.notify();
+        cx.stop_propagation();
+        true
+    }
+
+    pub(crate) fn finish_scrollbar_drag(
+        &mut self,
+        event: &MouseUpEvent,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if event.button != gpui_kit::MouseButton::Left || self.scrollbar_drag.is_none() {
+            return false;
+        }
+        let grab = self.scrollbar_drag.take().unwrap();
+        self.scroll_to_pointer(event.position, grab);
+        self.scrollbar_hovered = self.scrollbar_at(event.position);
+        cx.notify();
+        cx.stop_propagation();
+        true
     }
 
     pub(crate) fn layout_metrics(&self) -> TerminalLayoutMetrics {
@@ -812,7 +894,8 @@ impl TerminalView {
                         }
                     }
                 }
-                if bracketed && dispatch_broadcast_bytes(sid, b"\x1b[200~", &reg, bt.as_ref()) == 0 {
+                if bracketed && dispatch_broadcast_bytes(sid, b"\x1b[200~", &reg, bt.as_ref()) == 0
+                {
                     return;
                 }
                 let mut guard = BracketedPasteGuard {
@@ -1425,6 +1508,10 @@ impl TerminalView {
         )?;
         let expected = display.clone();
         let chinese = self.language == ResolvedLanguage::ZhCn;
+        let theme_radius = cx.theme().radius;
+        let row_radius = px((f32::from(theme_radius) - 2.0).max(0.0));
+        let item_font_size = px((f32::from(cx.theme().font_size) - 1.0).max(11.0));
+        let meta_font_size = px((f32::from(cx.theme().font_size) - 2.0).max(11.0));
         let mut popup = div()
             .id("terminal-command-suggestions")
             .absolute()
@@ -1433,10 +1520,11 @@ impl TerminalView {
             .w(px(popup_width))
             .max_h(px(popup_height))
             .min_w_0()
-            .rounded(px(6.))
+            .rounded(theme_radius)
             .border_1()
-            .border_color(cx.theme().border)
+            .border_color(cx.theme().input)
             .bg(cx.theme().popover)
+            .text_color(cx.theme().popover_foreground)
             .py(px(4.))
             .overflow_y_scroll()
             .track_scroll(&self.suggestion_scroll)
@@ -1471,6 +1559,17 @@ impl TerminalView {
                 ),
             };
             let expected = expected.clone();
+            let row_fg = if selected {
+                cx.theme().accent_foreground
+            } else {
+                cx.theme().popover_foreground
+            };
+            let row_muted = if selected {
+                cx.theme().accent_foreground
+            } else {
+                cx.theme().muted_foreground
+            };
+            let list_hover = cx.theme().list_hover;
             popup = popup.child(
                 div()
                     .id(SharedString::from(format!("terminal-suggestion-{index}")))
@@ -1481,25 +1580,34 @@ impl TerminalView {
                         detail.as_deref().unwrap_or("")
                     ))
                     .h(px(row_height))
-                    .px(px(8.))
+                    .mx(px(4.))
+                    .px(px(6.))
+                    .rounded(row_radius)
                     .min_w_0()
                     .flex()
                     .items_center()
                     .gap(px(6.))
                     .cursor_pointer()
+                    .text_color(row_fg)
                     .bg(if selected {
                         cx.theme().accent
                     } else if exact {
-                        cx.theme().secondary
+                        cx.theme().list_even
                     } else {
                         cx.theme().popover
                     })
+                    .when(!selected, |row| row.hover(move |s| s.bg(list_hover)))
                     .when_some(trigger, |row, trigger| {
                         row.child(
                             div()
+                                .max_w(px(120.0))
+                                .min_w_0()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .truncate()
                                 .font_family(self.font_family.clone())
-                                .text_size(px(11.))
-                                .text_color(cx.theme().muted_foreground)
+                                .text_size(item_font_size)
+                                .text_color(row_muted)
                                 .child(trigger),
                         )
                     })
@@ -1509,14 +1617,16 @@ impl TerminalView {
                             .min_w_0()
                             .truncate()
                             .font_family(self.font_family.clone())
-                            .text_size(px(11.))
+                            .text_size(item_font_size)
+                            .text_color(row_fg)
                             .child(preview),
                     )
                     .when_some(detail, |row, detail| {
                         row.child(
                             div()
-                                .text_size(px(10.))
-                                .text_color(cx.theme().muted_foreground)
+                                .flex_shrink_0()
+                                .text_size(meta_font_size)
+                                .text_color(row_muted)
                                 .child(detail),
                         )
                     })
@@ -1607,6 +1717,24 @@ impl TerminalView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Do not focus/change IME or selection when manipulating terminal chrome.
+        if self.scrollbar_at(event.position) {
+            if event.button == gpui_kit::MouseButton::Left {
+                let bar = self.layout_metrics.scrollbar.unwrap();
+                let grab = if bar.thumb.contains(&event.position) {
+                    f32::from(event.position.y - bar.thumb.top())
+                } else {
+                    f32::from(bar.thumb.size.height) / 2.0
+                };
+                self.scrollbar_drag = Some(grab);
+                self.scrollbar_hovered = true;
+                self.hovered_link = None;
+                self.scroll_to_pointer(event.position, grab);
+                cx.notify();
+            }
+            cx.stop_propagation();
+            return;
+        }
         window.focus(&self.focus_handle, cx);
         if let Some(engine) = &self.offline_engine {
             if event.button == gpui_kit::MouseButton::Left {
@@ -1736,6 +1864,21 @@ impl TerminalView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.handle_scrollbar_drag(event, cx) {
+            return;
+        }
+        let over_scrollbar = self.scrollbar_at(event.position);
+        if self.scrollbar_hovered != over_scrollbar {
+            self.scrollbar_hovered = over_scrollbar;
+            cx.notify();
+        }
+        if over_scrollbar && !self.dragging_selection {
+            if self.hovered_link.take().is_some() {
+                cx.notify();
+            }
+            cx.stop_propagation();
+            return;
+        }
         if let Some(engine) = &self.offline_engine {
             if self.dragging_selection && event.pressed_button == Some(gpui_kit::MouseButton::Left)
             {
@@ -1794,8 +1937,15 @@ impl TerminalView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.finish_scrollbar_drag(event, cx) {
+            return;
+        }
         let was_dragging = self.dragging_selection;
         self.dragging_selection = false;
+        if !was_dragging && self.scrollbar_at(event.position) {
+            cx.stop_propagation();
+            return;
+        }
         if self.offline_engine.is_some() {
             if was_dragging && event.button == gpui_kit::MouseButton::Left && self.copy_on_select {
                 let _ = self.copy_selection(cx);
@@ -1862,7 +2012,10 @@ impl TerminalView {
         }
 
         let modes = session.engine().modes();
-        if modes.mouse_reporting_active() && !event.modifiers.shift {
+        if modes.mouse_reporting_active()
+            && !event.modifiers.shift
+            && !self.scrollbar_at(event.position)
+        {
             let (row, col) = self.layout_metrics.point_to_cell(event.position);
             let btn = if delta_lines > 0 {
                 TermMouseButton::WheelUp
@@ -2055,8 +2208,16 @@ impl Render for TerminalView {
             .is_some_and(|session| !session.engine().modes().alt_screen);
         let chinese = self.language == ResolvedLanguage::ZhCn;
         let warning = cx.theme().warning;
-        let warning_fg = cx.theme().warning_foreground;
-        let cursor_style = if self.hovered_link.is_some() {
+        let ring = cx.theme().ring;
+        let theme_radius = cx.theme().radius;
+        let theme_input = cx.theme().input;
+        let popover = cx.theme().popover;
+        let popover_fg = cx.theme().popover_foreground;
+        let ui_caption = px((f32::from(cx.theme().font_size) - 1.0).max(11.0));
+        let warning_surface = popover.blend(warning.opacity(0.14));
+        let cursor_style = if self.scrollbar_active() {
+            CursorStyle::Arrow
+        } else if self.hovered_link.is_some() {
             CursorStyle::PointingHand
         } else {
             CursorStyle::IBeam
@@ -2088,7 +2249,9 @@ impl Render for TerminalView {
                 let grid = self.font_grid(&family, font_size, window, cx);
                 let scale = window.scale_factor().max(1.0);
                 let cell_width = (grid.raw_cell_width * scale).round() / scale;
-                px(f32::from(cols) * cell_width + 2.0 * self.terminal_padding_px)
+                px(f32::from(cols) * cell_width
+                    + 2.0 * self.terminal_padding_px
+                    + SCROLLBAR_LANE_PX)
             });
 
         div()
@@ -2113,6 +2276,12 @@ impl Render for TerminalView {
                         cx.listener(Self::handle_mouse_down),
                     )
                     .on_mouse_move(cx.listener(Self::handle_mouse_move))
+                    .on_mouse_exit(cx.listener(|view, _: &MouseExitEvent, _, cx| {
+                        if view.scrollbar_hovered {
+                            view.scrollbar_hovered = false;
+                            cx.notify();
+                        }
+                    }))
                     .on_mouse_up(
                         gpui_kit::MouseButton::Left,
                         cx.listener(Self::handle_mouse_up),
@@ -2152,9 +2321,9 @@ impl Render for TerminalView {
                     div()
                         .absolute()
                         .inset_0()
-                        .border_2()
-                        .border_color(warning.opacity(0.85))
-                        .bg(warning.opacity(0.12)),
+                        .border_1()
+                        .border_color(ring.opacity(0.75))
+                        .bg(ring.opacity(0.06)),
                 )
             })
             .when_some(action_hint, |element, hint| {
@@ -2163,12 +2332,16 @@ impl Render for TerminalView {
                         .absolute()
                         .bottom(px(8.0))
                         .left(px(8.0))
-                        .rounded(px(4.0))
-                        .px(px(6.0))
+                        .rounded(theme_radius)
+                        .border_1()
+                        .border_color(theme_input)
+                        .shadow_md()
+                        .px(px(8.0))
                         .py(px(3.0))
-                        .bg(cx.theme().popover)
-                        .text_color(cx.theme().popover_foreground)
-                        .text_xs()
+                        .bg(popover)
+                        .text_color(popover_fg)
+                        .text_size(ui_caption)
+                        .whitespace_nowrap()
                         .child(hint),
                 )
             })
@@ -2177,17 +2350,20 @@ impl Render for TerminalView {
                     h_flex()
                         .id("terminal-output-protection")
                         .absolute()
-                        .top(px(6.0))
-                        .left(px(6.0))
-                        .right(px(6.0))
-                        .px(px(8.0))
-                        .py(px(4.0))
-                        .gap(px(6.0))
+                        .bottom(px(8.0))
+                        .left(px(8.0))
+                        .right(px(8.0))
+                        .px(px(10.0))
+                        .py(px(6.0))
+                        .gap(px(8.0))
                         .items_center()
-                        .rounded(px(4.0))
-                        .bg(warning)
-                        .text_color(warning_fg)
-                        .text_xs()
+                        .rounded(theme_radius)
+                        .bg(warning_surface)
+                        .border_1()
+                        .border_color(warning.opacity(0.6))
+                        .shadow_sm()
+                        .text_color(popover_fg)
+                        .text_size(ui_caption)
                         .occlude()
                         .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
                         .on_mouse_up(gpui_kit::MouseButton::Left, |_, _, cx| {
@@ -2197,6 +2373,11 @@ impl Render for TerminalView {
                             cx.stop_propagation()
                         })
                         .on_mouse_move(|_, _, cx| cx.stop_propagation())
+                        .child(
+                            Icon::new(IconName::TriangleAlert)
+                                .xsmall()
+                                .text_color(warning),
+                        )
                         .child(div().flex_1().min_w_0().truncate().child(if chinese {
                             "高频输出保护"
                         } else {
@@ -2205,9 +2386,8 @@ impl Render for TerminalView {
                         .when(can_pause, |element| {
                             element.child(
                                 Button::new("terminal-output-pause")
-                                    .ghost()
+                                    .outline()
                                     .xsmall()
-                                    .text_color(warning_fg)
                                     .label(if paused {
                                         if chinese {
                                             "恢复滚动"
@@ -2230,14 +2410,14 @@ impl Render for TerminalView {
                         })
                         .child(
                             Button::new("terminal-output-interrupt")
-                                .ghost()
+                                .danger()
                                 .xsmall()
-                                .text_color(warning_fg)
                                 .label(if chinese {
-                                    "中断 Ctrl+C"
+                                    "中断"
                                 } else {
                                     "Interrupt Ctrl+C"
                                 })
+                                .tooltip(if chinese { "中断输出（Ctrl+C）" } else { "Interrupt output (Ctrl+C)" })
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     if let Some(session) = this.session() {
                                         let _ = session.interrupt_output();
@@ -2347,6 +2527,203 @@ mod tests {
         }
         fn protocol_label(&self) -> &'static str {
             "SSH"
+        }
+    }
+
+    #[gpui_kit::test]
+    fn scrollbar_click_drag_and_release_isolate_terminal_input(cx: &mut TestAppContext) {
+        use gpui_kit::test::TestWindowExt;
+        cx.update(gpui_kit::init);
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        for offline in [false, true] {
+            let registry = Arc::new(SessionRegistry::new());
+            let session_id = SessionId::new();
+            let transport = Arc::new(SuggestionTransport {
+                writes: parking_lot::Mutex::new(Vec::new()),
+            });
+            let session = TerminalSession::spawn(
+                session_id,
+                transport.clone(),
+                pipit_core::TerminalSize::new(40, 10),
+                1000,
+                pipit_core::TerminalPalette::default(),
+                registry.clone(),
+                runtime.handle(),
+            );
+            registry
+                .register_terminal(
+                    pipit_core::SessionMetadata::new_terminal(session_id, "scrollbar", "SSH"),
+                    transport.clone(),
+                    Some(session.clone()),
+                )
+                .unwrap();
+            let engine = if offline {
+                Arc::new(pipit_terminal::TerminalEngine::new_offline(
+                    pipit_core::TerminalSize::new(40, 10),
+                    1000,
+                    pipit_core::TerminalPalette::default(),
+                ))
+            } else {
+                session.engine().clone()
+            };
+            for _ in 0..150 {
+                engine.feed_bytes(b"history row\r\n");
+            }
+            // Even on the primary screen a remote app may request mouse reporting.
+            engine.feed_bytes(b"\x1b[?1003h\x1b[?1006h");
+            let settings = AppSettings::default();
+            let (handle, view) = cx
+                .update(|cx| {
+                    gpui_kit::open_window(
+                        WindowOptions {
+                            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+                                None,
+                                size(px(500.0), px(240.0)),
+                                cx,
+                            ))),
+                            ..Default::default()
+                        },
+                        cx,
+                        |_, cx| {
+                            cx.new(|cx| {
+                                if offline {
+                                    TerminalView::new_offline(engine.clone(), &settings, cx)
+                                } else {
+                                    TerminalView::new(session_id, registry, &settings, cx)
+                                }
+                            })
+                        },
+                    )
+                })
+                .unwrap();
+            cx.update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                let metrics = view.read(cx).layout_metrics;
+                let bar = metrics.scrollbar.expect("history exposes a scrollbar");
+                assert!(
+                    metrics.grid_origin().x
+                        + metrics.cell_width * engine.snapshot(false).cols as f32
+                        <= bar.track.left()
+                );
+                let position = point(bar.thumb.left() + px(1.0), bar.track.top() + px(1.0));
+                view.update(cx, |view, _| {
+                    view.ime_preedit = Some("输入".into());
+                });
+                window.dispatch_event(
+                    PlatformInput::MouseMove(MouseMoveEvent {
+                        position,
+                        ..Default::default()
+                    }),
+                    cx,
+                );
+                assert!(view.read(cx).scrollbar_hovered);
+                window.dispatch_event(
+                    PlatformInput::MouseDown(MouseDownEvent {
+                        position,
+                        button: gpui_kit::MouseButton::Left,
+                        click_count: 1,
+                        ..Default::default()
+                    }),
+                    cx,
+                );
+                assert!(view.read(cx).scrollbar_drag.is_some());
+                assert!(!view.read(cx).dragging_selection);
+                assert!(engine.snapshot(false).display_offset > 0);
+                assert_eq!(view.read(cx).ime_preedit.as_deref(), Some("输入"));
+                // Capture keeps dragging beyond the pane; release cannot leak a mouse report.
+                let outside = point(
+                    bar.track.right() + px(100.0),
+                    bar.track.bottom() + px(100.0),
+                );
+                window.dispatch_event(
+                    PlatformInput::MouseMove(MouseMoveEvent {
+                        position: outside,
+                        pressed_button: Some(gpui_kit::MouseButton::Left),
+                        ..Default::default()
+                    }),
+                    cx,
+                );
+                assert_eq!(engine.snapshot(false).display_offset, 0);
+                window.dispatch_event(
+                    PlatformInput::MouseUp(MouseUpEvent {
+                        position: outside,
+                        button: gpui_kit::MouseButton::Left,
+                        ..Default::default()
+                    }),
+                    cx,
+                );
+                assert!(view.read(cx).scrollbar_drag.is_none());
+                assert!(transport.writes.lock().is_empty());
+                // Grabbing the actual thumb must not jump or clear a selection.
+                engine.start_selection(0, 0, SelectionKind::Character);
+                engine.update_selection(0, 5);
+                let selected = engine.selected_text();
+                assert!(selected.is_some());
+                window.render_frame(cx);
+                let thumb = view.read(cx).layout_metrics.scrollbar.unwrap().thumb;
+                let grab = point(thumb.left() + px(1.0), thumb.top() + px(3.0));
+                window.dispatch_event(
+                    PlatformInput::MouseDown(MouseDownEvent {
+                        position: grab,
+                        button: gpui_kit::MouseButton::Left,
+                        click_count: 1,
+                        ..Default::default()
+                    }),
+                    cx,
+                );
+                assert_eq!(engine.snapshot(false).display_offset, 0);
+                window.dispatch_event(
+                    PlatformInput::MouseMove(MouseMoveEvent {
+                        position: point(grab.x, bar.track.top() - px(100.0)),
+                        pressed_button: Some(gpui_kit::MouseButton::Left),
+                        ..Default::default()
+                    }),
+                    cx,
+                );
+                let snapshot = engine.snapshot(false);
+                assert_eq!(snapshot.display_offset, snapshot.history_size);
+                assert_eq!(engine.selected_text(), selected);
+                // Screen switches during capture must still consume its release.
+                engine.feed_bytes(b"\x1b[?1049h");
+                window.render_frame(cx);
+                assert!(view.read(cx).layout_metrics.scrollbar.is_none());
+                window.dispatch_event(
+                    PlatformInput::MouseUp(MouseUpEvent {
+                        position: metrics.grid_origin(),
+                        button: gpui_kit::MouseButton::Left,
+                        ..Default::default()
+                    }),
+                    cx,
+                );
+                assert!(view.read(cx).scrollbar_drag.is_none());
+                assert!(transport.writes.lock().is_empty());
+                engine.feed_bytes(b"\x1b[?1049l");
+                window.render_frame(cx);
+                // Grid input remains a remote mouse event, not scrollbar interaction.
+                if !offline {
+                    window.dispatch_event(
+                        PlatformInput::MouseDown(MouseDownEvent {
+                            position: metrics.grid_origin() + point(px(1.0), px(1.0)),
+                            button: gpui_kit::MouseButton::Left,
+                            click_count: 1,
+                            ..Default::default()
+                        }),
+                        cx,
+                    );
+                    assert!(!transport.writes.lock().is_empty());
+                }
+                engine.feed_bytes(b"\x1b[?1049h");
+                window.render_frame(cx);
+                assert!(view.read(cx).layout_metrics.scrollbar.is_none());
+                engine.feed_bytes(b"\x1b[?1049l\x1b[3J");
+                window.render_frame(cx);
+                assert!(view.read(cx).layout_metrics.scrollbar.is_none());
+                window.remove_window();
+            })
+            .unwrap();
         }
     }
 

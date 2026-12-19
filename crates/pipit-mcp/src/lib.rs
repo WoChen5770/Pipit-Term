@@ -1,3 +1,4 @@
+pub mod cli;
 pub mod config_export;
 pub mod headless;
 pub mod host_pool;
@@ -7,6 +8,7 @@ pub mod output_store;
 pub mod protocol;
 pub mod screenshot;
 
+pub use cli::run_cli;
 pub use config_export::{
     config_snippets, endpoint_url, export_client_config, generate_token, mask_token,
 };

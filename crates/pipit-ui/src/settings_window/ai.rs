@@ -3,9 +3,10 @@ use std::path::PathBuf;
 
 use chrono::{Local, TimeZone};
 use gpui_kit::base::Disableable;
-use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::button::ButtonVariants;
+use pipit_ui_controls::Button;
 use gpui_kit::component::input::InputState;
-use gpui_kit::component::{Sizable, h_flex, v_flex};
+use gpui_kit::component::{Icon, IconName, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use pipit_ai::{AuditEvent, AuditLog, CommandSource, ProviderClient, ProviderSecrets};
@@ -20,18 +21,16 @@ use super::icons::SettingsIcon;
 use super::panes::section_header;
 use super::search::SettingItem;
 use super::{
-    BannerTone, SETTINGS_INPUT_MAX_WIDTH_PX, SETTINGS_WIDE_CONTROL_MAX_WIDTH_PX, SettingsWindow,
-    SettingsWindowManager, settings_input,
+    BannerTone, SETTINGS_WIDE_CONTROL_MAX_WIDTH_PX, SettingsWindow, SettingsWindowManager,
+    settings_input,
 };
 use crate::actions::ui_mono_font;
-use crate::design_tokens::{
-    FONT_CAPTION_PX, FONT_ITEM_PX, FONT_MICRO_PX, SPACE_1, SPACE_2, SPACE_3,
-};
+use crate::design_tokens::{SPACE_1, SPACE_2, SPACE_3};
 use crate::i18n::tr;
 use crate::ui_kit::{
-    StatusChip, inset_group_card, inset_group_divider, modal_shell, protocol_badge,
-    reset_secret_input, segmented_option, segmented_shell, setting_group_title, setting_row,
-    small_switch, status_chip, truncate_text,
+    ConfirmAction, ConfirmTone, StatusChip, inset_group_card, inset_group_divider,
+    modal_header_title, modal_shell, protocol_badge, reset_secret_input, segmented_option,
+    segmented_shell, setting_group_title, setting_row, small_switch, status_chip, truncate_text,
 };
 use crate::ui_theme::UiSemanticPalette;
 
@@ -40,7 +39,7 @@ pub(super) struct AiPreferences {
     editor: Option<ProviderEditor>,
     audit: Vec<AuditEvent>,
     audit_loaded: bool,
-    testing: bool,
+    testing_provider: Option<Uuid>,
 }
 
 struct ProviderEditor {
@@ -57,28 +56,107 @@ struct ProviderEditor {
 }
 
 impl ProviderEditor {
-    fn new(original: AiProvider, window: &mut Window, cx: &mut Context<SettingsWindow>) -> Self {
+    fn new(
+        original: AiProvider,
+        lang: ResolvedLanguage,
+        window: &mut Window,
+        cx: &mut Context<SettingsWindow>,
+    ) -> Self {
         let proxy = match &original.proxy {
             AiProxy::System => String::new(),
             AiProxy::Direct => "direct".into(),
             AiProxy::Custom(url) => url.clone(),
         };
+        let endpoint_placeholder = match original.protocol {
+            AiProtocol::OpenAiChat | AiProtocol::OpenAiResponses => "https://api.openai.com/v1",
+            AiProtocol::Anthropic => "https://api.anthropic.com",
+            AiProtocol::Gemini => "https://generativelanguage.googleapis.com",
+            AiProtocol::DeepSeek => "https://api.deepseek.com/v1",
+            AiProtocol::Ollama => "http://127.0.0.1:11434",
+        };
+        let model_placeholder = match original.protocol {
+            AiProtocol::OpenAiChat | AiProtocol::OpenAiResponses => "gpt-4o",
+            AiProtocol::Anthropic => "claude-sonnet-4-20250514",
+            AiProtocol::Gemini => "gemini-2.5-flash",
+            AiProtocol::DeepSeek => "deepseek-chat",
+            AiProtocol::Ollama => "qwen2.5:14b",
+        };
         Self {
-            name: cx.new(|cx| InputState::new(window, cx).default_value(original.name.clone())),
-            endpoint: cx
-                .new(|cx| InputState::new(window, cx).default_value(original.endpoint.clone())),
-            model: cx.new(|cx| InputState::new(window, cx).default_value(original.model.clone())),
-            proxy: cx.new(|cx| InputState::new(window, cx).default_value(proxy)),
-            timeout: cx.new(|cx| {
-                InputState::new(window, cx).default_value(original.timeout_secs.to_string())
+            name: cx.new(|cx| {
+                InputState::new(window, cx)
+                    .placeholder(tr(lang, "e.g. OpenAI Production", "例如：OpenAI 生产环境"))
+                    .default_value(original.name.clone())
             }),
-            key: cx.new(|cx| InputState::new(window, cx).masked(true)),
-            header: cx.new(|cx| InputState::new(window, cx)),
-            header_value: cx.new(|cx| InputState::new(window, cx).masked(true)),
+            endpoint: cx.new(|cx| {
+                InputState::new(window, cx)
+                    .placeholder(endpoint_placeholder)
+                    .default_value(original.endpoint.clone())
+            }),
+            model: cx.new(|cx| {
+                InputState::new(window, cx)
+                    .placeholder(model_placeholder)
+                    .default_value(original.model.clone())
+            }),
+            proxy: cx.new(|cx| {
+                InputState::new(window, cx)
+                    .placeholder(tr(
+                        lang,
+                        "System default, direct, or URL",
+                        "留空跟随系统、direct 或代理地址",
+                    ))
+                    .default_value(proxy)
+            }),
+            timeout: cx.new(|cx| {
+                InputState::new(window, cx)
+                    .placeholder("90")
+                    .default_value(original.timeout_secs.to_string())
+            }),
+            key: cx.new(|cx| {
+                InputState::new(window, cx)
+                    .placeholder(tr(
+                        lang,
+                        "Leave blank to keep saved key",
+                        "留空保留已保存密钥",
+                    ))
+                    .masked(true)
+            }),
+            header: cx.new(|cx| {
+                InputState::new(window, cx).placeholder(tr(
+                    lang,
+                    "e.g. X-Custom-Header",
+                    "例如：X-Custom-Header",
+                ))
+            }),
+            header_value: cx.new(|cx| {
+                InputState::new(window, cx)
+                    .placeholder(tr(lang, "Header secret value", "请求头密钥值"))
+                    .masked(true)
+            }),
             requires_credentials: original.requires_credentials,
             original,
         }
     }
+}
+
+fn audit_decision_label(decision: &str, lang: ResolvedLanguage) -> String {
+    match decision {
+        "allowed-once" => tr(lang, "Allowed once", "已允许一次"),
+        "allowed-for-session" => tr(lang, "Allowed for session", "会话内允许"),
+        "allowed-automatically" => tr(lang, "Auto-allowed", "自动放行"),
+        "denied" => tr(lang, "Denied", "已拒绝"),
+        "read-only-denied" => tr(lang, "Blocked (read-only)", "只读拦截"),
+        "ai-denied" => tr(lang, "Denied by AI review", "AI 审核拒绝"),
+        "approval-expired" => tr(lang, "Approval expired", "审批超时"),
+        "approval-queue-full" => tr(lang, "Queue full", "审批队列已满"),
+        "target-unavailable" => tr(lang, "Target unavailable", "目标不可用"),
+        "vault-locked" => tr(lang, "Workspace locked", "工作台已锁定"),
+        "emergency-stopped" => tr(lang, "Emergency stopped", "已紧急停止"),
+        "session-closed" => tr(lang, "Session closed", "会话已关闭"),
+        "scope-changed" => tr(lang, "Scope changed", "授权范围已变更"),
+        "host-unavailable" => tr(lang, "Host unavailable", "主机不可用"),
+        other => return other.to_owned(),
+    }
+    .to_owned()
 }
 
 fn risk_badge(risk: CommandRisk, lang: ResolvedLanguage) -> (&'static str, StatusChip) {
@@ -342,14 +420,17 @@ impl SettingsWindow {
                 return;
             }
         };
-        self.ai_preferences.testing = true;
+        let testing_id = provider.id;
+        self.ai_preferences.testing_provider = Some(testing_id);
         let task = self
             .tokio_handle
             .spawn(async move { client.models().await });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |this, cx| {
-                this.ai_preferences.testing = false;
+                if this.ai_preferences.testing_provider == Some(testing_id) {
+                    this.ai_preferences.testing_provider = None;
+                }
                 let lang = this.lang();
                 if !this
                     .settings
@@ -427,13 +508,18 @@ impl SettingsWindow {
             .map(|protocol| {
                 let is_editing_proto = editing_proto == Some(protocol);
                 let hover_border = palette.accent;
+                let tile_surface = if is_editing_proto {
+                    palette.card.blend(palette.accent_soft)
+                } else {
+                    palette.bg_2
+                };
                 v_flex()
                     .id(("add-ai-provider", protocol as usize))
                     .flex_1()
                     .min_w_0()
                     .p(px(11.0))
                     .gap(px(5.0))
-                    .rounded(palette.radius_card())
+                    .rounded(palette.radius_control())
                     .cursor_pointer()
                     .bg(if is_editing_proto {
                         palette.accent_soft
@@ -448,8 +534,9 @@ impl SettingsWindow {
                     })
                     .hover(move |st| st.border_color(hover_border))
                     .on_click(cx.listener(move |this, _, window, cx| {
+                        let l = this.lang();
                         this.ai_preferences.editor =
-                            Some(ProviderEditor::new(AiProvider::new(protocol), window, cx));
+                            Some(ProviderEditor::new(AiProvider::new(protocol), l, window, cx));
                         cx.notify();
                     }))
                     .child(
@@ -469,21 +556,19 @@ impl SettingsWindow {
                                         palette.bg_4
                                     })
                                     .font_family(ui_mono_font())
-                                    .text_size(px(FONT_MICRO_PX))
+                                    .text_size(palette.font_micro())
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(if is_editing_proto {
-                                        palette.accent
+                                        palette.accent_ink(tile_surface)
                                     } else {
                                         palette.text_secondary
                                     })
                                     .child(ai_protocol_tag(protocol)),
                             )
                             .child(
-                                div()
-                                    .text_size(px(FONT_CAPTION_PX))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(palette.accent)
-                                    .child("+"),
+                                Icon::new(IconName::Plus)
+                                    .xsmall()
+                                    .text_color(palette.accent_ink(tile_surface)),
                             ),
                     )
                     .child(
@@ -493,13 +578,13 @@ impl SettingsWindow {
                             .gap(px(1.0))
                             .child(
                                 truncate_text(protocol.label())
-                                    .text_size(px(FONT_ITEM_PX))
+                                    .text_size(palette.font_item())
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(palette.text_primary),
                             )
                             .child(
                                 truncate_text(ai_protocol_hint(protocol, lang))
-                                    .text_size(px(FONT_CAPTION_PX))
+                                    .text_size(palette.font_caption())
                                     .text_color(palette.text_muted),
                             ),
                     )
@@ -526,8 +611,8 @@ impl SettingsWindow {
             v_flex()
                 .w_full()
                 .min_w_0()
-                .px(px(14.0))
-                .py(px(14.0))
+                .px(palette.style.inset_row_px())
+                .py(palette.style.inset_row_py())
                 .gap(px(10.0))
                 .child(
                     h_flex()
@@ -537,7 +622,7 @@ impl SettingsWindow {
                         .gap(px(SPACE_2))
                         .child(
                             div()
-                                .text_size(px(FONT_CAPTION_PX))
+                                .text_size(palette.font_caption())
                                 .text_color(palette.text_muted)
                                 .child(tr(
                                     lang,
@@ -555,9 +640,9 @@ impl SettingsWindow {
                 .child(
                     div()
                         .w_full()
-                        .px(px(14.0))
-                        .py(px(12.0))
-                        .text_size(px(FONT_CAPTION_PX))
+                        .px(palette.style.inset_row_px())
+                        .py(palette.style.inset_row_py())
+                        .text_size(palette.font_caption())
                         .text_color(palette.text_muted)
                         .child(tr(
                             lang,
@@ -570,13 +655,16 @@ impl SettingsWindow {
                 let id = provider.id;
                 let edit = provider.clone();
                 let test = provider.clone();
+                let provider_name = provider.name.clone();
                 let is_active = self.settings.ai.active_provider == Some(provider.id);
+                let is_testing_this = self.ai_preferences.testing_provider == Some(id);
+                let any_testing = self.ai_preferences.testing_provider.is_some();
                 providers_card = providers_card.child(inset_group_divider(&palette)).child(
                     v_flex()
                         .w_full()
                         .min_w_0()
-                        .px(px(14.0))
-                        .py(px(12.0))
+                        .px(palette.style.inset_row_px())
+                        .py(palette.style.inset_row_py())
                         .gap(px(10.0))
                         .when(is_active, |row| row.bg(palette.accent_soft.opacity(0.35)))
                         .child(
@@ -593,13 +681,15 @@ impl SettingsWindow {
                                         .items_center()
                                         .gap(px(10.0))
                                         .child(
-                                            div().flex_shrink_0().size(px(8.0)).rounded_full().bg(
-                                                if is_active {
+                                            div()
+                                                .flex_shrink_0()
+                                                .size(px(8.0))
+                                                .rounded_full()
+                                                .bg(if is_active {
                                                     palette.success_dot
                                                 } else {
                                                     palette.border_strong
-                                                },
-                                            ),
+                                                }),
                                         )
                                         .child(
                                             v_flex()
@@ -612,7 +702,7 @@ impl SettingsWindow {
                                                         .gap(px(6.0))
                                                         .child(
                                                             truncate_text(provider.name.clone())
-                                                                .text_size(px(FONT_ITEM_PX + 0.5))
+                                                                .text_size(palette.font_body())
                                                                 .font_weight(FontWeight::SEMIBOLD)
                                                                 .text_color(palette.text_primary),
                                                         )
@@ -631,12 +721,16 @@ impl SettingsWindow {
                                                         .child(
                                                             div()
                                                                 .flex_shrink_0()
+                                                                .max_w(px(220.0))
+                                                                .overflow_hidden()
+                                                                .whitespace_nowrap()
+                                                                .truncate()
                                                                 .px(px(5.0))
                                                                 .py(px(1.0))
                                                                 .rounded(palette.radius_badge())
                                                                 .bg(palette.bg_4)
                                                                 .font_family(ui_mono_font())
-                                                                .text_size(px(FONT_MICRO_PX))
+                                                                .text_size(palette.font_micro())
                                                                 .text_color(palette.text_primary)
                                                                 .child(
                                                                     if provider.model.is_empty() {
@@ -656,7 +750,7 @@ impl SettingsWindow {
                                                                 provider.endpoint.clone(),
                                                             )
                                                             .font_family(ui_mono_font())
-                                                            .text_size(px(FONT_CAPTION_PX))
+                                                            .text_size(palette.font_caption())
                                                             .text_color(palette.text_muted),
                                                         ),
                                                 ),
@@ -691,7 +785,7 @@ impl SettingsWindow {
                                             Button::new(SharedString::from(format!(
                                                 "select-ai-{id}"
                                             )))
-                                            .xsmall()
+                                            .small()
                                             .primary()
                                             .disabled(is_active)
                                             .label(tr(lang, "Use", "设为当前"))
@@ -705,12 +799,18 @@ impl SettingsWindow {
                                             Button::new(SharedString::from(format!(
                                                 "edit-ai-{id}"
                                             )))
-                                            .xsmall()
+                                            .small()
                                             .outline()
                                             .label(tr(lang, "Edit", "编辑"))
                                             .on_click(cx.listener(move |this, _, window, cx| {
+                                                let l = this.lang();
                                                 this.ai_preferences.editor = Some(
-                                                    ProviderEditor::new(edit.clone(), window, cx),
+                                                    ProviderEditor::new(
+                                                        edit.clone(),
+                                                        l,
+                                                        window,
+                                                        cx,
+                                                    ),
                                                 );
                                                 cx.notify();
                                             })),
@@ -719,13 +819,14 @@ impl SettingsWindow {
                                             Button::new(SharedString::from(format!(
                                                 "test-ai-{id}"
                                             )))
-                                            .xsmall()
+                                            .small()
                                             .outline()
-                                            .disabled(self.ai_preferences.testing)
+                                            .loading(is_testing_this)
+                                            .disabled(any_testing)
                                             .label(tr(
                                                 lang,
                                                 "Test & Refresh Models",
-                                                "测试并刷新模型",
+                                                "测试刷新",
                                             ))
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 this.check_provider(test.clone(), cx)
@@ -734,34 +835,75 @@ impl SettingsWindow {
                                 )
                                 .child(
                                     Button::new(SharedString::from(format!("remove-ai-{id}")))
-                                        .xsmall()
-                                        .ghost()
+                                        .small()
+                                        .danger()
                                         .label(tr(lang, "Remove", "移除"))
                                         .on_click(cx.listener(move |this, _, window, cx| {
-                                            if !this.mutate_settings(cx, |settings| {
-                                                settings.ai.providers.retain(|item| item.id != id);
-                                                if settings.ai.active_provider == Some(id) {
-                                                    settings.ai.active_provider = settings
-                                                        .ai
-                                                        .providers
-                                                        .first()
-                                                        .map(|item| item.id);
+                                            let l = this.lang();
+                                            let prompt_title = if l.is_zh() {
+                                                format!("移除模型服务「{provider_name}」？")
+                                            } else {
+                                                format!("Remove provider \"{provider_name}\"?")
+                                            };
+                                            let answer = this.request_confirmation(
+                                                ConfirmAction::new(
+                                                    prompt_title,
+                                                    tr(l, "Remove", "移除"),
+                                                    ConfirmTone::Danger,
+                                                )
+                                                .message(tr(
+                                                    l,
+                                                    "Saved API keys and custom headers for this provider will also be removed from the workspace.",
+                                                    "此模型服务已保存在工作台中的 API Key 与自定义请求头也将一并删除。",
+                                                )),
+                                                cx,
+                                            );
+                                            cx.spawn_in(window, async move |this, cx| {
+                                                if answer.await.ok() != Some(true) {
+                                                    return;
                                                 }
-                                            }) {
-                                                return;
-                                            }
-                                            if this.vault.status() == VaultStatus::Unlocked {
-                                                let _ =
-                                                    this.vault.store_ai_provider_secret(id, &[]);
-                                            }
-                                            if this
-                                                .ai_preferences
-                                                .editor
-                                                .as_ref()
-                                                .is_some_and(|editor| editor.original.id == id)
-                                            {
-                                                this.close_ai_editor(window, cx);
-                                            }
+                                                let _ = this.update_in(
+                                                    cx,
+                                                    |this, window, cx| {
+                                                        if !this.mutate_settings(cx, |settings| {
+                                                            settings
+                                                                .ai
+                                                                .providers
+                                                                .retain(|item| item.id != id);
+                                                            if settings.ai.active_provider
+                                                                == Some(id)
+                                                            {
+                                                                settings.ai.active_provider =
+                                                                    settings
+                                                                        .ai
+                                                                        .providers
+                                                                        .first()
+                                                                        .map(|item| item.id);
+                                                            }
+                                                        }) {
+                                                            return;
+                                                        }
+                                                        if this.vault.status()
+                                                            == VaultStatus::Unlocked
+                                                        {
+                                                            let _ = this
+                                                                .vault
+                                                                .store_ai_provider_secret(id, &[]);
+                                                        }
+                                                        if this
+                                                            .ai_preferences
+                                                            .editor
+                                                            .as_ref()
+                                                            .is_some_and(|editor| {
+                                                                editor.original.id == id
+                                                            })
+                                                        {
+                                                            this.close_ai_editor(window, cx);
+                                                        }
+                                                    },
+                                                );
+                                            })
+                                            .detach();
                                         })),
                                 ),
                         ),
@@ -772,7 +914,7 @@ impl SettingsWindow {
         let content = v_flex()
             .w_full()
             .min_w_0()
-            .gap(px(16.0))
+            .gap(palette.style.section_gap())
             .child(section_header(
                 tr(lang, "AI Assistant", "AI 助手"),
                 tr(
@@ -826,10 +968,10 @@ impl SettingsWindow {
                                 el.child(inset_group_divider(&palette)).child(
                                     div()
                                         .w_full()
-                                        .px(px(14.0))
+                                        .px(palette.style.inset_row_px())
                                         .py(px(10.0))
                                         .bg(palette.warning_bg)
-                                        .text_size(px(FONT_CAPTION_PX))
+                                        .text_size(palette.font_caption())
                                         .text_color(palette.warning_fg)
                                         .child(tr(
                                             lang,
@@ -883,7 +1025,13 @@ impl SettingsWindow {
                                 segmented_shell(&palette).children([7_u32, 30, 90].map(|days| {
                                     segmented_option(
                                         ("audit-retention", days as usize),
-                                        format!("{days} {}", tr(lang, "days", "天")),
+                                        if lang.is_zh() {
+                                            format!("{days} 天")
+                                        } else if days == 1 {
+                                            "1 day".to_owned()
+                                        } else {
+                                            format!("{days} days")
+                                        },
                                         settings.audit_retention_days == days,
                                         &palette,
                                     )
@@ -899,8 +1047,8 @@ impl SettingsWindow {
                                 h_flex()
                                     .w_full()
                                     .min_w_0()
-                                    .px(px(14.0))
-                                    .py(px(11.0))
+                                    .px(palette.style.inset_row_px())
+                                    .py(palette.style.inset_row_py())
                                     .flex_wrap()
                                     .items_center()
                                     .justify_between()
@@ -962,11 +1110,16 @@ impl SettingsWindow {
                                             ),
                                     )
                                     .child(status_chip(
-                                        format!(
-                                            "{} {}",
-                                            self.ai_preferences.audit.len(),
-                                            tr(lang, "entries", "条记录")
-                                        ),
+                                        {
+                                            let count = self.ai_preferences.audit.len();
+                                            if lang.is_zh() {
+                                                format!("{count} 条记录")
+                                            } else if count == 1 {
+                                                "1 entry".to_owned()
+                                            } else {
+                                                format!("{count} entries")
+                                            }
+                                        },
                                         StatusChip::Neutral,
                                         &palette,
                                     )),
@@ -975,9 +1128,9 @@ impl SettingsWindow {
                             .child(if self.ai_preferences.audit.is_empty() {
                                 div()
                                     .w_full()
-                                    .px(px(14.0))
-                                    .py(px(12.0))
-                                    .text_size(px(FONT_CAPTION_PX))
+                                    .px(palette.style.inset_row_px())
+                                    .py(palette.style.inset_row_py())
+                                    .text_size(palette.font_caption())
                                     .text_color(palette.text_muted)
                                     .child(if self.ai_preferences.audit_loaded {
                                         tr(
@@ -994,56 +1147,64 @@ impl SettingsWindow {
                                     })
                                     .into_any_element()
                             } else {
-                                v_flex()
+                                let mut audit_list = v_flex()
+                                    .id("ai-audit-scroll")
                                     .w_full()
                                     .min_w_0()
-                                    .px(px(14.0))
-                                    .py(px(11.0))
-                                    .gap(px(SPACE_2))
-                                    .children(self.ai_preferences.audit.iter().rev().take(50).map(
-                                        |event| {
-                                            let (risk_text, risk_tone) =
-                                                risk_badge(event.risk, lang);
-                                            let meta = format!(
-                                                "{} · {} · {}{}",
-                                                format_audit_time(event.timestamp_ms),
-                                                source_label(event.source, lang),
-                                                event.decision,
-                                                event
-                                                    .exit_code
-                                                    .map(|code| format!(" (exit {code})"))
-                                                    .unwrap_or_default()
-                                            );
-                                            h_flex()
-                                                .w_full()
-                                                .min_w_0()
-                                                .items_center()
-                                                .gap(px(SPACE_2))
-                                                .child(status_chip(
-                                                    risk_text,
-                                                    risk_tone,
-                                                    &palette,
-                                                ))
-                                                .child(
-                                                    v_flex()
-                                                        .flex_1()
-                                                        .min_w_0()
-                                                        .gap(px(1.0))
-                                                        .child(
-                                                            truncate_text(event.command.clone())
-                                                                .font_family(ui_mono_font())
-                                                                .text_size(px(FONT_CAPTION_PX))
-                                                                .text_color(palette.text_primary),
-                                                        )
-                                                        .child(
-                                                            truncate_text(meta)
-                                                                .text_size(px(10.0))
-                                                                .text_color(palette.text_muted),
-                                                        ),
-                                                )
-                                        },
-                                    ))
-                                    .into_any_element()
+                                    .max_h(px(280.0))
+                                    .overflow_y_scroll();
+                                for (row_idx, event) in
+                                    self.ai_preferences.audit.iter().rev().take(50).enumerate()
+                                {
+                                    if row_idx > 0 {
+                                        audit_list = audit_list.child(inset_group_divider(&palette));
+                                    }
+                                    let (risk_text, risk_tone) = risk_badge(event.risk, lang);
+                                    let meta = format!(
+                                        "{} · {} · {}{}",
+                                        format_audit_time(event.timestamp_ms),
+                                        source_label(event.source, lang),
+                                        audit_decision_label(&event.decision, lang),
+                                        event
+                                            .exit_code
+                                            .map(|code| {
+                                                if lang.is_zh() {
+                                                    format!("（退出码 {code}）")
+                                                } else {
+                                                    format!(" (exit {code})")
+                                                }
+                                            })
+                                            .unwrap_or_default()
+                                    );
+                                    audit_list = audit_list.child(
+                                        h_flex()
+                                            .w_full()
+                                            .min_w_0()
+                                            .px(palette.style.inset_row_px())
+                                            .py(px(9.0))
+                                            .items_center()
+                                            .gap(px(SPACE_2))
+                                            .child(status_chip(risk_text, risk_tone, &palette))
+                                            .child(
+                                                v_flex()
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .gap(px(2.0))
+                                                    .child(
+                                                        truncate_text(event.command.clone())
+                                                            .font_family(ui_mono_font())
+                                                            .text_size(palette.font_caption())
+                                                            .text_color(palette.text_primary),
+                                                    )
+                                                    .child(
+                                                        truncate_text(meta)
+                                                            .text_size(palette.font_micro())
+                                                            .text_color(palette.text_muted),
+                                                    ),
+                                            ),
+                                    );
+                                }
+                                audit_list.into_any_element()
                             }),
                     ),
             )
@@ -1202,11 +1363,12 @@ impl SettingsWindow {
         );
         let palette = UiSemanticPalette::current(cx);
 
-        let (status_label, status_tone, port_conflict_msg) = if !mcp.enabled {
+        let (status_label, status_tone, port_conflict_msg, is_warning_msg) = if !mcp.enabled {
             (
                 tr(lang, "Stopped", "未启动").to_owned(),
                 StatusChip::Neutral,
                 None,
+                false,
             )
         } else {
             match &runtime.status {
@@ -1220,6 +1382,7 @@ impl SettingsWindow {
                     },
                     StatusChip::Ok,
                     None,
+                    false,
                 ),
                 crate::shell::McpRuntimeStatus::Listening {
                     http_port: None, ..
@@ -1227,6 +1390,7 @@ impl SettingsWindow {
                     tr(lang, "Stdio Ready", "Stdio 就绪").to_owned(),
                     StatusChip::Ok,
                     None,
+                    false,
                 ),
                 crate::shell::McpRuntimeStatus::PortInUse(p) => (
                     if lang.is_zh() {
@@ -1244,28 +1408,33 @@ impl SettingsWindow {
                             "Local port {p} is already in use. Pipit Term will not silently switch ports — choose another port and click Apply."
                         )
                     }),
+                    false,
                 ),
                 crate::shell::McpRuntimeStatus::Error(msg) => (
                     tr(lang, "Start Failed", "启动失败").to_owned(),
                     StatusChip::Error,
                     Some(msg.clone()),
+                    false,
                 ),
                 crate::shell::McpRuntimeStatus::Stopped => (
                     tr(lang, "Starting", "启动中").to_owned(),
                     StatusChip::Warn,
                     None,
+                    false,
                 ),
-                crate::shell::McpRuntimeStatus::WaitingForVault => {
-                    (
-                        tr(lang, "Paused (Workspace Locked)", "已暂停（工作台已锁定）").to_owned(),
-                        StatusChip::Warn,
-                        Some(tr(
+                crate::shell::McpRuntimeStatus::WaitingForVault => (
+                    tr(lang, "Paused (Workspace Locked)", "已暂停（工作台已锁定）").to_owned(),
+                    StatusChip::Warn,
+                    Some(
+                        tr(
                             lang,
                             "The HTTP service is paused while the workspace is locked. Unlock it to resume with the same fixed token.",
                             "工作台锁定期间 HTTP 服务已暂停。解锁工作台后将以同一个固定令牌恢复服务。",
-                        ).to_owned()),
-                    )
-                }
+                        )
+                        .to_owned(),
+                    ),
+                    true,
+                ),
             }
         };
 
@@ -1337,10 +1506,14 @@ impl SettingsWindow {
                 card.child(
                     div()
                         .w_full()
-                        .px(px(14.0))
+                        .px(palette.style.inset_row_px())
                         .pb(px(10.0))
-                        .text_size(px(FONT_CAPTION_PX))
-                        .text_color(palette.danger_fg)
+                        .text_size(palette.font_caption())
+                        .text_color(if is_warning_msg {
+                            palette.warning_fg
+                        } else {
+                            palette.danger_fg
+                        })
                         .child(msg),
                 )
             })
@@ -1349,13 +1522,13 @@ impl SettingsWindow {
                 div()
                     .w_full()
                     .min_w_0()
-                    .px(px(14.0))
-                    .py(px(11.0))
+                    .px(palette.style.inset_row_px())
+                    .py(palette.style.inset_row_py())
                     .child(setting_row(
                         tr(lang, "Transport Mode", "传输模式"),
                         "",
                         &palette,
-                        false,
+                        is_narrow,
                         segmented_shell(&palette)
                             .child(
                                 segmented_option(
@@ -1410,12 +1583,17 @@ impl SettingsWindow {
             service_card = service_card
                 .child(inset_group_divider(&palette))
                 .child(
-                    div().w_full().min_w_0().px(px(14.0)).py(px(11.0)).child(
-                        setting_row(
-                            tr(lang, "Listening Port", "监听端口"),
-                            tr(lang, "Loopback only.", "仅本机回环。"),
-                            &palette,
-                            false,
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .px(palette.style.inset_row_px())
+                        .py(palette.style.inset_row_py())
+                        .child(
+                            setting_row(
+                                tr(lang, "Listening Port", "监听端口"),
+                                tr(lang, "Loopback only.", "仅本机回环。"),
+                                &palette,
+                                is_narrow,
                             h_flex()
                                 .items_center()
                                 .gap(px(SPACE_1))
@@ -1468,16 +1646,21 @@ impl SettingsWindow {
                 )
                 .child(inset_group_divider(&palette))
                 .child(
-                    div().w_full().min_w_0().px(px(14.0)).py(px(11.0)).child(
-                        setting_row(
-                            tr(lang, "Bearer Token", "访问令牌"),
-                            &format!(
-                                "{} {}",
-                                tr(lang, "Current:", "当前："),
-                                masked_token_str
-                            ),
-                            &palette,
-                            false,
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .px(palette.style.inset_row_px())
+                        .py(palette.style.inset_row_py())
+                        .child(
+                            setting_row(
+                                tr(lang, "Bearer Token", "访问令牌"),
+                                &format!(
+                                    "{} {}",
+                                    tr(lang, "Current:", "当前："),
+                                    masked_token_str
+                                ),
+                                &palette,
+                                is_narrow,
                             h_flex()
                                 .items_center()
                                 .gap(px(SPACE_2))
@@ -1499,7 +1682,7 @@ impl SettingsWindow {
                                         .child(
                                             segmented_option(
                                                 "mcp-token-fixed",
-                                                tr(lang, "Vault Fixed", "Vault 固定"),
+                                                tr(lang, "Workspace Fixed", "固定令牌"),
                                                 mcp.token_mode == McpTokenMode::FixedVault,
                                                 &palette,
                                             )
@@ -1556,14 +1739,14 @@ impl SettingsWindow {
                 v_flex()
                     .w_full()
                     .min_w_0()
-                    .px(px(14.0))
-                    .py(px(11.0))
+                    .px(palette.style.inset_row_px())
+                    .py(palette.style.inset_row_py())
                     .gap(px(SPACE_2))
                     .child(setting_row(
                         tr(lang, "Access Policy", "调用策略"),
                         access_policy_desc,
                         &palette,
-                        false,
+                        is_narrow,
                         segmented_shell(&palette)
                             .child(
                                 segmented_option(
@@ -1594,7 +1777,7 @@ impl SettingsWindow {
                             .child(
                                 segmented_option(
                                     "mcp-policy-ai",
-                                    tr(lang, "AI Approve", "帮我审批"),
+                                    tr(lang, "AI Approve", "AI 审批"),
                                     mcp.access_level == McpAccessLevel::AiApprove,
                                     &palette,
                                 )
@@ -1623,7 +1806,7 @@ impl SettingsWindow {
                         |el| {
                             el.child(
                                 div()
-                                    .text_size(px(FONT_CAPTION_PX))
+                                    .text_size(palette.font_caption())
                                     .text_color(palette.warning_fg)
                                     .child(tr(
                                         lang,
@@ -1653,6 +1836,8 @@ impl SettingsWindow {
                 ),
                 if lang.is_zh() {
                     format!("{} 台主机", saved_hosts.len())
+                } else if saved_hosts.len() == 1 {
+                    "1 host".to_owned()
                 } else {
                     format!("{} hosts", saved_hosts.len())
                 },
@@ -1701,7 +1886,7 @@ impl SettingsWindow {
                     .gap(px(10.0))
                     .items_center()
                     .justify_between()
-                    .rounded(palette.radius_card())
+                    .rounded(palette.radius_control())
                     .cursor_pointer()
                     .bg(if selected {
                         palette.accent_soft
@@ -1733,7 +1918,7 @@ impl SettingsWindow {
                                 div()
                                     .flex_shrink_0()
                                     .size(px(16.0))
-                                    .rounded_full()
+                                    .rounded(palette.radius_pill())
                                     .border_2()
                                     .border_color(if selected {
                                         palette.accent
@@ -1756,14 +1941,14 @@ impl SettingsWindow {
                                     .gap(px(1.0))
                                     .child(
                                         div()
-                                            .text_size(px(FONT_ITEM_PX))
+                                            .text_size(palette.font_item())
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(palette.text_primary)
                                             .child(title),
                                     )
                                     .child(
                                         div()
-                                            .text_size(px(FONT_CAPTION_PX))
+                                            .text_size(palette.font_caption())
                                             .text_color(palette.text_muted)
                                             .child(desc),
                                     ),
@@ -1784,8 +1969,8 @@ impl SettingsWindow {
         let mut scope_body = v_flex()
             .w_full()
             .min_w_0()
-            .px(px(14.0))
-            .py(px(12.0))
+            .px(palette.style.inset_row_px())
+            .py(palette.style.inset_row_py())
             .gap(px(10.0))
             .child(
                 h_flex()
@@ -1795,7 +1980,7 @@ impl SettingsWindow {
                     .gap(px(SPACE_2))
                     .child(
                         div()
-                            .text_size(px(FONT_ITEM_PX))
+                            .text_size(palette.font_item())
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(palette.text_primary)
                             .child(tr(lang, "Host Authorization Mode", "主机授权模式")),
@@ -1888,7 +2073,7 @@ impl SettingsWindow {
                                 ))
                                 .child(
                                     truncate_text(trigger_summary)
-                                        .text_size(px(FONT_ITEM_PX))
+                                        .text_size(palette.font_item())
                                         .font_weight(if selected_count > 0 {
                                             FontWeight::MEDIUM
                                         } else {
@@ -1908,54 +2093,65 @@ impl SettingsWindow {
                                 .py(px(2.0))
                                 .rounded(palette.radius_badge())
                                 .bg(palette.accent_soft)
-                                .text_size(px(FONT_CAPTION_PX))
+                                .text_size(palette.font_caption())
                                 .font_weight(FontWeight::MEDIUM)
-                                .text_color(palette.accent)
+                                .text_color(palette.accent_ink(
+                                    palette.card.blend(palette.accent_soft),
+                                ))
                                 .child(tr(lang, "Choose Hosts…", "选择主机…")),
                         ),
                 );
 
-            // Removable chips for currently checked hosts
+            // Removable chips for currently checked hosts (separate close button prevents mis-clicks)
             if !checked_hosts.is_empty() {
                 dropdown_box =
                     dropdown_box.child(h_flex().w_full().flex_wrap().gap(px(6.0)).children(
                         checked_hosts.into_iter().map(|host| {
                             let hid = host.meta.id;
                             let name = host.name.clone();
+                            let remove_label = if lang.is_zh() {
+                                format!("移除主机「{name}」授权")
+                            } else {
+                                format!("Revoke authorization for {name}")
+                            };
                             let is_live = connected_host_ids.contains(&hid);
                             h_flex()
-                                .id(SharedString::from(format!("mcp-chip-{hid}")))
-                                .px(px(8.0))
-                                .py(px(3.0))
-                                .gap(px(5.0))
+                                .pl(px(8.0))
+                                .pr(px(3.0))
+                                .py(px(2.0))
+                                .gap(px(4.0))
                                 .items_center()
                                 .rounded(palette.radius_badge())
                                 .bg(palette.accent_soft)
                                 .border_1()
                                 .border_color(palette.accent_line)
-                                .cursor_pointer()
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.mutate_settings(cx, |s| {
-                                        s.mcp.allowed_hosts.remove(&hid);
-                                    });
-                                }))
                                 .when(is_live, |chip| {
                                     chip.child(
-                                        div().size(px(6.0)).rounded_full().bg(palette.success_dot),
+                                        div()
+                                            .size(px(6.0))
+                                            .flex_shrink_0()
+                                            .rounded_full()
+                                            .bg(palette.success_dot),
                                     )
                                 })
                                 .child(
                                     div()
-                                        .text_size(px(FONT_CAPTION_PX))
+                                        .text_size(palette.font_caption())
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(palette.text_primary)
                                         .child(name),
                                 )
                                 .child(
-                                    div()
-                                        .text_size(px(FONT_CAPTION_PX))
-                                        .text_color(palette.text_muted)
-                                        .child("×"),
+                                    Button::new(SharedString::from(format!("mcp-chip-{hid}")))
+                                        .ghost()
+                                        .xsmall()
+                                        .icon(SettingsIcon::Close.icon())
+                                        .accessibility_label(remove_label)
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.mutate_settings(cx, |s| {
+                                                s.mcp.allowed_hosts.remove(&hid);
+                                            });
+                                        })),
                                 )
                         }),
                     ));
@@ -1979,18 +2175,18 @@ impl SettingsWindow {
                 v_flex()
                     .w_full()
                     .min_w_0()
-                    .px(px(14.0))
-                    .py(px(12.0))
+                    .px(palette.style.inset_row_px())
+                    .py(palette.style.inset_row_py())
                     .gap(px(10.0))
                     .child(setting_row(
                         tr(lang, "Local Transfer Roots", "本地文件传输根目录"),
                         "",
                         &palette,
-                        false,
+                        is_narrow,
                         Button::new("mcp-choose-transfer-root")
                             .small()
                             .outline()
-                            .label(tr(lang, "Choose Folder…", "选择目录…"))
+                            .label(tr(lang, "Choose Folder…", "选择目录"))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.choose_mcp_transfer_root(window, cx);
                             })),
@@ -2004,7 +2200,7 @@ impl SettingsWindow {
                             .bg(palette.bg_2)
                             .border_1()
                             .border_color(palette.border_hairline)
-                            .text_size(px(FONT_CAPTION_PX))
+                            .text_size(palette.font_caption())
                             .text_color(palette.text_muted)
                             .child(tr(
                                 lang,
@@ -2034,7 +2230,7 @@ impl SettingsWindow {
                                     .child(
                                         truncate_text(root.clone())
                                             .font_family(ui_mono_font())
-                                            .text_size(px(FONT_CAPTION_PX))
+                                            .text_size(palette.font_caption())
                                             .text_color(palette.text_primary),
                                     )
                                     .child(
@@ -2059,12 +2255,21 @@ impl SettingsWindow {
             // Headless CLI direct-connect toggle
             .child(inset_group_divider(&palette))
             .child(
-                div().w_full().min_w_0().px(px(14.0)).py(px(11.0)).child(
-                    setting_row(
-                        tr(lang, "Headless CLI Direct-Connect", "无界面直连模式"),
-                        tr(lang, "Allow `pipit-mcp serve` without UI.", "允许独立运行 `pipit-mcp serve`。"),
-                        &palette,
-                        false,
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .px(palette.style.inset_row_px())
+                    .py(palette.style.inset_row_py())
+                    .child(
+                        setting_row(
+                            tr(lang, "Headless CLI Direct-Connect", "无界面直连模式"),
+                            tr(
+                                lang,
+                                "Allow pipit-mcp serve without UI.",
+                                "允许独立运行 pipit-mcp serve。",
+                            ),
+                            &palette,
+                            is_narrow,
                         h_flex()
                             .items_center()
                             .gap(px(SPACE_2))
@@ -2141,6 +2346,11 @@ impl SettingsWindow {
                 let selected = active_client == client;
                 let badge = client.format_badge(mcp.export_transport);
                 let hover_border = palette.accent;
+                let card_surface = if selected {
+                    palette.card.blend(palette.accent_soft)
+                } else {
+                    palette.bg_2
+                };
                 v_flex()
                     .id(SharedString::from(format!("mcp-export-client-{client:?}")))
                     .flex_1()
@@ -2148,7 +2358,7 @@ impl SettingsWindow {
                     .px(px(11.0))
                     .py(px(10.0))
                     .gap(px(4.0))
-                    .rounded(palette.radius_card())
+                    .rounded(palette.radius_control())
                     .cursor_pointer()
                     .bg(if selected {
                         palette.accent_soft
@@ -2184,10 +2394,10 @@ impl SettingsWindow {
                                         palette.bg_4
                                     })
                                     .font_family(ui_mono_font())
-                                    .text_size(px(FONT_MICRO_PX))
+                                    .text_size(palette.font_micro())
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(if selected {
-                                        palette.accent
+                                        palette.accent_ink(card_surface)
                                     } else {
                                         palette.text_secondary
                                     })
@@ -2199,7 +2409,7 @@ impl SettingsWindow {
                     )
                     .child(
                         truncate_text(client.label())
-                            .text_size(px(FONT_ITEM_PX))
+                            .text_size(palette.font_item())
                             .font_weight(if selected {
                                 FontWeight::SEMIBOLD
                             } else {
@@ -2229,7 +2439,7 @@ impl SettingsWindow {
         v_flex()
             .w_full()
             .min_w_0()
-            .gap(px(16.0))
+            .gap(palette.style.section_gap())
             .child(section_header(
                 tr(lang, "MCP Service", "MCP 服务"),
                 tr(lang, "Local HTTP & Stdio MCP server and client config.", "本地 HTTP / Stdio MCP 服务与客户端配置。"),
@@ -2270,9 +2480,9 @@ impl SettingsWindow {
                             v_flex()
                                 .w_full()
                                 .min_w_0()
-                                .px(px(16.0))
-                                .py(px(14.0))
-                                .gap(px(12.0))
+                                .px(palette.style.inset_row_px())
+                                .py(palette.style.inset_row_py())
+                                .gap(px(SPACE_3))
                                 // 4 Primary Clients grid
                                 .children(client_rows)
                                 // Transport selector bar
@@ -2334,7 +2544,7 @@ impl SettingsWindow {
                                         )
                                         .child(
                                             div()
-                                                .text_size(px(FONT_CAPTION_PX))
+                                                .text_size(palette.font_caption())
                                                 .text_color(palette.text_muted)
                                                 .child(tr(
                                                     lang,
@@ -2349,7 +2559,7 @@ impl SettingsWindow {
                                         .w_full()
                                         .min_w_0()
                                         .overflow_hidden()
-                                        .rounded(palette.radius_card())
+                                        .rounded(palette.radius_control())
                                         .bg(palette.bg_2)
                                         .border_1()
                                         .border_color(palette.border_subtle)
@@ -2380,7 +2590,7 @@ impl SettingsWindow {
                                                         .child(
                                                             truncate_text(file_hint)
                                                                 .font_family(ui_mono_font())
-                                                                .text_size(px(FONT_CAPTION_PX))
+                                                                .text_size(palette.font_caption())
                                                                 .text_color(palette.text_secondary),
                                                         ),
                                                 )
@@ -2413,13 +2623,16 @@ impl SettingsWindow {
                                         // Code body
                                         .child(
                                             div()
+                                                .id("mcp-export-code-scroll")
                                                 .w_full()
                                                 .min_w_0()
+                                                .overflow_x_scroll()
+                                                .whitespace_nowrap()
                                                 .px(px(14.0))
                                                 .py(px(12.0))
                                                 .font_family(ui_mono_font())
-                                                .text_size(px(11.5))
-                                                .line_height(px(18.0))
+                                                .text_size(palette.font_caption())
+                                                .line_height(palette.style.line_height(18.0))
                                                 .text_color(palette.text_primary)
                                                 .child(masked_preview),
                                         ),
@@ -2453,19 +2666,18 @@ impl SettingsWindow {
             v_flex()
                 .flex_1()
                 .min_w_0()
-                .max_w(px(SETTINGS_INPUT_MAX_WIDTH_PX))
                 .gap(px(SPACE_1))
                 .child(
                     div()
-                        .text_size(px(FONT_CAPTION_PX))
+                        .text_size(palette.font_caption())
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(palette.text_secondary)
                         .child(label.to_string()),
                 )
                 .child(if is_secret {
-                    settings_input(field, &palette).mask_toggle()
+                    settings_input(field, &palette).max_w_full().mask_toggle()
                 } else {
-                    settings_input(field, &palette)
+                    settings_input(field, &palette).max_w_full()
                 })
         };
 
@@ -2506,7 +2718,14 @@ impl SettingsWindow {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .child(SettingsIcon::Ai.icon().xsmall().text_color(palette.accent)),
+                            .child(
+                                SettingsIcon::Ai
+                                    .icon()
+                                    .xsmall()
+                                    .text_color(palette.accent_ink(
+                                        palette.popover.blend(palette.accent_soft),
+                                    )),
+                            ),
                     )
                     .child(
                         v_flex()
@@ -2517,21 +2736,18 @@ impl SettingsWindow {
                                 h_flex()
                                     .items_center()
                                     .gap(px(6.0))
-                                    .child(
-                                        div()
-                                            .text_size(px(FONT_ITEM_PX + 1.0))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(palette.text_primary)
-                                            .child(format!(
-                                                "{} · {}",
-                                                if is_existing {
-                                                    tr(lang, "Edit Provider", "编辑模型服务")
-                                                } else {
-                                                    tr(lang, "New Provider", "添加模型服务")
-                                                },
-                                                editor.original.protocol.label()
-                                            )),
-                                    )
+                                    .child(modal_header_title(
+                                        format!(
+                                            "{} · {}",
+                                            if is_existing {
+                                                tr(lang, "Edit Provider", "编辑模型服务")
+                                            } else {
+                                                tr(lang, "New Provider", "添加模型服务")
+                                            },
+                                            editor.original.protocol.label()
+                                        ),
+                                        &palette,
+                                    ))
                                     .when(has_saved_creds, |row| {
                                         row.child(status_chip(
                                             tr(lang, "Vault Credentials", "已存保险库凭据"),
@@ -2542,7 +2758,7 @@ impl SettingsWindow {
                             )
                             .child(
                                 div()
-                                    .text_size(px(FONT_CAPTION_PX))
+                                    .text_size(palette.font_caption())
                                     .text_color(palette.text_muted)
                                     .child(ai_protocol_hint(editor.original.protocol, lang)),
                             ),
@@ -2574,7 +2790,7 @@ impl SettingsWindow {
                     .gap(px(SPACE_3))
                     .child(
                         div()
-                            .text_size(px(FONT_MICRO_PX))
+                            .text_size(palette.font_micro())
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(palette.text_faint)
                             .child(tr(lang, "MODEL & ENDPOINT", "基础配置与端点")),
@@ -2590,7 +2806,7 @@ impl SettingsWindow {
                                 .gap(px(5.0))
                                 .child(
                                     div()
-                                        .text_size(px(FONT_MICRO_PX))
+                                        .text_size(palette.font_micro())
                                         .text_color(palette.text_muted)
                                         .child(tr(
                                             lang,
@@ -2625,7 +2841,7 @@ impl SettingsWindow {
                         )
                     })
                     .child(field_block(
-                        tr(lang, "Base URL", "服务地址 (Base URL)"),
+                        tr(lang, "Base URL", "服务地址（Base URL）"),
                         &editor.endpoint,
                         false,
                     )),
@@ -2635,9 +2851,9 @@ impl SettingsWindow {
                 v_flex()
                     .w_full()
                     .min_w_0()
-                    .p(px(12.0))
+                    .p(px(SPACE_3))
                     .gap(px(SPACE_3))
-                    .rounded(palette.radius_card())
+                    .rounded(palette.radius_control())
                     .bg(palette.bg_2)
                     .border_1()
                     .border_color(palette.border_subtle)
@@ -2649,7 +2865,7 @@ impl SettingsWindow {
                             .gap(px(SPACE_2))
                             .child(
                                 div()
-                                    .text_size(px(FONT_MICRO_PX))
+                                    .text_size(palette.font_micro())
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(palette.text_secondary)
                                     .child(tr(
@@ -2664,7 +2880,7 @@ impl SettingsWindow {
                                     .gap(px(6.0))
                                     .child(
                                         div()
-                                            .text_size(px(FONT_CAPTION_PX))
+                                            .text_size(palette.font_caption())
                                             .text_color(palette.text_muted)
                                             .child(tr(lang, "Require Credentials", "强制鉴权")),
                                     )
@@ -2718,7 +2934,7 @@ impl SettingsWindow {
                     .gap(px(SPACE_2))
                     .child(
                         div()
-                            .text_size(px(FONT_MICRO_PX))
+                            .text_size(palette.font_micro())
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(palette.text_faint)
                             .child(tr(lang, "NETWORK & TIMEOUT", "网络与超时设置")),
@@ -2748,12 +2964,12 @@ impl SettingsWindow {
                                     .gap(px(SPACE_1))
                                     .child(
                                         div()
-                                            .text_size(px(FONT_CAPTION_PX))
+                                            .text_size(palette.font_caption())
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(palette.text_secondary)
                                             .child(tr(lang, "Timeout (sec)", "超时时间（秒）")),
                                     )
-                                    .child(settings_input(&editor.timeout, &palette)),
+                                    .child(settings_input(&editor.timeout, &palette).max_w_full()),
                             ),
                     ),
             );
@@ -2766,29 +2982,51 @@ impl SettingsWindow {
             .child(
                 Button::new("ai-clear-provider-credentials")
                     .small()
-                    .ghost()
+                    .danger()
                     .disabled(!has_saved_creds)
-                    .label(tr(lang, "Clear Credentials", "清除已保存凭据"))
+                    .label(tr(lang, "Clear Credentials", "清除凭据"))
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        this.clear_ai_secrets(window, cx);
                         let l = this.lang();
-                        match this.vault.store_ai_provider_secret(id, &[]) {
-                            Ok(()) => this.show_toast(
-                                BannerTone::Success,
+                        let answer = this.request_confirmation(
+                            ConfirmAction::new(
                                 tr(
                                     l,
-                                    "Credentials cleared",
-                                    "凭据已清除",
+                                    "Clear saved provider credentials?",
+                                    "清除已保存的服务凭据？",
                                 ),
-                                cx,
-                            ),
-                            Err(_) => this.show_toast(
-                                BannerTone::Warning,
-                                tr(l, "Unlock first", "请先解锁"),
-                                cx,
-                            ),
-                        }
-                        cx.notify();
+                                tr(l, "Clear", "清除"),
+                                ConfirmTone::Danger,
+                            )
+                            .message(tr(
+                                l,
+                                "Saved API keys and custom headers for this provider will be deleted from the workspace.",
+                                "此模型服务已保存在工作台中的 API Key 与自定义请求头将被永久删除。",
+                            )),
+                            cx,
+                        );
+                        cx.spawn_in(window, async move |this, cx| {
+                            if answer.await.ok() != Some(true) {
+                                return;
+                            }
+                            let _ = this.update_in(cx, |this, window, cx| {
+                                this.clear_ai_secrets(window, cx);
+                                let l = this.lang();
+                                match this.vault.store_ai_provider_secret(id, &[]) {
+                                    Ok(()) => this.show_toast(
+                                        BannerTone::Success,
+                                        tr(l, "Credentials cleared", "凭据已清除"),
+                                        cx,
+                                    ),
+                                    Err(_) => this.show_toast(
+                                        BannerTone::Warning,
+                                        tr(l, "Unlock first", "请先解锁"),
+                                        cx,
+                                    ),
+                                }
+                                cx.notify();
+                            });
+                        })
+                        .detach();
                     })),
             )
             .child(
@@ -2908,7 +3146,14 @@ impl SettingsWindow {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .child(SettingsIcon::Mcp.icon().xsmall().text_color(palette.accent)),
+                            .child(
+                                SettingsIcon::Mcp
+                                    .icon()
+                                    .xsmall()
+                                    .text_color(palette.accent_ink(
+                                        palette.popover.blend(palette.accent_soft),
+                                    )),
+                            ),
                     )
                     .child(
                         v_flex()
@@ -2919,13 +3164,10 @@ impl SettingsWindow {
                                 h_flex()
                                     .items_center()
                                     .gap(px(6.0))
-                                    .child(
-                                        div()
-                                            .text_size(px(FONT_ITEM_PX + 1.0))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(palette.text_primary)
-                                            .child(tr(lang, "Authorized Hosts", "选择授权主机")),
-                                    )
+                                    .child(modal_header_title(
+                                        tr(lang, "Authorized Hosts", "选择授权主机"),
+                                        &palette,
+                                    ))
                                     .child(status_chip(
                                         if lang.is_zh() {
                                             format!("已选 {selected_count} / {}", saved_hosts.len())
@@ -2945,7 +3187,7 @@ impl SettingsWindow {
                             )
                             .child(
                                 div()
-                                    .text_size(px(FONT_CAPTION_PX))
+                                    .text_size(palette.font_caption())
                                     .text_color(palette.text_muted)
                                     .child(tr(
                                         lang,
@@ -2982,7 +3224,7 @@ impl SettingsWindow {
                     .px(px(12.0))
                     .py(px(12.0))
                     .rounded(palette.radius_control())
-                    .text_xs()
+                    .text_size(palette.font_caption())
                     .text_color(palette.warning_fg)
                     .bg(palette.warning_bg)
                     .child(tr(
@@ -2999,7 +3241,7 @@ impl SettingsWindow {
                     .py(px(14.0))
                     .rounded(palette.radius_control())
                     .bg(palette.bg_2)
-                    .text_xs()
+                    .text_size(palette.font_caption())
                     .text_color(palette.text_muted)
                     .child(tr(
                         lang,
@@ -3017,6 +3259,7 @@ impl SettingsWindow {
                     .child(
                         div().flex_1().min_w_0().child(
                             settings_input(&self.mcp_host_filter_input, &palette)
+                                .max_w_full()
                                 .prefix(
                                     SettingsIcon::Search
                                         .icon()
@@ -3028,7 +3271,7 @@ impl SettingsWindow {
                     )
                     .child(
                         Button::new("mcp-hosts-select-all")
-                            .xsmall()
+                            .small()
                             .outline()
                             .label(tr(lang, "Select All", "全选"))
                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -3042,7 +3285,7 @@ impl SettingsWindow {
                     )
                     .child(
                         Button::new("mcp-hosts-clear-all")
-                            .xsmall()
+                            .small()
                             .ghost()
                             .disabled(selected_count == 0)
                             .label(tr(lang, "Clear", "清空"))
@@ -3058,7 +3301,7 @@ impl SettingsWindow {
                 .w_full()
                 .min_w_0()
                 .overflow_hidden()
-                .rounded(palette.radius_card())
+                .rounded(palette.radius_control())
                 .bg(palette.bg_2)
                 .border_1()
                 .border_color(palette.border_subtle);
@@ -3069,7 +3312,7 @@ impl SettingsWindow {
                         .w_full()
                         .px(px(12.0))
                         .py(px(14.0))
-                        .text_xs()
+                        .text_size(palette.font_caption())
                         .text_color(palette.text_muted)
                         .child(tr(
                             lang,
@@ -3157,7 +3400,7 @@ impl SettingsWindow {
                                                     .gap(px(6.0))
                                                     .child(
                                                         truncate_text(host.name.clone())
-                                                            .text_size(px(FONT_ITEM_PX))
+                                                            .text_size(palette.font_item())
                                                             .font_weight(FontWeight::MEDIUM)
                                                             .text_color(palette.text_primary),
                                                     )
@@ -3169,7 +3412,7 @@ impl SettingsWindow {
                                             .child(
                                                 truncate_text(host.connection_address())
                                                     .font_family(ui_mono_font())
-                                                    .text_size(px(FONT_CAPTION_PX))
+                                                    .text_size(palette.font_caption())
                                                     .text_color(palette.text_muted),
                                             ),
                                     ),
@@ -3195,7 +3438,7 @@ impl SettingsWindow {
             .gap(px(SPACE_2))
             .child(
                 div()
-                    .text_size(px(FONT_CAPTION_PX))
+                    .text_size(palette.font_caption())
                     .text_color(palette.text_muted)
                     .child(tr(
                         lang,

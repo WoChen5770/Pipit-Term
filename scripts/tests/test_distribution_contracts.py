@@ -8,10 +8,15 @@ import re
 import shutil
 import subprocess
 import tempfile
-import tomllib
 import unittest
 import warnings
 import zipfile
+
+try:
+    import tomllib
+except ModuleNotFoundError:
+    # Python 3.9/3.10 use the maintained backport; 3.11+ needs no dependency.
+    import tomli as tomllib
 
 ROOT = Path(__file__).resolve().parents[2]
 POWERSHELL = shutil.which("pwsh") or shutil.which("powershell")
@@ -155,8 +160,12 @@ class DistributionContracts(unittest.TestCase):
         self.assertNotIn("外部工具兼容", settings)
         self.assertNotIn('#[cfg(any(target_os = "windows", test))]', settings)
         self.assertNotIn('#[cfg(not(any(target_os = "windows", test)))]', settings)
-        self.assertIn("pub const ALL: [Self; 13]", settings)
-        self.assertIn("Self::Ai | Self::Mcp | Self::ExternalTools | Self::KeybindingsAbout", settings)
+        self.assertIn("pub const ALL: [Self; 14]", settings)
+        self.assertIn("Self::Ai | Self::Mcp | Self::ExternalTools => SettingsNavGroup::AiPlugins", settings)
+        self.assertIn("Self::Keybindings | Self::About => SettingsNavGroup::System", settings)
+        self.assertIn('tr(lang, "AI & Plugins", "智能与插件")', settings)
+        self.assertIn('tr(lang, "Keybindings", "快捷键")', settings)
+        self.assertIn('tr(lang, "About", "关于")', settings)
         panes = (ROOT / "crates/pipit-ui/src/settings_window/panes.rs").read_text(encoding="utf-8-sig")
         self.assertNotIn('#[cfg(any(target_os = "windows", test))]', panes)
         lib = (ROOT / "crates/pipit-ui/src/lib.rs").read_text(encoding="utf-8-sig")

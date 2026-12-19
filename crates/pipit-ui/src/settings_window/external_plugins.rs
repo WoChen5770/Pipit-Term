@@ -3,10 +3,12 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use gpui_kit::base::Disableable;
-use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::{Sizable, h_flex, v_flex};
+use gpui_kit::component::button::ButtonVariants;
+use pipit_ui_controls::Button;
+use gpui_kit::component::{Icon, IconName, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use pipit_core::external_plugin_service::{
@@ -16,8 +18,19 @@ use pipit_core::external_tools::{ToolId, ToolProtocol};
 use pipit_core::{ResolvedLanguage, SettingsStore};
 use tokio::runtime::Handle;
 
+use super::icons::SettingsIcon;
+use crate::actions::ui_mono_font;
+use crate::design_tokens::{SPACE_1, SPACE_2, SPACE_3, SPACE_4};
 use crate::i18n::tr;
+use crate::ui_kit::{
+    StatusChip, inset_group_card, inset_group_divider, setting_group_title, status_chip,
+    truncate_text,
+};
 use crate::ui_theme::UiSemanticPalette;
+
+/// Matches `PANE_MAX_WIDTH_PX` in `panes.rs` and the content column width in `mod.rs`.
+const PANE_MAX_WIDTH_PX: f32 = 760.0;
+const COPY_FEEDBACK_MS: u64 = 2_000;
 
 struct PluginServiceGlobal(Arc<dyn ExternalPluginService>);
 impl Global for PluginServiceGlobal {}
@@ -51,6 +64,8 @@ pub(crate) struct ExternalPluginsPanel {
     pending: Option<PendingAction>,
     busy: bool,
     error: Option<PluginError>,
+    copied_tool: Option<ToolId>,
+    copy_generation: u64,
 }
 
 impl ExternalPluginsPanel {
@@ -69,6 +84,8 @@ impl ExternalPluginsPanel {
             pending: None,
             busy: false,
             error: None,
+            copied_tool: None,
+            copy_generation: 0,
         });
         cx.set_global(PluginPanelGlobal(panel.clone()));
         panel.update(cx, |panel, cx| panel.refresh(cx));
@@ -201,15 +218,60 @@ impl ExternalPluginsPanel {
     fn use_path(&mut self, tool: ToolId, reveal: bool, cx: &mut Context<Self>) {
         self.work(
             move |service| service.usable_path(tool),
-            move |_, path, cx| {
+            move |panel, path, cx| {
                 if reveal {
                     cx.reveal_path(&path);
                 } else {
                     cx.write_to_clipboard(ClipboardItem::new_string(display_path(&path)));
+                    panel.copied_tool = Some(tool);
+                    panel.copy_generation = panel.copy_generation.wrapping_add(1);
+                    let generation = panel.copy_generation;
+                    let executor = cx.background_executor().clone();
+                    cx.spawn(async move |panel, cx| {
+                        executor
+                            .timer(Duration::from_millis(COPY_FEEDBACK_MS))
+                            .await;
+                        let _ = panel.update(cx, |panel, cx| {
+                            if panel.copy_generation == generation {
+                                panel.copied_tool = None;
+                                cx.notify();
+                            }
+                        });
+                    })
+                    .detach();
                 }
             },
             cx,
         );
+    }
+
+    fn render_detail_row(
+        &self,
+        label: &'static str,
+        value: String,
+        mono: bool,
+        palette: &UiSemanticPalette,
+    ) -> AnyElement {
+        h_flex()
+            .w_full()
+            .min_w_0()
+            .items_center()
+            .gap(px(SPACE_3))
+            .child(
+                div()
+                    .w(px(88.0))
+                    .flex_shrink_0()
+                    .text_size(palette.font_caption())
+                    .text_color(palette.text_muted)
+                    .child(label),
+            )
+            .child(
+                truncate_text(value)
+                    .text_size(palette.font_caption())
+                    .text_color(palette.text_primary)
+                    .when(mono, |el| el.font_family(ui_mono_font())),
+            )
+            .into_any_element()
     }
 
     fn render_confirmation(
@@ -219,52 +281,128 @@ impl ExternalPluginsPanel {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let action = self.pending.as_ref()?;
-        let (title, detail, button) = match action {
+        let is_remove = matches!(action, PendingAction::Remove(_));
+        let (title, button, details) = match action {
             PendingAction::Import(preview) => (
                 tr(lang, "Import or upgrade this plugin?", "导入或升级此插件？"),
-                format!(
-                    "{} · {}\n{}: {}\n{}: {}",
-                    preview.manifest.tool_id.display_name(),
-                    preview.manifest.version,
-                    tr(lang, "Purpose", "用途"),
-                    protocol_label(preview.manifest.purpose),
-                    tr(lang, "Install path", "安装路径"),
-                    display_path(&preview.destination)
-                ),
                 tr(lang, "Confirm import / upgrade", "确认导入 / 升级"),
+                v_flex()
+                    .w_full()
+                    .min_w_0()
+                    .gap(px(6.0))
+                    .p(px(SPACE_3))
+                    .rounded(palette.radius_control())
+                    .bg(palette.bg_2)
+                    .border_1()
+                    .border_color(palette.border_hairline)
+                    .child(self.render_detail_row(
+                        tr(lang, "Tool", "工具"),
+                        preview.manifest.tool_id.display_name().to_owned(),
+                        false,
+                        palette,
+                    ))
+                    .child(self.render_detail_row(
+                        tr(lang, "Version", "版本"),
+                        preview.manifest.version.clone(),
+                        true,
+                        palette,
+                    ))
+                    .child(self.render_detail_row(
+                        tr(lang, "Purpose", "用途"),
+                        protocol_label(preview.manifest.purpose).to_owned(),
+                        true,
+                        palette,
+                    ))
+                    .child(self.render_detail_row(
+                        tr(lang, "Install Path", "安装路径"),
+                        display_path(&preview.destination),
+                        true,
+                        palette,
+                    ))
+                    .into_any_element(),
             ),
             PendingAction::Remove(tool) => (
                 tr(lang, "Remove this plugin?", "移除此插件？"),
-                format!(
-                    "{} — {}",
-                    tool.display_name(),
-                    tr(
-                        lang,
-                        "Restore the original client path in your bastion first.",
-                        "请先在堡垒机中恢复原客户端路径。"
-                    )
-                ),
                 tr(lang, "Confirm removal", "确认移除"),
+                h_flex()
+                    .w_full()
+                    .min_w_0()
+                    .items_start()
+                    .gap(px(SPACE_2))
+                    .p(px(SPACE_3))
+                    .rounded(palette.radius_control())
+                    .bg(palette.danger_bg)
+                    .border_1()
+                    .border_color(palette.danger_dot.opacity(0.28))
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .pt(px(1.0))
+                            .text_color(palette.danger_fg)
+                            .child(Icon::new(IconName::TriangleAlert).xsmall()),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(palette.font_caption())
+                            .text_color(palette.danger_fg)
+                            .child(format!(
+                                "{}{}{}",
+                                tool.display_name(),
+                                tr(lang, " — ", "："),
+                                tr(
+                                    lang,
+                                    "Restore the original client path in your bastion first.",
+                                    "请先在堡垒机中恢复原客户端路径。",
+                                )
+                            )),
+                    )
+                    .into_any_element(),
             ),
         };
+        let confirm_button = Button::new("plugin-action-confirm")
+            .small()
+            .loading(self.busy)
+            .label(button)
+            .disabled(self.busy);
+        let confirm_button = if is_remove {
+            confirm_button.danger()
+        } else {
+            confirm_button.primary()
+        }
+        .on_click(cx.listener(|panel, _, _, cx| panel.confirm(cx)));
         Some(
             v_flex()
                 .id("plugin-confirmation")
                 .role(Role::Group)
                 .aria_label(title)
                 .test_support()
-                .gap_2()
-                .p_3()
-                .rounded_md()
+                .w_full()
+                .min_w_0()
+                .gap(px(SPACE_3))
+                .px(palette.style.inset_row_px())
+                .py(palette.style.inset_row_py())
+                .rounded(palette.radius_card())
                 .border_1()
-                .border_color(palette.accent_line)
+                .border_color(if is_remove {
+                    palette.danger_dot.opacity(0.4)
+                } else {
+                    palette.accent_line
+                })
                 .bg(palette.card)
-                .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
-                .child(div().text_sm().child(detail))
+                .child(
+                    div()
+                        .text_size(palette.font_body())
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(palette.text_primary)
+                        .child(title),
+                )
+                .child(details)
                 .child(
                     h_flex()
                         .justify_end()
-                        .gap_2()
+                        .gap(px(SPACE_2))
                         .child(
                             Button::new("plugin-action-cancel")
                                 .small()
@@ -276,14 +414,7 @@ impl ExternalPluginsPanel {
                                     cx.notify();
                                 })),
                         )
-                        .child(
-                            Button::new("plugin-action-confirm")
-                                .small()
-                                .primary()
-                                .label(button)
-                                .disabled(self.busy)
-                                .on_click(cx.listener(|panel, _, _, cx| panel.confirm(cx))),
-                        ),
+                        .child(confirm_button),
                 )
                 .into_any_element(),
         )
@@ -308,6 +439,13 @@ impl ExternalPluginsPanel {
         let can_enable = status == PluginStatus::Disabled;
         let can_remove = status != PluginStatus::InUse;
         let version = info.version.as_deref().unwrap_or("—");
+        let is_copied = self.copied_tool == Some(tool);
+        let status_tone = match status {
+            PluginStatus::Enabled => StatusChip::Ok,
+            PluginStatus::Disabled | PluginStatus::NotInstalled => StatusChip::Neutral,
+            PluginStatus::InUse => StatusChip::Warn,
+            PluginStatus::Missing => StatusChip::Error,
+        };
         v_flex()
             .id(("plugin-tool", index))
             .role(Role::Group)
@@ -317,104 +455,147 @@ impl ExternalPluginsPanel {
                 status_label(status, lang)
             ))
             .test_support()
-            .gap_2()
-            .p_3()
-            .rounded_md()
-            .bg(palette.card)
-            .border_1()
-            .border_color(palette.border_subtle)
+            .w_full()
+            .min_w_0()
+            .gap(px(SPACE_2))
+            .px(palette.style.inset_row_px())
+            .py(palette.style.inset_row_py())
             .child(
                 h_flex()
+                    .w_full()
+                    .min_w_0()
+                    .items_center()
                     .justify_between()
-                    .gap_2()
+                    .gap(px(SPACE_2))
                     .child(
-                        div()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(tool.display_name()),
+                        h_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .items_center()
+                            .gap(px(SPACE_2))
+                            .child(
+                                truncate_text(tool.display_name())
+                                    .text_size(palette.font_body())
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(palette.text_primary),
+                            )
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .px(px(6.0))
+                                    .py(px(1.5))
+                                    .rounded(palette.radius_badge())
+                                    .bg(palette.bg_4)
+                                    .border_1()
+                                    .border_color(palette.border_hairline)
+                                    .font_family(ui_mono_font())
+                                    .text_size(palette.font_micro())
+                                    .text_color(palette.text_secondary)
+                                    .child(version.to_owned()),
+                            ),
                     )
+                    .child(status_chip(status_label(status, lang), status_tone, palette)),
+            )
+            .child(
+                h_flex()
+                    .w_full()
+                    .min_w_0()
+                    .items_center()
+                    .px(px(10.0))
+                    .py(px(6.0))
+                    .rounded(palette.radius_control())
+                    .bg(palette.bg_2)
+                    .border_1()
+                    .border_color(palette.border_hairline)
                     .child(
-                        div()
-                            .text_sm()
-                            .text_color(palette.text_muted)
-                            .child(format!("{} · {version}", status_label(status, lang))),
+                        truncate_text(display_path(&info.executable))
+                            .font_family(ui_mono_font())
+                            .text_size(palette.font_caption())
+                            .text_color(palette.text_muted),
                     ),
             )
             .child(
-                div()
-                    .text_sm()
-                    .text_color(palette.text_muted)
-                    .child(tr(
-                        lang,
-                        "Keep this client type in your bastion and replace only its program path.",
-                        "在堡垒机中保留该客户端类型，只替换程序路径。",
-                    )),
-            )
-            .child(div().text_xs().child(display_path(&info.executable)))
-            .child(
                 h_flex()
+                    .w_full()
                     .flex_wrap()
-                    .gap_2()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(SPACE_2))
                     .child(
-                        Button::new(("plugin-copy-path", index))
-                            .small()
-                            .ghost()
-                            .label(tr(lang, "Copy path", "复制路径"))
-                            .disabled(self.busy || !can_copy_or_reveal)
-                            .on_click(cx.listener(move |panel, _, _, cx| {
-                                panel.use_path(tool, false, cx)
-                            })),
+                        h_flex()
+                            .flex_wrap()
+                            .gap(px(SPACE_2))
+                            .child(
+                                Button::new(("plugin-copy-path", index))
+                                    .small()
+                                    .outline()
+                                    .icon(if is_copied {
+                                        Icon::new(IconName::Check).xsmall()
+                                    } else {
+                                        Icon::new(IconName::Copy).xsmall()
+                                    })
+                                    .label(if is_copied {
+                                        tr(lang, "Copied", "已复制")
+                                    } else {
+                                        tr(lang, "Copy Path", "复制路径")
+                                    })
+                                    .disabled(self.busy || !can_copy_or_reveal)
+                                    .on_click(cx.listener(move |panel, _, _, cx| {
+                                        panel.use_path(tool, false, cx)
+                                    })),
+                            )
+                            .child(
+                                Button::new(("plugin-reveal", index))
+                                    .small()
+                                    .outline()
+                                    .label(tr(lang, "Reveal File", "定位文件"))
+                                    .disabled(self.busy || !can_copy_or_reveal)
+                                    .on_click(cx.listener(move |panel, _, _, cx| {
+                                        panel.use_path(tool, true, cx)
+                                    })),
+                            )
+                            .when(can_enable, |view| {
+                                view.child(
+                                    Button::new(("plugin-enable", index))
+                                        .small()
+                                        .outline()
+                                        .label(tr(lang, "Enable", "启用"))
+                                        .disabled(self.busy)
+                                        .on_click(cx.listener(move |panel, _, _, cx| {
+                                            panel.set_enabled(tool, true, cx)
+                                        })),
+                                )
+                            })
+                            .when(can_disable, |view| {
+                                view.child(
+                                    Button::new(("plugin-disable", index))
+                                        .small()
+                                        .outline()
+                                        .label(tr(lang, "Disable", "停用"))
+                                        .disabled(self.busy)
+                                        .on_click(cx.listener(move |panel, _, _, cx| {
+                                            panel.set_enabled(tool, false, cx)
+                                        })),
+                                )
+                            })
+                            .when(can_replace, |view| {
+                                view.child(
+                                    Button::new(("plugin-upgrade", index))
+                                        .small()
+                                        .outline()
+                                        .label(tr(lang, "Upgrade", "升级"))
+                                        .disabled(self.busy)
+                                        .on_click(cx.listener(|panel, _, window, cx| {
+                                            panel.choose_package(window, cx)
+                                        })),
+                                )
+                            }),
                     )
-                    .child(
-                        Button::new(("plugin-reveal", index))
-                            .small()
-                            .ghost()
-                            .label(tr(lang, "Reveal file", "定位文件"))
-                            .disabled(self.busy || !can_copy_or_reveal)
-                            .on_click(cx.listener(move |panel, _, _, cx| {
-                                panel.use_path(tool, true, cx)
-                            })),
-                    )
-                    .when(can_enable, |view| {
-                        view.child(
-                            Button::new(("plugin-enable", index))
-                                .small()
-                                .ghost()
-                                .label(tr(lang, "Enable", "启用"))
-                                .disabled(self.busy)
-                                .on_click(cx.listener(move |panel, _, _, cx| {
-                                    panel.set_enabled(tool, true, cx)
-                                })),
-                        )
-                    })
-                    .when(can_disable, |view| {
-                        view.child(
-                            Button::new(("plugin-disable", index))
-                                .small()
-                                .ghost()
-                                .label(tr(lang, "Disable", "停用"))
-                                .disabled(self.busy)
-                                .on_click(cx.listener(move |panel, _, _, cx| {
-                                    panel.set_enabled(tool, false, cx)
-                                })),
-                        )
-                    })
-                    .when(can_replace, |view| {
-                        view.child(
-                            Button::new(("plugin-upgrade", index))
-                                .small()
-                                .ghost()
-                                .label(tr(lang, "Upgrade", "升级"))
-                                .disabled(self.busy)
-                                .on_click(cx.listener(|panel, _, window, cx| {
-                                    panel.choose_package(window, cx)
-                                })),
-                        )
-                    })
                     .when(can_remove, |view| {
                         view.child(
                             Button::new(("plugin-remove", index))
                                 .small()
-                                .ghost()
+                                .danger()
                                 .label(tr(lang, "Remove", "移除"))
                                 .disabled(self.busy)
                                 .on_click(cx.listener(move |panel, _, _, cx| {
@@ -485,52 +666,121 @@ impl Render for ExternalPluginsPanel {
         let mut view = v_flex()
             .id("external-tool-adapters")
             .w_full()
+            .max_w(px(PANE_MAX_WIDTH_PX))
             .min_w_0()
-            .gap_3()
+            .gap(palette.style.section_gap())
             .text_color(palette.text_primary)
             .child(
-                div()
-                    .id("plugin-management-title")
-                    .role(Role::Heading)
-                    .aria_label(tr(lang, "Plugin Management", "插件管理"))
-                    .text_lg()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .test_support()
-                    .child(tr(lang, "Plugin Management", "插件管理")),
-            )
-            .child(
-                div()
-                    .text_sm()
-                    .text_color(palette.text_muted)
-                    .child(tr(
-                        lang,
-                        "Import .pipit-plugin packages from GitHub or local files and manage each tool's enabled state in the plugin directory. Every call requires an unlocked workspace and confirmation.",
-                        "从 GitHub 或本地文件导入 .pipit-plugin 包，在插件目录中管理各工具的启用状态。每次调用都需要解锁工作台并确认目标。",
-                    )),
+                v_flex()
+                    .w_full()
+                    .min_w_0()
+                    .gap(px(SPACE_1))
+                    .pb(px(SPACE_1))
+                    .child(
+                        div()
+                            .id("plugin-management-title")
+                            .role(Role::Heading)
+                            .aria_label(tr(lang, "Plugin Management", "插件管理"))
+                            .text_size(palette.font_page_title())
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(palette.text_primary)
+                            .test_support()
+                            .child(tr(lang, "Plugin Management", "插件管理")),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .min_w_0()
+                            .text_size(palette.font_item())
+                            .text_color(palette.text_muted)
+                            .child(tr(
+                                lang,
+                                "Import .pipit-plugin packages from GitHub or local files and manage each tool's enabled state. Every call requires an unlocked workspace and confirmation.",
+                                "从 GitHub 或本地文件导入 .pipit-plugin 包，管理各工具的启用状态。每次调用都需要解锁工作台并确认目标。",
+                            )),
+                    ),
             )
             .child(
                 h_flex()
-                    .gap_2()
+                    .w_full()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(SPACE_3))
                     .child(
                         Button::new("plugin-import")
                             .small()
                             .primary()
+                            .icon(Icon::new(IconName::Plus).xsmall())
+                            .loading(self.busy)
                             .label(tr(lang, "Import plugin", "导入插件"))
                             .disabled(self.busy || self.service.is_none())
                             .on_click(cx.listener(|panel, _, window, cx| {
                                 panel.choose_package(window, cx)
                             })),
                     ),
+            )
+            .child(
+                h_flex()
+                    .w_full()
+                    .min_w_0()
+                    .items_start()
+                    .gap(px(SPACE_2))
+                    .p(px(SPACE_3))
+                    .rounded(palette.radius_control())
+                    .bg(palette.info_bg)
+                    .border_1()
+                    .border_color(palette.info_fg.opacity(0.24))
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .pt(px(1.0))
+                            .text_color(palette.info_fg)
+                            .child(Icon::new(IconName::Info).xsmall()),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(palette.font_caption())
+                            .text_color(palette.info_fg)
+                            .child(tr(
+                                lang,
+                                "Keep each client type in your bastion and replace only its program path with the executable path shown on the plugin card.",
+                                "在堡垒机中保留对应的客户端类型，仅将其程序路径替换为下方插件卡片显示的可执行文件路径。",
+                            )),
+                    ),
             );
         if let Some(error) = self.error {
             let label = error_label(error, lang);
             view = view.child(
-                div()
+                h_flex()
                     .id("plugin-error")
                     .role(Role::Status)
                     .aria_label(label.clone())
-                    .text_sm()
-                    .child(label)
+                    .w_full()
+                    .min_w_0()
+                    .items_start()
+                    .gap(px(SPACE_2))
+                    .p(px(SPACE_3))
+                    .rounded(palette.radius_control())
+                    .bg(palette.danger_bg)
+                    .border_1()
+                    .border_color(palette.danger_dot.opacity(0.35))
+                    .text_color(palette.danger_fg)
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .pt(px(1.0))
+                            .child(Icon::new(IconName::TriangleAlert).xsmall()),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(palette.font_caption())
+                            .child(label),
+                    )
                     .test_support(),
             );
         }
@@ -548,32 +798,49 @@ impl Render for ExternalPluginsPanel {
             .collect();
         if installed.is_empty() {
             view = view.child(
-                v_flex()
-                    .id("plugin-empty")
-                    .role(Role::Status)
-                    .aria_label(tr(lang, "No plugins imported yet.", "尚未导入任何插件。"))
-                    .test_support()
-                    .gap_2()
-                    .p_3()
-                    .rounded_md()
-                    .bg(palette.card)
-                    .border_1()
-                    .border_color(palette.border_subtle)
-                    .child(
-                        div()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(tr(lang, "No plugins imported yet.", "尚未导入任何插件。")),
-                    )
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(palette.text_muted)
-                            .child(tr(
-                                lang,
-                                "Use Import plugin to add an adapter. Imported plugins appear here.",
-                                "点击“导入插件”添加适配器，导入后会显示在这里。",
-                            )),
-                    ),
+                inset_group_card(&palette).child(
+                    v_flex()
+                        .id("plugin-empty")
+                        .role(Role::Status)
+                        .aria_label(tr(lang, "No plugins imported yet.", "尚未导入任何插件。"))
+                        .test_support()
+                        .w_full()
+                        .min_w_0()
+                        .items_center()
+                        .gap(px(SPACE_2))
+                        .px(px(SPACE_4))
+                        .py(px(SPACE_4 * 2.0))
+                        .child(
+                            div()
+                                .size(px(36.0))
+                                .rounded(palette.radius_control())
+                                .bg(palette.bg_2)
+                                .border_1()
+                                .border_color(palette.border_hairline)
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .text_color(palette.text_muted)
+                                .child(SettingsIcon::Plugins.icon().small()),
+                        )
+                        .child(
+                            div()
+                                .text_size(palette.font_body())
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(palette.text_primary)
+                                .child(tr(lang, "No plugins imported yet.", "尚未导入任何插件。")),
+                        )
+                        .child(
+                            div()
+                                .text_size(palette.font_caption())
+                                .text_color(palette.text_muted)
+                                .child(tr(
+                                    lang,
+                                    "Use Import plugin to add an adapter. Imported plugins appear here.",
+                                    "点击「导入插件」添加适配器，导入后会显示在这里。",
+                                )),
+                        ),
+                ),
             );
         } else {
             for protocol in [ToolProtocol::Ssh, ToolProtocol::Sftp] {
@@ -585,21 +852,29 @@ impl Render for ExternalPluginsPanel {
                     continue;
                 }
                 let label = protocol_label(protocol);
-                view = view.child(
-                    div()
-                        .id(match protocol {
-                            ToolProtocol::Ssh => "plugin-group-ssh",
-                            ToolProtocol::Sftp => "plugin-group-sftp",
-                        })
-                        .role(Role::Heading)
-                        .aria_label(label)
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(label)
-                        .test_support(),
-                );
-                for info in tools {
-                    view = view.child(self.render_tool(info, lang, &palette, cx));
+                let mut group_card = inset_group_card(&palette);
+                for (row_idx, info) in tools.into_iter().enumerate() {
+                    if row_idx > 0 {
+                        group_card = group_card.child(inset_group_divider(&palette));
+                    }
+                    group_card = group_card.child(self.render_tool(info, lang, &palette, cx));
                 }
+                view = view.child(
+                    v_flex()
+                        .w_full()
+                        .min_w_0()
+                        .child(
+                            setting_group_title(label, &palette)
+                                .id(match protocol {
+                                    ToolProtocol::Ssh => "plugin-group-ssh",
+                                    ToolProtocol::Sftp => "plugin-group-sftp",
+                                })
+                                .role(Role::Heading)
+                                .aria_label(label)
+                                .test_support(),
+                        )
+                        .child(group_card),
+                );
             }
         }
         let _ = window;

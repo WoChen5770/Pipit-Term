@@ -1,0 +1,23 @@
+[
+  {"id":"windows","file":"windows.svg","url":"https://learn.microsoft.com/media/logos/logo_windows.svg","brand":"https://www.microsoft.com/en-us/legal/intellectualproperty/trademarks"},
+  {"id":"macos","file":"macos.ico","url":"https://www.apple.com/favicon.ico","brand":"https://www.apple.com/legal/intellectual-property/guidelinesfor3rdparties.html"},
+  {"id":"linux","file":"linux.png","url":"https://www.kernel.org/theme/images/logos/tux.png","brand":"https://www.kernel.org/"},
+  {"id":"ubuntu","file":"ubuntu.png","url":"https://assets.ubuntu.com/v1/be7e4cc6-COF-favicon-32x32.png","brand":"https://ubuntu.com/legal/intellectual-property-policy"},
+  {"id":"debian","file":"debian.svg","url":"https://www.debian.org/logos/openlogo-nd.svg","brand":"https://www.debian.org/logos/"},
+  {"id":"alpine","file":"alpine.svg","url":"https://alpinelinux.org/favicon.svg","brand":"https://alpinelinux.org/"},
+  {"id":"centos","file":"centos.svg","url":"https://www.centos.org/assets/img/centos-symbol.svg","brand":"https://www.centos.org/legal/trademarks/"},
+  {"id":"fedora","file":"fedora.ico","url":"https://fedoraproject.org/favicon.ico","brand":"https://docs.fedoraproject.org/en-US/legal/trademarks/"},
+  {"id":"arch","file":"arch.png","url":"https://archlinux.org/static/archlinux_common_style/apple-touch-icon-144x144.png","brand":"https://terms.archlinux.org/docs/trademark-policy/"},
+  {"id":"rocky","file":"rocky.png","url":"https://rockylinux.org/favicon.png","brand":"https://rockylinux.org/"},
+  {"id":"alma","file":"alma.png","url":"https://almalinux.org/fav/apple-touch-icon.png","brand":"https://almalinux.org/"},
+  {"id":"opensuse","file":"opensuse.ico","url":"https://www.opensuse.org/favicon.ico","brand":"https://en.opensuse.org/openSUSE:Trademark_guidelines"},
+  {"id":"fnos","file":"fnos.ico","url":"https://www.fnnas.com/favicon.ico","brand":"https://www.fnnas.com/"},
+  {"id":"synology","file":"synology.png","url":"https://fileres.synology.com/images/common/favicon/syno/icon-144x144.png","brand":"https://www.synology.com/company/branding"},
+  {"id":"truenas","file":"truenas.png","url":"https://www.truenas.com/wp-content/uploads/2020/08/cropped-TN-favicon-250x250.png","brand":"https://www.truenas.com/"},
+  {"id":"unraid","file":"unraid.ico","url":"https://cdn.craft.cloud/481d40bf-939a-4dc1-918d-b4d4b48b7c04/builds/a37bcb31-8039-4dd5-8fde-f5a330409262/artifacts/static/favicon/favicon.ico","brand":"https://unraid.net/"},
+  {"id":"openmediavault","file":"openmediavault.svg","url":"https://www.openmediavault.org/favicon.svg","brand":"https://www.openmediavault.org/"},
+  {"id":"openwrt","file":"openwrt.svg","url":"https://raw.githubusercontent.com/openwrt/branding/master/logo/openwrt_logo_blue_and_dark_blue.svg","brand":"https://openwrt.org/trademark"},
+  {"id":"immortalwrt","file":"immortalwrt.png","url":"https://avatars.githubusercontent.com/u/53193414?s=128&v=4","brand":"https://github.com/immortalwrt/immortalwrt"},
+  {"id":"proxmox","file":"proxmox.svg","url":"https://www.proxmox.com/favicon.svg","brand":"https://www.proxmox.com/en/about/media-kit"},
+  {"id":"freebsd","file":"freebsd.svg","url":"https://www.freebsd.org/favicon.svg","brand":"https://www.freebsd.org/logo/"}
+]

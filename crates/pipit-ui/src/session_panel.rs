@@ -1,16 +1,19 @@
 use std::sync::Arc;
 
-use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::assets::IconName as LucideIcon;
+use gpui_kit::component::button::ButtonVariants;
+use pipit_ui_controls::Button;
 use gpui_kit::component::dock::{BasePanel, Panel, PanelEvent, PanelInfo, PanelState, TabGroup};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::{IconName, Sizable, h_flex, v_flex};
+use gpui_kit::component::{Icon, IconName, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use pipit_core::{AppSettings, SessionId, SessionKind, SessionRegistry, SessionState};
 use pipit_desktop_gpui::DesktopView;
 use pipit_terminal_gpui::{BroadcastTargets, LinkTarget, TerminalView, TerminalViewEvent};
 
-use crate::design_tokens::{FONT_CAPTION_PX, FONT_MICRO_PX, SPACE_1, SPACE_2};
+use crate::actions::ui_mono_font;
+use crate::design_tokens::{SPACE_1, SPACE_2};
 use crate::i18n::tr;
 use crate::ui_kit::{StatusChip, env_badge, protocol_badge, status_chip};
 use crate::ui_theme::UiSemanticPalette;
@@ -97,6 +100,7 @@ impl SessionPanel {
             .map(|h| h.kind())
             .unwrap_or(SessionKind::Terminal);
 
+        let lang = settings.language.resolve();
         let (terminal_view, desktop_view) = match kind {
             SessionKind::Terminal => {
                 let reg = Arc::clone(&registry);
@@ -112,7 +116,11 @@ impl SessionPanel {
                 let reg = Arc::clone(&registry);
                 (
                     None,
-                    Some(cx.new(|cx| DesktopView::new(session_id, reg, cx))),
+                    Some(cx.new(|cx| {
+                        let mut v = DesktopView::new(session_id, reg, cx);
+                        v.set_language(lang, cx);
+                        v
+                    })),
                 )
             }
             SessionKind::Files => (None, None),
@@ -124,13 +132,8 @@ impl SessionPanel {
             .or_else(|| desktop_view.as_ref().map(|dv| dv.focus_handle(cx)))
             .unwrap_or_else(|| cx.focus_handle());
 
-        let lang = settings.language.resolve();
         let search_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder(tr(
-                lang,
-                "Find in terminal...",
-                "在终端中查找...",
-            ))
+            InputState::new(window, cx).placeholder(tr(lang, "Find in terminal…", "在终端中查找…"))
         });
 
         let mut subscriptions = Vec::new();
@@ -369,6 +372,10 @@ impl SessionPanel {
         if let Some(ref tv) = self.terminal_view {
             tv.update(cx, |v, cx| v.apply_settings(settings, cx));
         }
+        if let Some(ref dv) = self.desktop_view {
+            let lang = self.language;
+            dv.update(cx, |v, cx| v.set_language(lang, cx));
+        }
         cx.notify();
     }
 
@@ -426,21 +433,36 @@ impl SessionPanel {
 
     fn render_search_overlay(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = UiSemanticPalette::current(cx);
+        let lang = self.language;
+        let query_empty = self.search_input.read(cx).value().is_empty();
+        let no_matches = !query_empty && self.match_count == 0;
         let match_label = match (self.active_match, self.match_count) {
             (Some(idx), total) if total > 0 => format!("{}/{}", idx + 1, total),
             _ => "0/0".to_string(),
         };
         let case_active = self.case_sensitive;
         let regex_active = self.use_regex;
+        let case_label = tr(lang, "Match Case", "区分大小写");
+        let regex_label = tr(lang, "Use Regular Expression", "使用正则表达式");
+        let previous_label = tr(
+            lang,
+            "Previous Match (Shift+Enter)",
+            "上一个匹配 (Shift+Enter)",
+        );
+        let next_label = tr(lang, "Next Match (Enter)", "下一个匹配 (Enter)");
+        let close_label = tr(lang, "Close (Esc)", "关闭 (Esc)");
 
         h_flex()
             .id("terminal-search-overlay")
+            .test_support()
             .absolute()
             .top(px(8.0))
             .right(px(8.0))
+            .w(px(420.0))
             .max_w(relative(0.95))
             .overflow_hidden()
-            .gap(px(4.0))
+            .flex_wrap()
+            .gap(px(SPACE_1))
             .px(px(8.0))
             .py(px(5.0))
             .rounded(palette.radius_control())
@@ -466,65 +488,82 @@ impl SessionPanel {
             .child(
                 div()
                     .flex_shrink_0()
-                    .text_xs()
-                    .text_color(palette.text_muted)
+                    .font_family(ui_mono_font())
+                    .font_features(FontFeatures(Arc::new(vec![("tnum".into(), 1)])))
+                    .text_size(palette.font_micro())
+                    .text_color(if no_matches {
+                        palette.danger_fg
+                    } else {
+                        palette.text_muted
+                    })
                     .min_w(px(34.0))
                     .text_center()
                     .whitespace_nowrap()
                     .child(match_label),
             )
             .child(
-                div().flex_shrink_0().child(
-                    Button::new("search-case-toggle")
-                        .xsmall()
-                        .map(|b| if case_active { b.primary() } else { b.ghost() })
-                        .label("Aa")
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.case_sensitive = !this.case_sensitive;
-                            let q = this.search_input.read(cx).value().to_string();
-                            this.run_search(&q, cx);
-                        })),
-                ),
-            )
-            .child(
-                div().flex_shrink_0().child(
-                    Button::new("search-regex-toggle")
-                        .xsmall()
-                        .map(|b| if regex_active { b.primary() } else { b.ghost() })
-                        .label(".*")
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.use_regex = !this.use_regex;
-                            let q = this.search_input.read(cx).value().to_string();
-                            this.run_search(&q, cx);
-                        })),
-                ),
-            )
-            .child(
-                div().flex_shrink_0().child(
-                    Button::new("search-prev")
-                        .xsmall()
-                        .ghost()
-                        .icon(IconName::ChevronUp)
-                        .on_click(cx.listener(|this, _, _, cx| this.prev_match(cx))),
-                ),
-            )
-            .child(
-                div().flex_shrink_0().child(
-                    Button::new("search-next")
-                        .xsmall()
-                        .ghost()
-                        .icon(IconName::ChevronDown)
-                        .on_click(cx.listener(|this, _, _, cx| this.next_match(cx))),
-                ),
-            )
-            .child(
-                div().flex_shrink_0().child(
-                    Button::new("search-close")
-                        .xsmall()
-                        .ghost()
-                        .icon(IconName::Close)
-                        .on_click(cx.listener(|this, _, window, cx| this.close_search(window, cx))),
-                ),
+                h_flex()
+                    .ml_auto()
+                    .flex_shrink_0()
+                    .items_center()
+                    .gap(px(SPACE_1))
+                    .child(
+                        Button::new("search-case-toggle")
+                            .small()
+                            .toggled(case_active)
+                            .map(|b| if case_active { b.primary() } else { b.ghost() })
+                            .label("Aa")
+                            .accessibility_label(case_label)
+                            .tooltip(case_label)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.case_sensitive = !this.case_sensitive;
+                                let q = this.search_input.read(cx).value().to_string();
+                                this.run_search(&q, cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("search-regex-toggle")
+                            .small()
+                            .toggled(regex_active)
+                            .map(|b| if regex_active { b.primary() } else { b.ghost() })
+                            .label(".*")
+                            .accessibility_label(regex_label)
+                            .tooltip(regex_label)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.use_regex = !this.use_regex;
+                                let q = this.search_input.read(cx).value().to_string();
+                                this.run_search(&q, cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("search-prev")
+                            .small()
+                            .ghost()
+                            .icon(IconName::ChevronUp)
+                            .accessibility_label(previous_label)
+                            .tooltip(previous_label)
+                            .on_click(cx.listener(|this, _, _, cx| this.prev_match(cx))),
+                    )
+                    .child(
+                        Button::new("search-next")
+                            .small()
+                            .ghost()
+                            .icon(IconName::ChevronDown)
+                            .accessibility_label(next_label)
+                            .tooltip(next_label)
+                            .on_click(cx.listener(|this, _, _, cx| this.next_match(cx))),
+                    )
+                    .child(
+                        Button::new("search-close")
+                            .small()
+                            .ghost()
+                            .icon(IconName::Close)
+                            .accessibility_label(close_label)
+                            .tooltip(close_label)
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.close_search(window, cx)),
+                            ),
+                    ),
             )
     }
 }
@@ -606,7 +645,14 @@ impl Panel for SessionPanel {
                     dot,
                 )
             })
-            .unwrap_or_else(|| ("Terminal".to_string(), None, None, palette.text_muted));
+            .unwrap_or_else(|| {
+                (
+                    tr(self.language, "Terminal", "终端").to_string(),
+                    None,
+                    None,
+                    palette.text_muted,
+                )
+            });
 
         h_flex()
             .id(SharedString::from(format!(
@@ -649,7 +695,7 @@ impl Panel for SessionPanel {
                     .overflow_hidden()
                     .whitespace_nowrap()
                     .truncate()
-                    .text_xs()
+                    .text_size(palette.font_item())
                     .text_color(palette.text_primary)
                     .child(title),
             )
@@ -711,7 +757,7 @@ impl Render for SessionPanel {
                                 .overflow_hidden()
                                 .whitespace_nowrap()
                                 .truncate()
-                                .text_size(px(FONT_CAPTION_PX))
+                                .text_size(palette.font_caption())
                                 .text_color(palette.text_muted)
                                 .child(metadata.title.clone()),
                         )
@@ -746,18 +792,22 @@ impl Render for SessionPanel {
             if self.is_broadcast_target || self.is_sync_paused {
                 let lang = self.language;
                 let paused = self.is_sync_paused;
-                // Anchor top-left so it never collides with the top-right Cmd+F search overlay.
+                let top_offset = if self.search_open { 76.0 } else { SPACE_2 };
+                // Anchor top-left below the search overlay, including a wrapped second row.
                 viewport = viewport.child(
                     h_flex()
                         .absolute()
-                        .top(px(SPACE_2))
+                        .top(px(top_offset))
                         .left(px(SPACE_2))
                         .px(px(SPACE_2))
                         .py(px(2.0))
                         .rounded(palette.radius_badge())
-                        .bg(palette.broadcast_btn_bg)
-                        .text_color(palette.broadcast_btn_fg)
-                        .text_size(px(FONT_MICRO_PX))
+                        .bg(palette.broadcast_bg)
+                        .border_1()
+                        .border_color(palette.broadcast_border)
+                        .shadow_sm()
+                        .text_color(palette.broadcast_fg)
+                        .text_size(palette.font_micro())
                         .font_weight(FontWeight::SEMIBOLD)
                         .whitespace_nowrap()
                         .gap(px(SPACE_1))
@@ -772,6 +822,7 @@ impl Render for SessionPanel {
                             Button::new("sync-pane-pause")
                                 .ghost()
                                 .xsmall()
+                                .text_color(palette.broadcast_fg)
                                 .label(if paused {
                                     tr(lang, "Resume", "恢复")
                                 } else {
@@ -786,6 +837,7 @@ impl Render for SessionPanel {
                             Button::new("sync-pane-leave")
                                 .ghost()
                                 .xsmall()
+                                .text_color(palette.broadcast_fg)
                                 .label(tr(lang, "Leave", "退出"))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     cx.stop_propagation();
@@ -847,7 +899,7 @@ impl Render for SessionPanel {
 
 impl SessionPanel {
     /// Compact `36px` Obsidian Aurora pane header: status dot, title, protocol + environment
-    /// badges, then the `28px` Split / Record controls pinned to the trailing edge.
+    /// badges, then the `24px` Split / Record controls pinned to the trailing edge.
     fn render_pane_header(
         &self,
         metadata: Option<&pipit_core::SessionMetadata>,
@@ -860,9 +912,23 @@ impl SessionPanel {
             .get(self.session_id)
             .and_then(|handle| handle.runtime_as::<pipit_terminal::TerminalSession>())
             .is_some_and(|session| session.is_recording());
+        let split_right_label = tr(lang, "Split Right", "向右分屏");
+        let split_down_label = tr(lang, "Split Down", "向下分屏");
+        let record_label = if recording {
+            tr(lang, "Stop Recording", "停止录制")
+        } else {
+            tr(lang, "Start Recording", "开始录制")
+        };
+        let close_pane_label = tr(lang, "Close Pane", "关闭窗格");
 
-        let (dot, protocol, env_label) =
-            metadata.map_or((palette.text_muted, "Local PTY".to_owned(), None), |m| {
+        let (dot, protocol, title, env_label) = metadata.map_or(
+            (
+                palette.text_muted,
+                tr(lang, "Local PTY", "本地终端").to_owned(),
+                tr(lang, "Terminal", "终端").to_owned(),
+                None,
+            ),
+            |m| {
                 let dot = match m.state {
                     SessionState::Running => palette.success_dot,
                     SessionState::Connecting => palette.warning_dot,
@@ -876,8 +942,19 @@ impl SessionPanel {
                         crate::design_tokens::environment_colors(group, palette.is_dark).is_some()
                     })
                     .map(|group| group.to_owned());
-                (dot, m.protocol_label.clone(), env)
-            });
+                let protocol = if m.protocol_label == "Workspace" {
+                    tr(lang, "Workspace", "工作区").to_owned()
+                } else {
+                    m.protocol_label.clone()
+                };
+                (
+                    dot,
+                    protocol,
+                    m.display_title().to_owned(),
+                    env,
+                )
+            },
+        );
 
         h_flex()
             .id(SharedString::from(format!(
@@ -887,11 +964,12 @@ impl SessionPanel {
             .flex_shrink_0()
             .w_full()
             .min_w_0()
-            .h(px(36.0))
+            .h(palette.style.row_height(36.0, 32.0))
             .px(px(SPACE_2))
             .gap(px(SPACE_2))
             .items_center()
             .justify_between()
+            .test_support()
             .bg(if self.is_split_pane && self.is_focused_pane {
                 palette.bg_2
             } else {
@@ -913,6 +991,17 @@ impl SessionPanel {
                     .items_center()
                     .child(div().flex_shrink_0().size(px(6.0)).rounded_full().bg(dot))
                     .child(protocol_badge(&protocol, palette))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .truncate()
+                            .text_size(palette.font_item())
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(palette.text_primary)
+                            .child(title),
+                    )
                     .when_some(env_label, |row, env| row.child(env_badge(&env, palette)))
                     .when(recording, |row| {
                         row.child(status_chip(
@@ -933,9 +1022,10 @@ impl SessionPanel {
                             self.session_id
                         )))
                         .ghost()
-                        .xsmall()
+                        .small()
                         .icon(IconName::PanelLeftOpen)
-                        .tooltip(tr(lang, "Split Right", "向右分屏"))
+                        .accessibility_label(split_right_label)
+                        .tooltip(split_right_label)
                         .on_click(cx.listener(|this, _, _, cx| {
                             cx.emit(SessionPanelEvent::SplitRight(this.session_id));
                         })),
@@ -946,9 +1036,10 @@ impl SessionPanel {
                             self.session_id
                         )))
                         .ghost()
-                        .xsmall()
+                        .small()
                         .icon(IconName::PanelBottomOpen)
-                        .tooltip(tr(lang, "Split Down", "向下分屏"))
+                        .accessibility_label(split_down_label)
+                        .tooltip(split_down_label)
                         .on_click(cx.listener(|this, _, _, cx| {
                             cx.emit(SessionPanelEvent::SplitDown(this.session_id));
                         })),
@@ -960,13 +1051,25 @@ impl SessionPanel {
                                 self.session_id
                             )))
                             .ghost()
-                            .xsmall()
-                            .label(if recording { "■" } else { "●" })
-                            .tooltip(if recording {
-                                tr(lang, "Stop Recording", "停止录制")
-                            } else {
-                                tr(lang, "Start Recording", "开始录制")
+                            .small()
+                            .when(recording, |btn| {
+                                btn.bg(palette.danger_bg).text_color(palette.danger_fg)
                             })
+                            .icon(
+                                Icon::new(if recording {
+                                    LucideIcon::Square
+                                } else {
+                                    LucideIcon::Disc
+                                })
+                                .small()
+                                .text_color(if recording {
+                                    palette.danger_fg
+                                } else {
+                                    palette.text_secondary
+                                }),
+                            )
+                            .accessibility_label(record_label)
+                            .tooltip(record_label)
                             .on_click(cx.listener(
                                 |this, _, _, cx| {
                                     cx.emit(SessionPanelEvent::ToggleRecording(this.session_id));
@@ -981,9 +1084,10 @@ impl SessionPanel {
                                 self.session_id
                             )))
                             .ghost()
-                            .xsmall()
+                            .small()
                             .icon(IconName::Close)
-                            .tooltip(tr(lang, "Close Pane", "关闭窗格"))
+                            .accessibility_label(close_pane_label)
+                            .tooltip(close_pane_label)
                             .on_click(cx.listener(
                                 |this, _, _, cx| {
                                     cx.emit(SessionPanelEvent::ClosePane(this.session_id));

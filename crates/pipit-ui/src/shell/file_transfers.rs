@@ -111,7 +111,11 @@ impl AppShell {
                 Ok(Ok(())) => Ok(()),
                 Ok(Err(zmodem::Error::Cancelled)) => Err(TransferError::Cancelled),
                 Ok(Err(error)) => Err(TransferError::Failed(error.to_string())),
-                Err(_) => Err(TransferError::Failed(format!("{protocol} link ended"))),
+                Err(_) => Err(TransferError::Failed(if lang.is_zh() {
+                    format!("{protocol} 连接已断开")
+                } else {
+                    format!("{protocol} link ended")
+                })),
             };
             manager.finish_stream(id, result);
             let _ = shell.update(cx, |_, cx| cx.notify());
@@ -145,7 +149,10 @@ impl AppShell {
             _ => return,
         };
         if let Err(error) = session.start_serial_transfer(protocol, direction) {
-            self.toast_message = Some(error.to_string());
+            self.toast_message = Some(format!(
+                "{}: {error}",
+                tr(self.lang(), "Serial transfer failed", "串口传输失败")
+            ));
         }
         cx.notify();
     }
@@ -198,7 +205,10 @@ impl AppShell {
                     cx,
                 ),
                 Ok(Err(error)) => {
-                    shell.toast_message = Some(error.to_string());
+                    shell.toast_message = Some(format!(
+                        "{}: {error}",
+                        tr(shell.lang(), "Could not select upload files", "无法选择上传文件")
+                    ));
                     cx.notify();
                 }
                 _ => {}
@@ -311,7 +321,14 @@ impl AppShell {
                     }
                 }
                 Ok(Err(error)) => {
-                    shell.toast_message = Some(error.to_string());
+                    shell.toast_message = Some(format!(
+                        "{}: {error}",
+                        tr(
+                            shell.lang(),
+                            "Could not select download folder",
+                            "无法选择下载目录"
+                        )
+                    ));
                     cx.notify();
                 }
                 _ => {}

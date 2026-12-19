@@ -12,7 +12,8 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::button::ButtonVariants;
+use pipit_ui_controls::Button;
 use gpui_kit::component::color_picker::{ColorPickerEvent, ColorPickerState};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::scroll::ScrollableElement;
@@ -29,6 +30,7 @@ use pipit_core::{
 };
 use pipit_vault::{VaultService, VaultUnlockAttempt};
 use tokio::runtime::Handle as TokioHandle;
+use tokio::sync::oneshot;
 
 use self::icons::SettingsIcon;
 use self::search::{SettingItem, matching_settings_for, normalize};
@@ -36,7 +38,9 @@ use crate::actions::{CloseTab, Quit};
 use crate::design_tokens::{PREFS_SIDEBAR_WIDTH_PX, SPACE_1, SPACE_2, SPACE_3, SPACE_6, SPACE_8};
 use crate::i18n::tr;
 use crate::themes::ThemeRegistry;
-use crate::ui_kit::reset_secret_input;
+use crate::ui_kit::{
+    ConfirmAction, ConfirmTone, confirm_dialog_shell, kbd_cap, reset_secret_input,
+};
 use crate::ui_theme::{UiSemanticPalette, apply_ui_theme_from_settings};
 
 /// Semantic visual tone for the Preferences window top feedback banner.
@@ -46,6 +50,12 @@ pub(crate) enum BannerTone {
     Success,
     Warning,
     Danger,
+}
+
+/// A themed confirmation dialog awaiting the user's answer.
+pub(crate) struct PendingConfirmAction {
+    pub(crate) action: ConfirmAction,
+    pub(crate) reply: Option<oneshot::Sender<bool>>,
 }
 
 /// How long a centered transient toast stays visible before dismissing itself.
@@ -113,7 +123,8 @@ pub enum SettingsNavGroup {
     GeneralAppearance,
     TerminalExperience,
     ConnectionData,
-    AiSystem,
+    AiPlugins,
+    System,
 }
 
 impl SettingsNavGroup {
@@ -122,7 +133,8 @@ impl SettingsNavGroup {
             Self::GeneralAppearance => tr(lang, "General & Appearance", "通用与外观"),
             Self::TerminalExperience => tr(lang, "Terminal Experience", "终端体验"),
             Self::ConnectionData => tr(lang, "Connection & Data", "连接与数据"),
-            Self::AiSystem => tr(lang, "AI & System", "智能与系统"),
+            Self::AiPlugins => tr(lang, "AI & Plugins", "智能与插件"),
+            Self::System => tr(lang, "System", "系统"),
         }
     }
 }
@@ -142,11 +154,12 @@ pub enum SettingsSection {
     SessionHistory,
     Ai,
     Mcp,
-    KeybindingsAbout,
+    Keybindings,
+    About,
 }
 
 impl SettingsSection {
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 14] = [
         Self::General,
         Self::Appearance,
         Self::Terminal,
@@ -159,7 +172,8 @@ impl SettingsSection {
         Self::Ai,
         Self::Mcp,
         Self::ExternalTools,
-        Self::KeybindingsAbout,
+        Self::Keybindings,
+        Self::About,
     ];
 
     pub fn nav_group(self) -> SettingsNavGroup {
@@ -171,27 +185,27 @@ impl SettingsSection {
             Self::SshNetwork | Self::VaultSecurity | Self::Cloud | Self::SessionHistory => {
                 SettingsNavGroup::ConnectionData
             }
-            Self::Ai | Self::Mcp | Self::ExternalTools | Self::KeybindingsAbout => {
-                SettingsNavGroup::AiSystem
-            }
+            Self::Ai | Self::Mcp | Self::ExternalTools => SettingsNavGroup::AiPlugins,
+            Self::Keybindings | Self::About => SettingsNavGroup::System,
         }
     }
 
     pub fn title(self, lang: ResolvedLanguage) -> &'static str {
         match self {
-            Self::General => tr(lang, "General", "常规"),
+            Self::General => tr(lang, "General", "通用"),
             Self::Appearance => tr(lang, "Appearance", "外观"),
             Self::Terminal => tr(lang, "Terminal", "终端"),
             Self::Highlighting => tr(lang, "Keyword Highlighting", "关键词高亮"),
-            Self::Interaction => tr(lang, "Interaction", "交互与命令助手"),
-            Self::SshNetwork => tr(lang, "SSH, SFTP & Monitoring", "SSH 与监控"),
+            Self::Interaction => tr(lang, "Interaction", "交互"),
+            Self::SshNetwork => tr(lang, "SSH, SFTP & Monitoring", "SSH、SFTP 与监控"),
             Self::ExternalTools => tr(lang, "Plugin Management", "插件管理"),
-            Self::VaultSecurity => tr(lang, "Vault & Security", "安全与保险库"),
+            Self::VaultSecurity => tr(lang, "Workspace & Security", "工作台与安全"),
             Self::Cloud => tr(lang, "Data & Cloud Sync", "数据与云同步"),
             Self::SessionHistory => tr(lang, "Session History & Recording", "会话历史与录制"),
             Self::Ai => tr(lang, "AI Assistant", "AI 助手"),
             Self::Mcp => tr(lang, "MCP Service", "MCP 服务"),
-            Self::KeybindingsAbout => tr(lang, "Keybindings & About", "快捷键与关于"),
+            Self::Keybindings => tr(lang, "Keybindings", "快捷键"),
+            Self::About => tr(lang, "About", "关于"),
         }
     }
 
@@ -209,7 +223,8 @@ impl SettingsSection {
             Self::SessionHistory => "history",
             Self::Ai => "ai",
             Self::Mcp => "mcp",
-            Self::KeybindingsAbout => "about",
+            Self::Keybindings => "keybindings",
+            Self::About => "about",
         }
     }
 
@@ -221,13 +236,14 @@ impl SettingsSection {
             Self::Highlighting => SettingsIcon::Highlighting,
             Self::Interaction => SettingsIcon::Interaction,
             Self::SshNetwork => SettingsIcon::Network,
-            Self::ExternalTools => SettingsIcon::ExternalLink,
+            Self::ExternalTools => SettingsIcon::Plugins,
             Self::VaultSecurity => SettingsIcon::Vault,
             Self::Cloud => SettingsIcon::Cloud,
             Self::SessionHistory => SettingsIcon::History,
             Self::Ai => SettingsIcon::Ai,
             Self::Mcp => SettingsIcon::Mcp,
-            Self::KeybindingsAbout => SettingsIcon::Keyboard,
+            Self::Keybindings => SettingsIcon::Keyboard,
+            Self::About => SettingsIcon::Info,
         }
     }
 
@@ -271,8 +287,9 @@ impl SettingsSection {
             Self::Mcp => {
                 "mcp service port http stdio token policy approve headless scope hosts transfer root 服务 端口 审批 策略 授权 主机 目录"
             }
-            Self::KeybindingsAbout => {
-                "keybindings shortcuts hotkeys about version update mirror channel config reveal diagnostics reset defaults 快捷键 关于 版本 更新 镜像 诊断 重置"
+            Self::Keybindings => "keybindings keyboard shortcuts hotkeys 快捷键 键盘快捷键",
+            Self::About => {
+                "about version update mirror channel config reveal diagnostics reset defaults 关于 版本 更新 镜像 配置 诊断 重置"
             }
         }
     }
@@ -307,7 +324,7 @@ impl SelectItem for ShellChoice {
             .child(
                 div()
                     .flex_shrink_0()
-                    .text_size(px(12.0))
+                    .text_size(palette.font_item())
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(palette.text_primary)
                     .child(self.label.clone()),
@@ -322,7 +339,7 @@ impl SelectItem for ShellChoice {
                         .truncate()
                         .text_right()
                         .font_family(crate::actions::ui_mono_font())
-                        .text_size(px(11.0))
+                        .text_size(palette.font_caption())
                         .text_color(palette.text_muted)
                         .child(self.detail.clone()),
                 )
@@ -578,7 +595,7 @@ impl SettingsWindowManager {
         options.window_bounds = Some(WindowBounds::Windowed(bounds));
         options.window_min_size = Some(size(px(720.0), px(480.0)));
         if let Some(tb) = options.titlebar.as_mut() {
-            tb.title = Some(tr(lang, "Pipit Term Preferences", "Pipit Term 偏好设置").into());
+            tb.title = Some(tr(lang, "Settings", "Pipit Term 偏好设置").into());
         }
 
         let open_res = gpui_kit::open_window(options, cx, |window, cx| {
@@ -654,6 +671,8 @@ pub struct SettingsWindow {
     pub(crate) known_host_replacement: Option<pipit_core::HostKeyChallenge>,
     // Recording privacy consent prompt inside Session History & Recording
     pub(crate) pending_auto_record_consent: bool,
+    // Themed confirmation dialog shared by all Preferences panes
+    pub(crate) pending_confirm: Option<PendingConfirmAction>,
     // Unified semantic feedback banner
     pub(crate) status_banner: Option<(BannerTone, String)>,
     // Centered transient toast that dismisses itself
@@ -728,8 +747,8 @@ impl SettingsWindow {
         let search_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder(tr(
                 lang,
-                "Search settings...",
-                "搜索偏好设置...",
+                "Search settings…",
+                "搜索偏好设置…",
             ))
         });
         let detected_shells = Self::detect_available_shells();
@@ -835,8 +854,8 @@ impl SettingsWindow {
         let known_host_filter_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder(tr(
                 lang,
-                "Filter known hosts...",
-                "筛选已知主机...",
+                "Filter known hosts…",
+                "筛选已知主机…",
             ))
         });
         let biometric_pw_input = cx.new(|cx| {
@@ -856,8 +875,8 @@ impl SettingsWindow {
         let mcp_host_filter_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder(tr(
                 lang,
-                "Filter saved hosts by name or address...",
-                "按名称或地址筛选主机...",
+                "Filter saved hosts by name or address…",
+                "按名称或地址筛选主机…",
             ))
         });
 
@@ -1028,7 +1047,7 @@ impl SettingsWindow {
                         if !win.embedded {
                             window.set_window_title(tr(
                                 win.lang(),
-                                "Pipit Term Preferences",
+                                "Settings",
                                 "Pipit Term 偏好设置",
                             ));
                         }
@@ -1191,6 +1210,7 @@ impl SettingsWindow {
             mcp_host_filter_input,
             known_host_replacement: None,
             pending_auto_record_consent: false,
+            pending_confirm: None,
             status_banner: None,
             toast: None,
             toast_task: None,
@@ -1228,6 +1248,32 @@ impl SettingsWindow {
                 cx.notify();
             });
         }));
+        cx.notify();
+    }
+
+    /// Open a themed confirmation dialog and return the caller's async answer channel.
+    pub(crate) fn request_confirmation(
+        &mut self,
+        action: ConfirmAction,
+        cx: &mut Context<Self>,
+    ) -> oneshot::Receiver<bool> {
+        let (reply, receiver) = oneshot::channel();
+        self.pending_confirm = Some(PendingConfirmAction {
+            action,
+            reply: Some(reply),
+        });
+        cx.notify();
+        receiver
+    }
+
+    /// Resolve the active themed confirmation dialog as accepted or cancelled.
+    pub(crate) fn resolve_confirmation(&mut self, confirmed: bool, cx: &mut Context<Self>) {
+        let Some(mut pending) = self.pending_confirm.take() else {
+            return;
+        };
+        if let Some(tx) = pending.reply.take() {
+            let _ = tx.send(confirmed);
+        }
         cx.notify();
     }
 
@@ -1315,6 +1361,17 @@ impl SettingsWindow {
         let key = ev.keystroke.key.as_str();
         let modifiers = &ev.keystroke.modifiers;
 
+        if self.pending_confirm.is_some() {
+            match key {
+                "escape" => self.resolve_confirmation(false, cx),
+                "enter" => self.resolve_confirmation(true, cx),
+                _ => {}
+            }
+            window.prevent_default();
+            cx.stop_propagation();
+            return;
+        }
+
         // Cmd+F / Ctrl+F focuses the sidebar settings search field.
         let primary_mod = if cfg!(target_os = "macos") {
             modifiers.platform
@@ -1389,6 +1446,10 @@ impl SettingsWindow {
     }
 
     fn dismiss_open_inline_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.pending_confirm.is_some() {
+            self.resolve_confirmation(false, cx);
+            return true;
+        }
         if self.mcp_host_dropdown_open {
             self.mcp_host_dropdown_open = false;
             cx.notify();
@@ -1494,7 +1555,7 @@ impl SettingsWindow {
         let lang = self.lang();
         self.search_input.update(cx, |s, cx| {
             s.set_placeholder(
-                tr(lang, "Search settings...", "搜索偏好设置..."),
+                tr(lang, "Search settings…", "搜索偏好设置…"),
                 window,
                 cx,
             );
@@ -1503,8 +1564,8 @@ impl SettingsWindow {
             s.set_placeholder(
                 tr(
                     lang,
-                    "Filter saved hosts by name or address...",
-                    "按名称或地址筛选主机...",
+                    "Filter saved hosts by name or address…",
+                    "按名称或地址筛选主机…",
                 ),
                 window,
                 cx,
@@ -1555,7 +1616,7 @@ impl SettingsWindow {
         });
         self.known_host_filter_input.update(cx, |s, cx| {
             s.set_placeholder(
-                tr(lang, "Filter known hosts...", "筛选已知主机..."),
+                tr(lang, "Filter known hosts…", "筛选已知主机…"),
                 window,
                 cx,
             );
@@ -1650,7 +1711,7 @@ impl SettingsWindow {
         if !self.embedded {
             window.set_window_title(tr(
                 self.lang(),
-                "Pipit Term Preferences",
+                "Settings",
                 "Pipit Term 偏好设置",
             ));
         }
@@ -1669,7 +1730,7 @@ impl SettingsWindow {
         self.refresh_shell_picker(window, cx);
         self.refresh_ui_font_picker(window, cx);
         if !self.embedded {
-            window.set_window_title(tr(resolved, "Pipit Term Preferences", "Pipit Term 偏好设置"));
+            window.set_window_title(tr(resolved, "Settings", "Pipit Term 偏好设置"));
         }
         cx.refresh_windows();
     }
@@ -1769,6 +1830,7 @@ impl SettingsWindow {
         palette: &UiSemanticPalette,
         cx: &mut Context<Self>,
     ) -> Option<Div> {
+        let lang = self.lang();
         self.status_banner.clone().map(|(tone, msg)| {
             let (bg_c, fg_c) = match tone {
                 BannerTone::Info => (palette.info_bg, palette.info_fg),
@@ -1788,7 +1850,7 @@ impl SettingsWindow {
                 .border_color(fg_c.opacity(0.32))
                 .justify_between()
                 .items_center()
-                .text_xs()
+                .text_size(palette.font_caption())
                 .text_color(fg_c)
                 .child(div().flex_1().min_w_0().overflow_hidden().child(msg))
                 .child(
@@ -1797,6 +1859,7 @@ impl SettingsWindow {
                             .ghost()
                             .xsmall()
                             .icon(SettingsIcon::Close.icon())
+                            .accessibility_label(tr(lang, "Dismiss", "关闭"))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.status_banner = None;
                                 cx.notify();
@@ -1818,7 +1881,7 @@ impl SettingsWindow {
                 .id("pref-toast")
                 .absolute()
                 .bottom(px(16.0))
-                .left_0()
+                .left(px(PREFS_SIDEBAR_WIDTH_PX))
                 .right_0()
                 .flex()
                 .justify_center()
@@ -1834,12 +1897,87 @@ impl SettingsWindow {
                         .border_1()
                         .border_color(fg_c.opacity(0.32))
                         .shadow_md()
-                        .text_xs()
+                        .text_size(palette.font_caption())
                         .text_color(fg_c)
-                        .child(msg),
+                        .child(
+                            div()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .truncate()
+                                .child(msg),
+                        ),
                 )
                 .into_any_element()
         })
+    }
+
+    fn render_confirm_action_modal(
+        &self,
+        viewport: Size<Pixels>,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let pending = self.pending_confirm.as_ref()?;
+        let palette = UiSemanticPalette::current(cx);
+        let lang = self.lang();
+        let confirm_button = match pending.action.tone {
+            ConfirmTone::Primary | ConfirmTone::Warning => {
+                Button::new("pref-confirm-accept").primary().small()
+            }
+            ConfirmTone::Danger => Button::new("pref-confirm-accept").danger().small(),
+        };
+        let footer = h_flex()
+            .w_full()
+            .items_center()
+            .justify_between()
+            .gap(px(SPACE_2))
+            .child(
+                h_flex()
+                    .flex_shrink_0()
+                    .items_center()
+                    .gap(px(SPACE_1))
+                    .child(kbd_cap("ESC", false, &palette))
+                    .child(
+                        div()
+                            .text_size(palette.font_caption())
+                            .text_color(palette.text_muted)
+                            .child(tr(lang, "cancels", "取消")),
+                    ),
+            )
+            .child(
+                h_flex()
+                    .flex_shrink_0()
+                    .items_center()
+                    .gap(px(SPACE_2))
+                    .child(
+                        Button::new("pref-confirm-cancel")
+                            .ghost()
+                            .small()
+                            .label(tr(lang, "Cancel", "取消"))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.resolve_confirmation(false, cx);
+                            })),
+                    )
+                    .child(
+                        confirm_button
+                            .label(pending.action.confirm_label.clone())
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.resolve_confirmation(true, cx);
+                            })),
+                    ),
+            )
+            .into_any_element();
+
+        Some(
+            confirm_dialog_shell(
+                "pref-confirm-dialog-scroll",
+                viewport,
+                &palette,
+                &pending.action,
+                footer,
+            )
+            .into_any_element(),
+        )
     }
 
     fn render_active_modal_overlay(
@@ -1847,7 +1985,9 @@ impl SettingsWindow {
         viewport: Size<Pixels>,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let dialog: AnyElement = if self.hl_editor_open {
+        let dialog: AnyElement = if let Some(dialog) = self.render_confirm_action_modal(viewport, cx) {
+            dialog
+        } else if self.hl_editor_open {
             self.render_highlight_rule_modal(viewport, cx)
         } else if self.pw_change_open && self.vault.status() == pipit_core::VaultStatus::Unlocked {
             self.render_change_master_password_modal(viewport, cx)
@@ -1866,26 +2006,7 @@ impl SettingsWindow {
             return None;
         };
 
-        Some(
-            div()
-                .id("pref-modal-backdrop")
-                .absolute()
-                .inset_0()
-                .bg(black().opacity(0.45))
-                .flex()
-                .items_center()
-                .justify_center()
-                .p(px(20.0))
-                .occlude()
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|this, _, window, cx| {
-                        this.dismiss_open_inline_editor(window, cx);
-                    }),
-                )
-                .child(dialog)
-                .into_any_element(),
-        )
+        Some(dialog)
     }
 }
 
@@ -1936,7 +2057,7 @@ impl Render for SettingsWindow {
                 div()
                     .id("settings-search-no-results")
                     .role(Role::Status)
-                    .text_xs()
+                    .text_size(palette.font_caption())
                     .p(px(10.0))
                     .text_color(palette.text_muted)
                     .aria_label(label)
@@ -2036,7 +2157,20 @@ impl Render for SettingsWindow {
                 }
             }
             let search_selected = !query.is_empty() && clamped_selection == matches_count + sec_idx;
-            let active = sec == self.active_section || search_selected;
+            let is_current = sec == self.active_section;
+            let highlighted = is_current || search_selected;
+            let row_bg = if search_selected {
+                hover_bg
+            } else if is_current {
+                nav_active_bg
+            } else {
+                transparent_black()
+            };
+            let row_border = if search_selected {
+                palette.accent_line
+            } else {
+                transparent_black()
+            };
             nav_list = nav_list.child(
                 h_flex()
                     .id(SharedString::from(format!("pref-nav-{}", sec.id_key())))
@@ -2050,19 +2184,17 @@ impl Render for SettingsWindow {
                     .py(px(if palette.style.is_compact() { 5.0 } else { 6.0 }))
                     .gap(px(9.0))
                     .rounded(palette.radius_control())
+                    .border_1()
+                    .border_color(row_border)
                     .items_center()
                     .cursor_pointer()
-                    .bg(if active {
-                        nav_active_bg
-                    } else {
-                        transparent_black()
-                    })
-                    .text_color(if active {
+                    .bg(row_bg)
+                    .text_color(if highlighted {
                         nav_active_fg
                     } else {
                         palette.text_secondary
                     })
-                    .hover(move |s| if active { s } else { s.bg(hover_bg) })
+                    .hover(move |s| if highlighted { s } else { s.bg(hover_bg) })
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.select_section(sec, cx);
                     }))
@@ -2071,15 +2203,17 @@ impl Render for SettingsWindow {
                             .flex_shrink_0()
                             .size(px(20.0))
                             .rounded(palette.radius_badge())
-                            .text_color(if active {
+                            .text_color(if is_current {
                                 nav_accent
+                            } else if search_selected {
+                                palette.text_primary
                             } else {
                                 palette.text_secondary
                             })
                             .flex()
                             .items_center()
                             .justify_center()
-                            .child(sec.icon().xsmall()),
+                            .child(sec.icon().size(px(15.0))),
                     )
                     .child(
                         div()
@@ -2088,8 +2222,8 @@ impl Render for SettingsWindow {
                             .overflow_hidden()
                             .whitespace_nowrap()
                             .truncate()
-                            .text_xs()
-                            .font_weight(if active {
+                            .text_size(palette.font_item())
+                            .font_weight(if is_current {
                                 FontWeight::SEMIBOLD
                             } else {
                                 FontWeight::MEDIUM
@@ -2122,19 +2256,46 @@ impl Render for SettingsWindow {
             window,
             cx,
         );
-        let modal_overlay = raw_modal.map(|modal| {
+        let modal_overlay = raw_modal.map(|dialog| {
             let p = modal_sample.progress;
             div()
+                .id("pref-modal-backdrop")
                 .absolute()
                 .inset_0()
                 .opacity(p)
-                .top(crate::motion::overlay_offset(p))
-                .child(modal)
+                .bg(palette.scrim())
+                .flex()
+                .items_center()
+                .justify_center()
+                .p(px(20.0))
+                .occlude()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, window, cx| {
+                        this.dismiss_open_inline_editor(window, cx);
+                    }),
+                )
+                .child(
+                    div()
+                        .relative()
+                        .top(crate::motion::overlay_offset(p))
+                        .child(dialog),
+                )
         });
         let banner_el = if modal_overlay.is_some() {
             None
         } else {
             self.render_status_banner(&palette, cx)
+        };
+        let top_padding = if cfg!(target_os = "macos") && !self.embedded {
+            SPACE_2
+        } else {
+            SPACE_6
+        };
+        let scroll_top_padding = if banner_el.is_some() {
+            SPACE_1
+        } else {
+            top_padding
         };
 
         let scroll_body = div()
@@ -2148,11 +2309,7 @@ impl Render for SettingsWindow {
             .on_scroll(cx.listener(|this, _, _, _| this.vault.touch_activity()))
             .overflow_x_hidden()
             .px(px(SPACE_6))
-            .pt(if cfg!(target_os = "macos") && !self.embedded {
-                px(SPACE_2)
-            } else {
-                px(SPACE_6)
-            })
+            .pt(px(scroll_top_padding))
             .pb(px(SPACE_8))
             .child(
                 h_flex().w_full().min_w_0().justify_center().child(
@@ -2164,7 +2321,6 @@ impl Render for SettingsWindow {
                         .gap(palette.style.section_gap())
                         .top(crate::motion::surface_offset(section_progress))
                         .opacity(section_progress)
-                        .when_some(banner_el, |el, banner| el.child(banner))
                         .child(content),
                 ),
             );
@@ -2183,6 +2339,25 @@ impl Render for SettingsWindow {
                         .h(px(34.0))
                         .w_full()
                         .flex_shrink_0(),
+                )
+            })
+            .when_some(banner_el, |pane, banner| {
+                pane.child(
+                    div()
+                        .flex_shrink_0()
+                        .w_full()
+                        .px(px(SPACE_6))
+                        .pt(px(top_padding))
+                        .pb(px(SPACE_3))
+                        .child(
+                            h_flex().w_full().min_w_0().justify_center().child(
+                                div()
+                                    .w_full()
+                                    .min_w_0()
+                                    .max_w(px(760.0))
+                                    .child(banner),
+                            ),
+                        ),
                 )
             })
             .child(
@@ -2249,6 +2424,9 @@ impl Render for SettingsWindow {
 
         #[cfg(target_os = "macos")]
         {
+            let chrome_state =
+                crate::mac_window_controls::WindowChromeState::current(window, palette.is_dark);
+            let on_close = cx.listener(|this, _, window, cx| this.close_window(window, cx));
             h_flex()
                 .id("pipit-settings-window")
                 .relative()
@@ -2279,13 +2457,10 @@ impl Render for SettingsWindow {
                                 .pl(px(0.0))
                                 .child(crate::mac_window_controls::render(
                                     lang,
-                                    crate::mac_window_controls::WindowChromeState::current(
-                                        window,
-                                        palette.is_dark,
-                                    ),
-                                    cx.listener(|this, _, window, cx| {
-                                        this.close_window(window, cx)
-                                    }),
+                                    chrome_state,
+                                    window,
+                                    cx,
+                                    on_close,
                                 )),
                         )
                         .child(
@@ -2329,10 +2504,10 @@ impl Render for SettingsWindow {
                             .h_full()
                             .items_center()
                             .pl(px(12.0))
-                            .text_xs()
+                            .text_size(palette.font_caption())
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(fg)
-                            .child(tr(lang, "Pipit Term Preferences", "Pipit Term 偏好设置")),
+                            .child(tr(lang, "Settings", "Pipit Term 偏好设置")),
                     ),
                 )
                 .child(
@@ -2363,5 +2538,81 @@ impl Render for SettingsWindow {
                 .when_some(self.render_toast(&palette), |root, toast| root.child(toast))
                 .into_any_element()
         }
+    }
+}
+
+#[cfg(test)]
+mod confirm_tests {
+    use std::sync::Arc;
+
+    use gpui_kit::test::TestWindowExt;
+    use gpui_kit::{AppContext, TestAppContext, WindowOptions};
+    use parking_lot::RwLock;
+    use pipit_core::SettingsStore;
+    use pipit_vault::VaultService;
+
+    use super::{ConfirmAction, ConfirmTone, SettingsSection, SettingsWindow};
+    use crate::themes::ThemeRegistry;
+
+    #[gpui_kit::test]
+    fn confirmation_dialog_answers_clicks_and_escape(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let settings_store = Arc::new(SettingsStore::open(dir.path().join("settings.json")));
+        settings_store.update(|s| s.reduce_motion = true).unwrap();
+        let vault = Arc::new(VaultService::open(&dir.path().join("vault.db")).unwrap());
+        let (handle, settings) = cx.update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                cx.new(|cx| {
+                    SettingsWindow::new(
+                        SettingsSection::General,
+                        settings_store,
+                        vault,
+                        Arc::new(RwLock::new(ThemeRegistry::new())),
+                        runtime.handle().clone(),
+                        window,
+                        cx,
+                    )
+                })
+            })
+            .unwrap()
+        });
+
+        let request = |cx: &mut TestAppContext| {
+            cx.update_window(handle, |_, window, cx| {
+                let receiver = settings.update(cx, |settings, cx| {
+                    settings.request_confirmation(
+                        ConfirmAction::new(
+                            "Restore factory defaults?",
+                            "Restore",
+                            ConfirmTone::Danger,
+                        )
+                        .message("This resets every preference in this window."),
+                        cx,
+                    )
+                });
+                window.render_frame(cx);
+                receiver
+            })
+            .unwrap()
+        };
+
+        let answer = request(cx);
+        cx.update_window(handle, |_, window, cx| {
+            window.click("pref-confirm-accept", cx);
+        })
+        .unwrap();
+        assert_eq!(runtime.block_on(answer).unwrap(), true);
+
+        let answer = request(cx);
+        cx.update_window(handle, |_, window, cx| {
+            window.press("escape", cx);
+        })
+        .unwrap();
+        assert_eq!(runtime.block_on(answer).unwrap(), false);
     }
 }

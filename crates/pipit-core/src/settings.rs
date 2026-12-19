@@ -734,6 +734,7 @@ pub struct AppSettings {
     // Sub-sections
     pub ssh_defaults: SshDefaultsSettings,
     pub detected_host_os: BTreeMap<uuid::Uuid, crate::HostOs>,
+    pub detected_host_os_versions: BTreeMap<uuid::Uuid, u8>,
     pub vault_security: VaultSecuritySettings,
     pub webdav_sync: WebDavSyncMetadata,
     pub highlighting: HighlightingSettings,
@@ -808,6 +809,7 @@ impl Default for AppSettings {
             cmd_click_urls: true,
             ssh_defaults: SshDefaultsSettings::default(),
             detected_host_os: BTreeMap::new(),
+            detected_host_os_versions: BTreeMap::new(),
             vault_security: VaultSecuritySettings::default(),
             webdav_sync: WebDavSyncMetadata::default(),
             highlighting: HighlightingSettings::default(),

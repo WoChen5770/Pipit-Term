@@ -3,15 +3,16 @@
 use std::collections::{HashMap, HashSet};
 
 use gpui_kit::assets::IconName as LucideIcon;
-use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::button::ButtonVariants;
+use pipit_ui_controls::Button;
 use gpui_kit::component::{Icon, IconName, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::actions::ui_mono_font;
 use crate::design_tokens::{
-    HOST_GROUP_GUIDE_PX, HOST_GROUP_INDENT_PX, HOSTS_HUB_NAV_WIDTH_PX, SPACE_1, SPACE_2, SPACE_3,
-    SPACE_4, environment_colors,
+    HOST_GROUP_GUIDE_PX, HOST_GROUP_INDENT_PX, HOSTS_HUB_NAV_WIDTH_PX,
+    SPACE_1, SPACE_2, SPACE_3, SPACE_4, environment_colors,
 };
 use crate::i18n::tr;
 use crate::ui_theme::UiSemanticPalette;
@@ -65,14 +66,8 @@ impl AppShell {
 
         let row_h = palette.style.sidebar_row_h();
         let row_h_px = f32::from(row_h);
-        let heading = |label: &'static str| {
-            div()
-                .px(px(SPACE_2))
-                .text_size(palette.font_micro())
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(palette.text_muted)
-                .child(label)
-        };
+        let compact_icon = palette.style.row_height(24.0, 24.0);
+        let selected_ink = palette.accent_ink(palette.sidebar.blend(palette.accent_soft));
         let source = |id: SharedString,
                       filter,
                       label: String,
@@ -83,7 +78,7 @@ impl AppShell {
             let selected = self.home_group_filter == filter;
             let help = match filter {
                 HomeGroupFilter::Group(id) => {
-                    group_path_labels(paths.get(&id), &groups).join(" › ")
+                    group_path_labels(paths.get(&id), &groups).join(" / ")
                 }
                 _ => label.clone(),
             };
@@ -93,6 +88,7 @@ impl AppShell {
             };
             let count_id = SharedString::from(format!("{id}-count"));
             let button = Button::new(id)
+                .preserve_layout()
                 .ghost()
                 .small()
                 .tab_stop(true)
@@ -119,23 +115,19 @@ impl AppShell {
                         .gap(px(SPACE_2))
                         .text_size(palette.font_item())
                         .text_color(if selected {
-                            palette.accent
+                            selected_ink
                         } else {
                             palette.text_secondary
                         })
-                        .when(selected, |row| {
-                            row.font_weight(FontWeight::SEMIBOLD).child(
-                                div()
-                                    .absolute()
-                                    .left_0()
-                                    .top(px(9.0))
-                                    .bottom(px(9.0))
-                                    .w(px(2.0))
-                                    .rounded(palette.radius_indicator())
-                                    .bg(palette.accent),
-                            )
-                        })
-                        .child(div().w(px(SPACE_4)).flex_shrink_0().child(mark))
+                        .when(selected, |row| row.font_weight(FontWeight::SEMIBOLD))
+                        .child(
+                            h_flex()
+                                .w(px(SPACE_4))
+                                .flex_shrink_0()
+                                .items_center()
+                                .justify_center()
+                                .child(mark),
+                        )
                         .child(div().flex_1().min_w_0().truncate().child(label))
                         .when_some(count, |row, count| {
                             row.child(
@@ -145,7 +137,7 @@ impl AppShell {
                                     .font_family(ui_mono_font())
                                     .text_size(palette.font_caption())
                                     .text_color(if selected {
-                                        palette.accent
+                                        selected_ink
                                     } else {
                                         palette.text_muted
                                     })
@@ -173,7 +165,10 @@ impl AppShell {
                     .when(allow_group_drop, |button| {
                         button
                             .drag_over::<GroupDrag>(move |style, _, _, _| {
-                                style.bg(palette.accent_soft)
+                                style
+                                    .bg(palette.accent_soft)
+                                    .border_1()
+                                    .border_color(palette.accent_line)
                             })
                             .on_drop(cx.listener(move |this, drag: &GroupDrag, _, cx| {
                                 this.move_host_group(drag.group_id, None, cx);
@@ -182,7 +177,10 @@ impl AppShell {
                     .when(allow_host_drop, |button| {
                         button
                             .drag_over::<HostDrag>(move |style, _, _, _| {
-                                style.bg(palette.accent_soft)
+                                style
+                                    .bg(palette.accent_soft)
+                                    .border_1()
+                                    .border_color(palette.accent_line)
                             })
                             .on_drop(cx.listener(move |this, drag: &HostDrag, _, cx| {
                                 this.move_host_to_group(drag.host_id, target_group, cx);
@@ -190,10 +188,10 @@ impl AppShell {
                     })
             })
         };
-        let icon = |name| {
+        let icon = |name, color| {
             Icon::new(name)
                 .size(px(14.0))
-                .text_color(palette.text_secondary)
+                .text_color(color)
                 .into_any_element()
         };
 
@@ -217,7 +215,11 @@ impl AppShell {
                     .min_w_0()
                     .items_center()
                     .justify_between()
-                    .child(heading(tr(lang, "Library", "资源库")))
+                    .mb(px(SPACE_3))
+                    .child(
+                        crate::ui_kit::workspace_page_title(tr(lang, "Library", "资源库"), &palette)
+                            .px(px(SPACE_2)),
+                    )
                     .when(unlocked, |header| {
                         header.child(
                             h_flex()
@@ -233,10 +235,13 @@ impl AppShell {
                                         Button::new("home-expand-collapse-groups")
                                             .ghost()
                                             .xsmall()
+                                            .size(compact_icon)
+                                            .p_0()
+                                            .rounded(palette.radius_control())
                                             .icon(if all_collapsed {
-                                                IconName::ChevronDown
+                                                LucideIcon::ChevronsUpDown
                                             } else {
-                                                IconName::ChevronRight
+                                                LucideIcon::ChevronsDownUp
                                             })
                                             .accessibility_label(label)
                                             .tooltip(label)
@@ -256,6 +261,9 @@ impl AppShell {
                                     Button::new("home-new-group")
                                         .ghost()
                                         .xsmall()
+                                        .size(compact_icon)
+                                        .p_0()
+                                        .rounded(palette.radius_control())
                                         .icon(IconName::Plus)
                                         .accessibility_label(tr(lang, "New Group", "新建分组"))
                                         .tooltip(tr(lang, "New Group", "新建分组"))
@@ -271,7 +279,14 @@ impl AppShell {
                 "home-src-all".into(),
                 HomeGroupFilter::All,
                 tr(lang, "All Hosts", "全部主机").into(),
-                icon(LucideIcon::Server),
+                icon(
+                    LucideIcon::Server,
+                    if self.home_group_filter == HomeGroupFilter::All {
+                        selected_ink
+                    } else {
+                        palette.text_secondary
+                    },
+                ),
                 unlocked.then_some(hosts.len()),
                 0.0,
                 cx,
@@ -306,13 +321,14 @@ impl AppShell {
                                     let collapsed = self.home_nav_collapsed_groups.contains(&id);
                                     let last = last_sibling.get(&tree.parent_ids[&id]) == Some(&id);
                                     let count = counts.get(&id).copied().unwrap_or_default();
-                                    let color =
-                                        if self.home_group_filter == HomeGroupFilter::Group(id) {
-                                            palette.accent
-                                        } else {
-                                            environment_colors(&group.name, palette.is_dark)
-                                                .map_or(palette.text_muted, |colors| colors.edge)
-                                        };
+                                    let selected_group =
+                                        self.home_group_filter == HomeGroupFilter::Group(id);
+                                    let color = if selected_group {
+                                        selected_ink
+                                    } else {
+                                        environment_colors(&group.name, palette.is_dark)
+                                            .map_or(palette.text_muted, |colors| colors.foreground)
+                                    };
                                     let toggle_label = format!(
                                         "{} {}",
                                         if collapsed {
@@ -324,10 +340,15 @@ impl AppShell {
                                     );
                                     h_flex()
                                         .id(SharedString::from(format!("home-nav-group-row-{id}")))
+                                        .relative()
                                         .w_full()
                                         .h(row_h)
                                         .min_w_0()
                                         .items_center()
+                                        .rounded(palette.radius_control())
+                                        .when(selected_group, |row| {
+                                            row.bg(palette.accent_soft)
+                                        })
                                         .on_drag(GroupDrag { group_id: id }, move |_, _, _, cx| {
                                             cx.new(|_| {
                                                 DragPreview::new(group_preview_label.clone())
@@ -339,10 +360,16 @@ impl AppShell {
                                             ) || dragged.downcast_ref::<HostDrag>().is_some()
                                         })
                                         .drag_over::<GroupDrag>(move |style, _, _, _| {
-                                            style.bg(palette.accent_soft)
+                                            style
+                                                .bg(palette.accent_soft)
+                                                .border_1()
+                                                .border_color(palette.accent_line)
                                         })
                                         .drag_over::<HostDrag>(move |style, _, _, _| {
-                                            style.bg(palette.accent_soft)
+                                            style
+                                                .bg(palette.accent_soft)
+                                                .border_1()
+                                                .border_color(palette.accent_line)
                                         })
                                         .on_drop(cx.listener(
                                             move |this, drag: &GroupDrag, _, cx| {
@@ -418,8 +445,9 @@ impl AppShell {
                                             )))
                                             .ghost()
                                             .xsmall()
-                                            .size(px(HOST_GROUP_INDENT_PX))
+                                            .size(compact_icon)
                                             .p_0()
+                                            .rounded(palette.radius_control())
                                             .icon(if collapsed {
                                                 IconName::ChevronRight
                                             } else {
@@ -436,10 +464,7 @@ impl AppShell {
                                             }))
                                             .into_any_element()
                                         } else {
-                                            div()
-                                                .w(px(HOST_GROUP_INDENT_PX))
-                                                .flex_shrink_0()
-                                                .into_any_element()
+                                            div().w(compact_icon).flex_shrink_0().into_any_element()
                                         })
                                         .child(
                                             div().flex_1().min_w_0().child(source(
@@ -451,7 +476,7 @@ impl AppShell {
                                                 } else {
                                                     IconName::Folder
                                                 })
-                                                .xsmall()
+                                                .size(px(14.0))
                                                 .text_color(color)
                                                 .into_any_element(),
                                                 Some(count),

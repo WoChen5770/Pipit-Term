@@ -5,7 +5,9 @@ use std::time::{Duration, Instant};
 
 use chrono::{Local, TimeZone};
 use gpui_kit::assets::IconName as LucideIcon;
-use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::button::ButtonVariants;
+use pipit_ui_controls::Button;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -42,10 +44,9 @@ use uuid::Uuid;
 
 use super::drawers::RightRailTool;
 use super::{AppShell, McpRuntimeSnapshot, McpRuntimeStatus, WorkspaceServices};
-use crate::design_tokens::{FONT_CAPTION_PX, FONT_ITEM_PX, FONT_MICRO_PX};
 use crate::i18n::tr;
 use crate::settings_window::SettingsSection;
-use crate::ui_kit::{StatusChip, status_chip};
+use crate::ui_kit::{StatusChip, protocol_badge, status_chip};
 use crate::ui_theme::UiSemanticPalette;
 
 const MAX_PENDING_QUEUE: usize = 8;
@@ -390,6 +391,13 @@ struct HostActivityGroup {
     live_session: Option<SessionId>,
     jobs: Vec<JobCardView>,
     transfers: Vec<TransferCardView>,
+}
+
+#[derive(Clone, Copy)]
+struct CopyCodeStyle {
+    max_height: Option<Pixels>,
+    text_color: Hsla,
+    code_bg: Hsla,
 }
 
 impl CommandControl {
@@ -3019,7 +3027,8 @@ impl AppShell {
                 self.enqueue_human_approval(pending, timeout, window, cx);
             }
             McpDecision::AiReview => {
-                // "帮我审批" — consult active AI provider asynchronously
+                // "AI 审批" — consult active AI provider asynchronously
+                let lang = self.lang();
                 let settings = self.settings_store.snapshot();
                 let provider = settings
                     .ai
@@ -3064,8 +3073,12 @@ impl AppShell {
                         })
                         .await
                         .unwrap_or_else(|_| AiReviewVerdict::Ask {
-                            reason: "AI review task interrupted; escalated to manual approval"
-                                .into(),
+                            reason: tr(
+                                lang,
+                                "AI review task interrupted; escalated to manual approval",
+                                "AI 审批任务已中断，已转人工审批",
+                            )
+                            .into(),
                         });
                     let _ = this.update_in(cx, |this, window, cx| match verdict {
                         AiReviewVerdict::Allow { .. } => {
@@ -4362,6 +4375,76 @@ impl AppShell {
         });
     }
 
+    fn copy_code_block(
+        &self,
+        id: SharedString,
+        copy_text: String,
+        content: String,
+        style: CopyCodeStyle,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let lang = self.lang();
+        let palette = UiSemanticPalette::current(cx);
+        let copy_hint = tr(lang, "Click to copy", "点击复制");
+        let hover_bg = palette.hover;
+        let copy_icon_color = palette.accent_ink(palette.popover);
+        let scroll_id = SharedString::from(format!("{id}-scroll"));
+        h_flex()
+            .id(id)
+            .role(Role::Button)
+            .aria_label(copy_hint)
+            .focusable()
+            .tab_stop(true)
+            .w_full()
+            .min_w_0()
+            .items_center()
+            .gap(px(8.0))
+            .px(px(8.0))
+            .py(px(6.0))
+            .rounded(palette.radius_control())
+            .bg(style.code_bg)
+            .border_1()
+            .border_color(palette.border_hairline)
+            .cursor_pointer()
+            .hover(move |surface| surface.bg(hover_bg).border_color(palette.accent_line))
+            .focus_visible(move |surface| surface.bg(hover_bg).border_color(palette.accent))
+            .tooltip(move |window, cx| Tooltip::new(copy_hint).build(window, cx))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                cx.write_to_clipboard(ClipboardItem::new_string(copy_text.clone()));
+                this.toast_message =
+                    Some(tr(this.lang(), "Copied to clipboard", "已复制到剪贴板").into());
+                cx.notify();
+            }))
+            .child(
+                div()
+                    .id(scroll_id)
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_x_scroll()
+                    .when_some(style.max_height, |text_area, max_height| {
+                        text_area.max_h(max_height).overflow_y_scroll()
+                    })
+                    .font_family(crate::actions::ui_mono_font())
+                    .text_size(palette.font_micro())
+                    .text_color(style.text_color)
+                    .child(content),
+            )
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .size(px(24.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(palette.radius_badge())
+                    .bg(palette.popover)
+                    .border_1()
+                    .border_color(palette.border_hairline)
+                    .text_color(copy_icon_color)
+                    .child(Icon::new(LucideIcon::Copy).xsmall()),
+            )
+    }
+
     /// Render the MCP-dedicated Right Rail panel:
     /// **Status Header** + **Pending Approvals** + **MCP Background Hosts** + **Background Tasks & Transfers**.
     pub(super) fn render_command_jobs(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -4449,7 +4532,7 @@ impl AppShell {
             McpRuntimeStatus::Listening {
                 http_port: Some(port),
                 ..
-            } => (format!("MCP :{port}"), palette.success_dot),
+            } => (format!("MCP 127.0.0.1:{port}"), palette.success_dot),
             McpRuntimeStatus::Listening {
                 http_port: None, ..
             } => (
@@ -4483,7 +4566,7 @@ impl AppShell {
             McpAccessLevel::AskEveryTime => {
                 (tr(lang, "Ask Every Time", "每次审批"), StatusChip::Warn)
             }
-            McpAccessLevel::AiApprove => (tr(lang, "AI Approve", "帮我审批"), StatusChip::Accent),
+            McpAccessLevel::AiApprove => (tr(lang, "AI Approve", "AI 审批"), StatusChip::Accent),
             McpAccessLevel::AllowAll => (tr(lang, "Allow All", "全部允许"), StatusChip::Ok),
         };
 
@@ -4518,12 +4601,14 @@ impl AppShell {
                             .gap(px(6.0))
                             .child(
                                 div()
-                                    .text_size(px(FONT_MICRO_PX))
+                                    .text_size(palette.font_micro())
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(palette.text_secondary)
                                     .child(title),
                             )
                             .when_some(count, |row, n| {
+                                let count_ink =
+                                    palette.accent_ink(palette.card.blend(palette.accent_soft));
                                 row.child(
                                     div()
                                         .px(px(5.0))
@@ -4535,9 +4620,9 @@ impl AppShell {
                                             palette.bg_4
                                         })
                                         .font_family(crate::actions::ui_mono_font())
-                                        .text_size(px(9.5))
+                                        .text_size(palette.font_micro())
                                         .text_color(if n > 0 {
-                                            palette.accent
+                                            count_ink
                                         } else {
                                             palette.text_muted
                                         })
@@ -4552,7 +4637,7 @@ impl AppShell {
                                 .overflow_hidden()
                                 .whitespace_nowrap()
                                 .truncate()
-                                .text_size(px(9.5))
+                                .text_size(palette.font_micro())
                                 .text_color(palette.text_muted)
                                 .child(h),
                         )
@@ -4602,7 +4687,7 @@ impl AppShell {
                                             .whitespace_nowrap()
                                             .truncate()
                                             .font_family(crate::actions::ui_mono_font())
-                                            .text_size(px(FONT_CAPTION_PX))
+                                            .text_size(palette.font_caption())
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(palette.text_primary)
                                             .child(mcp_label),
@@ -4643,7 +4728,7 @@ impl AppShell {
                                         .flex_wrap()
                                         .items_center()
                                         .gap(px(6.0))
-                                        .text_size(px(FONT_MICRO_PX))
+                                        .text_size(palette.font_micro())
                                         .text_color(palette.text_muted)
                                         .when(pending_count > 0, |row| {
                                             row.child(
@@ -4660,8 +4745,10 @@ impl AppShell {
                                         .when(host_group_count > 0, |row| {
                                             row.child(if lang.is_zh() {
                                                 format!("主机 {host_group_count}")
+                                            } else if host_group_count == 1 {
+                                                "1 host".to_owned()
                                             } else {
-                                                format!("{host_group_count} host(s)")
+                                                format!("{host_group_count} hosts")
                                             })
                                         })
                                         .when(running_tasks > 0, |row| {
@@ -4676,7 +4763,8 @@ impl AppShell {
                                     row.child(
                                         Button::new("mcp-emergency-stop-all")
                                             .xsmall()
-                                            .ghost()
+                                            .danger()
+                                            .icon(Icon::new(LucideIcon::SquareStop).xsmall())
                                             .label(tr(lang, "Stop All", "全部中止"))
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 this.emergency_stop_all_mcp(cx);
@@ -4737,7 +4825,7 @@ impl AppShell {
                                                 div()
                                                     .flex_1()
                                                     .min_w_0()
-                                                    .text_size(px(FONT_CAPTION_PX))
+                                                    .text_size(palette.font_caption())
                                                     .text_color(palette.text_muted)
                                                     .child(tr(
                                                         lang,
@@ -4780,8 +4868,10 @@ impl AppShell {
                                     let client_text = pending
                                         .client_name
                                         .as_deref()
-                                        .unwrap_or("MCP Client")
+                                        .unwrap_or(tr(lang, "MCP Client", "MCP 客户端"))
                                         .to_owned();
+                                    let approval_summary = redact(&pending.summary).text;
+                                    let approval_summary_copy = approval_summary.clone();
                                     let code_bg = if palette.is_dark {
                                         palette.term_bg
                                     } else {
@@ -4824,7 +4914,7 @@ impl AppShell {
                                                                 .rounded(palette.radius_badge())
                                                                 .bg(palette.bg_4)
                                                                 .font_family(crate::actions::ui_mono_font())
-                                                                .text_size(px(9.5))
+                                                                .text_size(palette.font_micro())
                                                                 .text_color(palette.text_secondary)
                                                                 .child(pending.tool_name.clone()),
                                                         )
@@ -4836,7 +4926,7 @@ impl AppShell {
                                                                 .whitespace_nowrap()
                                                                 .truncate()
                                                                 .text_right()
-                                                                .text_size(px(FONT_MICRO_PX))
+                                                                .text_size(palette.font_micro())
                                                                 .text_color(palette.text_muted)
                                                                 .child(client_text),
                                                         ),
@@ -4855,7 +4945,7 @@ impl AppShell {
                                                                 .overflow_hidden()
                                                                 .whitespace_nowrap()
                                                                 .truncate()
-                                                                .text_size(px(FONT_CAPTION_PX))
+                                                                .text_size(palette.font_caption())
                                                                 .font_weight(FontWeight::SEMIBOLD)
                                                                 .text_color(palette.text_primary)
                                                                 .child(targets_text),
@@ -4871,7 +4961,7 @@ impl AppShell {
                                                                 } else {
                                                                     palette.info_bg
                                                                 })
-                                                                .text_size(px(9.5))
+                                                                .text_size(palette.font_micro())
                                                                 .text_color(if runs_in_open_terminal {
                                                                     palette.success_fg
                                                                 } else {
@@ -4884,31 +4974,28 @@ impl AppShell {
                                                                 }),
                                                         ),
                                                 )
-                                                .child(
-                                                    div()
-                                                        .w_full()
-                                                        .min_w_0()
-                                                        .overflow_hidden()
-                                                        .px(px(8.0))
-                                                        .py(px(6.0))
-                                                        .rounded(palette.radius_badge())
-                                                        .bg(code_bg)
-                                                        .border_1()
-                                                        .border_color(palette.border_hairline)
-                                                        .text_size(px(11.0))
-                                                        .text_color(palette.text_primary)
-                                                        .font_family(crate::actions::ui_mono_font())
-                                                        .child(redact(&pending.summary).text),
-                                                )
+                                                .child(self.copy_code_block(
+                                                    SharedString::from(format!(
+                                                        "approval-summary-code-{id}"
+                                                    )),
+                                                    approval_summary_copy,
+                                                    approval_summary,
+                                                    CopyCodeStyle {
+                                                        max_height: None,
+                                                        text_color: palette.text_primary,
+                                                        code_bg,
+                                                    },
+                                                    cx,
+                                                ))
                                                 .when_some(pending.ai_note.clone(), |card, note| {
                                                     card.child(
                                                         div()
                                                             .w_full()
-                                                            .text_size(px(FONT_MICRO_PX))
+                                                            .text_size(palette.font_micro())
                                                             .text_color(palette.text_muted)
                                                             .child(format!(
-                                                                "{}: {note}",
-                                                                tr(lang, "AI Review", "AI 审批建议")
+                                                                "{}{note}",
+                                                                tr(lang, "AI Review: ", "AI 审批建议：")
                                                             )),
                                                     )
                                                 })
@@ -4943,7 +5030,7 @@ impl AppShell {
                                                                 )))
                                                                 .xsmall()
                                                                 .outline()
-                                                                .label(tr(lang, "Allow Low", "本会话放行低风险"))
+                                                                .label(tr(lang, "Allow Low", "会话放行"))
                                                                 .on_click(cx.listener(
                                                                     move |this, _, window, cx| {
                                                                         this.resolve_approval_by_id(
@@ -5047,28 +5134,25 @@ impl AppShell {
                                     } else if live_session.is_some() && item_count > 0 {
                                         if lang.is_zh() {
                                             format!("终端已打开 · {item_count} 项任务")
+                                        } else if item_count == 1 {
+                                            "Terminal open · 1 task".to_owned()
                                         } else {
-                                            format!("Terminal open · {item_count} task(s)")
+                                            format!("Terminal open · {item_count} tasks")
                                         }
                                     } else if live_session.is_some() {
                                         tr(lang, "Terminal open", "终端已打开").to_owned()
                                     } else if item_count > 0 {
                                         if lang.is_zh() {
                                             format!("{item_count} 项任务记录")
+                                        } else if item_count == 1 {
+                                            "1 task record".to_owned()
                                         } else {
-                                            format!("{item_count} task record(s)")
+                                            format!("{item_count} task records")
                                         }
                                     } else {
                                         tr(lang, "MCP host activity", "MCP 主机活动").to_owned()
                                     };
                                     let show_address = !address.is_empty() && address != name;
-                                    let chip_tone = if is_busy {
-                                        StatusChip::Accent
-                                    } else if has_pool {
-                                        StatusChip::Ok
-                                    } else {
-                                        StatusChip::Neutral
-                                    };
 
                                     v_flex()
                                         .id(SharedString::from(format!(
@@ -5113,12 +5197,12 @@ impl AppShell {
                                                         .overflow_hidden()
                                                         .whitespace_nowrap()
                                                         .truncate()
-                                                        .text_size(px(FONT_ITEM_PX))
+                                                        .text_size(palette.font_item())
                                                         .font_weight(FontWeight::SEMIBOLD)
                                                         .text_color(palette.text_primary)
                                                         .child(name),
                                                 )
-                                                .child(status_chip(protocol, chip_tone, &palette)),
+                                                .child(protocol_badge(&protocol, &palette)),
                                         )
                                         .when(show_address, |card| {
                                             card.child(
@@ -5129,7 +5213,7 @@ impl AppShell {
                                                     .whitespace_nowrap()
                                                     .truncate()
                                                     .font_family(crate::actions::ui_mono_font())
-                                                    .text_size(px(FONT_MICRO_PX))
+                                                    .text_size(palette.font_micro())
                                                     .text_color(palette.text_muted)
                                                     .child(address),
                                             )
@@ -5149,9 +5233,9 @@ impl AppShell {
                                                         .overflow_hidden()
                                                         .whitespace_nowrap()
                                                         .truncate()
-                                                        .text_size(px(FONT_MICRO_PX))
+                                                        .text_size(palette.font_micro())
                                                         .text_color(if is_busy {
-                                                            palette.accent
+                                                            palette.accent_ink(palette.bg_1)
                                                         } else {
                                                             palette.text_muted
                                                         })
@@ -5276,13 +5360,33 @@ impl AppShell {
                                                         let JobCardView { info, label } = job;
                                                         let id = info.job_id;
                                                         let session = info.session_id;
-                                                        let state_chip = match info.state {
-                                                            "running" => StatusChip::Accent,
-                                                            "finished" => StatusChip::Ok,
-                                                            "stopped" => StatusChip::Neutral,
-                                                            "timed-out" | "failed" => StatusChip::Error,
-                                                            _ => StatusChip::Warn,
+                                                        let (job_state_label, state_chip) = match info.state {
+                                                            "running" => (
+                                                                tr(lang, "Running", "运行中"),
+                                                                StatusChip::Accent,
+                                                            ),
+                                                            "finished" => (
+                                                                tr(lang, "Finished", "已完成"),
+                                                                StatusChip::Ok,
+                                                            ),
+                                                            "stopped" => (
+                                                                tr(lang, "Stopped", "已停止"),
+                                                                StatusChip::Neutral,
+                                                            ),
+                                                            "timed-out" => (
+                                                                tr(lang, "Timed Out", "已超时"),
+                                                                StatusChip::Error,
+                                                            ),
+                                                            "failed" => (
+                                                                tr(lang, "Failed", "失败"),
+                                                                StatusChip::Error,
+                                                            ),
+                                                            _ => (
+                                                                info.state,
+                                                                StatusChip::Warn,
+                                                            ),
                                                         };
+                                                        let job_output_copy = info.output.clone();
                                                         v_flex()
                                                             .id(SharedString::from(format!(
                                                                 "mcp-job-{id}"
@@ -5293,7 +5397,7 @@ impl AppShell {
                                                             .overflow_hidden()
                                                             .gap(px(6.0))
                                                             .p(px(9.0))
-                                                            .rounded(palette.radius_card())
+                                                            .rounded(palette.radius_control())
                                                             .bg(palette.bg_2)
                                                             .border_1()
                                                             .border_color(palette.border_hairline)
@@ -5310,18 +5414,17 @@ impl AppShell {
                                                                             .overflow_hidden()
                                                                             .whitespace_nowrap()
                                                                             .truncate()
-                                                                            .text_size(px(FONT_CAPTION_PX))
+                                                                            .text_size(palette.font_caption())
                                                                             .font_weight(FontWeight::SEMIBOLD)
                                                                             .text_color(palette.text_primary)
                                                                             .child(label),
                                                                     )
                                                                     .child(status_chip(
                                                                         info.exit_code.map_or_else(
-                                                                            || info.state.to_owned(),
+                                                                            || job_state_label.to_owned(),
                                                                             |code| {
                                                                                 format!(
-                                                                                    "{} · {code}",
-                                                                                    info.state
+                                                                                    "{job_state_label} · {code}"
                                                                                 )
                                                                             },
                                                                         ),
@@ -5330,29 +5433,22 @@ impl AppShell {
                                                                     )),
                                                             )
                                                             .when(!info.output.is_empty(), |card| {
-                                                                card.child(
-                                                                    div()
-                                                                        .w_full()
-                                                                        .min_w_0()
-                                                                        .max_h(px(120.0))
-                                                                        .overflow_hidden()
-                                                                        .px(px(8.0))
-                                                                        .py(px(6.0))
-                                                                        .rounded(palette.radius_badge())
-                                                                        .bg(code_bg)
-                                                                        .border_1()
-                                                                        .border_color(
-                                                                            palette.border_hairline,
-                                                                        )
-                                                                        .text_size(px(FONT_MICRO_PX))
-                                                                        .text_color(
-                                                                            palette.text_secondary,
-                                                                        )
-                                                                        .font_family(
-                                                                            crate::actions::ui_mono_font(),
-                                                                        )
-                                                                        .child(info.output.clone()),
-                                                                )
+                                                                card.child(self.copy_code_block(
+                                                                    SharedString::from(format!(
+                                                                        "mcp-job-output-{id}"
+                                                                    )),
+                                                                    job_output_copy,
+                                                                    info.output.clone(),
+                                                                    CopyCodeStyle {
+                                                                        max_height: Some(px(
+                                                                            120.0,
+                                                                        )),
+                                                                        text_color: palette
+                                                                            .text_secondary,
+                                                                        code_bg,
+                                                                    },
+                                                                    cx,
+                                                                ))
                                                             })
                                                             .when(info.truncated, |card| {
                                                                 card.child(status_chip(
@@ -5473,10 +5569,35 @@ impl AppShell {
                                                         } else {
                                                             super::drawers::format_bytes(bytes_done)
                                                         };
-                                                        let tone = match state.as_str() {
-                                                            "transferring" => StatusChip::Accent,
-                                                            "completed" => StatusChip::Ok,
-                                                            _ => StatusChip::Error,
+                                                        let (transfer_state_label, tone) =
+                                                            match state.as_str() {
+                                                                "transferring" => (
+                                                                    tr(
+                                                                        lang,
+                                                                        "Transferring",
+                                                                        "传输中",
+                                                                    ),
+                                                                    StatusChip::Accent,
+                                                                ),
+                                                                "completed" => (
+                                                                    tr(lang, "Completed", "已完成"),
+                                                                    StatusChip::Ok,
+                                                                ),
+                                                                "cancelled" => (
+                                                                    tr(lang, "Cancelled", "已取消"),
+                                                                    StatusChip::Neutral,
+                                                                ),
+                                                                _ => (
+                                                                    tr(lang, "Failed", "失败"),
+                                                                    StatusChip::Error,
+                                                                ),
+                                                            };
+                                                        let dir_label = match dir.as_str() {
+                                                            "upload" => tr(lang, "Upload", "上传"),
+                                                            "download" => {
+                                                                tr(lang, "Download", "下载")
+                                                            }
+                                                            other => other,
                                                         };
                                                         v_flex()
                                                             .id(SharedString::from(format!(
@@ -5488,7 +5609,7 @@ impl AppShell {
                                                             .overflow_hidden()
                                                             .p(px(9.0))
                                                             .gap(px(5.0))
-                                                            .rounded(palette.radius_card())
+                                                            .rounded(palette.radius_control())
                                                             .bg(palette.bg_2)
                                                             .border_1()
                                                             .border_color(palette.border_hairline)
@@ -5506,15 +5627,15 @@ impl AppShell {
                                                                             .overflow_hidden()
                                                                             .whitespace_nowrap()
                                                                             .truncate()
-                                                                            .text_size(px(FONT_CAPTION_PX))
+                                                                            .text_size(palette.font_caption())
                                                                             .font_weight(FontWeight::SEMIBOLD)
                                                                             .text_color(palette.text_primary)
                                                                             .child(format!(
-                                                                                "{dir} · {target_label}"
+                                                                                "{dir_label} · {target_label}"
                                                                             )),
                                                                     )
                                                                     .child(status_chip(
-                                                                        state.clone(),
+                                                                        transfer_state_label,
                                                                         tone,
                                                                         &palette,
                                                                     )),
@@ -5529,7 +5650,7 @@ impl AppShell {
                                                                     .font_family(
                                                                         crate::actions::ui_mono_font(),
                                                                     )
-                                                                    .text_size(px(FONT_MICRO_PX))
+                                                                    .text_size(palette.font_micro())
                                                                     .text_color(palette.text_muted)
                                                                     .child(format!(
                                                                         "{remote_path} ({})",
@@ -5539,7 +5660,7 @@ impl AppShell {
                                                             .when_some(error, |card, msg| {
                                                                 card.child(
                                                                     div()
-                                                                        .text_size(px(FONT_MICRO_PX))
+                                                                        .text_size(palette.font_micro())
                                                                         .text_color(palette.danger_fg)
                                                                         .child(msg),
                                                                 )
@@ -5651,7 +5772,9 @@ impl AppShell {
                                     let client_text = entry
                                         .client_name
                                         .clone()
-                                        .unwrap_or_else(|| "MCP Client".to_owned());
+                                        .unwrap_or_else(|| {
+                                            tr(lang, "MCP Client", "MCP 客户端").to_owned()
+                                        });
                                     let targets_text = entry.target_labels.join(" · ");
                                     let time_text = Local
                                         .timestamp_millis_opt(entry.timestamp_ms)
@@ -5710,6 +5833,8 @@ impl AppShell {
                                         Some(decision) => format!("{decision} · {time_text}"),
                                         None => time_text,
                                     };
+                                    let entry_summary_copy = entry.summary.clone();
+                                    let entry_id = entry.id;
                                     v_flex()
                                         .id(SharedString::from(format!(
                                             "mcp-history-{}",
@@ -5729,6 +5854,7 @@ impl AppShell {
                                             h_flex()
                                                 .w_full()
                                                 .min_w_0()
+                                                .flex_wrap()
                                                 .items_center()
                                                 .gap(px(5.0))
                                                 .child(status_chip(
@@ -5746,7 +5872,7 @@ impl AppShell {
                                                         .font_family(
                                                             crate::actions::ui_mono_font(),
                                                         )
-                                                        .text_size(px(9.5))
+                                                        .text_size(palette.font_micro())
                                                         .text_color(palette.text_secondary)
                                                         .child(entry.tool_name.clone()),
                                                 )
@@ -5758,7 +5884,7 @@ impl AppShell {
                                                         .whitespace_nowrap()
                                                         .truncate()
                                                         .text_right()
-                                                        .text_size(px(FONT_MICRO_PX))
+                                                        .text_size(palette.font_micro())
                                                         .text_color(palette.text_muted)
                                                         .child(client_text),
                                                 ),
@@ -5777,7 +5903,7 @@ impl AppShell {
                                                         .overflow_hidden()
                                                         .whitespace_nowrap()
                                                         .truncate()
-                                                        .text_size(px(FONT_CAPTION_PX))
+                                                        .text_size(palette.font_caption())
                                                         .font_weight(FontWeight::SEMIBOLD)
                                                         .text_color(palette.text_primary)
                                                         .child(targets_text),
@@ -5785,31 +5911,25 @@ impl AppShell {
                                                 .child(
                                                     div()
                                                         .flex_shrink_0()
-                                                        .text_size(px(FONT_MICRO_PX))
+                                                        .text_size(palette.font_micro())
                                                         .text_color(palette.text_muted)
                                                         .child(meta_text),
                                                 ),
                                         )
                                         .when(!entry.summary.is_empty(), |card| {
-                                            card.child(
-                                                div()
-                                                    .w_full()
-                                                    .min_w_0()
-                                                    .max_h(px(72.0))
-                                                    .overflow_hidden()
-                                                    .px(px(8.0))
-                                                    .py(px(6.0))
-                                                    .rounded(palette.radius_badge())
-                                                    .bg(code_bg)
-                                                    .border_1()
-                                                    .border_color(palette.border_hairline)
-                                                    .text_size(px(11.0))
-                                                    .text_color(palette.text_primary)
-                                                    .font_family(
-                                                        crate::actions::ui_mono_font(),
-                                                    )
-                                                    .child(entry.summary.clone()),
-                                            )
+                                            card.child(self.copy_code_block(
+                                                SharedString::from(format!(
+                                                    "mcp-history-code-{entry_id}"
+                                                )),
+                                                entry_summary_copy,
+                                                entry.summary.clone(),
+                                                CopyCodeStyle {
+                                                    max_height: Some(px(72.0)),
+                                                    text_color: palette.text_primary,
+                                                    code_bg,
+                                                },
+                                                cx,
+                                            ))
                                         })
                                 })),
                         )
@@ -5835,7 +5955,7 @@ impl AppShell {
                                 )
                                 .child(
                                     div()
-                                        .text_size(px(FONT_ITEM_PX))
+                                        .text_size(palette.font_item())
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(palette.text_secondary)
                                         .child(tr(
@@ -5847,13 +5967,13 @@ impl AppShell {
                                 .child(
                                     div()
                                         .text_center()
-                                        .text_size(px(FONT_MICRO_PX))
-                                        .line_height(px(15.5))
+                                        .text_size(palette.font_micro())
+                                        .line_height(palette.style.line_height(15.5))
                                         .text_color(palette.text_muted)
                                         .child(tr(
                                             lang,
-                                            "Commands on open terminals run directly inside the terminal.",
-                                            "针对已打开终端主机的命令将直接在终端内执行。",
+                                            "Commands run directly in open terminals.",
+                                            "命令会直接在已打开的终端中执行。",
                                         )),
                                 ),
                         )

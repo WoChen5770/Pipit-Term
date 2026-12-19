@@ -2,7 +2,8 @@ use std::sync::Arc;
 
 use chrono::{Local, TimeZone};
 use gpui_kit::base::Disableable;
-use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::button::ButtonVariants;
+use pipit_ui_controls::Button;
 use gpui_kit::component::input::InputState;
 use gpui_kit::component::{Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -15,19 +16,18 @@ use uuid::Uuid;
 use super::icons::SettingsIcon;
 use super::panes::section_header;
 use super::search::SettingItem;
-use super::{BannerTone, SETTINGS_INPUT_MAX_WIDTH_PX, SettingsWindow, settings_input};
+use super::{BannerTone, SettingsWindow, settings_input};
 use crate::actions::ui_mono_font;
 use crate::cloud_sync::{
     CloudOperation as Operation, CloudOperationKind as OperationKind, CloudSyncRuntime,
-    build_cloud_engine, run_cloud_operation,
+    build_cloud_engine, localize_cloud_sync_error, run_cloud_operation,
 };
-use crate::design_tokens::{
-    FONT_CAPTION_PX, FONT_ITEM_PX, FONT_MICRO_PX, SPACE_1, SPACE_2, SPACE_3,
-};
+use crate::design_tokens::{SPACE_1, SPACE_2, SPACE_3};
 use crate::i18n::tr;
 use crate::ui_kit::{
-    StatusChip, inset_group_card, inset_group_divider, modal_shell, reset_secret_input,
-    segmented_option, segmented_shell, setting_group_title, small_switch, status_chip,
+    ConfirmAction, ConfirmTone, StatusChip, inset_group_card, inset_group_divider,
+    modal_header_title, modal_shell, reset_secret_input, segmented_option,
+    segmented_option_with_state, segmented_shell, setting_group_title, small_switch, status_chip,
     truncate_text,
 };
 use crate::ui_theme::UiSemanticPalette;
@@ -37,7 +37,6 @@ pub(super) struct CloudPreferences {
     editor: Option<Editor>,
     review: Option<SyncReport>,
     choices: Decisions,
-    rotation: Option<[Entity<InputState>; 2]>,
     running: Option<Uuid>,
     testing: bool,
     migrating_legacy_webdav: bool,
@@ -194,7 +193,7 @@ fn record_kind_label(kind: VaultRecordKind, lang: ResolvedLanguage) -> &'static 
         VaultRecordKind::Host => tr(lang, "Host", "主机"),
         VaultRecordKind::Group => tr(lang, "Group", "分组"),
         VaultRecordKind::Credential => tr(lang, "Credential", "凭据"),
-        VaultRecordKind::Snippet => tr(lang, "Snippet", "代码片段"),
+        VaultRecordKind::Snippet => tr(lang, "Snippet", "快捷片段"),
         VaultRecordKind::Note => tr(lang, "Note", "笔记"),
         VaultRecordKind::KnownHost => tr(lang, "Known Host", "已知主机"),
         _ => kind.as_str(),
@@ -204,10 +203,16 @@ fn record_kind_label(kind: VaultRecordKind, lang: ResolvedLanguage) -> &'static 
 fn format_last_sync(ms: u64, lang: ResolvedLanguage) -> String {
     let secs = (ms / 1000) as i64;
     if let Some(dt) = Local.timestamp_opt(secs, 0).single() {
+        let same_day = dt.date_naive() == Local::now().date_naive();
+        let stamp = if same_day {
+            dt.format("%H:%M:%S")
+        } else {
+            dt.format("%m-%d %H:%M")
+        };
         format!(
             "{} {}",
             tr(lang, "Last synced", "上次同步"),
-            dt.format("%H:%M:%S")
+            stamp
         )
     } else {
         tr(lang, "Synced", "已同步").into()
@@ -216,7 +221,7 @@ fn format_last_sync(ms: u64, lang: ResolvedLanguage) -> String {
 
 impl SettingsWindow {
     pub(super) fn has_open_cloud_editor(&self) -> bool {
-        self.cloud.editor.is_some() || self.cloud.rotation.is_some()
+        self.cloud.editor.is_some()
     }
 
     pub(super) fn close_cloud_editors(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -232,14 +237,8 @@ impl SettingsWindow {
                 reset_secret_input(input, "", window, cx);
             }
         }
-        if let Some(inputs) = &self.cloud.rotation {
-            for input in inputs {
-                reset_secret_input(input, "", window, cx);
-            }
-        }
         self.cloud.review = None;
         self.cloud.choices.clear();
-        self.cloud.rotation = None;
         self.cloud.running = None;
         self.cloud.testing = false;
     }
@@ -302,7 +301,12 @@ impl SettingsWindow {
                         tr(l, "Connected", "连接成功"),
                         cx,
                     ),
-                    Ok(Err(error)) => this.set_banner(BannerTone::Danger, error.to_string()),
+                    Ok(Err(error)) => {
+                        this.set_banner(
+                            BannerTone::Danger,
+                            localize_cloud_sync_error(&error.to_string(), lang),
+                        );
+                    }
                     Err(_) => this.set_banner(
                         BannerTone::Danger,
                         tr(l, "Connection test interrupted.", "连接测试已中断。"),
@@ -364,7 +368,7 @@ impl SettingsWindow {
                     .placeholder(tr(
                         lang,
                         "Leave blank to keep saved credential",
-                        "留空以保留已保存的凭证",
+                        "留空以保留已保存的凭据",
                     ))
                     .default_value(token_val)
                     .masked(true)
@@ -460,7 +464,7 @@ impl SettingsWindow {
                     tr(
                         lang,
                         "Stored cloud credentials could not be read",
-                        "无法读取已保存的云端凭证",
+                        "无法读取已保存的云端凭据",
                     )
                     .to_owned()
                 })?
@@ -679,7 +683,12 @@ impl SettingsWindow {
                             cx,
                         );
                     }
-                    Ok(Err(error)) => this.set_banner(BannerTone::Danger, error.to_string()),
+                    Ok(Err(error)) => {
+                        this.set_banner(
+                            BannerTone::Danger,
+                            localize_cloud_sync_error(&error.to_string(), lang),
+                        );
+                    }
                     Err(_) => this.set_banner(
                         BannerTone::Danger,
                         tr(
@@ -775,7 +784,7 @@ impl SettingsWindow {
                         }
                     }
                     Ok(Err(error)) => {
-                        let msg = error.to_string();
+                        let msg = localize_cloud_sync_error(&error.to_string(), lang);
                         this.set_banner(BannerTone::Danger, msg);
                     }
                     Err(_) => {
@@ -819,7 +828,7 @@ impl SettingsWindow {
         let mut page = v_flex()
             .w_full()
             .min_w_0()
-            .gap(px(16.0))
+            .gap(palette.style.section_gap())
             .child(section_header(
                 tr(lang, "Data & Cloud Sync", "数据与云同步"),
                 tr(
@@ -855,19 +864,19 @@ impl SettingsWindow {
                     v_flex()
                         .w_full()
                         .min_w_0()
-                        .px(px(14.0))
-                        .py(px(11.0))
+                        .px(palette.style.inset_row_px())
+                        .py(palette.style.inset_row_py())
                         .gap(px(3.0))
                         .child(
                             div()
-                                .text_size(px(FONT_ITEM_PX))
+                                .text_size(palette.font_item())
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(palette.text_primary)
                                 .child(title),
                         )
                         .child(
                             div()
-                                .text_size(px(FONT_CAPTION_PX))
+                                .text_size(palette.font_caption())
                                 .text_color(palette.text_muted)
                                 .child(detail),
                         ),
@@ -883,8 +892,8 @@ impl SettingsWindow {
                     h_flex()
                         .w_full()
                         .min_w_0()
-                        .px(px(14.0))
-                        .py(px(11.0))
+                        .px(palette.style.inset_row_px())
+                        .py(palette.style.inset_row_py())
                         .gap(px(SPACE_3))
                         .items_center()
                         .justify_between()
@@ -896,7 +905,7 @@ impl SettingsWindow {
                                 .gap(px(2.0))
                                 .child(
                                     div()
-                                        .text_size(px(FONT_ITEM_PX))
+                                        .text_size(palette.font_item())
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(palette.info_fg)
                                         .child(tr(
@@ -908,7 +917,7 @@ impl SettingsWindow {
                                 .child(
                                     truncate_text(legacy_url)
                                         .font_family(ui_mono_font())
-                                        .text_size(px(FONT_CAPTION_PX))
+                                        .text_size(palette.font_caption())
                                         .text_color(palette.text_secondary),
                                 ),
                         )
@@ -917,7 +926,7 @@ impl SettingsWindow {
                                 .small()
                                 .primary()
                                 .disabled(locked)
-                                .label(tr(lang, "Migrate…", "一键迁移…"))
+                                .label(tr(lang, "Migrate…", "一键迁移"))
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     let wd = &this.settings.webdav_sync;
                                     let mut config = this
@@ -945,7 +954,8 @@ impl SettingsWindow {
             );
         }
 
-        // Single-row compact 6-provider bar (no verbose descriptions)
+        // Responsive 3x2 (2x3 narrow) provider tile grid
+        let providers_per_row = if is_narrow { 2 } else { 3 };
         let provider_tiles: Vec<AnyElement> = CloudProvider::ALL
             .into_iter()
             .enumerate()
@@ -960,10 +970,13 @@ impl SettingsWindow {
                 } else {
                     palette.border_subtle
                 };
-                let bg_c = if is_editing {
+                let bg_c = if highlighted {
                     palette.accent_soft
-                } else if is_configured {
-                    palette.accent_soft.opacity(0.6)
+                } else {
+                    palette.bg_2
+                };
+                let surface = if highlighted {
+                    palette.card.blend(palette.accent_soft)
                 } else {
                     palette.bg_2
                 };
@@ -973,11 +986,11 @@ impl SettingsWindow {
                     .flex_1()
                     .min_w_0()
                     .py(px(10.0))
-                    .px(px(6.0))
+                    .px(px(10.0))
                     .gap(px(5.0))
                     .items_center()
                     .justify_center()
-                    .rounded(palette.radius_card())
+                    .rounded(palette.radius_control())
                     .bg(bg_c)
                     .border_1()
                     .border_color(border_c)
@@ -1011,10 +1024,10 @@ impl SettingsWindow {
                                         palette.bg_4
                                     })
                                     .font_family(ui_mono_font())
-                                    .text_size(px(FONT_MICRO_PX))
+                                    .text_size(palette.font_micro())
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(if highlighted {
-                                        palette.accent
+                                        palette.accent_ink(surface)
                                     } else {
                                         palette.text_secondary
                                     })
@@ -1032,7 +1045,7 @@ impl SettingsWindow {
                     )
                     .child(
                         truncate_text(provider.short_label())
-                            .text_size(px(FONT_CAPTION_PX + 0.5))
+                            .text_size(palette.font_caption())
                             .font_weight(if highlighted {
                                 FontWeight::SEMIBOLD
                             } else {
@@ -1048,6 +1061,21 @@ impl SettingsWindow {
             })
             .collect();
 
+        let mut provider_rows: Vec<Div> = Vec::new();
+        let mut p_iter = provider_tiles.into_iter().peekable();
+        while p_iter.peek().is_some() {
+            let chunk: Vec<AnyElement> = p_iter.by_ref().take(providers_per_row).collect();
+            let missing = providers_per_row.saturating_sub(chunk.len());
+            provider_rows.push(
+                h_flex()
+                    .w_full()
+                    .min_w_0()
+                    .gap(px(SPACE_2))
+                    .children(chunk)
+                    .children((0..missing).map(|_| div().flex_1().min_w_0().into_any_element())),
+            );
+        }
+
         page = page.child(
             self.searchable_block(
                 SettingItem::CloudDestinations,
@@ -1061,12 +1089,13 @@ impl SettingsWindow {
                     ))
                     .child(
                         inset_group_card(&palette).child(
-                            h_flex()
+                            v_flex()
                                 .w_full()
                                 .min_w_0()
-                                .p(px(10.0))
-                                .gap(px(6.0))
-                                .children(provider_tiles),
+                                .px(palette.style.inset_row_px())
+                                .py(palette.style.inset_row_py())
+                                .gap(px(SPACE_2))
+                                .children(provider_rows),
                         ),
                     ),
             ),
@@ -1140,15 +1169,15 @@ impl SettingsWindow {
                                 v_flex()
                                     .w_full()
                                     .min_w_0()
-                                    .px(px(16.0))
-                                    .py(px(14.0))
-                                    .gap(px(12.0))
+                                    .px(palette.style.inset_row_px())
+                                    .py(palette.style.inset_row_py())
+                                    .gap(px(SPACE_3))
                                     .child(
                                         h_flex()
                                             .w_full()
                                             .min_w_0()
                                             .items_center()
-                                            .gap(px(12.0))
+                                            .gap(px(SPACE_3))
                                             .child(
                                                 div()
                                                     .flex_shrink_0()
@@ -1164,7 +1193,9 @@ impl SettingsWindow {
                                                         SettingsIcon::Cloud
                                                             .icon()
                                                             .xsmall()
-                                                            .text_color(palette.accent),
+                                                            .text_color(palette.accent_ink(
+                                                                palette.card.blend(palette.accent_soft),
+                                                            )),
                                                     ),
                                             )
                                             .child(
@@ -1185,7 +1216,7 @@ impl SettingsWindow {
                                                                 truncate_text(
                                                                     config.provider.label(),
                                                                 )
-                                                                .text_size(px(FONT_ITEM_PX + 1.0))
+                                                                .text_size(palette.font_body())
                                                                 .font_weight(FontWeight::SEMIBOLD)
                                                                 .text_color(palette.text_primary),
                                                             )
@@ -1195,12 +1226,37 @@ impl SettingsWindow {
                                                                     .items_center()
                                                                     .gap(px(6.0))
                                                                     .child(
-                                                                        status_chip(
-                                                                            config.filename.clone(),
-                                                                            StatusChip::Neutral,
-                                                                            &palette,
-                                                                        )
-                                                                        .font_family(ui_mono_font()),
+                                                                        div()
+                                                                            .flex()
+                                                                            .items_center()
+                                                                            .max_w(px(180.0))
+                                                                            .min_w_0()
+                                                                            .px(px(SPACE_2))
+                                                                            .py(px(2.0))
+                                                                            .rounded(palette.radius_badge())
+                                                                            .bg(palette.bg_4)
+                                                                            .border_1()
+                                                                            .border_color(
+                                                                                palette.border_hairline,
+                                                                            )
+                                                                            .child(
+                                                                                truncate_text(
+                                                                                    config
+                                                                                        .filename
+                                                                                        .clone(),
+                                                                                )
+                                                                                .font_family(
+                                                                                    ui_mono_font(),
+                                                                                )
+                                                                                .text_size(
+                                                                                    palette
+                                                                                        .font_micro(),
+                                                                                )
+                                                                                .text_color(
+                                                                                    palette
+                                                                                        .text_secondary,
+                                                                                ),
+                                                                            ),
                                                                     )
                                                                     .child(sync_chip),
                                                             ),
@@ -1208,7 +1264,7 @@ impl SettingsWindow {
                                                     .child(
                                                         truncate_text(config.endpoint.clone())
                                                             .font_family(ui_mono_font())
-                                                            .text_size(px(FONT_CAPTION_PX))
+                                                            .text_size(palette.font_caption())
                                                             .text_color(palette.text_muted),
                                                     ),
                                             ),
@@ -1223,19 +1279,21 @@ impl SettingsWindow {
                                                 .bg(palette.danger_bg)
                                                 .border_1()
                                                 .border_color(palette.danger_dot.opacity(0.35))
-                                                .text_size(px(FONT_CAPTION_PX))
+                                                .text_size(palette.font_caption())
                                                 .text_color(palette.danger_fg)
-                                                .child(err),
+                                                .child(localize_cloud_sync_error(&err, lang)),
                                         )
                                     })
                                     .child(
                                         h_flex()
                                             .w_full()
+                                            .flex_wrap()
                                             .items_center()
                                             .justify_between()
                                             .gap(px(SPACE_2))
                                             .child(
                                                 h_flex()
+                                                    .flex_wrap()
                                                     .gap(px(SPACE_2))
                                                     .child(
                                                         Button::new("sync-cloud")
@@ -1246,7 +1304,7 @@ impl SettingsWindow {
                                                             .label(tr(
                                                                 lang,
                                                                 "Push to Remote",
-                                                                "同步到远端",
+                                                                "推送远端",
                                                             ))
                                                             .on_click(cx.listener(
                                                                 |this, _, _, cx| {
@@ -1265,7 +1323,7 @@ impl SettingsWindow {
                                                             .label(tr(
                                                                 lang,
                                                                 "Restore from Remote",
-                                                                "从远端恢复",
+                                                                "远端恢复",
                                                             ))
                                                             .on_click(cx.listener(
                                                                 |this, _, _, cx| {
@@ -1280,60 +1338,96 @@ impl SettingsWindow {
                                             .child(
                                                 Button::new("cloud-remove")
                                                     .small()
-                                                    .ghost()
+                                                    .danger()
                                                     .disabled(!enabled)
                                                     .label(tr(lang, "Remove", "移除目标"))
                                                     .on_click(cx.listener(|this, _, window, cx| {
                                                         let l = this.lang();
-                                                        let shared =
-                                                            CloudSyncRuntime::shared_or_detached(cx);
-                                                        let Ok(_guard) =
-                                                            shared.sync_lock.try_lock()
-                                                        else {
-                                                            this.show_toast(
-                                                                BannerTone::Info,
+                                                        let answer = this.request_confirmation(
+                                                            ConfirmAction::new(
                                                                 tr(
                                                                     l,
-                                                                    "Please wait",
-                                                                    "请稍候",
+                                                                    "Remove this cloud destination?",
+                                                                    "移除当前云同步目标？",
                                                                 ),
-                                                                cx,
-                                                            );
-                                                            return;
-                                                        };
-                                                        let old_id = this
-                                                            .settings
-                                                            .cloud_destination
-                                                            .as_ref()
-                                                            .map(|d| d.id);
-                                                        this.clear_cloud_inputs(window, cx);
-                                                        this.cloud.editor = None;
-                                                        if this.mutate_settings(cx, |s| {
-                                                            s.cloud_destination = None;
-                                                            s.cloud_auto_sync.enabled = false;
-                                                        }) {
-                                                            if let Some(id) = old_id {
-                                                                let _ = this
-                                                                    .vault
-                                                                    .delete_cloud_destination_data(
-                                                                        id,
-                                                                    );
-                                                            }
-                                                            CloudSyncRuntime::shared_or_detached(
-                                                                cx,
+                                                                tr(l, "Remove", "移除"),
+                                                                ConfirmTone::Danger,
                                                             )
-                                                            .clear_for_removed_destination();
-                                                            this.show_toast(
-                                                                BannerTone::Info,
-                                                                tr(
-                                                                    l,
-                                                                    "Removed",
-                                                                    "已移除",
-                                                                ),
+                                                            .message(tr(
+                                                                l,
+                                                                "Local destination settings and stored cloud credentials will be deleted. Remote encrypted files are not removed.",
+                                                                "将删除本机的同步目标配置与保存的云端凭据，远端已上传的加密文件不会被删除。",
+                                                            )),
+                                                            cx,
+                                                        );
+                                                        cx.spawn_in(window, async move |this, cx| {
+                                                            if answer.await.ok() != Some(true) {
+                                                                return;
+                                                            }
+                                                            let _ = this.update_in(
                                                                 cx,
+                                                                |this, window, cx| {
+                                                                    let l = this.lang();
+                                                                    let shared =
+                                                                        CloudSyncRuntime::shared_or_detached(
+                                                                            cx,
+                                                                        );
+                                                                    let Ok(_guard) =
+                                                                        shared.sync_lock.try_lock()
+                                                                    else {
+                                                                        this.show_toast(
+                                                                            BannerTone::Info,
+                                                                            tr(
+                                                                                l,
+                                                                                "Please wait",
+                                                                                "请稍候",
+                                                                            ),
+                                                                            cx,
+                                                                        );
+                                                                        return;
+                                                                    };
+                                                                    let old_id = this
+                                                                        .settings
+                                                                        .cloud_destination
+                                                                        .as_ref()
+                                                                        .map(|d| d.id);
+                                                                    this.clear_cloud_inputs(
+                                                                        window, cx,
+                                                                    );
+                                                                    this.cloud.editor = None;
+                                                                    if this.mutate_settings(
+                                                                        cx,
+                                                                        |s| {
+                                                                            s.cloud_destination =
+                                                                                None;
+                                                                            s.cloud_auto_sync
+                                                                                .enabled = false;
+                                                                        },
+                                                                    ) {
+                                                                        if let Some(id) = old_id {
+                                                                            let _ = this
+                                                                                .vault
+                                                                                .delete_cloud_destination_data(
+                                                                                    id,
+                                                                                );
+                                                                        }
+                                                                        CloudSyncRuntime::shared_or_detached(cx)
+                                                                            .clear_for_removed_destination();
+                                                                        this.show_toast(
+                                                                            BannerTone::Info,
+                                                                            tr(
+                                                                                l,
+                                                                                "Removed",
+                                                                                "已移除",
+                                                                            ),
+                                                                            cx,
+                                                                        );
+                                                                    }
+                                                                    cx.notify();
+                                                                },
                                                             );
-                                                        }
-                                                        cx.notify();
+                                                        })
+                                                        .detach();
                                                     })),
                                             ),
                                     ),
@@ -1414,7 +1508,7 @@ impl SettingsWindow {
             ),
             (
                 "cloud-scope-snippets",
-                tr(lang, "Snippets", "快捷命令"),
+                tr(lang, "Snippets", "快捷片段"),
                 sync_scope.snippets,
                 |sc| sc.snippets = !sc.snippets,
             ),
@@ -1461,23 +1555,26 @@ impl SettingsWindow {
                             v_flex()
                                 .w_full()
                                 .min_w_0()
-                                .px(px(14.0))
-                                .py(px(12.0))
+                                .px(palette.style.inset_row_px())
+                                .py(palette.style.inset_row_py())
                                 .gap(px(10.0))
                                 .child(
                                     h_flex()
                                         .w_full()
-                                        .items_center()
+                                        .items_start()
                                         .justify_between()
                                         .gap(px(SPACE_2))
                                         .child(
-                                            truncate_text(tr(
-                                                lang,
-                                                "Choose encrypted categories included in cloud sync. AI sync includes provider settings and API keys; MCP sync includes only the fixed token, not ports or authorization policy.",
-                                                "选择参与加密云同步与恢复的数据类别。AI 会同步提供商配置与 API Key；MCP 仅同步固定令牌，不包含端口与授权策略。",
-                                            ))
-                                            .text_size(px(FONT_CAPTION_PX))
-                                            .text_color(palette.text_muted),
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .text_size(palette.font_caption())
+                                                .text_color(palette.text_muted)
+                                                .child(tr(
+                                                    lang,
+                                                    "Choose encrypted categories included in cloud sync. AI sync includes provider settings and API keys; MCP sync includes only the fixed token, not ports or authorization policy.",
+                                                    "选择参与加密云同步与恢复的数据类别。AI 会同步提供商配置与 API Key；MCP 仅同步固定令牌，不包含端口与授权策略。",
+                                                )),
                                         )
                                         .child(status_chip(
                                             if enabled_scope_count == 0 {
@@ -1557,7 +1654,7 @@ impl SettingsWindow {
                                             )
                                             .child(
                                                 div()
-                                                    .text_size(px(FONT_ITEM_PX))
+                                                    .text_size(palette.font_item())
                                                     .font_weight(if checked {
                                                         FontWeight::MEDIUM
                                                     } else {
@@ -1595,11 +1692,11 @@ impl SettingsWindow {
                         .w_full()
                         .min_w_0()
                         .gap(px(SPACE_2))
-                        .px(px(14.0))
-                        .py(px(11.0))
+                        .px(palette.style.inset_row_px())
+                        .py(palette.style.inset_row_py())
                         .child(
                             div()
-                                .text_size(px(FONT_ITEM_PX))
+                                .text_size(palette.font_item())
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(palette.text_primary)
                                 .child(format!(
@@ -1608,32 +1705,51 @@ impl SettingsWindow {
                                     conflict.label
                                 )),
                         )
-                        .children(conflict.fields.iter().map(|field| {
+                        .children(conflict.fields.iter().enumerate().map(|(field_idx, field)| {
                             v_flex()
                                 .gap(px(SPACE_1))
                                 .child(
                                     div()
-                                        .text_size(px(FONT_CAPTION_PX))
+                                        .text_size(palette.font_caption())
                                         .text_color(palette.text_muted)
                                         .child(field.name.clone()),
                                 )
                                 .child(
-                                    h_flex()
+                                    div()
+                                        .w_full()
+                                        .min_w_0()
+                                        .flex()
+                                        .when(is_narrow, |el| el.flex_col())
+                                        .when(!is_narrow, |el| el.flex_row())
                                         .gap(px(SPACE_2))
-                                        .items_start()
+                                        .items_stretch()
                                         .child(
                                             v_flex()
                                                 .flex_1()
                                                 .min_w_0()
+                                                .gap(px(SPACE_1))
+                                                .p(px(SPACE_2))
+                                                .rounded(palette.radius_control())
+                                                .bg(palette.bg_2)
+                                                .border_1()
+                                                .border_color(palette.border_subtle)
                                                 .child(
                                                     div()
-                                                        .text_size(px(FONT_CAPTION_PX))
+                                                        .text_size(palette.font_micro())
+                                                        .font_weight(FontWeight::SEMIBOLD)
                                                         .text_color(palette.text_muted)
                                                         .child(tr(lang, "Local", "本地")),
                                                 )
                                                 .child(
                                                     div()
-                                                        .text_size(px(FONT_ITEM_PX))
+                                                        .id((
+                                                            "cloud-conflict-local",
+                                                            index * 32 + field_idx,
+                                                        ))
+                                                        .w_full()
+                                                        .max_h(px(160.0))
+                                                        .overflow_y_scroll()
+                                                        .text_size(palette.font_item())
                                                         .text_color(palette.text_primary)
                                                         .child(field.local.clone()),
                                                 ),
@@ -1642,15 +1758,29 @@ impl SettingsWindow {
                                             v_flex()
                                                 .flex_1()
                                                 .min_w_0()
+                                                .gap(px(SPACE_1))
+                                                .p(px(SPACE_2))
+                                                .rounded(palette.radius_control())
+                                                .bg(palette.bg_2)
+                                                .border_1()
+                                                .border_color(palette.border_subtle)
                                                 .child(
                                                     div()
-                                                        .text_size(px(FONT_CAPTION_PX))
+                                                        .text_size(palette.font_micro())
+                                                        .font_weight(FontWeight::SEMIBOLD)
                                                         .text_color(palette.text_muted)
                                                         .child(tr(lang, "Remote", "远端")),
                                                 )
                                                 .child(
                                                     div()
-                                                        .text_size(px(FONT_ITEM_PX))
+                                                        .id((
+                                                            "cloud-conflict-remote",
+                                                            index * 32 + field_idx,
+                                                        ))
+                                                        .w_full()
+                                                        .max_h(px(160.0))
+                                                        .overflow_y_scroll()
+                                                        .text_size(palette.font_item())
                                                         .text_color(palette.text_primary)
                                                         .child(field.remote.clone()),
                                                 ),
@@ -1658,35 +1788,40 @@ impl SettingsWindow {
                                 )
                         }))
                         .child(
-                            h_flex().gap(px(SPACE_2)).children(
-                                decisions
-                                    .into_iter()
-                                    .enumerate()
-                                    .filter(|(_, (choice, _))| {
-                                        *choice != Resolution::Both
-                                            || (matches!(
-                                                key.0,
-                                                VaultRecordKind::Note | VaultRecordKind::Snippet
-                                            ) && !conflict
-                                                .fields
-                                                .iter()
-                                                .any(|f| f.name == "deleted"))
-                                    })
-                                    .map(|(choice_index, (choice, label))| {
-                                        let picked = self.cloud.choices.get(&key) == Some(&choice);
-                                        let mut btn = Button::new((
-                                            "cloud-conflict",
-                                            index * 3 + choice_index,
-                                        ))
-                                        .small()
-                                        .disabled(running)
-                                        .label(label);
-                                        btn = if picked { btn.primary() } else { btn.outline() };
-                                        btn.on_click(cx.listener(move |this, _, _, cx| {
-                                            this.cloud.choices.insert(key, choice);
-                                            cx.notify();
-                                        }))
-                                    }),
+                            h_flex().w_full().child(
+                                segmented_shell(&palette).children(
+                                    decisions
+                                        .into_iter()
+                                        .enumerate()
+                                        .filter(|(_, (choice, _))| {
+                                            *choice != Resolution::Both
+                                                || (matches!(
+                                                    key.0,
+                                                    VaultRecordKind::Note
+                                                        | VaultRecordKind::Snippet
+                                                ) && !conflict
+                                                    .fields
+                                                    .iter()
+                                                    .any(|f| f.name == "deleted"))
+                                        })
+                                        .map(|(choice_index, (choice, label))| {
+                                            let picked =
+                                                self.cloud.choices.get(&key) == Some(&choice);
+                                            segmented_option_with_state(
+                                                ("cloud-conflict", index * 3 + choice_index),
+                                                label,
+                                                picked,
+                                                running,
+                                                &palette,
+                                            )
+                                            .when(!running, |opt| {
+                                                opt.on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.cloud.choices.insert(key, choice);
+                                                    cx.notify();
+                                                }))
+                                            })
+                                        }),
+                                ),
                             ),
                         ),
                 );
@@ -1695,8 +1830,8 @@ impl SettingsWindow {
             conflicts_card = conflicts_card.child(inset_group_divider(&palette)).child(
                 h_flex()
                     .w_full()
-                    .px(px(14.0))
-                    .py(px(11.0))
+                    .px(palette.style.inset_row_px())
+                    .py(palette.style.inset_row_py())
                     .justify_end()
                     .child(
                         Button::new("apply-cloud-conflicts")
@@ -1705,7 +1840,7 @@ impl SettingsWindow {
                             .disabled(
                                 !enabled || self.cloud.choices.len() != report.conflicts.len(),
                             )
-                            .label(tr(lang, "Apply Resolutions", "应用冲突处理"))
+                            .label(tr(lang, "Apply Resolutions", "应用处理"))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.start_cloud(
                                     Operation::Resolve(
@@ -1761,30 +1896,33 @@ impl SettingsWindow {
                 .flatten()
                 .is_some();
 
+        let is_narrow = viewport.width < px(540.0);
         let field_block = |label: &str, state: &Entity<InputState>, is_secret: bool| {
             v_flex()
                 .flex_1()
                 .min_w_0()
-                .max_w(px(SETTINGS_INPUT_MAX_WIDTH_PX))
                 .gap(px(SPACE_1))
                 .child(
                     div()
-                        .text_size(px(FONT_CAPTION_PX))
+                        .text_size(palette.font_caption())
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(palette.text_secondary)
                         .child(label.to_string()),
                 )
                 .child(if is_secret {
-                    settings_input(state, &palette).mask_toggle()
+                    settings_input(state, &palette).max_w_full().mask_toggle()
                 } else {
-                    settings_input(state, &palette)
+                    settings_input(state, &palette).max_w_full()
                 })
         };
 
         let two_col = |left: Div, right: Div| {
-            h_flex()
+            div()
                 .w_full()
                 .min_w_0()
+                .flex()
+                .when(is_narrow, |el| el.flex_col())
+                .when(!is_narrow, |el| el.flex_row())
                 .gap(px(SPACE_3))
                 .child(left)
                 .child(right)
@@ -1793,7 +1931,7 @@ impl SettingsWindow {
         let provider_hint = if provider.is_git() {
             Some(tr(
                 lang,
-                "Use an HTTPS Git repository URL. Ensure `git` is available on your system PATH.",
+                "Use an HTTPS Git repository URL. Ensure git is available on your system PATH.",
                 "填写 HTTPS Git 仓库地址，并确保系统 PATH 中可运行 git 命令。",
             ))
         } else if provider == CloudProvider::Drive {
@@ -1818,7 +1956,7 @@ impl SettingsWindow {
             .gap(px(SPACE_3))
             .child(
                 div()
-                    .text_size(px(FONT_MICRO_PX))
+                    .text_size(palette.font_micro())
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(palette.text_faint)
                     .child(tr(lang, "CONNECTION & STORAGE", "连接与存储路径")),
@@ -1874,9 +2012,9 @@ impl SettingsWindow {
         let mut auth_section = v_flex()
             .w_full()
             .min_w_0()
-            .p(px(12.0))
+            .p(px(SPACE_3))
             .gap(px(SPACE_3))
-            .rounded(palette.radius_card())
+            .rounded(palette.radius_control())
             .bg(palette.bg_2)
             .border_1()
             .border_color(palette.border_subtle)
@@ -1888,13 +2026,13 @@ impl SettingsWindow {
                     .gap(px(SPACE_2))
                     .child(
                         div()
-                            .text_size(px(FONT_MICRO_PX))
+                            .text_size(palette.font_micro())
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(palette.text_secondary)
                             .child(tr(
                                 lang,
                                 "AUTHENTICATION & E2E ENCRYPTION",
-                                "账号凭证与端到端加密",
+                                "账号凭据与端到端加密",
                             )),
                     )
                     .child(
@@ -1902,7 +2040,7 @@ impl SettingsWindow {
                             .gap(px(6.0))
                             .when(has_saved_secret, |row| {
                                 row.child(status_chip(
-                                    tr(lang, "Credentials Saved", "已保存凭证"),
+                                    tr(lang, "Credentials Saved", "已保存凭据"),
                                     StatusChip::Ok,
                                     &palette,
                                 ))
@@ -1957,8 +2095,8 @@ impl SettingsWindow {
                     true,
                 ));
         } else {
-            auth_section = auth_section.child(two_col(
-                field_block(
+            auth_section = auth_section
+                .child(field_block(
                     tr(
                         lang,
                         "OAuth Access Token (appDataFolder)",
@@ -1966,13 +2104,12 @@ impl SettingsWindow {
                     ),
                     &editor.token,
                     true,
-                ),
-                field_block(
+                ))
+                .child(field_block(
                     tr(lang, "End-to-End Sync Passphrase", "端到端同步加密口令"),
                     &editor.passphrase,
                     true,
-                ),
-            ));
+                ));
         }
 
         let header = h_flex()
@@ -2002,7 +2139,9 @@ impl SettingsWindow {
                                 SettingsIcon::Cloud
                                     .icon()
                                     .xsmall()
-                                    .text_color(palette.accent),
+                                    .text_color(palette.accent_ink(
+                                        palette.popover.blend(palette.accent_soft),
+                                    )),
                             ),
                     )
                     .child(
@@ -2011,17 +2150,10 @@ impl SettingsWindow {
                             .min_w_0()
                             .items_center()
                             .gap(px(6.0))
-                            .child(
-                                div()
-                                    .text_size(px(FONT_ITEM_PX + 1.0))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(palette.text_primary)
-                                    .child(format!(
-                                        "{} · {}",
-                                        tr(lang, "Configure", "配置"),
-                                        provider.label()
-                                    )),
-                            )
+                            .child(modal_header_title(
+                                format!("{} · {}", tr(lang, "Configure", "配置"), provider.label()),
+                                &palette,
+                            ))
                             .child(status_chip(
                                 provider_badge_tag(provider),
                                 StatusChip::Accent,
@@ -2071,7 +2203,7 @@ impl SettingsWindow {
                             div()
                                 .flex_1()
                                 .min_w_0()
-                                .text_size(px(FONT_CAPTION_PX))
+                                .text_size(palette.font_caption())
                                 .text_color(palette.info_fg)
                                 .child(hint),
                         ),
@@ -2082,7 +2214,7 @@ impl SettingsWindow {
             .child(
                 div()
                     .w_full()
-                    .text_size(px(FONT_CAPTION_PX))
+                    .text_size(palette.font_caption())
                     .text_color(palette.text_muted)
                     .child(tr(
                         lang,
@@ -2147,154 +2279,13 @@ impl SettingsWindow {
         )
     }
 
+    /// Unwired passphrase-rotation modal is intentionally hidden; kept as a stub because
+    /// `settings_window/mod.rs` invokes it in `render_active_modal_overlay`.
     pub(super) fn render_cloud_rotation_modal(
         &self,
-        viewport: Size<Pixels>,
-        cx: &mut Context<Self>,
+        _viewport: Size<Pixels>,
+        _cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let [first, second] = self.cloud.rotation.as_ref()?;
-        let lang = self.lang();
-        let palette = UiSemanticPalette::current(cx);
-        let locked = self.vault.status() != VaultStatus::Unlocked;
-        let running = self.cloud.running.is_some();
-        let shared = CloudSyncRuntime::shared_or_detached(cx);
-        let operation_busy = running || shared.sync_lock.try_lock().is_err();
-        let enabled = !operation_busy && !locked;
-
-        let header = h_flex()
-            .w_full()
-            .items_center()
-            .justify_between()
-            .gap(px(SPACE_3))
-            .child(
-                div()
-                    .text_size(px(FONT_ITEM_PX + 1.0))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(palette.text_primary)
-                    .child(tr(lang, "Rotate Sync Passphrase", "轮换端到端同步口令")),
-            )
-            .child(
-                Button::new("close-cloud-rotation")
-                    .ghost()
-                    .xsmall()
-                    .icon(SettingsIcon::Close.icon())
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.clear_cloud_inputs(window, cx);
-                        cx.notify();
-                    })),
-            );
-
-        let body = v_flex()
-            .w_full()
-            .min_w_0()
-            .gap(px(12.0))
-            .when_some(self.render_status_banner(&palette, cx), |col, b| {
-                col.child(b)
-            })
-            .child(
-                h_flex()
-                    .w_full()
-                    .min_w_0()
-                    .gap(px(SPACE_3))
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .gap(px(SPACE_1))
-                            .child(
-                                div()
-                                    .text_size(px(FONT_CAPTION_PX))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(palette.text_secondary)
-                                    .child(tr(lang, "New Passphrase", "新同步口令")),
-                            )
-                            .child(settings_input(first, &palette).mask_toggle()),
-                    )
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .gap(px(SPACE_1))
-                            .child(
-                                div()
-                                    .text_size(px(FONT_CAPTION_PX))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(palette.text_secondary)
-                                    .child(tr(lang, "Confirm Passphrase", "确认新口令")),
-                            )
-                            .child(settings_input(second, &palette).mask_toggle()),
-                    ),
-            );
-
-        let footer = h_flex()
-            .w_full()
-            .justify_end()
-            .gap(px(SPACE_2))
-            .child(
-                Button::new("cancel-cloud-rotation")
-                    .small()
-                    .ghost()
-                    .label(tr(lang, "Cancel", "取消"))
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.clear_cloud_inputs(window, cx);
-                        cx.notify();
-                    })),
-            )
-            .child(
-                Button::new("confirm-cloud-rotation")
-                    .small()
-                    .primary()
-                    .disabled(!enabled)
-                    .label(tr(lang, "Rotate & Verify", "轮换并验证"))
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        if let Some([first, second]) = &this.cloud.rotation {
-                            let new = SecretText::new(first.read(cx).value().to_string());
-                            if new.expose().chars().count() < 8 {
-                                this.show_toast(
-                                    BannerTone::Warning,
-                                    tr(
-                                        this.lang(),
-                                        "Min 8 characters",
-                                        "至少 8 位",
-                                    ),
-                                    cx,
-                                );
-                                cx.notify();
-                                return;
-                            }
-                            if new.expose() != second.read(cx).value().as_ref() {
-                                this.show_toast(
-                                    BannerTone::Warning,
-                                    tr(
-                                        this.lang(),
-                                        "Passphrases differ",
-                                        "口令不一致",
-                                    ),
-                                    cx,
-                                );
-                                cx.notify();
-                                return;
-                            }
-                            reset_secret_input(first, "", window, cx);
-                            reset_secret_input(second, "", window, cx);
-                            this.cloud.rotation = None;
-                            this.start_cloud(Operation::Rotate(new), cx);
-                        }
-                    })),
-            )
-            .into_any_element();
-
-        Some(
-            modal_shell(
-                "pref-cloud-rotation-modal",
-                px(480.0),
-                viewport,
-                &palette,
-                header,
-                body,
-                Some(footer),
-            )
-            .into_any_element(),
-        )
+        None
     }
 }

@@ -1,5 +1,7 @@
+use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::base::{Disableable, Placement};
-use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::button::ButtonVariants;
+use pipit_ui_controls::Button;
 use gpui_kit::component::input::InputState;
 use gpui_kit::component::{Icon, IconName, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -8,17 +10,20 @@ use pipit_core::{
     AuthPromptKind, AuthPromptResponse, HostKeyChallenge, HostKeyDecision, SecretText, SessionId,
     VaultStatus,
 };
+use tokio::sync::oneshot;
 use uuid::Uuid;
 
 use crate::actions::{shortcut_label, ui_mono_font};
 use crate::design_tokens::{
-    FONT_CAPTION_PX, FONT_ITEM_PX, FONT_MICRO_PX, SPACE_1, SPACE_2, SPACE_3, environment_colors,
+    MODAL_WIDTH_LG_PX, MODAL_WIDTH_MD_PX, MODAL_WIDTH_SM_PX, SPACE_1, SPACE_2, SPACE_3,
+    environment_colors,
 };
 use crate::i18n::tr;
 use crate::motion;
 use crate::ui_kit::clamp_popup_origin;
 use crate::ui_kit::{
-    StatusChip, inset_group_card, inset_group_divider, kbd_cap, modal_shell, small_input,
+    ConfirmAction, ConfirmTone, StatusChip, confirm_dialog_shell, inset_group_card,
+    inset_group_divider, kbd_cap, modal_header_title, modal_shell, section_header_rule, small_input,
     status_chip,
 };
 use crate::ui_theme::UiSemanticPalette;
@@ -295,6 +300,11 @@ impl AppShell {
                     crate::ui_kit::reset_secret_input(secret_input, "", window, cx);
                     resume_editor = editor.take();
                 }
+                ActiveModal::ConfirmPrompt { reply, .. } => {
+                    if let Some(tx) = reply.take() {
+                        let _ = tx.send(false);
+                    }
+                }
                 _ => {}
             }
             self.closing_modal = Some(modal);
@@ -309,6 +319,36 @@ impl AppShell {
             window.focus(&focus, cx);
         }
         cx.notify();
+    }
+
+    /// Open a themed confirmation dialog and return the caller's async answer channel.
+    pub(crate) fn request_confirmation(
+        &mut self,
+        action: ConfirmAction,
+        cx: &mut Context<Self>,
+    ) -> oneshot::Receiver<bool> {
+        let (reply, receiver) = oneshot::channel();
+        self.active_modal = Some(ActiveModal::ConfirmPrompt {
+            action,
+            reply: Some(reply),
+        });
+        cx.notify();
+        receiver
+    }
+
+    /// Resolve the active themed confirmation dialog as accepted or cancelled.
+    pub(crate) fn resolve_confirmation(
+        &mut self,
+        confirmed: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(ActiveModal::ConfirmPrompt { reply, .. }) = self.active_modal.as_mut() {
+            if let Some(tx) = reply.take() {
+                let _ = tx.send(confirmed);
+            }
+            self.dismiss_modal(window, cx);
+        }
     }
 
     pub(super) fn replace_pending_connection_modal(
@@ -353,6 +393,11 @@ impl AppShell {
                 ActiveModal::RemoteEditor(id) => self.dismiss_remote_editor(*id),
                 ActiveModal::FileConflict { job, .. } => {
                     self.files.deferred_conflict = Some(job.id);
+                }
+                ActiveModal::ConfirmPrompt { reply, .. } => {
+                    if let Some(tx) = reply.take() {
+                        let _ = tx.send(false);
+                    }
                 }
                 _ => {}
             }
@@ -582,10 +627,7 @@ impl AppShell {
         let palette = UiSemanticPalette::current(cx);
         // Context menus float directly over the terminal, so the surface must be an
         // opaque `bg_2` sheet — never a translucent wash that lets text bleed through.
-        let bg = palette.popover;
         let border = palette.border_strong;
-        let fg = palette.text_primary;
-        let hover_bg = palette.hover;
 
         let lang = self.lang();
         let is_grouped_menu = matches!(
@@ -663,7 +705,8 @@ impl AppShell {
                 let count = 1 + usize::from(folder_id.is_some());
                 let items = (0..count)
                     .map(|index| {
-                        self.ctx_item(
+                        let is_delete = index == 1;
+                        self.ctx_item_styled(
                             index,
                             selected_idx,
                             if index == 0 {
@@ -680,8 +723,9 @@ impl AppShell {
                             } else {
                                 tr(lang, "Delete folder", "删除文件夹")
                             },
-                            fg,
-                            hover_bg,
+                            is_delete,
+                            false,
+                            &palette,
                             cx.listener(move |this, _, window, cx| {
                                 this.active_context_menu = None;
                                 this.note_folder_action(folder_id, index, window, cx);
@@ -698,7 +742,8 @@ impl AppShell {
                 let count = 1 + usize::from(folder_id.is_some());
                 let items = (0..count)
                     .map(|index| {
-                        self.ctx_item(
+                        let is_delete = index == 1;
+                        self.ctx_item_styled(
                             index,
                             selected_idx,
                             if index == 0 {
@@ -715,8 +760,9 @@ impl AppShell {
                             } else {
                                 tr(lang, "Delete folder", "删除文件夹")
                             },
-                            fg,
-                            hover_bg,
+                            is_delete,
+                            false,
+                            &palette,
                             cx.listener(move |this, _, window, cx| {
                                 this.active_context_menu = None;
                                 this.snippet_folder_action(folder_id, index, window, cx);
@@ -731,13 +777,14 @@ impl AppShell {
                 self.workspace_tools()
                     .enumerate()
                     .map(|(index, action)| {
-                        self.ctx_item(
+                        self.ctx_item_styled(
                             index,
                             selected_idx,
                             action.id(),
                             action.label(lang),
-                            fg,
-                            hover_bg,
+                            false,
+                            false,
+                            &palette,
                             cx.listener(move |this, _, window, cx| {
                                 this.run_workspace_tool(action, window, cx)
                             }),
@@ -754,25 +801,27 @@ impl AppShell {
                 let locatable =
                     target.sftp_directory().is_some() && self.session_supports_sftp(drawer_sid);
                 let copy = target.clone();
-                let mut items = vec![self.ctx_item(
+                let mut items = vec![self.ctx_item_styled(
                     0,
                     selected_idx,
                     "ctx-link-copy",
                     tr(lang, "Copy Address", "复制地址"),
-                    fg,
-                    hover_bg,
+                    false,
+                    false,
+                    &palette,
                     cx.listener(move |this, _, window, cx| {
                         this.activate_action_link(session_id, &copy, 0, window, cx);
                     }),
                 )];
                 if locatable {
-                    items.push(self.ctx_item(
+                    items.push(self.ctx_item_styled(
                         1,
                         selected_idx,
                         "ctx-link-sftp",
                         tr(lang, "Locate in SFTP", "在 SFTP 中定位"),
-                        fg,
-                        hover_bg,
+                        false,
+                        false,
+                        &palette,
                         cx.listener(move |this, _, window, cx| {
                             this.activate_action_link(session_id, &target, 1, window, cx);
                         }),
@@ -783,45 +832,54 @@ impl AppShell {
             ActiveContextMenu::Encoding {
                 session_id,
                 position,
-            } => (
-                position,
-                pipit_terminal::TerminalEncoding::ALL
-                    .into_iter()
-                    .enumerate()
-                    .map(|(index, encoding)| {
-                        self.ctx_item(
-                            index,
-                            selected_idx,
-                            [
-                                "ctx-encoding-utf8",
-                                "ctx-encoding-gbk",
-                                "ctx-encoding-gb18030",
-                                "ctx-encoding-shiftjis",
-                                "ctx-encoding-latin1",
-                            ][index],
-                            encoding.label(),
-                            fg,
-                            hover_bg,
-                            cx.listener(move |this, _, window, cx| {
-                                this.set_session_encoding(session_id, encoding, window, cx)
-                            }),
-                        )
-                    })
-                    .collect(),
-            ),
+            } => {
+                let current_encoding = self
+                    .registry
+                    .get(session_id)
+                    .and_then(|handle| handle.runtime_as::<pipit_terminal::TerminalSession>())
+                    .map(|session| session.encoding());
+                (
+                    position,
+                    pipit_terminal::TerminalEncoding::ALL
+                        .into_iter()
+                        .enumerate()
+                        .map(|(index, encoding)| {
+                            self.ctx_item_styled(
+                                index,
+                                selected_idx,
+                                [
+                                    "ctx-encoding-utf8",
+                                    "ctx-encoding-gbk",
+                                    "ctx-encoding-gb18030",
+                                    "ctx-encoding-shiftjis",
+                                    "ctx-encoding-latin1",
+                                ][index],
+                                encoding.label(),
+                                false,
+                                current_encoding == Some(encoding),
+                                &palette,
+                                cx.listener(move |this, _, window, cx| {
+                                    this.set_session_encoding(session_id, encoding, window, cx)
+                                }),
+                            )
+                        })
+                        .collect(),
+                )
+            }
             ActiveContextMenu::Terminal {
                 session_id,
                 position,
                 block_id,
             } => {
                 let mut items = vec![
-                    self.ctx_item(
+                    self.ctx_item_styled(
                         0,
                         selected_idx,
                         "ctx-term-copy",
                         tr(lang, "Copy Selection", "复制选中"),
-                        fg,
-                        hover_bg,
+                        false,
+                        false,
+                        &palette,
                         cx.listener(move |this, _, _, cx| {
                             this.active_context_menu = None;
                             if let Some(p) = this.panels.get(&session_id) {
@@ -830,13 +888,14 @@ impl AppShell {
                             cx.notify();
                         }),
                     ),
-                    self.ctx_item(
+                    self.ctx_item_styled(
                         1,
                         selected_idx,
                         "ctx-term-paste",
                         tr(lang, "Paste", "粘贴"),
-                        fg,
-                        hover_bg,
+                        false,
+                        false,
+                        &palette,
                         cx.listener(move |this, _, _, cx| {
                             this.active_context_menu = None;
                             if let Some(p) = this.panels.get(&session_id) {
@@ -845,13 +904,14 @@ impl AppShell {
                             cx.notify();
                         }),
                     ),
-                    self.ctx_item(
+                    self.ctx_item_styled(
                         2,
                         selected_idx,
                         "ctx-term-clear",
                         tr(lang, "Clear Scrollback", "清空滚屏"),
-                        fg,
-                        hover_bg,
+                        false,
+                        false,
+                        &palette,
                         cx.listener(move |this, _, _, cx| {
                             this.active_context_menu = None;
                             if let Some(p) = this.panels.get(&session_id) {
@@ -860,13 +920,18 @@ impl AppShell {
                             cx.notify();
                         }),
                     ),
-                    self.ctx_item(
+                    self.ctx_item_styled(
                         3,
                         selected_idx,
                         "ctx-term-find",
-                        tr(lang, "Find in Terminal (⌘F)", "终端内查找 (⌘F)"),
-                        fg,
-                        hover_bg,
+                        format!(
+                            "{} ({})",
+                            tr(lang, "Find in Terminal", "终端内查找"),
+                            shortcut_label("⌘F", "Ctrl+F")
+                        ),
+                        false,
+                        false,
+                        &palette,
                         cx.listener(move |this, _, window, cx| {
                             this.active_context_menu = None;
                             if let Some(p) = this.panels.get(&session_id) {
@@ -875,59 +940,72 @@ impl AppShell {
                             cx.notify();
                         }),
                     ),
-                    self.ctx_item(
+                    self.ctx_item_styled(
                         4,
                         selected_idx,
                         "ctx-term-split-h",
-                        tr(lang, "Split Right (⌘D)", "向右分屏 (⌘D)"),
-                        fg,
-                        hover_bg,
+                        format!(
+                            "{} ({})",
+                            tr(lang, "Split Right", "向右分屏"),
+                            shortcut_label("⌘D", "Ctrl+Shift+D")
+                        ),
+                        false,
+                        false,
+                        &palette,
                         cx.listener(move |this, _, window, cx| {
                             this.active_context_menu = None;
                             this.split_session(session_id, Placement::Right, window, cx);
                         }),
                     ),
-                    self.ctx_item(
+                    self.ctx_item_styled(
                         5,
                         selected_idx,
                         "ctx-term-split-v",
-                        tr(lang, "Split Down (⌘⇧D)", "向下分屏 (⌘⇧D)"),
-                        fg,
-                        hover_bg,
+                        format!(
+                            "{} ({})",
+                            tr(lang, "Split Down", "向下分屏"),
+                            shortcut_label("⌘⇧D", "Ctrl+Shift+E")
+                        ),
+                        false,
+                        false,
+                        &palette,
                         cx.listener(move |this, _, window, cx| {
                             this.active_context_menu = None;
                             this.split_session(session_id, Placement::Bottom, window, cx);
                         }),
                     ),
-                    self.ctx_item(
+                    self.ctx_item_styled(
                         6,
                         selected_idx,
                         "ctx-term-credential-fill",
-                        tr(lang, "Fill Credential...", "填充凭据..."),
-                        fg,
-                        hover_bg,
+                        tr(lang, "Fill Credential…", "填充凭据…"),
+                        false,
+                        false,
+                        &palette,
                         cx.listener(move |this, _, window, cx| {
                             this.open_credential_fill(session_id, window, cx)
                         }),
                     ),
-                    self.ctx_item(
+                    self.ctx_item_styled(
                         7,
                         selected_idx,
                         "ctx-term-ai-explain",
                         tr(lang, "AI: Explain Selection", "AI 解释选中输出"),
-                        fg,
-                        hover_bg,
+                        false,
+                        false,
+                        &palette,
                         cx.listener(move |this, _, window, cx| {
                             this.prepare_ai_context(session_id, true, window, cx)
                         }),
                     ),
-                    self.ctx_item(
+                    self.ctx_item_styled(
                         8,
                         selected_idx,
                         "ctx-term-ai-diagnose",
                         tr(lang, "AI: Diagnose Recent Output", "AI 诊断最近报错"),
-                        fg,
-                        hover_bg,
+                        false,
+                        false,
+                        &palette,
                         cx.listener(move |this, _, window, cx| {
                             this.prepare_ai_context(session_id, false, window, cx)
                         }),
@@ -948,13 +1026,14 @@ impl AppShell {
                             true,
                         ),
                     ] {
-                        items.push(self.ctx_item(
+                        items.push(self.ctx_item_styled(
                             index,
                             selected_idx,
                             id,
                             label,
-                            fg,
-                            hover_bg,
+                            false,
+                            false,
+                            &palette,
                             cx.listener(move |this, _, _, cx| {
                                 this.active_context_menu = None;
                                 this.copy_command_block(session_id, block_id, output, cx);
@@ -986,13 +1065,14 @@ impl AppShell {
                     .into_iter()
                     .enumerate()
                     {
-                        items.push(self.ctx_item(
+                        items.push(self.ctx_item_styled(
                             first + action,
                             selected_idx,
                             id,
                             label,
-                            fg,
-                            hover_bg,
+                            false,
+                            false,
+                            &palette,
                             cx.listener(move |this, _, _, cx| {
                                 this.active_context_menu = None;
                                 this.start_serial_file_transfer(session_id, action, cx);
@@ -1012,8 +1092,12 @@ impl AppShell {
                 } else {
                     IconName::FileText
                 };
-                let header =
-                    self.grouped_menu_header(icon, palette.accent, entry.name.clone(), &palette);
+                let header = self.grouped_menu_header(
+                    icon,
+                    palette.accent_ink(palette.popover),
+                    entry.name.clone(),
+                    &palette,
+                );
                 let rows = [
                     ("local-open", IconName::FolderOpen, tr(lang, "Open", "打开")),
                     (
@@ -1136,10 +1220,29 @@ impl AppShell {
                 (position, self.grouped_menu_items(header, rows, &palette))
             }
             ActiveContextMenu::Host { host, position } => {
-                let (icon, _, color) = self.host_icon_meta(&host);
-                let header = self.grouped_menu_header(
-                    icon,
+                let (icon, _, _) = self.host_icon_meta(&host);
+                let color = super::host_color::resolved_host_color(host.appearance.color, palette.accent);
+                let color = super::home_page::contrast_safe_icon_color(
                     color.into(),
+                    &[palette.popover],
+                    palette.text_secondary,
+                );
+                let mark = if let Some(image) = self
+                    .host_os(&host)
+                    .and_then(super::host_os_icon::host_os_image)
+                {
+                    img(image)
+                        .size(px(14.0))
+                        .object_fit(ObjectFit::Contain)
+                        .into_any_element()
+                } else {
+                    Icon::new(icon)
+                        .xsmall()
+                        .text_color(color)
+                        .into_any_element()
+                };
+                let header = self.grouped_menu_header_mark(
+                    mark,
                     self.home_host_display_name(&host),
                     &palette,
                 );
@@ -1171,13 +1274,14 @@ impl AppShell {
                     .into_iter()
                     .enumerate()
                     .map(|(index, action)| {
-                        self.ctx_item(
+                        self.ctx_item_styled(
                             index,
                             selected_idx,
                             action.id(),
                             action.label(lang),
-                            fg,
-                            hover_bg,
+                            false,
+                            false,
+                            &palette,
                             cx.listener(move |this, _, window, cx| {
                                 this.run_session_tab_action(session_id, action, window, cx)
                             }),
@@ -1190,7 +1294,8 @@ impl AppShell {
 
         // Clamp context menu strictly inside window bounds with 8px margin.
         let menu_width = if is_grouped_menu { 218.0 } else { 196.0 };
-        let est_menu_h = (items.len() as f32) * 30.0 + 14.0;
+        let max_menu_h = (f32::from(viewport.height) - 16.0).max(120.0);
+        let est_menu_h = ((items.len() as f32) * 30.0 + 14.0).min(max_menu_h);
         let (clamped_x, clamped_y) = clamp_popup_origin(
             (f32::from(pos.x), f32::from(pos.y) + 4.0 * (1.0 - progress)),
             (menu_width, est_menu_h),
@@ -1226,12 +1331,14 @@ impl AppShell {
                     .left(px(clamped_x))
                     .top(px(clamped_y))
                     .w(px(menu_width))
+                    .max_h(px(max_menu_h))
                     .opacity(progress)
-                    .overflow_hidden()
-                    .p(if is_grouped_menu { px(5.0) } else { px(4.0) })
+                    .overflow_y_scroll()
+                    .overflow_x_hidden()
+                    .p(if is_grouped_menu { px(5.0) } else { px(SPACE_1) })
                     .gap(if is_grouped_menu { px(1.0) } else { px(2.0) })
                     .rounded(palette.radius_control())
-                    .bg(bg)
+                    .bg(palette.popover)
                     .border_1()
                     .border_color(if is_grouped_menu {
                         palette.border_subtle
@@ -1242,6 +1349,7 @@ impl AppShell {
                     // `clamped_x` / `clamped_y` above keep the menu inside the viewport
                     // so it never overflows past the window edge.
                     .occlude()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .when(is_grouped_menu, |el| el.role(Role::Menu))
                     .children(items)
                     .when(!active, |el| el.child(motion::exiting_shield())),
@@ -1281,6 +1389,22 @@ impl AppShell {
         title: String,
         palette: &UiSemanticPalette,
     ) -> AnyElement {
+        self.grouped_menu_header_mark(
+            Icon::new(icon)
+                .xsmall()
+                .text_color(icon_color)
+                .into_any_element(),
+            title,
+            palette,
+        )
+    }
+
+    fn grouped_menu_header_mark(
+        &self,
+        mark: AnyElement,
+        title: String,
+        palette: &UiSemanticPalette,
+    ) -> AnyElement {
         v_flex()
             .w_full()
             .gap(px(4.0))
@@ -1299,7 +1423,7 @@ impl AppShell {
                             .items_center()
                             .justify_center()
                             .flex_shrink_0()
-                            .child(Icon::new(icon).xsmall().text_color(icon_color)),
+                            .child(mark),
                     )
                     .child(
                         div()
@@ -1308,7 +1432,7 @@ impl AppShell {
                             .overflow_hidden()
                             .whitespace_nowrap()
                             .truncate()
-                            .text_xs()
+                            .text_size(palette.font_caption())
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(palette.text_secondary)
                             .child(title),
@@ -1353,16 +1477,16 @@ impl AppShell {
             .role(Role::MenuItem)
             .aria_label(label)
             .w_full()
-            .h(px(28.0))
-            .px(px(8.0))
-            .gap(px(8.0))
+            .h(palette.style.row_height(28.0, 24.0))
+            .px(px(SPACE_2))
+            .gap(px(SPACE_2))
             .items_center()
             .rounded(palette.radius_control_inner())
             .cursor_pointer()
             .bg(if is_selected {
                 hover_bg
             } else {
-                hsla(0.0, 0.0, 0.0, 0.0)
+                transparent_black()
             })
             .hover(move |el| el.bg(hover_bg))
             .child(
@@ -1381,7 +1505,7 @@ impl AppShell {
                     .overflow_hidden()
                     .whitespace_nowrap()
                     .truncate()
-                    .text_xs()
+                    .text_size(palette.font_item())
                     .font_weight(if danger {
                         FontWeight::MEDIUM
                     } else {
@@ -1396,35 +1520,75 @@ impl AppShell {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn ctx_item(
+    fn ctx_item_styled(
         &self,
         index: usize,
         selected_index: usize,
         id: &'static str,
-        label: &'static str,
-        fg: Hsla,
-        hover_bg: Hsla,
+        label: impl Into<SharedString>,
+        danger: bool,
+        checked: bool,
+        palette: &UiSemanticPalette,
         on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     ) -> AnyElement {
         let is_selected = index == selected_index;
-        div()
+        let label = label.into();
+        let text_color = if danger {
+            palette.danger_fg
+        } else {
+            palette.text_primary
+        };
+        let hover_bg = if danger {
+            palette.danger_fg.opacity(0.12)
+        } else {
+            palette.hover
+        };
+        let check_color = palette.accent_ink(palette.popover);
+        h_flex()
+            .id(id)
+            .debug_selector(|| id.into())
+            .role(Role::MenuItem)
+            .aria_label(label.clone())
             .w_full()
-            .rounded(px(4.0))
+            .h(palette.style.row_height(28.0, 24.0))
+            .px(px(SPACE_2))
+            .gap(px(SPACE_2))
+            .items_center()
+            .justify_between()
+            .rounded(palette.radius_control_inner())
+            .cursor_pointer()
             .bg(if is_selected {
                 hover_bg
             } else {
-                hsla(0.0, 0.0, 0.0, 0.0)
+                transparent_black()
             })
+            .hover(move |el| el.bg(hover_bg))
             .child(
-                Button::new(id)
-                    .ghost()
-                    .xsmall()
-                    .w_full()
-                    .justify_start()
-                    .text_color(fg)
-                    .label(label)
-                    .on_click(on_click),
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .truncate()
+                    .text_size(palette.font_item())
+                    .font_weight(if danger || checked {
+                        FontWeight::MEDIUM
+                    } else {
+                        FontWeight::NORMAL
+                    })
+                    .text_color(text_color)
+                    .child(label),
             )
+            .when(checked, |row| {
+                row.child(
+                    Icon::new(IconName::Check)
+                        .xsmall()
+                        .flex_shrink_0()
+                        .text_color(check_color),
+                )
+            })
+            .on_click(on_click)
+            .test_support()
             .into_any_element()
     }
 
@@ -1445,6 +1609,65 @@ impl AppShell {
 
         // Build complex dialogs in separate stack frames for Windows debug renders.
         let card: AnyElement = match modal {
+            ActiveModal::ConfirmPrompt { action, .. } => {
+                let footer = h_flex()
+                    .w_full()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(SPACE_2))
+                    .child(
+                        h_flex()
+                            .flex_shrink_0()
+                            .items_center()
+                            .gap(px(SPACE_1))
+                            .child(kbd_cap("ESC", false, &palette))
+                            .child(
+                                div()
+                                    .text_size(palette.font_caption())
+                                    .text_color(muted)
+                                    .child(tr(lang, "cancels", "取消")),
+                            ),
+                    )
+                    .child(
+                        h_flex()
+                            .flex_shrink_0()
+                            .items_center()
+                            .gap(px(SPACE_2))
+                            .child(
+                                Button::new("confirm-prompt-cancel")
+                                    .ghost()
+                                    .small()
+                                    .label(tr(lang, "Cancel", "取消"))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.dismiss_modal(window, cx);
+                                    })),
+                            )
+                            .child(
+                                match action.tone {
+                                    ConfirmTone::Primary | ConfirmTone::Warning => {
+                                        Button::new("confirm-prompt-accept").primary().small()
+                                    }
+                                    ConfirmTone::Danger => {
+                                        Button::new("confirm-prompt-accept").danger().small()
+                                    }
+                                }
+                                .label(action.confirm_label.clone())
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.resolve_confirmation(true, window, cx);
+                                })),
+                            ),
+                    )
+                    .into_any_element();
+
+                confirm_dialog_shell(
+                    "modal-confirm-prompt-scroll",
+                    viewport,
+                    &palette,
+                    action,
+                    footer,
+                )
+                .into_any_element()
+            }
             ActiveModal::SnippetLinesConfirm {
                 request,
                 text,
@@ -1524,24 +1747,37 @@ impl AppShell {
             }
 
             ActiveModal::LegacyMosh(host) => {
-                let header = div()
-                    .text_sm()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(fg)
-                    .child(tr(lang, "Mosh is unavailable", "当前版本暂不支持 Mosh"));
+                let header = modal_header_title(
+                    tr(lang, "Mosh is unavailable", "当前版本暂不支持 Mosh"),
+                    &palette,
+                );
                 let body = v_flex()
                     .w_full()
+                    .min_w_0()
                     .gap(px(6.0))
-                    .child(div().text_sm().text_color(fg).child(host.name.clone()))
                     .child(
                         div()
-                            .text_xs()
+                            .w_full()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(palette.font_item())
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(fg)
+                            .child(host.name.clone()),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .min_w_0()
+                            .truncate()
+                            .font_family(ui_mono_font())
+                            .text_size(palette.font_caption())
                             .text_color(muted)
                             .child(host.connection_address()),
                     );
                 let footer = h_flex()
                     .w_full()
-                    .gap(px(8.0))
+                    .gap(px(SPACE_2))
                     .justify_end()
                     .child(
                         Button::new("legacy-mosh-cancel")
@@ -1556,7 +1792,7 @@ impl AppShell {
                         Button::new("legacy-mosh-use-ssh")
                             .small()
                             .primary()
-                            .label(tr(lang, "Connect using SSH", "改用 SSH 连接"))
+                            .label(tr(lang, "Connect using SSH", "切换连接"))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 let Some(ActiveModal::LegacyMosh(host)) =
                                     this.active_modal.as_ref()
@@ -1573,7 +1809,7 @@ impl AppShell {
                     );
                 modal_shell(
                     "legacy-mosh-scroll",
-                    px(430.0),
+                    px(MODAL_WIDTH_MD_PX),
                     viewport,
                     &palette,
                     header,
@@ -1590,29 +1826,63 @@ impl AppShell {
             ActiveModal::ConfirmDeleteHost { host_id, host_name } => {
                 let hid = *host_id;
                 let hname = host_name.clone();
-                let header = div()
-                    .text_sm()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(fg)
-                    .child(tr(lang, "Delete Host", "删除主机"));
-
-                let body = div()
+                let header = h_flex()
                     .w_full()
-                    .text_xs()
-                    .text_color(muted)
-                    .child(match lang {
-                        pipit_core::ResolvedLanguage::ZhCn => {
-                            format!("确定要删除主机「{hname}」吗？此操作无法撤销。")
-                        }
-                        _ => {
-                            format!("Are you sure you want to delete host \"{hname}\"? This action cannot be undone.")
-                        }
-                    });
+                    .min_w_0()
+                    .items_center()
+                    .gap(px(SPACE_2))
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .size(px(22.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(palette.radius_badge())
+                            .bg(palette.danger_bg)
+                            .child(
+                                Icon::new(IconName::TriangleAlert)
+                                    .xsmall()
+                                    .text_color(palette.danger_fg),
+                            ),
+                    )
+                    .child(modal_header_title(
+                        tr(lang, "Delete Host", "删除主机"),
+                        &palette,
+                    ));
+
+                let body = v_flex()
+                    .w_full()
+                    .min_w_0()
+                    .gap(px(SPACE_2))
+                    .child(
+                        div()
+                            .w_full()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(palette.font_item())
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(fg)
+                            .child(hname),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .min_w_0()
+                            .text_size(palette.font_caption())
+                            .line_height(palette.style.line_height(17.5))
+                            .text_color(muted)
+                            .child(tr(
+                                lang,
+                                "Are you sure you want to delete this host? This action cannot be undone.",
+                                "确定要删除此主机吗？此操作无法撤销。",
+                            )),
+                    );
 
                 let footer = h_flex()
                     .w_full()
                     .justify_end()
-                    .gap(px(8.0))
+                    .gap(px(SPACE_2))
                     .child(
                         Button::new("del-host-cancel")
                             .ghost()
@@ -1650,7 +1920,7 @@ impl AppShell {
 
                 modal_shell(
                     "modal-confirm-delete-host-scroll",
-                    px(400.0),
+                    px(MODAL_WIDTH_SM_PX),
                     viewport,
                     &palette,
                     header,
@@ -1671,39 +1941,43 @@ impl AppShell {
                     let paths = super::home_page::ancestry(&groups);
                     Some(super::home_page::group_path_labels(paths.get(&id), &groups).join(" / "))
                 });
-                let header = div()
-                    .text_sm()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(fg)
-                    .child(if group_id.is_some() {
+                let header = modal_header_title(
+                    if group_id.is_some() {
                         tr(lang, "Rename Group", "重命名分组")
                     } else if parent_id.is_some() {
                         tr(lang, "New Subgroup", "新建子分组")
                     } else {
                         tr(lang, "New Host Group", "新建主机分组")
-                    });
+                    },
+                    &palette,
+                );
 
                 let body = v_flex()
                     .w_full()
                     .min_w_0()
-                    .gap(px(8.0))
+                    .gap(px(SPACE_2))
                     .when_some(parent_name, |el, name| {
                         el.child(
                             div()
-                                .text_xs()
+                                .text_size(palette.font_caption())
                                 .text_color(palette.text_muted)
                                 .child(format!("{}: {name}", tr(lang, "Parent group", "上级分组"))),
                         )
                     })
                     .child(small_input(name_input))
                     .when_some(error.clone(), |el, msg| {
-                        el.child(div().text_xs().text_color(palette.danger_fg).child(msg))
+                        el.child(
+                            div()
+                                .text_size(palette.font_caption())
+                                .text_color(palette.danger_fg)
+                                .child(msg),
+                        )
                     });
 
                 let footer = h_flex()
                     .w_full()
                     .justify_end()
-                    .gap(px(8.0))
+                    .gap(px(SPACE_2))
                     .child(
                         Button::new("group-editor-cancel")
                             .ghost()
@@ -1730,7 +2004,7 @@ impl AppShell {
 
                 modal_shell(
                     "modal-group-editor-scroll",
-                    px(360.0),
+                    px(MODAL_WIDTH_SM_PX),
                     viewport,
                     &palette,
                     header,
@@ -1745,23 +2019,61 @@ impl AppShell {
                 group_name,
             } => {
                 let id = *group_id;
-                let header = div()
-                    .text_sm()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(fg)
-                    .child(tr(lang, "Delete Group?", "删除分组？"));
+                let header = h_flex()
+                    .w_full()
+                    .min_w_0()
+                    .items_center()
+                    .gap(px(SPACE_2))
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .size(px(22.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(palette.radius_badge())
+                            .bg(palette.danger_bg)
+                            .child(
+                                Icon::new(IconName::TriangleAlert)
+                                    .xsmall()
+                                    .text_color(palette.danger_fg),
+                            ),
+                    )
+                    .child(modal_header_title(
+                        tr(lang, "Delete Group", "删除分组"),
+                        &palette,
+                    ));
                 let body = v_flex()
-                    .gap(px(8.0))
-                    .child(div().text_sm().child(group_name.clone()))
-                    .child(div().text_xs().text_color(palette.text_muted).child(tr(
-                        lang,
-                        "Hosts and subgroups will move to the parent group, or to the top level if there is no parent. Hosts will not be deleted.",
-                        "主机和子分组会移到上级分组；没有上级时移到根目录。主机不会被删除。",
-                    )));
+                    .w_full()
+                    .min_w_0()
+                    .gap(px(SPACE_2))
+                    .child(
+                        div()
+                            .w_full()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(palette.font_item())
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(fg)
+                            .child(group_name.clone()),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .min_w_0()
+                            .text_size(palette.font_caption())
+                            .line_height(palette.style.line_height(17.5))
+                            .text_color(palette.text_muted)
+                            .child(tr(
+                                lang,
+                                "Hosts and subgroups will move to the parent group, or to the top level if there is no parent. Hosts will not be deleted.",
+                                "主机和子分组会移到上级分组；没有上级时移到根目录。主机不会被删除。",
+                            )),
+                    );
                 let footer = h_flex()
                     .w_full()
                     .justify_end()
-                    .gap(px(8.0))
+                    .gap(px(SPACE_2))
                     .child(
                         Button::new("del-group-cancel")
                             .ghost()
@@ -1815,7 +2127,7 @@ impl AppShell {
                     .into_any_element();
                 modal_shell(
                     "modal-confirm-delete-group-scroll",
-                    px(400.0),
+                    px(MODAL_WIDTH_SM_PX),
                     viewport,
                     &palette,
                     header,
@@ -1827,11 +2139,12 @@ impl AppShell {
 
             ActiveModal::TabColor { session_id } => {
                 let id = *session_id;
-                let header = div()
-                    .text_sm()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(fg)
-                    .child(tr(lang, "Tab Color", "标签颜色"));
+                let current_color = self
+                    .registry
+                    .get(id)
+                    .and_then(|handle| handle.metadata().tab_color)
+                    .map(|c| (c.r, c.g, c.b));
+                let header = modal_header_title(tr(lang, "Tab Color", "标签颜色"), &palette);
                 let colors = [
                     (None, tr(lang, "None", "无标记")),
                     (Some(0xD55757), tr(lang, "Red", "红色")),
@@ -1840,36 +2153,109 @@ impl AppShell {
                     (Some(0x517FCB), tr(lang, "Blue", "蓝色")),
                     (Some(0x9663BA), tr(lang, "Purple", "紫色")),
                 ];
-                let body =
-                    h_flex()
-                        .flex_wrap()
-                        .gap(px(6.0))
-                        .children(
-                            colors
-                                .into_iter()
-                                .enumerate()
-                                .map(|(index, (color, label))| {
-                                    Button::new(("tab-color-option", index))
-                                        .outline()
-                                        .small()
-                                        .label(label)
-                                        .on_click(cx.listener(move |this, _, window, cx| {
-                                            let _ = this.registry.update_metadata(id, |meta| {
-                                                meta.tab_color =
-                                                    color.map(pipit_core::RgbColor::from_hex)
-                                            });
-                                            this.dismiss_modal(window, cx);
-                                        }))
-                                }),
-                        );
+                let hover_bg = palette.hover;
+                let active_bg = palette.active_pill;
+                let accent_border = palette.accent_line;
+                let accent_ink = palette.accent_ink(palette.popover.blend(palette.active_pill));
+                let body = h_flex().flex_wrap().gap(px(SPACE_2)).children(
+                    colors
+                        .into_iter()
+                        .enumerate()
+                        .map(|(index, (color, label))| {
+                            let rgb_tuple = color
+                                .map(pipit_core::RgbColor::from_hex)
+                                .map(|c| (c.r, c.g, c.b));
+                            let selected = current_color == rgb_tuple;
+                            h_flex()
+                                .id(("tab-color-option", index))
+                                .role(Role::Button)
+                                .aria_label(label)
+                                .h(palette.style.control_h_sm())
+                                .px(px(SPACE_3))
+                                .gap(px(SPACE_2))
+                                .items_center()
+                                .rounded(palette.radius_control())
+                                .border_1()
+                                .border_color(if selected {
+                                    accent_border
+                                } else {
+                                    palette.border_subtle
+                                })
+                                .bg(if selected {
+                                    active_bg
+                                } else {
+                                    palette.bg_2
+                                })
+                                .cursor_pointer()
+                                .hover(move |s| {
+                                    if selected {
+                                        s.bg(active_bg)
+                                    } else {
+                                        s.bg(hover_bg)
+                                    }
+                                })
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    let _ = this.registry.update_metadata(id, |meta| {
+                                        meta.tab_color =
+                                            color.map(pipit_core::RgbColor::from_hex)
+                                    });
+                                    this.dismiss_modal(window, cx);
+                                }))
+                                .child(match color {
+                                    Some(hex) => div()
+                                        .size(px(12.0))
+                                        .flex_shrink_0()
+                                        .rounded_full()
+                                        .bg(rgb(hex)),
+                                    None => div()
+                                        .size(px(12.0))
+                                        .flex_shrink_0()
+                                        .rounded_full()
+                                        .border_1()
+                                        .border_color(palette.border_strong),
+                                })
+                                .child(
+                                    div()
+                                        .text_size(palette.font_item())
+                                        .font_weight(if selected {
+                                            FontWeight::SEMIBOLD
+                                        } else {
+                                            FontWeight::NORMAL
+                                        })
+                                        .text_color(fg)
+                                        .child(label),
+                                )
+                                .when(selected, |el| {
+                                    el.child(
+                                        Icon::new(IconName::Check)
+                                            .xsmall()
+                                            .flex_shrink_0()
+                                            .text_color(accent_ink),
+                                    )
+                                })
+                        }),
+                );
+                let footer = h_flex()
+                    .w_full()
+                    .justify_end()
+                    .child(
+                        Button::new("tab-color-cancel")
+                            .ghost()
+                            .small()
+                            .label(tr(lang, "Cancel", "取消"))
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.dismiss_modal(window, cx)),
+                            ),
+                    )
+                    .into_any_element();
                 modal_shell(
                     "tab-color-scroll",
-                    px(420.0),
+                    px(MODAL_WIDTH_SM_PX),
                     viewport,
                     &palette,
                     header,
                     body,
-                    None,
+                    Some(footer),
                 )
                 .into_any_element()
             }
@@ -1888,26 +2274,17 @@ impl AppShell {
                     .child(
                         h_flex()
                             .min_w_0()
-                            .gap(px(8.0))
+                            .gap(px(SPACE_2))
                             .items_center()
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(palette.text_primary)
-                                    .child(tr(lang, "Move Hosts", "移动主机")),
-                            )
-                            .child(
-                                div()
-                                    .flex_shrink_0()
-                                    .px(px(7.0))
-                                    .py(px(2.0))
-                                    .rounded(palette.radius_badge())
-                                    .bg(palette.border_hairline)
-                                    .text_size(palette.font_caption())
-                                    .text_color(palette.text_secondary)
-                                    .child(ids.len().to_string()),
-                            ),
+                            .child(modal_header_title(
+                                tr(lang, "Move Hosts", "移动主机"),
+                                &palette,
+                            ))
+                            .child(status_chip(
+                                ids.len().to_string(),
+                                StatusChip::Neutral,
+                                &palette,
+                            )),
                     )
                     .child(
                         div()
@@ -1961,10 +2338,10 @@ impl AppShell {
                 let body = v_flex()
                     .w_full()
                     .min_w_0()
-                    .gap(px(10.0))
+                    .gap(px(SPACE_2))
                     .child(
                         div()
-                            .text_xs()
+                            .text_size(palette.font_caption())
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(palette.text_secondary)
                             .child(tr(lang, "Destination", "目标分组")),
@@ -1975,10 +2352,8 @@ impl AppShell {
                     .justify_end()
                     .child(
                         Button::new("move-hosts-cancel")
-                            .outline()
+                            .ghost()
                             .small()
-                            .h(px(32.0))
-                            .rounded(palette.radius_control())
                             .label(tr(lang, "Cancel", "取消"))
                             .on_click(
                                 cx.listener(|this, _, window, cx| this.dismiss_modal(window, cx)),
@@ -1987,7 +2362,7 @@ impl AppShell {
                     .into_any_element();
                 modal_shell(
                     "move-hosts-scroll",
-                    px(440.0),
+                    px(MODAL_WIDTH_MD_PX),
                     viewport,
                     &palette,
                     header,
@@ -2010,41 +2385,51 @@ impl AppShell {
                 secret_input,
                 ..
             } => {
-                let heading = match request.kind {
-                    AuthPromptKind::Password => format!(
-                        "{} {}@{}:{}",
-                        tr(lang, "Password for", "输入密码："),
-                        request.username,
-                        request.host,
-                        request.port
+                let (heading, submit_label) = match request.kind {
+                    AuthPromptKind::Password => (
+                        tr(lang, "Enter SSH Password", "输入 SSH 密码"),
+                        tr(lang, "Connect", "连接"),
                     ),
-                    AuthPromptKind::KeyPassphrase => {
-                        tr(lang, "SSH Private Key Passphrase", "输入 SSH 私钥口令").to_string()
-                    }
-                    AuthPromptKind::KeyboardInteractive => format!(
-                        "{} {}@{}:{}",
-                        tr(lang, "SSH verification for", "SSH 验证"),
-                        request.username,
-                        request.host,
-                        request.port,
+                    AuthPromptKind::KeyPassphrase => (
+                        tr(lang, "SSH Private Key Passphrase", "输入 SSH 私钥口令"),
+                        tr(lang, "Unlock", "解锁"),
+                    ),
+                    AuthPromptKind::KeyboardInteractive => (
+                        tr(lang, "SSH Verification", "SSH 身份验证"),
+                        tr(lang, "Verify", "验证"),
                     ),
                 };
-                let header = div()
-                    .w_full()
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .truncate()
-                    .text_sm()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(fg)
-                    .child(heading);
+                let target = format!("{}@{}:{}", request.username, request.host, request.port);
+                let header = modal_header_title(heading, &palette);
 
-                let body = small_input(secret_input).mask_toggle();
+                let body = v_flex()
+                    .w_full()
+                    .min_w_0()
+                    .gap(px(SPACE_2))
+                    .child(
+                        div()
+                            .w_full()
+                            .min_w_0()
+                            .px(px(SPACE_2))
+                            .py(px(6.0))
+                            .rounded(palette.radius_control())
+                            .bg(palette.bg_2)
+                            .border_1()
+                            .border_color(palette.border_hairline)
+                            .id("auth-prompt-target-scroll")
+                            .overflow_x_scroll()
+                            .whitespace_nowrap()
+                            .font_family(ui_mono_font())
+                            .text_size(palette.font_caption())
+                            .text_color(palette.text_secondary)
+                            .child(target),
+                    )
+                    .child(small_input(secret_input).mask_toggle());
 
                 let footer = h_flex()
                     .w_full()
                     .justify_end()
-                    .gap(px(8.0))
+                    .gap(px(SPACE_2))
                     .child(
                         Button::new("auth-prompt-cancel")
                             .ghost()
@@ -2058,7 +2443,7 @@ impl AppShell {
                         Button::new("auth-prompt-submit")
                             .primary()
                             .small()
-                            .label(tr(lang, "Connect", "连接"))
+                            .label(submit_label)
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.submit_auth_prompt(window, cx);
                             })),
@@ -2067,7 +2452,7 @@ impl AppShell {
 
                 modal_shell(
                     "modal-auth-prompt-scroll",
-                    px(400.0),
+                    px(MODAL_WIDTH_SM_PX),
                     viewport,
                     &palette,
                     header,
@@ -2089,7 +2474,7 @@ impl AppShell {
                 let mut preview = preview_lines.join("\n");
                 if extra > 0 {
                     preview.push_str(&format!(
-                        "\n... (+{extra} {})",
+                        "\n… (+{extra} {})",
                         tr(lang, "more lines", "行未展开")
                     ));
                 }
@@ -2108,7 +2493,7 @@ impl AppShell {
                             .child(
                                 div()
                                     .flex_shrink_0()
-                                    .size(px(20.0))
+                                    .size(px(22.0))
                                     .flex()
                                     .items_center()
                                     .justify_center()
@@ -2120,30 +2505,18 @@ impl AppShell {
                                             .text_color(palette.warning_fg),
                                     ),
                             )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .whitespace_nowrap()
-                                    .truncate()
-                                    .text_size(px(FONT_ITEM_PX))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(palette.warning_fg)
-                                    .child(if lang.is_zh() {
-                                        format!("确认多行粘贴（共 {line_count} 行）")
-                                    } else {
-                                        format!("Confirm Multi-Line Paste ({line_count} lines)")
-                                    }),
-                            )
-                            .child(status_chip(
-                                format!("{line_count}"),
-                                StatusChip::Warn,
+                            .child(modal_header_title(
+                                if lang.is_zh() {
+                                    format!("确认多行粘贴（共 {line_count} 行）")
+                                } else {
+                                    format!("Confirm Multi-Line Paste ({line_count} lines)")
+                                },
                                 &palette,
                             )),
                     )
                     .child(
                         div()
-                            .text_size(px(FONT_CAPTION_PX))
+                            .text_size(palette.font_caption())
                             .text_color(muted)
                             .child(tr(
                                 lang,
@@ -2162,21 +2535,22 @@ impl AppShell {
                             .w_full()
                             .max_h(px(190.0))
                             .overflow_y_scroll()
-                            .overflow_x_hidden()
+                            .overflow_x_scroll()
                             .p(px(SPACE_3))
                             .rounded(palette.radius_control())
                             .bg(palette.canvas)
                             .border_1()
                             .border_color(border)
                             .font_family(ui_mono_font())
-                            .text_size(px(FONT_CAPTION_PX))
+                            .text_size(palette.font_caption())
+                            .line_height(palette.style.line_height(17.5))
                             .text_color(fg)
                             .child(preview),
                     )
                     .child(
                         div()
-                            .text_size(px(FONT_MICRO_PX))
-                            .text_color(palette.text_faint)
+                            .text_size(palette.font_caption())
+                            .text_color(palette.text_muted)
                             .child(tr(
                                 lang,
                                 "Sending this pastes every line as typed; nothing is auto-run by Pipit.",
@@ -2198,7 +2572,7 @@ impl AppShell {
                             .child(kbd_cap("ESC", false, &palette))
                             .child(
                                 div()
-                                    .text_size(px(FONT_CAPTION_PX))
+                                    .text_size(palette.font_caption())
                                     .text_color(muted)
                                     .child(tr(lang, "cancels", "取消")),
                             ),
@@ -2236,18 +2610,20 @@ impl AppShell {
 
                 modal_shell(
                     "modal-multiline-paste-scroll",
-                    px(480.0),
+                    px(MODAL_WIDTH_MD_PX),
                     viewport,
                     &palette,
                     header,
                     body,
                     Some(footer),
                 )
-                .border_color(palette.warning_dot)
+                .border_color(palette.warning_fg.opacity(0.45))
                 .into_any_element()
             }
         };
 
+        let mut scrim = palette.scrim();
+        scrim.a *= progress;
         div()
             .id("pipit-modal-backdrop")
             .absolute()
@@ -2256,12 +2632,7 @@ impl AppShell {
             .items_center()
             .justify_center()
             .p(px(16.0))
-            .bg(Rgba {
-                r: 0.0,
-                g: 0.0,
-                b: 0.0,
-                a: 0.52 * progress,
-            })
+            .bg(scrim)
             .when(active, |el| {
                 el.occlude().on_mouse_down(
                     MouseButton::Left,
@@ -2293,23 +2664,25 @@ impl AppShell {
     ) -> AnyElement {
         let palette = UiSemanticPalette::current(cx);
         let lang = self.lang();
-        let fg = palette.text_primary;
         let muted = palette.text_muted;
 
         let header = v_flex()
             .gap(px(2.0))
+            .child(modal_header_title(
+                tr(lang, "Set Master Password", "设置主密码"),
+                &palette,
+            ))
             .child(
                 div()
-                    .text_sm()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(fg)
-                    .child(tr(lang, "Set Master Password", "设置主密码")),
-            )
-            .child(div().text_xs().text_color(muted).child(tr(
-                lang,
-                "At least 6 characters; 12+ mixed recommended. Protected with Argon2id + AES-256-GCM envelope encryption.",
-                "至少 6 位，建议使用 12 位以上组合；使用 Argon2id + AES-256-GCM 信封加密保护。",
-            )));
+                    .text_size(palette.font_caption())
+                    .line_height(palette.style.line_height(17.5))
+                    .text_color(muted)
+                    .child(tr(
+                        lang,
+                        "At least 6 characters; 12+ mixed recommended. Protected with Argon2id + AES-256-GCM envelope encryption.",
+                        "至少 6 位，建议使用 12 位以上组合；使用 Argon2id + AES-256-GCM 信封加密保护。",
+                    )),
+            );
 
         let body = v_flex()
             .w_full()
@@ -2326,13 +2699,18 @@ impl AppShell {
                     .disabled(self.vault_auth_attempt.is_some()),
             )
             .when_some(error.clone(), |el, msg| {
-                el.child(div().text_xs().text_color(palette.danger_fg).child(msg))
+                el.child(
+                    div()
+                        .text_size(palette.font_caption())
+                        .text_color(palette.danger_fg)
+                        .child(msg),
+                )
             });
 
         let footer = h_flex()
             .w_full()
             .justify_end()
-            .gap(px(8.0))
+            .gap(px(SPACE_2))
             .child(
                 Button::new("vault-setup-cancel")
                     .ghost()
@@ -2347,7 +2725,7 @@ impl AppShell {
                     .primary()
                     .small()
                     .disabled(self.vault_auth_attempt.is_some())
-                    .label(tr(lang, "Set Master Password", "设置主密码"))
+                    .label(tr(lang, "Set Master Password", "设置密码"))
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.submit_vault_password(VaultPasswordEntry::Setup, window, cx);
                     })),
@@ -2356,7 +2734,7 @@ impl AppShell {
 
         modal_shell(
             "modal-vault-setup-scroll",
-            px(400.0),
+            px(MODAL_WIDTH_SM_PX),
             viewport,
             &palette,
             header,
@@ -2377,6 +2755,8 @@ impl AppShell {
         let fg = palette.text_primary;
         let muted = palette.text_muted;
         let hover_bg = palette.hover;
+        let active_pill = palette.active_pill;
+        let accent_ink = palette.accent_ink(palette.popover.blend(palette.accent_soft));
 
         let q = query_input.read(cx).value().trim().to_lowercase();
         let commands: Vec<_> = PaletteCommand::ALL
@@ -2411,7 +2791,7 @@ impl AppShell {
                 h_flex()
                     .w_full()
                     .min_w_0()
-                    .h(px(40.0))
+                    .h(px(36.0))
                     .gap(px(SPACE_2))
                     .justify_between()
                     .items_center()
@@ -2424,7 +2804,7 @@ impl AppShell {
                             .child(
                                 div()
                                     .flex_shrink_0()
-                                    .size(px(20.0))
+                                    .size(px(22.0))
                                     .flex()
                                     .items_center()
                                     .justify_center()
@@ -2433,37 +2813,24 @@ impl AppShell {
                                     .child(
                                         Icon::new(IconName::Search)
                                             .xsmall()
-                                            .text_color(palette.accent),
+                                            .text_color(accent_ink),
                                     ),
                             )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .whitespace_nowrap()
-                                    .truncate()
-                                    .text_size(px(FONT_CAPTION_PX))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(muted)
-                                    .child(tr(lang, "COMMAND PALETTE", "命令面板")),
-                            ),
-                    )
-                    .child(
-                        h_flex()
-                            .flex_shrink_0()
-                            .items_center()
-                            .gap(px(SPACE_1))
-                            .child(kbd_cap(
-                                shortcut_label("⌘⇧P", "Ctrl+Shift+P"),
-                                false,
+                            .child(modal_header_title(
+                                tr(lang, "Command Palette", "命令面板"),
                                 &palette,
-                            ))
-                            .child(kbd_cap("ESC", false, &palette)),
-                    ),
+                            )),
+                    )
+                    .child(kbd_cap(
+                        shortcut_label("⌘⇧P", "Ctrl+Shift+P"),
+                        false,
+                        &palette,
+                    )),
             )
             .child(small_input(query_input).cleanable(true));
 
-        let mut body = v_flex().w_full().min_w_0().gap(px(3.0));
+        let no_commands = commands.is_empty();
+        let mut body = v_flex().w_full().min_w_0().gap(px(SPACE_1));
         if commands.is_empty() && snippets.is_empty() {
             let q_input = query_input.clone();
             body = body.child(
@@ -2473,12 +2840,17 @@ impl AppShell {
                     .py(px(14.0))
                     .justify_between()
                     .items_center()
-                    .gap(px(8.0))
-                    .child(div().text_xs().text_color(muted).child(tr(
-                        lang,
-                        "No matching commands found.",
-                        "未找到匹配的命令。",
-                    )))
+                    .gap(px(SPACE_2))
+                    .child(
+                        div()
+                            .text_size(palette.font_caption())
+                            .text_color(muted)
+                            .child(tr(
+                                lang,
+                                "No matching commands found.",
+                                "未找到匹配的命令。",
+                            )),
+                    )
                     .child(
                         Button::new("pal-clear-query")
                             .outline()
@@ -2495,80 +2867,145 @@ impl AppShell {
                     ),
             );
         }
-        for (cmd, en, zh, shortcut) in commands {
-            let display_label = tr(lang, en, zh);
+        if !commands.is_empty() {
             body = body.child(
-                h_flex()
-                    .id(SharedString::from(format!("pal-cmd-{en}")))
-                    .w_full()
-                    .min_w_0()
-                    .flex_shrink_0()
-                    .overflow_hidden()
-                    .gap(px(SPACE_2))
-                    .px(px(SPACE_2))
-                    .py(px(SPACE_2))
-                    .rounded(palette.radius_control())
-                    .justify_between()
-                    .items_center()
-                    .cursor_pointer()
-                    .hover(move |s| s.bg(hover_bg))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.dismiss_modal(window, cx);
-                        this.execute_palette_command(cmd, window, cx);
-                    }))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .truncate()
-                            .text_size(px(FONT_ITEM_PX))
-                            .text_color(fg)
-                            .child(display_label),
-                    )
-                    .when(!shortcut.is_empty(), |el| {
-                        el.child(kbd_cap(shortcut, false, &palette))
-                    }),
+                div().pt(px(SPACE_1)).pb(px(2.0)).child(section_header_rule(
+                    tr(lang, "Commands", "命令"),
+                    commands.len(),
+                    &palette,
+                )),
             );
+            for (idx, (cmd, en, zh, shortcut)) in commands.into_iter().enumerate() {
+                let display_label = tr(lang, en, zh);
+                let is_focused = idx == 0;
+                body = body.child(
+                    h_flex()
+                        .id(SharedString::from(format!("pal-cmd-{en}")))
+                        .w_full()
+                        .min_w_0()
+                        .flex_shrink_0()
+                        .overflow_hidden()
+                        .gap(px(SPACE_2))
+                        .px(px(SPACE_2))
+                        .py(px(SPACE_2))
+                        .rounded(palette.radius_control())
+                        .justify_between()
+                        .items_center()
+                        .cursor_pointer()
+                        .bg(if is_focused {
+                            active_pill
+                        } else {
+                            transparent_black()
+                        })
+                        .hover(move |s| {
+                            if is_focused {
+                                s.bg(active_pill)
+                            } else {
+                                s.bg(hover_bg)
+                            }
+                        })
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.dismiss_modal(window, cx);
+                            this.execute_palette_command(cmd, window, cx);
+                        }))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .truncate()
+                                .text_size(palette.font_item())
+                                .font_weight(if is_focused {
+                                    FontWeight::MEDIUM
+                                } else {
+                                    FontWeight::NORMAL
+                                })
+                                .text_color(fg)
+                                .child(display_label),
+                        )
+                        .when(!shortcut.is_empty(), |el| {
+                            el.child(kbd_cap(shortcut, false, &palette))
+                        }),
+                );
+            }
         }
 
-        for snippet in snippets {
-            let id = snippet.meta.id;
-            let trigger = snippet.trigger.clone().unwrap_or_default();
+        if !snippets.is_empty() {
             body = body.child(
-                h_flex()
-                    .id(SharedString::from(format!("pal-snippet-{id}")))
-                    .w_full()
-                    .min_w_0()
-                    .gap(px(SPACE_2))
-                    .px(px(SPACE_2))
-                    .py(px(SPACE_2))
-                    .rounded(palette.radius_control())
-                    .justify_between()
-                    .items_center()
-                    .cursor_pointer()
-                    .hover(move |s| s.bg(hover_bg))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_size(px(FONT_ITEM_PX))
-                            .text_color(fg)
-                            .child(snippet.name),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(FONT_CAPTION_PX))
-                            .text_color(muted)
-                            .child(trigger),
-                    )
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.dismiss_modal(window, cx);
-                        this.show_snippets_library(cx);
-                        this.select_snippet(id, window, cx);
-                    })),
+                div().pt(px(SPACE_2)).pb(px(2.0)).child(section_header_rule(
+                    tr(lang, "Snippets", "快捷片段"),
+                    snippets.len(),
+                    &palette,
+                )),
             );
+            for (idx, snippet) in snippets.into_iter().enumerate() {
+                let id = snippet.meta.id;
+                let trigger = snippet.trigger.clone().unwrap_or_default();
+                let is_focused = no_commands && idx == 0;
+                body = body.child(
+                    h_flex()
+                        .id(SharedString::from(format!("pal-snippet-{id}")))
+                        .w_full()
+                        .min_w_0()
+                        .gap(px(SPACE_2))
+                        .px(px(SPACE_2))
+                        .py(px(SPACE_2))
+                        .rounded(palette.radius_control())
+                        .justify_between()
+                        .items_center()
+                        .cursor_pointer()
+                        .bg(if is_focused {
+                            active_pill
+                        } else {
+                            transparent_black()
+                        })
+                        .hover(move |s| {
+                            if is_focused {
+                                s.bg(active_pill)
+                            } else {
+                                s.bg(hover_bg)
+                            }
+                        })
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .truncate()
+                                .text_size(palette.font_item())
+                                .font_weight(if is_focused {
+                                    FontWeight::MEDIUM
+                                } else {
+                                    FontWeight::NORMAL
+                                })
+                                .text_color(fg)
+                                .child(snippet.name),
+                        )
+                        .when(!trigger.is_empty(), |row| {
+                            row.child(
+                                div()
+                                    .flex_shrink_0()
+                                    .px(px(6.0))
+                                    .py(px(2.0))
+                                    .rounded(palette.radius_badge())
+                                    .bg(palette.bg_4)
+                                    .border_1()
+                                    .border_color(palette.border_hairline)
+                                    .font_family(ui_mono_font())
+                                    .text_size(palette.font_micro())
+                                    .text_color(palette.text_secondary)
+                                    .child(trigger),
+                            )
+                        })
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.dismiss_modal(window, cx);
+                            this.show_snippets_library(cx);
+                            this.select_snippet(id, window, cx);
+                        })),
+                );
+            }
         }
 
         let footer = h_flex()
@@ -2585,23 +3022,29 @@ impl AppShell {
                     .child(kbd_cap("↵", false, &palette))
                     .child(
                         div()
-                            .text_size(px(FONT_CAPTION_PX))
+                            .text_size(palette.font_caption())
                             .text_color(muted)
                             .child(tr(lang, "Run command", "执行命令")),
                     ),
             )
             .child(
-                div()
+                h_flex()
                     .flex_shrink_0()
-                    .text_size(px(FONT_CAPTION_PX))
-                    .text_color(palette.text_faint)
-                    .child(tr(lang, "Esc closes", "Esc 关闭")),
+                    .items_center()
+                    .gap(px(SPACE_1))
+                    .child(kbd_cap("ESC", false, &palette))
+                    .child(
+                        div()
+                            .text_size(palette.font_caption())
+                            .text_color(palette.text_muted)
+                            .child(tr(lang, "Close", "关闭")),
+                    ),
             )
             .into_any_element();
 
         modal_shell(
             "modal-command-palette-scroll",
-            px(560.0),
+            px(MODAL_WIDTH_LG_PX),
             viewport,
             &palette,
             header,
@@ -2624,7 +3067,16 @@ impl AppShell {
         let mismatch = matches!(challenge, HostKeyChallenge::Mismatch { .. });
         let can_save = !test_only && self.vault.status() == VaultStatus::Unlocked;
 
-        let (title, accent_fg, accent_bg, details, fingerprint, trust_label) = match challenge {
+        let (
+            title,
+            accent_fg,
+            accent_bg,
+            host_addr,
+            key_type,
+            expected_fp,
+            fingerprint,
+            trust_label,
+        ) = match challenge {
             HostKeyChallenge::Unknown {
                 host,
                 port,
@@ -2637,18 +3089,16 @@ impl AppShell {
                     "Verify SSH Host Key (First Connection)",
                     "验证 SSH 主机密钥（首次连接）",
                 ),
-                palette.info_fg,
-                palette.info_bg,
-                format!(
-                    "{}: {host}:{port}\n{}: {key_type}",
-                    tr(lang, "Host", "主机"),
-                    tr(lang, "Algorithm", "算法")
-                ),
+                palette.accent_ink(palette.popover.blend(palette.accent_soft)),
+                palette.accent_soft,
+                format!("{host}:{port}"),
+                key_type.clone(),
+                None,
                 fingerprint_sha256.clone(),
                 if can_save {
-                    tr(lang, "Trust & Save", "信任并保存")
+                    tr(lang, "Trust & Save", "信任保存")
                 } else {
-                    tr(lang, "Trust Once", "仅信任本次")
+                    tr(lang, "Trust Once", "本次信任")
                 },
             ),
             HostKeyChallenge::Mismatch {
@@ -2661,25 +3111,19 @@ impl AppShell {
             } => (
                 tr(
                     lang,
-                    "WARNING: REMOTE HOST KEY CHANGED!",
-                    "警告：远程主机密钥已发生变更！",
+                    "Remote Host Key Changed",
+                    "远程主机密钥已发生变更",
                 ),
                 palette.danger_fg,
                 palette.danger_bg,
-                format!(
-                    "{}: {host}:{port} ({key_type})\n{}: {expected_fingerprint}\n\n{}",
-                    tr(lang, "Host", "主机"),
-                    tr(lang, "Expected", "预期指纹"),
-                    tr(
-                        lang,
-                        "This could indicate a Man-in-the-Middle attack.",
-                        "这可能意味着存在中间人攻击，请仔细核实。"
-                    )
-                ),
+                format!("{host}:{port}"),
+                key_type.clone(),
+                Some(expected_fingerprint.clone()),
                 received_fingerprint.clone(),
-                tr(lang, "Review Known Hosts", "查看已知主机"),
+                tr(lang, "Review Known Hosts", "已知主机"),
             ),
         };
+        let copy_fp = fingerprint.clone();
 
         let header = v_flex()
             .w_full()
@@ -2694,46 +3138,40 @@ impl AppShell {
                     .child(
                         div()
                             .flex_shrink_0()
-                            .size(px(20.0))
+                            .size(px(22.0))
                             .flex()
                             .items_center()
                             .justify_center()
                             .rounded(palette.radius_badge())
                             .bg(accent_bg)
-                            .child(
+                            .child(if mismatch {
                                 Icon::new(IconName::TriangleAlert)
                                     .xsmall()
-                                    .text_color(accent_fg),
-                            ),
+                                    .text_color(accent_fg)
+                            } else {
+                                Icon::new(LucideIcon::ShieldCheck)
+                                    .xsmall()
+                                    .text_color(accent_fg)
+                            }),
                     )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .whitespace_nowrap()
-                            .truncate()
-                            .text_size(px(FONT_ITEM_PX))
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(accent_fg)
-                            .child(title),
-                    )
+                    .child(modal_header_title(title, &palette).flex_1())
                     .child(status_chip(
                         if mismatch {
-                            tr(lang, "CHANGED", "已变更")
+                            tr(lang, "Changed", "已变更")
                         } else {
-                            tr(lang, "UNKNOWN", "未知")
+                            tr(lang, "Unknown", "未知")
                         },
                         if mismatch {
                             StatusChip::Error
                         } else {
-                            StatusChip::Warn
+                            StatusChip::Accent
                         },
                         &palette,
                     )),
             )
             .child(
                 div()
-                    .text_size(px(FONT_CAPTION_PX))
+                    .text_size(palette.font_caption())
                     .text_color(palette.text_muted)
                     .child(tr(
                         lang,
@@ -2742,54 +3180,120 @@ impl AppShell {
                     )),
             );
 
+        let info_row = |label: &str, value: String| {
+            h_flex()
+                .w_full()
+                .min_w_0()
+                .items_center()
+                .justify_between()
+                .gap(px(SPACE_3))
+                .px(px(SPACE_3))
+                .py(px(SPACE_2))
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .text_size(palette.font_caption())
+                        .text_color(palette.text_muted)
+                        .child(label.to_owned()),
+                )
+                .child(
+                    div()
+                        .id(SharedString::from(format!("modal-detail-value-{label}")))
+                        .min_w_0()
+                        .overflow_x_scroll()
+                        .whitespace_nowrap()
+                        .font_family(ui_mono_font())
+                        .text_size(palette.font_caption())
+                        .text_color(fg)
+                        .child(value),
+                )
+        };
+
         let body = v_flex()
             .w_full()
             .min_w_0()
             .gap(px(SPACE_2))
-            .child(
-                div()
-                    .w_full()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .p(px(SPACE_3))
-                    .rounded(palette.radius_control())
-                    .bg(accent_bg)
-                    .border_1()
-                    .border_color(accent_fg.opacity(0.45))
-                    .font_family(self.settings.font_family.clone())
-                    .text_size(px(FONT_CAPTION_PX))
-                    .text_color(fg)
-                    .whitespace_normal()
-                    .child(details.clone()),
-            )
-            .child(
-                inset_group_card(&palette).child(
-                    h_flex()
+            .when(mismatch, |col| {
+                col.child(
+                    div()
                         .w_full()
                         .min_w_0()
-                        .items_center()
-                        .gap(px(SPACE_2))
-                        .px(px(SPACE_3))
-                        .py(px(SPACE_2))
-                        .child(
-                            div()
-                                .flex_shrink_0()
-                                .text_size(px(FONT_CAPTION_PX))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(palette.text_muted)
-                                .child(tr(lang, "SHA-256", "SHA-256")),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .overflow_hidden()
-                                .font_family(ui_mono_font())
-                                .text_size(px(FONT_MICRO_PX))
-                                .text_color(palette.text_secondary)
-                                .child(fingerprint),
-                        ),
-                ),
+                        .p(px(SPACE_3))
+                        .rounded(palette.radius_control())
+                        .bg(accent_bg)
+                        .border_1()
+                        .border_color(accent_fg.opacity(0.45))
+                        .text_size(palette.font_caption())
+                        .line_height(palette.style.line_height(17.5))
+                        .text_color(fg)
+                        .child(tr(
+                            lang,
+                            "This could indicate a Man-in-the-Middle attack. Verify the key change with your server administrator.",
+                            "这可能意味着存在中间人攻击，请与服务器管理员核实密钥变更。",
+                        )),
+                )
+            })
+            .child(
+                inset_group_card(&palette)
+                    .child(info_row(tr(lang, "Host", "主机"), host_addr))
+                    .child(inset_group_divider(&palette))
+                    .child(info_row(tr(lang, "Algorithm", "算法"), key_type))
+                    .when_some(expected_fp, |card, expected| {
+                        card.child(inset_group_divider(&palette))
+                            .child(info_row(tr(lang, "Expected", "预期指纹"), expected))
+                    })
+                    .child(inset_group_divider(&palette))
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .min_w_0()
+                            .items_center()
+                            .gap(px(SPACE_2))
+                            .px(px(SPACE_3))
+                            .py(px(SPACE_2))
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .text_size(palette.font_caption())
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(palette.text_muted)
+                                    .child("SHA-256"),
+                            )
+                            .child(
+                                div()
+                                    .id("host-key-fingerprint-scroll")
+                                    .flex_1()
+                                    .min_w_0()
+                                    .overflow_x_scroll()
+                                    .whitespace_nowrap()
+                                    .font_family(ui_mono_font())
+                                    .text_size(palette.font_micro())
+                                    .text_color(palette.text_secondary)
+                                    .child(fingerprint),
+                            )
+                            .child(
+                                Button::new("hk-copy-fp")
+                                    .ghost()
+                                    .xsmall()
+                                    .flex_shrink_0()
+                                    .icon(IconName::Copy)
+                                    .tooltip(tr(lang, "Copy Fingerprint", "复制指纹"))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        cx.write_to_clipboard(ClipboardItem::new_string(
+                                            copy_fp.clone(),
+                                        ));
+                                        this.toast_message = Some(
+                                            tr(
+                                                this.lang(),
+                                                "Fingerprint copied",
+                                                "已复制指纹",
+                                            )
+                                            .into(),
+                                        );
+                                        cx.notify();
+                                    })),
+                            ),
+                    ),
             );
 
         let footer = h_flex()
@@ -2839,14 +3343,14 @@ impl AppShell {
 
         modal_shell(
             "modal-host-key-scroll",
-            px(490.0),
+            px(MODAL_WIDTH_MD_PX),
             viewport,
             &palette,
             header,
             body,
             Some(footer),
         )
-        .border_color(accent_fg)
+        .border_color(accent_fg.opacity(0.45))
         .into_any_element()
     }
 
@@ -2926,15 +3430,15 @@ fn move_host_destination_row(
 ) -> impl IntoElement {
     let label = label.into();
     let hover = palette.hover;
-    let accent = palette.accent;
+    let accent = palette.accent_ink(palette.card);
     h_flex()
         .id(id)
         .w_full()
         .min_w_0()
-        .h(px(42.0))
+        .h(palette.style.row_height(42.0, 34.0))
         .pl(px(10.0 + depth as f32 * 18.0))
         .pr(px(10.0))
-        .gap(px(8.0))
+        .gap(px(SPACE_2))
         .items_center()
         .cursor_pointer()
         .focusable()
@@ -2949,7 +3453,7 @@ fn move_host_destination_row(
             Icon::new(icon)
                 .size(px(15.0))
                 .flex_shrink_0()
-                .text_color(palette.accent),
+                .text_color(accent),
         )
         .child(
             div()
@@ -3002,6 +3506,7 @@ mod context_menu_tests {
 
     use super::{ActiveContextMenu, ActiveModal, AppShell};
     use crate::themes::ThemeRegistry;
+    use crate::ui_kit::{ConfirmAction, ConfirmTone};
 
     #[gpui_kit::test]
     fn host_menu_triggers_use_sftp_layout_and_keep_actions_clickable(cx: &mut TestAppContext) {
@@ -3012,7 +3517,12 @@ mod context_menu_tests {
             .unwrap();
         let dir = tempfile::tempdir().unwrap();
         let settings = Arc::new(SettingsStore::open(dir.path().join("settings.json")));
-        settings.update(|s| s.reduce_motion = true).unwrap();
+        settings
+            .update(|s| {
+                s.reduce_motion = true;
+                s.vault_security.workspace_lock_enabled = false;
+            })
+            .unwrap();
         let vault = Arc::new(VaultService::open(&dir.path().join("vault.db")).unwrap());
         vault.initialize("fixture password").unwrap();
         let host = vault
@@ -3108,5 +3618,82 @@ mod context_menu_tests {
                 window.press("escape", cx);
             });
         }
+    }
+
+    #[gpui_kit::test]
+    fn themed_confirmation_prompt_handles_click_enter_and_escape(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let settings = Arc::new(SettingsStore::open(dir.path().join("settings.json")));
+        settings.update(|s| s.reduce_motion = true).unwrap();
+        let vault = Arc::new(VaultService::open(&dir.path().join("vault.db")).unwrap());
+        vault.initialize("fixture password").unwrap();
+        let (handle, shell) = cx.update(|cx| {
+            let options = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                    point(px(0.), px(0.)),
+                    size(px(1200.), px(520.)),
+                ))),
+                ..Default::default()
+            };
+            gpui_kit::open_window(options, cx, |window, cx| {
+                cx.new(|cx| {
+                    AppShell::new(
+                        Arc::new(SessionRegistry::new()),
+                        vault,
+                        settings,
+                        Arc::new(RwLock::new(ThemeRegistry::new())),
+                        runtime.handle().clone(),
+                        window,
+                        cx,
+                    )
+                })
+            })
+            .unwrap()
+        });
+        let mut visual = VisualTestContext::from_window(handle, cx);
+        let request = |visual: &mut VisualTestContext| {
+            visual.update(|window, cx| {
+                let receiver = shell.update(cx, |shell, cx| {
+                    shell.request_confirmation(
+                        ConfirmAction::new(
+                            "Delete fixture?",
+                            "Delete",
+                            ConfirmTone::Danger,
+                        )
+                        .message("This action cannot be undone."),
+                        cx,
+                    )
+                });
+                window.render_frame(cx);
+                receiver
+            })
+        };
+
+        let answer = request(&mut visual);
+        visual.update(|_, cx| {
+            assert!(matches!(
+                shell.read(cx).active_modal,
+                Some(ActiveModal::ConfirmPrompt { .. })
+            ));
+        });
+        visual.update(|window, cx| window.click("confirm-prompt-accept", cx));
+        assert_eq!(runtime.block_on(answer).unwrap(), true);
+        visual.update(|window, cx| {
+            window.render_frame(cx);
+            assert!(shell.read(cx).active_modal.is_none());
+        });
+
+        let answer = request(&mut visual);
+        visual.update(|window, cx| window.press("enter", cx));
+        assert_eq!(runtime.block_on(answer).unwrap(), true);
+
+        let answer = request(&mut visual);
+        visual.update(|window, cx| window.press("escape", cx));
+        assert_eq!(runtime.block_on(answer).unwrap(), false);
     }
 }

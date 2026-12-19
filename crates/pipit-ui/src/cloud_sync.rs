@@ -7,7 +7,9 @@ use async_channel::Sender;
 use gpui_kit::{App, Global};
 use parking_lot::RwLock;
 use pipit_core::cloud::{CloudDestination, CloudSyncScope};
-use pipit_core::{SecretText, SettingsEvent, SettingsStore, SyncStatus, VaultEvent, VaultStatus};
+use pipit_core::{
+    ResolvedLanguage, SecretText, SettingsEvent, SettingsStore, SyncStatus, VaultEvent, VaultStatus,
+};
 use pipit_sync::{
     CloudCredentials, ConflictPolicy, Decisions, SyncEngine, SyncError, SyncReport, cloud_remote,
 };
@@ -293,6 +295,25 @@ pub(crate) enum CloudOperationKind {
     Rotate,
 }
 
+/// Localize user-facing cloud sync error messages produced by `cloud_sync` without altering
+/// internal/API English strings checked by unit tests.
+pub(crate) fn localize_cloud_sync_error(message: &str, lang: ResolvedLanguage) -> String {
+    if !lang.is_zh() {
+        return message.to_owned();
+    }
+    match message {
+        "Stored credentials are unreadable" => "无法读取已保存的云端凭据。",
+        "Enter the synchronization passphrase" => "请输入同步加密口令。",
+        "Invalid synchronization passphrase" => "同步加密口令无效。",
+        "The cloud destination changed" => "云同步目标已变更。",
+        "Unlock the workspace before synchronizing" => "请先解锁工作台后再进行同步。",
+        "Cloud synchronization was interrupted" => "云同步操作已中断。",
+        "The legacy cloud configuration changed" => "旧版云同步配置已变更。",
+        other => return other.to_owned(),
+    }
+    .to_owned()
+}
+
 /// Publish results independently of the lifetime of the Preferences window.
 pub(crate) async fn run_cloud_operation(
     shared: Arc<CloudSyncShared>,
@@ -314,6 +335,7 @@ pub(crate) async fn run_cloud_operation(
             "Unlock the workspace before synchronizing".into(),
         ));
     }
+    let is_test = matches!(operation, CloudOperation::Test);
     let is_sync = matches!(
         operation,
         CloudOperation::Sync
@@ -362,7 +384,7 @@ pub(crate) async fn run_cloud_operation(
     {
         match &result {
             Ok((_, report)) if is_sync => shared.record_sync_report(generation, report.clone()),
-            Err(error) => shared.record_sync_error(generation, error.to_string()),
+            Err(error) if !is_test => shared.record_sync_error(generation, error.to_string()),
             _ => {}
         }
     } else if vault.status() != VaultStatus::Unlocked {

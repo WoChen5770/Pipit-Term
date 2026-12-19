@@ -1,21 +1,86 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::base::Placement;
-use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::{Sizable, h_flex, v_flex};
+use gpui_kit::component::button::ButtonVariants;
+use pipit_ui_controls::Button;
+use gpui_kit::component::tooltip::Tooltip;
+use gpui_kit::component::{Icon, Sizable, h_flex, v_flex};
 use gpui_kit::*;
 use pipit_core::{
     CoreError, ProtocolConfig, SessionDestination, SessionId, SessionState, SshHostConfig,
-    TerminalSize, TerminalTransport, VaultStatus, connection_address,
+    TerminalSize, TerminalTransport, connection_address,
 };
 use pipit_terminal::TerminalSession;
-use pipit_transport::{SshAttempt, SshFailure, SshProgress, SshShell, SshStage, SshTransport};
+use pipit_transport::{
+    SshAttempt, SshFailure, SshFailureKind, SshProgress, SshShell, SshStage, SshTransport,
+};
 use uuid::Uuid;
 
 use super::{ActiveModal, AppShell, ShellAsyncMessage, host_editor::HostEditor};
-use crate::i18n::tr;
+use crate::actions::ui_mono_font;
+use crate::design_tokens::{SPACE_1, SPACE_2, SPACE_3};
+use crate::i18n::{session_state_label, tr};
+use crate::ui_kit::truncate_text;
 use crate::ui_theme::UiSemanticPalette;
+use pipit_core::ResolvedLanguage;
+
+pub(super) fn ssh_stage_label(lang: ResolvedLanguage, stage: SshStage) -> &'static str {
+    match stage {
+        SshStage::Dial => tr(lang, "Connecting", "正在建立连接"),
+        SshStage::Forward => tr(lang, "Jump-host forwarding", "跳板转发"),
+        SshStage::VerifyHost => tr(lang, "Verifying host key", "验证主机密钥"),
+        SshStage::Authenticate => tr(lang, "Authenticating", "正在认证"),
+        SshStage::OpenChannel => tr(lang, "Opening shell channel", "打开终端通道"),
+        SshStage::ProbeSftp => tr(lang, "Probing SFTP", "探测 SFTP"),
+    }
+}
+
+pub(super) fn format_ssh_failure(lang: ResolvedLanguage, failure: &SshFailure) -> String {
+    let stage = ssh_stage_label(lang, failure.progress.stage);
+    let kind = match failure.kind {
+        SshFailureKind::Cancelled => tr(lang, "Cancelled", "已取消"),
+        SshFailureKind::TimedOut => tr(lang, "Timed out", "超时"),
+        SshFailureKind::Failed => tr(lang, "Failed", "失败"),
+    };
+    let hop = if lang.is_zh() {
+        format!(
+            "第 {}/{} 跳",
+            failure.progress.hop, failure.progress.total_hops
+        )
+    } else {
+        format!(
+            "hop {}/{}",
+            failure.progress.hop, failure.progress.total_hops
+        )
+    };
+    let mut message = if lang.is_zh() {
+        format!("{stage} · {kind}（{hop}）")
+    } else {
+        format!("{stage} · {kind} ({hop})")
+    };
+    if let Some(detail) = failure
+        .detail
+        .as_deref()
+        .map(str::trim)
+        .filter(|detail| !detail.is_empty())
+    {
+        message.push_str(" — ");
+        message.push_str(detail);
+    }
+    message
+}
+
+fn localize_ssh_reason(lang: ResolvedLanguage, reason: &str) -> String {
+    match reason {
+        "Connection canceled" => tr(lang, "Connection canceled", "连接已取消").into(),
+        "Workspace locked" => tr(lang, "Workspace locked", "工作台已锁定").into(),
+        "SSH route unavailable" => tr(lang, "SSH route unavailable", "SSH 路由不可用").into(),
+        "SSH connection lost" => tr(lang, "SSH connection lost", "SSH 连接已断开").into(),
+        other => other.to_owned(),
+    }
+}
 
 const BACKOFF_SECONDS: [u64; 4] = [1, 2, 4, 8];
 
@@ -365,8 +430,16 @@ impl AppShell {
     }
 
     fn ssh_retry_config(&self, session: SessionId) -> Result<SshHostConfig, CoreError> {
+        let lang = self.lang();
         if self.registry.get(session).is_some_and(|handle| handle.metadata().ephemeral) {
-            return Err(CoreError::Transport("Request a new external-tool authorization to reconnect this session".into()));
+            return Err(CoreError::Transport(
+                tr(
+                    lang,
+                    "Request a new external-tool authorization to reconnect this session",
+                    "请重新发起外部工具授权以重新连接此会话",
+                )
+                .into(),
+            ));
         }
         let live = self
             .ssh_sessions
@@ -382,19 +455,36 @@ impl AppShell {
         if let Some(id) = profile {
             let host = self.vault.get_host(id).map_err(|_| {
                 CoreError::Transport(
-                    "Unlock the vault and check that the saved SSH profile still exists".into(),
+                    tr(
+                        lang,
+                        "Unlock the workspace and check that the saved SSH profile still exists",
+                        "请解锁工作台并确认已保存的 SSH 配置仍然存在",
+                    )
+                    .into(),
                 )
             })?;
             if let ProtocolConfig::Ssh(config) = host.protocol {
                 return Ok(config);
             }
             return Err(CoreError::Transport(
-                "The saved profile no longer uses SSH".into(),
+                tr(
+                    lang,
+                    "The saved profile no longer uses SSH",
+                    "已保存的配置不再使用 SSH",
+                )
+                .into(),
             ));
         }
-        live.fallback
-            .clone()
-            .ok_or_else(|| CoreError::Transport("SSH connection details are unavailable".into()))
+        live.fallback.clone().ok_or_else(|| {
+            CoreError::Transport(
+                tr(
+                    lang,
+                    "SSH connection details are unavailable",
+                    "SSH 连接信息不可用",
+                )
+                .into(),
+            )
+        })
     }
 
     pub(super) fn cancel_ssh_attempt(
@@ -527,6 +617,7 @@ impl AppShell {
                 }
                 self.dismiss_connection_prompt(session, attempt, window, cx);
                 let ui_locked = self.workspace_ui_locked();
+                let lang = self.lang();
                 let live = self
                     .ssh_sessions
                     .get_mut(&session)
@@ -550,11 +641,21 @@ impl AppShell {
                     Err(error) => {
                         self.activity.stage(session, error.progress.stage);
                         live.progress = Some(error.progress);
-                        let message = if self.registry.get(session).is_some_and(|handle| handle.metadata().ephemeral) {
+                        let message = if self
+                            .registry
+                            .get(session)
+                            .is_some_and(|handle| handle.metadata().ephemeral)
+                        {
                             use pipit_core::external_tools::ToolResultCode;
-                            if error.progress.stage == SshStage::Authenticate { ToolResultCode::AuthenticationFailed.message() }
-                            else { ToolResultCode::ConnectionFailed.message() }.to_owned()
-                        } else { error.to_string() };
+                            if error.progress.stage == SshStage::Authenticate {
+                                ToolResultCode::AuthenticationFailed.message()
+                            } else {
+                                ToolResultCode::ConnectionFailed.message()
+                            }
+                            .to_owned()
+                        } else {
+                            format_ssh_failure(lang, &error)
+                        };
                         live.failure = Some(message.clone());
                         let _ = self.registry.set_state(
                             session,
@@ -636,6 +737,7 @@ impl AppShell {
         transport: Arc<SshTransport>,
         cx: &mut Context<Self>,
     ) {
+        let lang = self.lang();
         let Some(live) = self.ssh_sessions.get_mut(&session) else {
             return;
         };
@@ -649,7 +751,12 @@ impl AppShell {
                 .get(session)
                 .and_then(|session| session.runtime_as::<TerminalSession>())
         {
-            terminal.engine().feed_bytes(b"\r\n[SSH reconnected]\r\n");
+            let banner = tr(
+                lang,
+                "\r\n[SSH reconnected]\r\n",
+                "\r\n[SSH 已重新连接]\r\n",
+            );
+            terminal.engine().feed_bytes(banner.as_bytes());
             terminal.mark_dirty();
         }
         if let Err(error) = live
@@ -720,11 +827,12 @@ impl AppShell {
         }
         let lang = self.lang();
         let palette = UiSemanticPalette::current(cx);
+        let compact_action_h = palette.style.row_height(24.0, 24.0);
         let busy = live.current.is_some() || live.scheduled.is_some();
         let status = if live.scheduled.is_some() {
             format!(
                 "{} ({}/{})",
-                tr(lang, "Waiting to reconnect", "等待重连"),
+                tr(lang, "Waiting to reconnect", "等待重新连接"),
                 live.backoff,
                 BACKOFF_SECONDS.len()
             )
@@ -732,11 +840,11 @@ impl AppShell {
             failure.clone()
         } else if busy {
             live.progress.map_or_else(
-                || tr(lang, "Connecting", "正在连接").into(),
+                || tr(lang, "Connecting…", "正在连接…").into(),
                 |progress| {
                     format!(
                         "{} ({}/{})",
-                        progress.stage.label(),
+                        ssh_stage_label(lang, progress.stage),
                         progress.hop,
                         progress.total_hops
                     )
@@ -746,7 +854,7 @@ impl AppShell {
             reason: Some(reason),
         } = &session.state
         {
-            reason.clone()
+            localize_ssh_reason(lang, reason)
         } else {
             tr(lang, "SSH shell ended", "SSH 终端已结束").into()
         };
@@ -754,40 +862,61 @@ impl AppShell {
             .destination
             .map(|target| target.address)
             .unwrap_or_default();
+        let address_tooltip = address.clone();
+        let status_text = if live.route.is_empty() {
+            status
+        } else {
+            format!("{} → {status}", live.route.join(" → "))
+        };
+        let status_tooltip = status_text.clone();
         let diagnostic = live.progress.map_or_else(
-            || "SSH · No handshake stage recorded".to_string(),
+            || {
+                tr(
+                    lang,
+                    "SSH · No handshake stage recorded",
+                    "SSH · 未记录握手阶段",
+                )
+                .to_string()
+            },
             |progress| match live.failure.as_deref() {
                 Some(failure) => format!(
-                    "SSH · {} · hop {}/{} · {} · {}",
-                    progress.stage.label(),
+                    "SSH · {} · {} {}/{} · {} · {}",
+                    ssh_stage_label(lang, progress.stage),
+                    tr(lang, "hop", "跳"),
                     progress.hop,
                     progress.total_hops,
-                    session.state.label(),
+                    session_state_label(lang, &session.state),
                     failure
                 ),
                 None => format!(
-                    "SSH · {} · hop {}/{} · {}",
-                    progress.stage.label(),
+                    "SSH · {} · {} {}/{} · {}",
+                    ssh_stage_label(lang, progress.stage),
+                    tr(lang, "hop", "跳"),
                     progress.hop,
                     progress.total_hops,
-                    session.state.label()
+                    session_state_label(lang, &session.state)
                 ),
             },
         );
-        let mut actions = h_flex().flex_wrap().gap(px(5.0)).child(
-            Button::new("ssh-status-diagnostics")
-                .ghost()
-                .xsmall()
-                .label(tr(lang, "Copy Diagnostics", "复制诊断"))
-                .on_click(cx.listener(move |_, _, _, cx| {
-                    cx.write_to_clipboard(ClipboardItem::new_string(diagnostic.clone()))
-                })),
-        );
+        let (banner_bg, banner_fg, status_icon) = if live.failure.is_some() {
+            (palette.danger_bg, palette.danger_fg, LucideIcon::CircleAlert)
+        } else if busy {
+            (palette.info_bg, palette.info_fg, LucideIcon::LoaderCircle)
+        } else {
+            (
+                palette.warning_bg,
+                palette.warning_fg,
+                LucideIcon::TriangleAlert,
+            )
+        };
+        let mut actions = h_flex().flex_wrap().items_center().gap(px(SPACE_1));
         if busy {
             actions = actions.child(
                 Button::new("ssh-status-cancel")
                     .outline()
                     .xsmall()
+                    .h(compact_action_h)
+                    .px(px(SPACE_2))
                     .label(tr(lang, "Cancel", "取消"))
                     .on_click(cx.listener(move |shell, _, window, cx| {
                         shell.cancel_ssh_attempt(id, window, cx)
@@ -797,9 +926,12 @@ impl AppShell {
             actions = actions
                 .child(
                     Button::new("ssh-status-retry")
-                        .outline()
+                        .primary()
                         .xsmall()
-                        .label(tr(lang, "Reconnect", "重连"))
+                        .h(compact_action_h)
+                        .px(px(SPACE_2))
+                        .icon(Icon::new(LucideIcon::RefreshCw).xsmall())
+                        .label(tr(lang, "Reconnect", "重新连接"))
                         .on_click(cx.listener(move |shell, _, window, cx| {
                             shell.reconnect_ssh_session(id, window, cx)
                         })),
@@ -808,6 +940,8 @@ impl AppShell {
                     Button::new("ssh-status-edit")
                         .ghost()
                         .xsmall()
+                        .h(compact_action_h)
+                        .px(px(SPACE_2))
                         .label(tr(lang, "Edit Connection", "编辑连接"))
                         .on_click(cx.listener(move |shell, _, window, cx| {
                             let profile_id = shell.registry.get(id).and_then(|session| {
@@ -828,29 +962,64 @@ impl AppShell {
                         })),
                 );
         }
+        actions = actions.child(
+            Button::new("ssh-status-diagnostics")
+                .ghost()
+                .xsmall()
+                .h(compact_action_h)
+                .px(px(SPACE_2))
+                .icon(Icon::new(LucideIcon::Copy).xsmall())
+                .label(tr(lang, "Copy Diagnostics", "复制诊断"))
+                .on_click(cx.listener(move |shell, _, _, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(diagnostic.clone()));
+                    shell.toast_message = Some(
+                        tr(lang, "Diagnostics copied", "已复制诊断信息").into(),
+                    );
+                    cx.notify();
+                })),
+        );
         Some(
             v_flex()
                 .w_full()
                 .min_w_0()
-                .px(px(10.0))
-                .py(px(6.0))
-                .gap(px(4.0))
+                .px(px(SPACE_3))
+                .py(px(SPACE_2))
+                .gap(px(SPACE_1))
+                .bg(banner_bg)
                 .border_b_1()
-                .border_color(palette.border_subtle)
-                .text_xs()
+                .border_color(banner_fg.opacity(0.24))
                 .child(
-                    div()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .truncate()
-                        .child(address),
+                    h_flex()
+                        .w_full()
+                        .min_w_0()
+                        .items_center()
+                        .gap(px(SPACE_2))
+                        .child(
+                            Icon::new(status_icon)
+                                .xsmall()
+                                .text_color(banner_fg),
+                        )
+                        .child(
+                            truncate_text(address)
+                                .id(SharedString::from(format!("ssh-status-address-{id}")))
+                                .font_family(ui_mono_font())
+                                .text_size(palette.font_item())
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(palette.text_primary)
+                                .tooltip(move |window, cx| {
+                                    Tooltip::new(address_tooltip.clone()).build(window, cx)
+                                }),
+                        ),
                 )
-                .child(div().truncate().text_color(palette.text_muted).child(
-                    if live.route.is_empty() {
-                        status
-                    } else {
-                        format!("{} · {status}", live.route.join(" → "))
-                    },
-                ))
+                .child(
+                    truncate_text(status_text)
+                        .id(SharedString::from(format!("ssh-status-summary-{id}")))
+                        .text_size(palette.font_caption())
+                        .text_color(banner_fg)
+                        .tooltip(move |window, cx| {
+                            Tooltip::new(status_tooltip.clone()).build(window, cx)
+                        }),
+                )
                 .child(actions)
                 .into_any_element(),
         )
@@ -864,15 +1033,40 @@ mod tests {
     use gpui_kit::{AppContext, TestAppContext, WindowOptions};
     use parking_lot::RwLock;
     use pipit_core::{
-        HostAppearance, HostProfile, ProtocolConfig, SessionRegistry, SessionState, SettingsStore,
-        SshHostConfig, VaultRecordMeta,
+        HostAppearance, HostProfile, ProtocolConfig, ResolvedLanguage, SessionRegistry,
+        SessionState, SettingsStore, SshHostConfig, VaultRecordMeta,
     };
     use pipit_transport::{SshFailure, SshFailureKind, SshProgress, SshStage};
     use pipit_vault::VaultService;
     use uuid::Uuid;
 
-    use super::{AppShell, SshEvent};
+    use super::{AppShell, SshEvent, format_ssh_failure};
     use crate::themes::ThemeRegistry;
+
+    #[test]
+    fn ssh_failure_copy_is_localized_with_stage_hop_and_detail() {
+        let failure = SshFailure {
+            progress: SshProgress {
+                attempt_id: Uuid::new_v4(),
+                hop: 1,
+                total_hops: 2,
+                stage: SshStage::Authenticate,
+            },
+            kind: SshFailureKind::TimedOut,
+            detail: Some("Permission denied".into()),
+        };
+        let zh = format_ssh_failure(ResolvedLanguage::ZhCn, &failure);
+        assert!(zh.contains("正在认证"));
+        assert!(zh.contains("超时"));
+        assert!(zh.contains("第 1/2 跳"));
+        assert!(zh.ends_with("Permission denied"));
+
+        let en = format_ssh_failure(ResolvedLanguage::En, &failure);
+        assert!(en.contains("Authenticating"));
+        assert!(en.contains("Timed out"));
+        assert!(en.contains("hop 1/2"));
+        assert!(en.ends_with("Permission denied"));
+    }
 
     #[gpui_kit::test]
     fn saved_host_failure_retry_lock_and_late_result_keep_one_pane(cx: &mut TestAppContext) {

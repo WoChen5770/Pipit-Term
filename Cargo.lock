@@ -7116,6 +7116,7 @@ dependencies = [
  "gpui-kit",
  "parking_lot",
  "pipit-core",
+ "pipit-mcp",
  "pipit-plugin-ipc",
  "pipit-ui",
  "pipit-updater",
@@ -7182,6 +7183,7 @@ dependencies = [
  "image",
  "pipit-core",
  "pipit-desktop",
+ "pipit-ui-controls",
  "tokio",
 ]
 
@@ -7306,6 +7308,7 @@ dependencies = [
  "parking_lot",
  "pipit-core",
  "pipit-terminal",
+ "pipit-ui-controls",
  "regex",
  "tempfile",
  "tokio",
@@ -7378,6 +7381,7 @@ dependencies = [
  "pipit-terminal",
  "pipit-terminal-gpui",
  "pipit-transport",
+ "pipit-ui-controls",
  "pipit-updater",
  "pipit-vault",
  "plist",
@@ -7395,6 +7399,13 @@ dependencies = [
  "tracing",
  "uuid",
  "zeroize",
+]
+
+[[package]]
+name = "pipit-ui-controls"
+version = "0.1.1"
+dependencies = [
+ "gpui-kit",
 ]
 
 [[package]]

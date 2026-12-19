@@ -12,7 +12,7 @@ use pipit_core::external_plugin_service::{
     ExternalPluginService, PluginError, PluginInfo, PluginPreview, PluginStatus,
 };
 use pipit_core::external_tools::{PLUGIN_FORMAT_VERSION, PluginManifest, ToolId};
-use pipit_core::{AppLanguage, SettingsStore};
+use pipit_core::{AppLanguage, ResolvedLanguage, SettingsStore};
 use pipit_vault::VaultService;
 
 use super::{PendingAction, PluginPanelGlobal, register_external_plugin_service};
@@ -693,10 +693,30 @@ fn plugin_management_section_is_available_on_every_platform() {
     assert!(SettingsSection::ALL.contains(&SettingsSection::ExternalTools));
     assert_eq!(
         SettingsSection::ExternalTools.nav_group(),
-        SettingsNavGroup::AiSystem
+        SettingsNavGroup::AiPlugins
+    );
+    assert_eq!(
+        SettingsNavGroup::AiPlugins.title(ResolvedLanguage::ZhCn),
+        "智能与插件"
     );
     assert_eq!(
         SettingsSection::SshNetwork.nav_group(),
         SettingsNavGroup::ConnectionData
+    );
+    assert_eq!(
+        SettingsSection::Keybindings.nav_group(),
+        SettingsNavGroup::System
+    );
+    assert_eq!(
+        SettingsSection::About.nav_group(),
+        SettingsNavGroup::System
+    );
+    assert_eq!(
+        SettingsSection::Keybindings.title(ResolvedLanguage::ZhCn),
+        "快捷键"
+    );
+    assert_eq!(
+        SettingsSection::About.title(ResolvedLanguage::ZhCn),
+        "关于"
     );
 }

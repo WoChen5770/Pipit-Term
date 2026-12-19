@@ -1,5 +1,5 @@
 use gpui_kit::assets::IconName as LucideIcon;
-use gpui_kit::component::button::{Button, ButtonVariants};
+use pipit_ui_controls::Button;
 use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::component::{Icon, IconName, Sizable, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -7,10 +7,18 @@ use gpui_kit::*;
 use pipit_core::HostProfile;
 
 use super::AppShell;
+use crate::design_tokens::SPACE_2;
 use crate::i18n::tr;
 use crate::ui_theme::UiSemanticPalette;
 
 const PROTOCOLS: [&str; 6] = ["SSH", "Serial", "Telnet", "Mosh", "RDP", "VNC"];
+
+fn protocol_display_label(value: &str, lang: pipit_core::ResolvedLanguage) -> &str {
+    match value {
+        "Serial" => tr(lang, "Serial", "串口"),
+        other => other,
+    }
+}
 
 #[derive(Default)]
 pub(super) struct InventoryFilters {
@@ -42,21 +50,28 @@ impl AppShell {
         let all_tags = tr(lang, "All Tags", "全部标签");
         let protocol = self.inventory_filters.protocol;
         let tag = self.inventory_filters.tag.clone();
-        let filter_button = |id, label: String, active| {
+        let filter_button = |id, label: String, active: bool| {
+            let active_ink = palette.accent_ink(palette.canvas.blend(palette.accent_soft));
             Button::new(id)
                 .outline()
                 .small()
-                .h(px(crate::design_tokens::HOST_OMNIBOX_HEIGHT_PX))
+                .h(palette.style.omnibox_h())
                 .rounded(palette.radius_control())
-                .bg(palette.card)
+                .when(!active, |button| button.bg(palette.card))
+                .when(active, |button| {
+                    button
+                        .bg(palette.accent_soft)
+                        .border_color(palette.accent_line)
+                        .text_color(active_ink)
+                })
                 .tab_stop(true)
-                .when(active, |button| button.primary())
                 .accessibility_label(label.clone())
+                .tooltip(label.clone())
                 .child(
                     div()
                         .max_w(px(if compact { 80.0 } else { 160.0 }))
                         .truncate()
-                        .child(label),
+                        .child(label.clone()),
                 )
                 .child(Icon::new(IconName::ChevronDown).xsmall().flex_shrink_0())
         };
@@ -65,19 +80,13 @@ impl AppShell {
         let protocol_filter = filter_button(
             "inventory-protocol-filter",
             protocol.map_or_else(
-                || {
-                    if compact {
-                        tr(lang, "Protocol", "协议")
-                    } else {
-                        all_protocols
-                    }
-                    .to_owned()
-                },
+                || all_protocols.to_owned(),
                 |value| {
+                    let display = protocol_display_label(value, lang);
                     if compact {
-                        value.into()
+                        display.into()
                     } else {
-                        format!("{} · {value}", tr(lang, "Protocol", "协议"))
+                        format!("{} · {display}", tr(lang, "Protocol", "协议"))
                     }
                 },
             ),
@@ -89,9 +98,11 @@ impl AppShell {
                 .fold(menu, |menu, value| {
                     let shell = shell.clone();
                     menu.item(
-                        PopupMenuItem::new(value.unwrap_or(all_protocols))
-                            .checked(value == protocol)
-                            .on_click(move |_, _, cx| {
+                        PopupMenuItem::new(
+                            value.map_or(all_protocols, |v| protocol_display_label(v, lang)),
+                        )
+                        .checked(value == protocol)
+                        .on_click(move |_, _, cx| {
                                 let _ = shell.update(cx, |this, cx| {
                                     if this.inventory_filters.protocol != value {
                                         this.inventory_filters.protocol = value;
@@ -107,14 +118,7 @@ impl AppShell {
         let tag_filter = filter_button(
             "inventory-tag-filter",
             tag.as_ref().map_or_else(
-                || {
-                    if compact {
-                        tr(lang, "Tag", "标签")
-                    } else {
-                        all_tags
-                    }
-                    .to_owned()
-                },
+                || all_tags.to_owned(),
                 |value| {
                     if compact {
                         value.clone()
@@ -156,7 +160,7 @@ impl AppShell {
         });
 
         h_flex()
-            .gap(px(6.0))
+            .gap(px(SPACE_2))
             .child(protocol_filter)
             .child(tag_filter)
     }
@@ -192,20 +196,22 @@ impl AppShell {
             h_flex()
                 .flex_shrink_0()
                 .min_w_0()
-                .gap(px(6.0))
+                .gap(px(SPACE_2))
                 .items_center()
                 .justify_start()
                 .child(
                     Button::new("inventory-move-to-group")
-                        .primary()
-                        .xsmall()
-                        .h(px(26.0))
-                        .px(px(6.0))
+                        .outline()
+                        .small()
+                        .h(palette.style.omnibox_h())
+                        .px(px(SPACE_2))
                         .rounded(palette.radius_control())
+                        .bg(palette.card)
                         .icon(LucideIcon::FolderInput)
-                        .label(format!(
+                        .label(tr(lang, "Move to Group", "移动分组"))
+                        .tooltip(format!(
                             "{} ({selected_count})",
-                            tr(lang, "Move to Group", "移动到分组")
+                            tr(lang, "Move to Group", "移动分组")
                         ))
                         .dropdown_menu(move |menu, _, cx| {
                             let groups = shell
@@ -233,37 +239,38 @@ impl AppShell {
                                 .collect();
                             destinations.sort_by(|left, right| left.1.cmp(&right.1));
 
-                            std::iter::once((
-                                None,
-                                tr(lang, "Top Level", "顶层（无分组）").to_owned(),
-                            ))
-                            .chain(destinations)
-                            .fold(
-                                menu.scrollable(true).max_w(px(320.0)),
-                                |menu, (group_id, label)| {
-                                    let shell = shell.clone();
-                                    let ids = selected_for_move.clone();
-                                    menu.item(PopupMenuItem::new(label).on_click(
-                                        move |_, _, cx| {
-                                            let _ = shell.update(cx, |shell, cx| {
-                                                shell.move_hosts_by_id(&ids, group_id, true, cx);
-                                            });
-                                        },
-                                    ))
-                                },
-                            )
+                            std::iter::once((None, tr(lang, "Ungrouped", "未分组").to_owned()))
+                                .chain(destinations)
+                                .fold(
+                                    menu.scrollable(true).max_w(px(320.0)),
+                                    |menu, (group_id, label)| {
+                                        let shell = shell.clone();
+                                        let ids = selected_for_move.clone();
+                                        menu.item(PopupMenuItem::new(label).on_click(
+                                            move |_, _, cx| {
+                                                let _ = shell.update(cx, |shell, cx| {
+                                                    shell.move_hosts_by_id(
+                                                        &ids, group_id, true, cx,
+                                                    );
+                                                });
+                                            },
+                                        ))
+                                    },
+                                )
                         }),
                 )
                 .child(
                     Button::new("inventory-clear-selection")
                         .outline()
-                        .xsmall()
-                        .h(px(26.0))
-                        .px(px(6.0))
+                        .small()
+                        .h(palette.style.omnibox_h())
+                        .px(px(SPACE_2))
                         .rounded(palette.radius_control())
                         .bg(palette.card)
                         .icon(IconName::CircleX)
-                        .label(tr(lang, "Clear", "取消选择"))
+                        .label(tr(lang, "Clear Selection", "取消选择"))
+                        .accessibility_label(tr(lang, "Clear Selection", "取消选择"))
+                        .tooltip(tr(lang, "Clear Selection", "取消选择"))
                         .on_click(cx.listener(|shell, _, _, cx| {
                             shell.home_selected_hosts.clear();
                             shell.home_focused_host = None;

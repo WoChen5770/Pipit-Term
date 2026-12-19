@@ -59,7 +59,7 @@ impl MainWindow {
         let bounds = Bounds::centered(None, size(px(1280.0), px(800.0)), cx);
         let mut options = TitleBar::window_options();
         options.window_bounds = Some(WindowBounds::Windowed(bounds));
-        options.window_min_size = Some(size(px(720.0), px(480.0)));
+        options.window_min_size = Some(size(px(1024.0), px(680.0)));
         if let Some(titlebar) = options.titlebar.as_mut() {
             titlebar.title = Some("Pipit Term".into());
         }

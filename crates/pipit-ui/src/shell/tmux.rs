@@ -2,7 +2,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use gpui_kit::base::Placement;
-use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::button::ButtonVariants;
+use pipit_ui_controls::Button;
 use gpui_kit::component::dock::{DockPlacement, InsertTarget, PanelId};
 use gpui_kit::component::{Icon, IconName, Sizable, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -11,7 +12,7 @@ use pipit_core::{SessionId, SessionState};
 use pipit_transport::tmux::{Layout, TmuxController, TmuxSnapshot};
 
 use crate::actions::ui_mono_font;
-use crate::design_tokens::{FONT_ITEM_PX, FONT_MICRO_PX, SPACE_1, SPACE_2};
+use crate::design_tokens::{SPACE_1, SPACE_2};
 use crate::i18n::tr;
 use crate::ui_kit::{StatusChip, inset_group_card, inset_group_divider, status_chip};
 use crate::ui_theme::UiSemanticPalette;
@@ -312,7 +313,7 @@ impl AppShell {
         } else {
             status_chip(tr(lang, "Detached", "已分离"), StatusChip::Warn, &palette)
         };
-        let mut card = inset_group_card(&palette).text_size(px(FONT_ITEM_PX));
+        let mut card = inset_group_card(&palette).text_size(palette.font_item());
         card = card.child(
             h_flex()
                 .w_full()
@@ -333,7 +334,7 @@ impl AppShell {
                         .truncate()
                         .whitespace_nowrap()
                         .font_family(ui_mono_font())
-                        .text_size(px(FONT_MICRO_PX))
+                        .text_size(palette.font_micro())
                         .text_color(palette.text_secondary)
                         .child(format!("tmux · {}", snapshot.windows.len())),
                 )
@@ -356,9 +357,19 @@ impl AppShell {
             let mut panes = Vec::new();
             window.layout.panes(&mut panes);
             let pane_count = panes.len();
+            let pane_label = if pane_count == 1 {
+                format!("1 {}", tr(lang, "pane", "窗格"))
+            } else {
+                format!("{pane_count} {}", tr(lang, "panes", "窗格"))
+            };
             let session = workspace.panes.get(&window.layout.first_pane()).copied();
             let row_id = SharedString::from(format!("tmux-window-{root}-{id}"));
             let open_id = SharedString::from(format!("tmux-window-open-{root}-{id}"));
+            let icon_color = if active {
+                palette.accent_ink(palette.active_pill)
+            } else {
+                palette.text_muted
+            };
             card = card.child(inset_group_divider(&palette)).child(
                 h_flex()
                     .id(row_id)
@@ -366,15 +377,14 @@ impl AppShell {
                     .min_w_0()
                     .items_center()
                     .gap(px(SPACE_2))
-                    .h(px(28.0))
+                    .h(palette.style.control_h_sm())
                     .px(px(SPACE_2))
-                    .rounded(palette.radius_control())
                     .bg(if active {
                         palette.active_pill
                     } else {
                         transparent_black()
                     })
-                    .hover(|style| style.bg(palette.hover))
+                    .when(!active, |row| row.hover(|style| style.bg(palette.hover)))
                     .when_some(session, |row, session| {
                         row.cursor_pointer()
                             .on_click(cx.listener(move |this, _, window, cx| {
@@ -383,14 +393,10 @@ impl AppShell {
                             }))
                     })
                     .child(
-                        div().flex_shrink_0().child(
-                            Icon::new(if active {
-                                IconName::ChevronRight
-                            } else {
-                                IconName::SquareTerminal
-                            })
-                            .xsmall(),
-                        ),
+                        div()
+                            .flex_shrink_0()
+                            .text_color(icon_color)
+                            .child(Icon::new(IconName::SquareTerminal).xsmall()),
                     )
                     .child(
                         div()
@@ -409,17 +415,17 @@ impl AppShell {
                         div()
                             .flex_shrink_0()
                             .font_family(ui_mono_font())
-                            .text_size(px(FONT_MICRO_PX))
+                            .text_size(palette.font_micro())
                             .text_color(palette.text_muted)
                             .child(format!("@{id}")),
                     )
                     .child(
                         div()
                             .flex_shrink_0()
-                            .font_family(ui_mono_font())
-                            .text_size(px(FONT_MICRO_PX))
+                            .text_size(palette.font_micro())
                             .text_color(palette.text_muted)
-                            .child(format!("{}p", pane_count)),
+                            .whitespace_nowrap()
+                            .child(pane_label),
                     )
                     .child(div().flex_1().min_w_0())
                     .when(active, |row| {
@@ -442,6 +448,7 @@ impl AppShell {
                             .tooltip(tr(lang, "Focus Pane", "聚焦窗格"))
                             .on_click(cx.listener(
                                 move |this, _, window, cx| {
+                                    cx.stop_propagation();
                                     this.select_session_tab(session, window, cx);
                                     this.tmux_focus(session);
                                 },
@@ -450,37 +457,6 @@ impl AppShell {
                     }),
             );
         }
-        let controller = workspace.controller.clone();
-        card = card.child(inset_group_divider(&palette)).child(
-            h_flex()
-                .w_full()
-                .min_w_0()
-                .flex_wrap()
-                .items_center()
-                .gap(px(SPACE_1))
-                .px(px(SPACE_2))
-                .py(px(SPACE_1))
-                .child(
-                    div()
-                        .flex_shrink_0()
-                        .font_family(ui_mono_font())
-                        .text_size(px(FONT_MICRO_PX))
-                        .text_color(palette.text_muted)
-                        .child(tr(lang, "Windows", "窗口")),
-                )
-                .child(div().flex_1().min_w_0())
-                .child(
-                    Button::new(SharedString::from(format!("tmux-roster-refresh-{root}")))
-                        .ghost()
-                        .xsmall()
-                        .icon(IconName::RefreshCw)
-                        .tooltip(tr(lang, "Refresh Windows", "刷新窗口"))
-                        .on_click(cx.listener(move |_, _, _, cx| {
-                            let _ = controller.updates();
-                            cx.notify();
-                        })),
-                ),
-        );
         card.into_any_element()
     }
 
@@ -496,9 +472,8 @@ impl AppShell {
         let Some(workspace) = self.tmux_workspaces.get(&root) else {
             return div().into_any_element();
         };
-        let controller = workspace.controller.clone();
         let snapshot = {
-            let receiver = controller.updates();
+            let receiver = workspace.controller.updates();
             let guard = receiver.borrow();
             let snapshot: TmuxSnapshot = (*guard).clone();
             snapshot
@@ -522,7 +497,7 @@ impl AppShell {
                 div()
                     .flex_shrink_0()
                     .font_family(ui_mono_font())
-                    .text_size(px(FONT_MICRO_PX))
+                    .text_size(palette.font_micro())
                     .text_color(palette.text_muted)
                     .child(format!(
                         "{} · {}",
@@ -532,25 +507,12 @@ impl AppShell {
             )
             .child(div().flex_1().min_w_0())
             .when_some(snapshot.active_window, |row, window| {
-                row.child(
-                    Button::new(SharedString::from(format!("tmux-next-window-{root}")))
-                        .ghost()
-                        .xsmall()
-                        .label(format!("@{window}"))
-                        .tooltip(tr(lang, "Active Window", "活动窗口")),
-                )
+                row.child(status_chip(
+                    format!("@{window}"),
+                    StatusChip::Accent,
+                    &palette,
+                ))
             })
-            .child(
-                Button::new(SharedString::from(format!("tmux-refresh-{root}")))
-                    .ghost()
-                    .xsmall()
-                    .icon(IconName::RefreshCw)
-                    .tooltip(tr(lang, "Refresh Windows", "刷新窗口"))
-                    .on_click(cx.listener(move |_, _, _, cx| {
-                        let _ = controller.updates();
-                        cx.notify();
-                    })),
-            )
             .into_any_element()
     }
 }

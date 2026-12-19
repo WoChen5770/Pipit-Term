@@ -2,9 +2,12 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use chrono::{DateTime, Local};
+use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::base::Disableable;
-use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::button::ButtonVariants;
+use pipit_ui_controls::Button;
 use gpui_kit::component::input::{InputEvent, InputState};
+use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::component::{Icon, IconName, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -14,9 +17,16 @@ use pipit_transport::{ConflictPolicy, SftpEntry, TransferOperation, TransferStat
 use super::drawers::format_bytes;
 use super::file_transfers::{SftpUploadKind, download_operation};
 use super::session_tabs::session_host_address;
+use super::sftp_browser::{
+    SFTP_COL_MODE_WIDTH, SFTP_COL_MTIME_WIDTH, SFTP_COL_SIZE_WIDTH, effective_sftp_columns,
+    file_entry_lucide_icon, format_mode_octal, format_mtime, sftp_entry_lucide_icon,
+    sftp_path_crumbs, tabular_features, visible_sftp_path_crumbs,
+};
 use super::{ActiveContextMenu, ActiveModal, AppShell, DragPreview, ShellAsyncMessage};
+use crate::actions::ui_mono_font;
+use crate::design_tokens::{SPACE_1, SPACE_2, TERMINAL_STATUS_BAR_HEIGHT_PX};
 use crate::i18n::tr;
-use crate::ui_kit::{modal_shell, small_input};
+use crate::ui_kit::{modal_shell, protocol_badge, small_input};
 use crate::ui_theme::UiSemanticPalette;
 use gpui_kit::component::checkbox::Checkbox;
 use pipit_transport::safe_download_name;
@@ -56,15 +66,27 @@ enum FileWorkspaceTarget {
     Session(SessionId),
 }
 
+#[derive(Clone, Copy)]
+enum LocalCreateKind {
+    File,
+    Directory,
+}
+
 pub(super) struct FileWorkspace {
     target: Option<FileWorkspaceTarget>,
     pub(super) cwd: PathBuf,
     path: Entity<InputState>,
     query: Entity<InputState>,
+    path_editing: bool,
+    hidden: bool,
+    creating: Option<LocalCreateKind>,
+    create_name: Entity<InputState>,
+    create_error: Option<String>,
     entries: Vec<LocalEntry>,
     selected: HashSet<PathBuf>,
     pub(super) deferred_conflict: Option<uuid::Uuid>,
     upload_drag: Option<WeakEntity<DragPreview>>,
+    download_drag: Option<WeakEntity<DragPreview>>,
     error: Option<String>,
     loading: bool,
     request_id: u64,
@@ -72,6 +94,7 @@ pub(super) struct FileWorkspace {
     pending_revision: Option<u64>,
     _path_events: Subscription,
     _query_observer: Subscription,
+    _create_events: Subscription,
 }
 
 impl FileWorkspace {
@@ -98,15 +121,27 @@ impl FileWorkspace {
         let query =
             cx.new(|cx| InputState::new(window, cx).placeholder(tr(lang, "Filter…", "筛选…")));
         let query_observer = cx.observe(&query, |_, _, cx| cx.notify());
+        let create_name = cx.new(|cx| InputState::new(window, cx));
+        let create_events = cx.subscribe(&create_name, |shell, input, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::PressEnter { .. }) && !input.read(cx).is_composing() {
+                shell.submit_local_create(cx);
+            }
+        });
         Self {
             target: None,
             cwd,
             path,
             query,
+            path_editing: false,
+            hidden: false,
+            creating: None,
+            create_name,
+            create_error: None,
             entries: Vec::new(),
             selected: HashSet::new(),
             deferred_conflict: None,
             upload_drag: None,
+            download_drag: None,
             error: None,
             loading: false,
             request_id: 0,
@@ -114,6 +149,7 @@ impl FileWorkspace {
             pending_revision: None,
             _path_events: path_events,
             _query_observer: query_observer,
+            _create_events: create_events,
         }
     }
 
@@ -124,8 +160,19 @@ impl FileWorkspace {
         }
     }
 
+    pub(super) fn refresh_placeholder(
+        &self,
+        lang: ResolvedLanguage,
+        window: &mut Window,
+        cx: &mut Context<AppShell>,
+    ) {
+        self.query.update(cx, |query, cx| {
+            query.set_placeholder(tr(lang, "Filter…", "筛选…"), window, cx);
+        });
+    }
+
     pub(super) fn is_interacting(&self, window: &Window, cx: &App) -> bool {
-        [&self.path, &self.query].iter().any(|input| {
+        [&self.path, &self.query, &self.create_name].iter().any(|input| {
             let input = input.read(cx);
             input.is_composing() || input.focus_handle(cx).is_focused(window)
         })
@@ -136,6 +183,9 @@ impl FileWorkspace {
         self.deferred_conflict = None;
         self.target = None;
         self.upload_drag = None;
+        self.download_drag = None;
+        self.creating = None;
+        self.create_error = None;
     }
 
     fn local_directory_ready(&self) -> bool {
@@ -144,6 +194,10 @@ impl FileWorkspace {
 
     fn filter_query(&self, cx: &App) -> String {
         self.query.read(cx).value().trim().to_lowercase()
+    }
+
+    fn matches_entry(&self, entry: &LocalEntry, query: &str) -> bool {
+        (self.hidden || !entry.name.starts_with('.')) && entry.matches_filter(query)
     }
 }
 
@@ -195,7 +249,70 @@ fn read_local_directory(path: &Path) -> Result<Vec<LocalEntry>, String> {
     Ok(entries)
 }
 
+fn create_local_entry(directory: &Path, name: &str, kind: LocalCreateKind) -> Result<(), String> {
+    let name = safe_download_name(name).ok_or_else(|| "Invalid file name".to_owned())?;
+    let path = directory.join(name);
+    match kind {
+        LocalCreateKind::File => std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path)
+            .map(|_| ()),
+        LocalCreateKind::Directory => std::fs::create_dir(path),
+    }
+    .map_err(|error| error.to_string())
+}
+
 impl AppShell {
+    fn begin_local_create(
+        &mut self,
+        kind: LocalCreateKind,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.files.creating = Some(kind);
+        self.files.create_error = None;
+        let lang = self.lang();
+        self.files.create_name.update(cx, |input, cx| {
+            input.set_value("", window, cx);
+            input.set_placeholder(
+                match kind {
+                    LocalCreateKind::File => tr(lang, "File name", "文件名"),
+                    LocalCreateKind::Directory => tr(lang, "Folder name", "文件夹名"),
+                },
+                window,
+                cx,
+            );
+            input.focus(window, cx);
+        });
+        cx.notify();
+    }
+
+    fn submit_local_create(&mut self, cx: &mut Context<Self>) {
+        let Some(kind) = self.files.creating else {
+            return;
+        };
+        let name = self.files.create_name.read(cx).value().to_string();
+        if safe_download_name(&name).is_none() {
+            self.files.create_error = Some(
+                tr(self.lang(), "Enter a valid file or folder name", "请输入有效的文件或文件夹名称").into(),
+            );
+            cx.notify();
+            return;
+        }
+        match create_local_entry(&self.files.cwd, &name, kind) {
+            Ok(()) => {
+                self.files.creating = None;
+                self.files.create_error = None;
+                self.load_local_directory(self.files.cwd.clone(), cx);
+            }
+            Err(error) => {
+                self.files.create_error = Some(error);
+                cx.notify();
+            }
+        }
+    }
+
     pub(super) fn file_workspace_visible(&self) -> bool {
         !self.workspace_ui_locked()
             && self.files.target.is_some()
@@ -266,6 +383,7 @@ impl AppShell {
         self.files.selected.clear();
         self.files.target = Some(target);
         self.files.upload_drag = None;
+        self.files.download_drag = None;
         self.notes.library = false;
         self.snippets.library = false;
         self.active_right_tool = None;
@@ -283,6 +401,8 @@ impl AppShell {
         .then_some(self.files.edit_revision);
         self.files.loading = true;
         self.files.error = None;
+        self.files.creating = None;
+        self.files.create_error = None;
         let tx = self.async_tx.clone();
         self.tokio_handle.spawn_blocking(move || {
             let result = read_local_directory(&path);
@@ -331,6 +451,7 @@ impl AppShell {
                     self.files
                         .path
                         .update(cx, |input, cx| input.set_value(value, window, cx));
+                    self.files.path_editing = false;
                 }
             }
             Err(error) => {
@@ -364,6 +485,108 @@ impl AppShell {
         cx.notify();
     }
 
+    fn render_local_path(&self, cx: &mut Context<Self>) -> AnyElement {
+        if self.files.path_editing {
+            return div()
+                .flex_1()
+                .min_w_0()
+                .child(small_input(&self.files.path).id("files-local-path"))
+                .into_any_element();
+        }
+        let palette = UiSemanticPalette::current(cx);
+        let lang = self.lang();
+        let crumbs = sftp_path_crumbs(&self.files.cwd.to_string_lossy());
+        let (hidden, visible) = visible_sftp_path_crumbs(&crumbs);
+        let last = visible.len().saturating_sub(1);
+        let mut trail = h_flex()
+            .id("files-local-path-breadcrumb")
+            .flex_1()
+            .min_w_0()
+            .h(palette.style.control_h_sm())
+            .items_center()
+            .gap(px(1.0))
+            .overflow_hidden();
+        for (index, crumb) in visible.into_iter().enumerate() {
+            if index > 0 {
+                trail = trail.child(
+                    Icon::new(IconName::ChevronRight)
+                        .size(px(11.0))
+                        .text_color(palette.text_faint),
+                );
+            }
+            if index == 1 && !hidden.is_empty() {
+                let paths: Vec<_> = hidden.iter().map(|crumb| crumb.path.clone()).collect();
+                let shell = cx.weak_entity();
+                trail = trail
+                    .child(
+                        Button::new("files-local-crumb-overflow")
+                            .ghost()
+                            .xsmall()
+                            .flex_shrink_0()
+                            .icon(IconName::Ellipsis)
+                            .accessibility_label(tr(lang, "More parent folders", "更多上级目录"))
+                            .tooltip(tr(lang, "More parent folders", "更多上级目录"))
+                            .dropdown_menu(move |menu, _, _| {
+                                paths.iter().fold(menu, |menu, path| {
+                                    let shell = shell.clone();
+                                    let target = PathBuf::from(path);
+                                    menu.item(PopupMenuItem::new(path.clone()).on_click(
+                                        move |_, _, cx| {
+                                            let _ = shell.update(cx, |shell, cx| {
+                                                shell.load_local_directory(target.clone(), cx);
+                                            });
+                                        },
+                                    ))
+                                })
+                            }),
+                    )
+                    .child(
+                        Icon::new(IconName::ChevronRight)
+                            .size(px(11.0))
+                            .text_color(palette.text_faint),
+                    );
+            }
+            let current = index == last;
+            let mut element = h_flex()
+                .id(SharedString::from(format!("files-local-crumb-{}", crumb.path)))
+                .min_w_0()
+                .px(px(4.0))
+                .h(px(22.0))
+                .items_center()
+                .rounded(palette.radius_badge())
+                .text_size(palette.font_caption())
+                .font_weight(if current {
+                    FontWeight::SEMIBOLD
+                } else {
+                    FontWeight::MEDIUM
+                })
+                .text_color(if current {
+                    palette.text_primary
+                } else {
+                    palette.text_secondary
+                })
+                .child(
+                    div()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .truncate()
+                        .child(crumb.label),
+                );
+            if !current {
+                let target = PathBuf::from(crumb.path);
+                element = element
+                    .cursor_pointer()
+                    .hover(|style| style.bg(palette.hover).text_color(palette.text_primary))
+                    .on_click(cx.listener(move |shell, _, _, cx| {
+                        shell.load_local_directory(target.clone(), cx);
+                    }));
+            }
+            trail = trail.child(element.test_support());
+        }
+        trail.test_support().into_any_element()
+    }
+
     fn selected_local_entries(&self, cx: &App) -> Vec<&LocalEntry> {
         if !self.files.local_directory_ready() {
             return vec![];
@@ -372,7 +595,9 @@ impl AppShell {
         self.files
             .entries
             .iter()
-            .filter(|e| self.files.selected.contains(&e.path) && e.matches_filter(&query))
+            .filter(|entry| {
+                self.files.selected.contains(&entry.path) && self.files.matches_entry(entry, &query)
+            })
             .collect()
     }
 
@@ -621,7 +846,7 @@ impl AppShell {
         let header = h_flex()
             .items_center()
             .gap(px(8.))
-            .text_sm()
+            .text_size(p.font_subtitle())
             .font_weight(FontWeight::SEMIBOLD)
             .child(
                 Icon::new(if folder(&job.operation) {
@@ -642,23 +867,43 @@ impl AppShell {
         } else {
             tr(lang, "Cancel stops this download.", "取消会停止本次下载。")
         };
-        let explanation = format!(
-            "{} {}",
-            if replaces_folder {
-                tr(
-                    lang,
-                    "Overwrite replaces the entire existing folder. Skip keeps the existing folder and skips this transfer.",
-                    "覆盖将替换整个同名文件夹及其内容。跳过会保留原文件夹并跳过本次传输。",
-                )
-            } else {
-                tr(
-                    lang,
-                    "Overwrite replaces the existing file. Skip keeps the existing file and skips this transfer.",
-                    "覆盖将替换原文件。跳过会保留原文件并跳过本次传输。",
-                )
-            },
-            cancel_note
-        );
+        let explanation = if lang.is_zh() {
+            format!(
+                "{}{}",
+                if replaces_folder {
+                    tr(
+                        lang,
+                        "Overwrite replaces the entire existing folder. Skip keeps the existing folder and skips this transfer.",
+                        "覆盖将替换整个同名文件夹及其内容。跳过会保留原文件夹并跳过本次传输。",
+                    )
+                } else {
+                    tr(
+                        lang,
+                        "Overwrite replaces the existing file. Skip keeps the existing file and skips this transfer.",
+                        "覆盖将替换原文件。跳过会保留原文件并跳过本次传输。",
+                    )
+                },
+                cancel_note
+            )
+        } else {
+            format!(
+                "{} {}",
+                if replaces_folder {
+                    tr(
+                        lang,
+                        "Overwrite replaces the entire existing folder. Skip keeps the existing folder and skips this transfer.",
+                        "覆盖将替换整个同名文件夹及其内容。跳过会保留原文件夹并跳过本次传输。",
+                    )
+                } else {
+                    tr(
+                        lang,
+                        "Overwrite replaces the existing file. Skip keeps the existing file and skips this transfer.",
+                        "覆盖将替换原文件。跳过会保留原文件并跳过本次传输。",
+                    )
+                },
+                cancel_note
+            )
+        };
         let apply_all = Checkbox::new("files-conflict-all")
             .label(tr(lang, "Apply to all in this transfer", "本次全部"))
             .tab_stop(true)
@@ -675,11 +920,11 @@ impl AppShell {
             .w_full()
             .min_w_0()
             .gap(px(10.))
-            .text_xs()
+            .text_size(p.font_item())
             .text_color(p.text_secondary)
             .child(
                 div()
-                    .text_sm()
+                    .text_size(p.font_body())
                     .text_color(p.text_primary)
                     .font_weight(FontWeight::MEDIUM)
                     .child(job.operation.filename()),
@@ -690,6 +935,9 @@ impl AppShell {
                     .min_w_0()
                     .overflow_hidden()
                     .truncate()
+                    .font_family(ui_mono_font())
+                    .text_size(p.font_caption())
+                    .text_color(p.text_muted)
                     .child(target),
             )
             .child(explanation)
@@ -778,6 +1026,8 @@ impl AppShell {
         });
         let transfer_controls_width = 54.0;
         let panel_width = ((width - transfer_controls_width) / 2.0).max(160.0);
+        let row_h = p.style.row_height(32.0, 28.0);
+        let toolbar_min_h = p.style.control_h_sm() * 2.0 + px(24.0);
 
         let header = h_flex()
             .w_full()
@@ -785,47 +1035,48 @@ impl AppShell {
             .flex_shrink_0()
             .items_center()
             .gap(px(transfer_controls_width))
-            .py(px(20.0))
+            .py(px(16.0))
+            .px(px(20.0))
             .border_b_1()
             .border_color(p.border_hairline)
             .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .px(px(28.0))
-                    .text_xl()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(p.text_primary)
-                    .child(tr(lang, "File Transfer Window", "文件传输窗口")),
+                crate::ui_kit::workspace_page_title(tr(lang, "File Transfer", "文件传输"), &p)
+                    .flex_1(),
             )
             .when_some(host, |header, (name, address)| {
                 let label = address
                     .as_ref()
                     .map_or_else(|| name.clone(), |address| format!("{name} · {address}"));
                 header.child(
-                    v_flex()
+                    h_flex()
                         .id("files-remote-host")
                         .aria_label(label)
                         .flex_1()
                         .min_w_0()
-                        .px(px(10.0))
-                        .gap(px(4.0))
+                        .gap(px(SPACE_2))
+                        .items_center()
                         .child(
                             div()
+                                .id("files-remote-host-name")
+                                .min_w_0()
                                 .truncate()
-                                .text_sm()
+                                .text_size(p.font_body())
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(p.text_primary)
-                                .child(name),
+                                .child(name)
+                                .test_support(),
                         )
                         .when_some(address, |host, address| {
                             host.child(
                                 div()
+                                    .id("files-remote-host-address")
+                                    .min_w_0()
                                     .truncate()
-                                    .font_family(crate::actions::ui_mono_font())
-                                    .text_xs()
+                                    .font_family(ui_mono_font())
+                                    .text_size(p.font_caption())
                                     .text_color(p.text_muted)
-                                    .child(address),
+                                    .child(address)
+                                    .test_support(),
                             )
                         })
                         .test_support(),
@@ -837,7 +1088,7 @@ impl AppShell {
             .files
             .entries
             .iter()
-            .filter(|entry| entry.matches_filter(&query))
+            .filter(|entry| self.files.matches_entry(entry, &query))
             .peekable();
         let drag_session = id.filter(|_| ready && self.files.local_directory_ready());
         let upload_dragging = can_upload
@@ -848,36 +1099,72 @@ impl AppShell {
                 .as_ref()
                 .and_then(WeakEntity::upgrade)
                 .is_some();
+        let download_dragging = ready
+            && self.files.local_directory_ready()
+            && cx.has_active_drag()
+            && self
+                .files
+                .download_drag
+                .as_ref()
+                .and_then(WeakEntity::upgrade)
+                .is_some();
         let drag_shell = cx.weak_entity();
 
-        let mut local_list = v_flex().w_full().min_w_0();
+        let mut local_list = v_flex().w_full().min_w_0().gap(px(2.0));
         if let Some(parent) = self.files.cwd.parent().map(Path::to_path_buf) {
             local_list = local_list.child(
                 h_flex()
                     .id("local-parent")
                     .w_full()
-                    .h(px(32.0))
-                    .px(px(10.0))
+                    .h(row_h)
+                    .overflow_hidden()
+                    .px(px(8.0))
+                    .gap(px(6.0))
+                    .rounded(p.radius_control())
                     .items_center()
-                    .gap(px(8.0))
+                    .justify_between()
                     .cursor_pointer()
                     .hover(move |style| style.bg(p.hover))
-                    .on_click(cx.listener(move |shell, _, _, cx| {
-                        shell.load_local_directory(parent.clone(), cx)
+                    .on_click(cx.listener(move |shell, event: &ClickEvent, _, cx| {
+                        if event.click_count() >= 2 {
+                            shell.load_local_directory(parent.clone(), cx);
+                        }
                     }))
                     .child(
-                        Icon::new(IconName::FolderOpen)
-                            .xsmall()
-                            .text_color(p.accent),
+                        h_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap(px(6.0))
+                            .items_center()
+                            .child(div().w(px(16.0)).flex_shrink_0())
+                            .child(
+                                Icon::new(IconName::FolderOpen)
+                                    .xsmall()
+                                    .text_color(p.accent_ink(p.card)),
+                            )
+                            .child(
+                                div()
+                                    .text_size(p.font_item())
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(p.text_primary)
+                                    .child(".."),
+                            ),
                     )
-                    .child(div().text_xs().child("..")),
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .text_size(p.font_caption())
+                            .text_color(p.text_muted)
+                            .child(tr(lang, "Parent", "上级目录")),
+                    )
+                    .test_support(),
             );
         }
         if self.files.loading {
             local_list = local_list.child(
                 div()
-                    .p(px(10.0))
-                    .text_xs()
+                    .p(px(8.0))
+                    .text_size(p.font_caption())
                     .text_color(p.text_muted)
                     .child(tr(lang, "Loading local directory…", "正在加载本地目录…")),
             );
@@ -889,8 +1176,8 @@ impl AppShell {
             };
             local_list = local_list.child(
                 div()
-                    .p(px(10.0))
-                    .text_xs()
+                    .p(px(8.0))
+                    .text_size(p.font_caption())
                     .text_color(p.text_muted)
                     .child(label),
             );
@@ -898,6 +1185,7 @@ impl AppShell {
         for entry in entries {
             let path = entry.path.clone();
             let is_dir = entry.is_dir;
+            let (entry_icon, entry_icon_color) = file_entry_lucide_icon(&entry.name, is_dir, &p);
             let selected = self.files.selected.contains(&path);
             let menu_entry = entry.clone();
             let check_path = path.clone();
@@ -928,14 +1216,14 @@ impl AppShell {
                         )))
                         .w_full()
                         .min_w_0()
-                        .h(px(32.0))
-                        .px(px(10.0))
+                        .h(row_h)
+                        .px(px(8.0))
                         .gap(px(6.0))
                         .items_center()
                         .rounded(p.radius_control())
                         .cursor_pointer()
                         .when(selected, |row| row.bg(p.active_pill))
-                        .hover(move |row| row.bg(p.hover))
+                        .when(!selected, |row| row.hover(move |row| row.bg(p.hover)))
                         .when_some(
                             drag_session.filter(|_| entry.is_file || entry.is_dir),
                             |row, session| {
@@ -1023,13 +1311,9 @@ impl AppShell {
                                 .items_center()
                                 .overflow_hidden()
                                 .child(
-                                    Icon::new(if is_dir {
-                                        IconName::Folder
-                                    } else {
-                                        IconName::FileText
-                                    })
+                                    Icon::new(entry_icon)
                                     .xsmall()
-                                    .text_color(if is_dir { p.accent } else { p.text_muted }),
+                                    .text_color(entry_icon_color),
                                 )
                                 .child(
                                     div()
@@ -1037,29 +1321,57 @@ impl AppShell {
                                         .overflow_hidden()
                                         .whitespace_nowrap()
                                         .truncate()
-                                        .text_xs()
+                                        .text_size(p.font_item())
+                                        .text_color(p.text_primary)
                                         .child(entry.name.clone()),
                                 ),
                         )
                         .when(panel_width >= 290.0, |row| {
-                            row.child(local_cell(size, 68.0, p))
+                            row.child(local_cell_mono(size, 68.0, true, p))
                         })
                         .when(panel_width >= 370.0, |row| {
                             row.child(local_cell(kind.to_owned(), 54.0, p))
                         })
                         .when(panel_width >= 460.0, |row| {
-                            row.child(local_cell(modified, 92.0, p))
+                            row.child(local_cell_mono(modified, 92.0, true, p))
                         })
                         .test_support(),
                 );
         }
         let local_error = self.files.error.clone();
+        let local_cwd = self.files.cwd.clone();
+        let visible_entries: Vec<_> = self.files.entries.iter()
+            .filter(|entry| self.files.matches_entry(entry, &query))
+            .collect();
+        let local_count = visible_entries.len();
+        let file_count = visible_entries.iter().filter(|entry| entry.is_file).count();
+        let folder_count = visible_entries.iter().filter(|entry| entry.is_dir).count();
+        let count_label = |count| if lang.is_zh() {
+            format!("{count} 项")
+        } else {
+            format!("{count} items")
+        };
+        let create_shell = cx.weak_entity();
+        let hidden_label = if self.files.hidden {
+            tr(lang, "Hide Hidden Files", "不显示隐藏文件")
+        } else {
+            tr(lang, "Show Hidden Files", "显示隐藏文件")
+        };
+        let toggle_active_ink = p.accent_ink(p.canvas.blend(p.accent_soft));
         let local = v_flex()
             .id("files-local-panel")
+            .relative()
             .flex_1()
             .min_w_0()
             .min_h_0()
             .h_full()
+            .drag_over::<RemoteDrag>(move |style, drag, _, _| {
+                if Some(drag.session) == id {
+                    style.bg(p.accent.opacity(0.08))
+                } else {
+                    style
+                }
+            })
             .on_drop(cx.listener(move |shell, drag: &RemoteDrag, _, cx| {
                 let selected = shell.selected_remote_entries(cx);
                 let entries = if selected.iter().any(|entry| entry.path == drag.entry.path) {
@@ -1070,33 +1382,180 @@ impl AppShell {
                 shell.download_remote_entries(drag.session, entries, cx);
             }))
             .child(
-                h_flex()
+                v_flex()
                     .w_full()
-                    .h(px(52.0))
-                    .px(px(12.0))
-                    .gap(px(8.0))
-                    .items_center()
+                    .min_h(toolbar_min_h)
+                    .flex_shrink_0()
+                    .justify_center()
+                    .p(px(8.0))
+                    .gap(px(SPACE_2))
                     .border_b_1()
                     .border_color(p.border_hairline)
                     .child(
-                        div()
-                            .flex_shrink_0()
-                            .text_xs()
-                            .text_color(p.text_muted)
-                            .child(tr(lang, "Local", "本地")),
+                        h_flex()
+                            .w_full()
+                            .min_w_0()
+                            .gap(px(SPACE_1))
+                            .items_center()
+                            .child(protocol_badge(tr(lang, "Local", "本地"), &p))
+                            .child(self.render_local_path(cx))
+                            .child(
+                                Button::new("files-local-path-edit")
+                                    .ghost()
+                                    .xsmall()
+                                    .flex_shrink_0()
+                                    .tab_stop(true)
+                                    .icon(if self.files.path_editing {
+                                        Icon::new(IconName::Close)
+                                    } else {
+                                        Icon::new(LucideIcon::Pencil)
+                                    })
+                                    .accessibility_label(if self.files.path_editing {
+                                        tr(lang, "Cancel Path Editing", "取消编辑路径")
+                                    } else {
+                                        tr(lang, "Edit Path", "编辑路径")
+                                    })
+                                    .tooltip(if self.files.path_editing {
+                                        tr(lang, "Cancel Path Editing", "取消编辑路径")
+                                    } else {
+                                        tr(lang, "Edit path · Type a directory to jump", "编辑路径 · 手动输入目录跳转")
+                                    })
+                                    .on_click(cx.listener(|shell, _, window, cx| {
+                                        shell.files.path_editing = !shell.files.path_editing;
+                                        if shell.files.path_editing {
+                                            let value = shell.files.cwd.to_string_lossy().into_owned();
+                                            shell.files.path.update(cx, |input, cx| {
+                                                input.set_value(value, window, cx);
+                                                input.focus(window, cx);
+                                            });
+                                        } else {
+                                            window.focus(&shell.focus_handle, cx);
+                                        }
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                div()
+                                    .w(px((panel_width * 0.26).clamp(72.0, 140.0)))
+                                    .flex_shrink_0()
+                                    .min_w_0()
+                                    .child(small_input(&self.files.query).id("files-local-filter-input")),
+                            )
+                            .child(
+                                Button::new("files-local-refresh")
+                                    .ghost()
+                                    .xsmall()
+                                    .flex_shrink_0()
+                                    .icon(IconName::RefreshCw)
+                                    .tooltip(tr(lang, "Refresh", "刷新"))
+                                    .on_click(cx.listener(move |shell, _, _, cx| {
+                                        shell.load_local_directory(local_cwd.clone(), cx);
+                                    })),
+                            ),
                     )
                     .child(
-                        div()
-                            .flex_1()
+                        h_flex()
+                            .w_full()
                             .min_w_0()
-                            .child(small_input(&self.files.path).id("files-local-path")),
+                            .gap(px(SPACE_1))
+                            .items_center()
+                            .child(
+                                h_flex()
+                                    .id("files-local-counts")
+                                    .min_w_0()
+                                    .gap(px(SPACE_2))
+                                    .items_center()
+                                    .font_features(tabular_features())
+                                    .text_size(p.font_micro())
+                                    .text_color(p.text_muted)
+                                    .child(div().id("files-local-total-count")
+                                        .aria_label(count_label(local_count))
+                                        .whitespace_nowrap().child(count_label(local_count)).test_support())
+                                    .child(h_flex().gap(px(3.0)).items_center()
+                                        .child(Icon::new(IconName::File).xsmall())
+                                        .child(div().id("files-local-file-count")
+                                            .aria_label(count_label(file_count))
+                                            .whitespace_nowrap().child(count_label(file_count)).test_support()))
+                                    .child(h_flex().gap(px(3.0)).items_center()
+                                        .child(Icon::new(IconName::Folder).xsmall())
+                                        .child(div().id("files-local-folder-count")
+                                            .aria_label(count_label(folder_count))
+                                            .whitespace_nowrap().child(count_label(folder_count)).test_support()))
+                                    .test_support(),
+                            )
+                            .child(div().flex_1().min_w_0())
+                            .child(
+                                Button::new("files-local-new")
+                                    .ghost()
+                                    .xsmall()
+                                    .flex_shrink_0()
+                                    .tab_stop(true)
+                                    .icon(IconName::Plus)
+                                    .label(tr(lang, "New", "新建"))
+                                    .dropdown_menu(move |menu, _, _| {
+                                        [
+                                            (LocalCreateKind::File, tr(lang, "New File", "新建文件")),
+                                            (LocalCreateKind::Directory, tr(lang, "New Folder", "新建文件夹")),
+                                        ].into_iter().fold(menu, |menu, (kind, label)| {
+                                            let shell = create_shell.clone();
+                                            menu.item(PopupMenuItem::new(label).on_click(move |_, window, cx| {
+                                                let _ = shell.update(cx, |shell, cx| {
+                                                    shell.begin_local_create(kind, window, cx);
+                                                });
+                                            }))
+                                        })
+                                    }),
+                            )
+                            .child(
+                                Button::new("files-local-hidden")
+                                    .ghost()
+                                    .xsmall()
+                                    .flex_shrink_0()
+                                    .when(self.files.hidden, |button| {
+                                        button.bg(p.accent_soft).text_color(toggle_active_ink)
+                                    })
+                                    .icon(
+                                        Icon::new(if self.files.hidden {
+                                            IconName::Eye
+                                        } else {
+                                            IconName::EyeOff
+                                        })
+                                        .xsmall()
+                                        .when(self.files.hidden, |icon| icon.text_color(toggle_active_ink)),
+                                    )
+                                    .accessibility_label(hidden_label)
+                                    .tooltip(hidden_label)
+                                    .on_click(cx.listener(|shell, _, _, cx| {
+                                        shell.files.hidden = !shell.files.hidden;
+                                        cx.notify();
+                                    })),
+                            ),
                     )
-                    .child(
-                        div()
-                            .w(relative(0.32))
-                            .min_w_0()
-                            .child(small_input(&self.files.query).id("files-local-filter-input")),
-                    ),
+                    .when_some(self.files.creating, |toolbar, kind| {
+                        toolbar.child(
+                            h_flex().w_full().min_w_0().gap(px(SPACE_1)).items_center()
+                                .child(div().flex_1().min_w_0()
+                                    .child(small_input(&self.files.create_name).id("files-local-new-name")))
+                                .child(Button::new("files-local-create")
+                                    .primary().xsmall().icon(IconName::Check)
+                                    .label(match kind {
+                                        LocalCreateKind::File => tr(lang, "Create File", "创建文件"),
+                                        LocalCreateKind::Directory => tr(lang, "Create Folder", "创建文件夹"),
+                                    })
+                                    .on_click(cx.listener(|shell, _, _, cx| shell.submit_local_create(cx))))
+                                .child(Button::new("files-local-create-cancel")
+                                    .ghost().xsmall().icon(IconName::Close)
+                                    .tooltip(tr(lang, "Cancel", "取消"))
+                                    .on_click(cx.listener(|shell, _, _, cx| {
+                                        shell.files.creating = None;
+                                        shell.files.create_error = None;
+                                        cx.notify();
+                                    }))),
+                        )
+                    })
+                    .when_some(self.files.create_error.clone(), |toolbar, error| {
+                        toolbar.child(div().text_size(p.font_caption()).text_color(p.danger_fg).child(error))
+                    }),
             )
             .child(local_header(panel_width, lang, p))
             .when_some(local_error, |col, error| {
@@ -1104,7 +1563,7 @@ impl AppShell {
                     div()
                         .px(px(12.0))
                         .py(px(6.0))
-                        .text_xs()
+                        .text_size(p.font_caption())
                         .text_color(p.danger_fg)
                         .child(error),
                 )
@@ -1119,6 +1578,14 @@ impl AppShell {
                     .overflow_y_scroll()
                     .child(local_list),
             )
+            .when(download_dragging, |panel| {
+                panel.child(transfer_drop_overlay(
+                    "files-download-hint",
+                    IconName::ArrowDown,
+                    tr(lang, "Drop here to download", "拖动到此处下载"),
+                    &p,
+                ))
+            })
             .test_support();
 
         let upload_label = tr(lang, "Upload selection", "上传选中项");
@@ -1213,26 +1680,384 @@ impl AppShell {
                     }))
             })
             .child(match id {
-                Some(id) if self.session_supports_sftp(id) => div()
-                    .id("files-remote-scroll")
-                    .flex_1()
-                    .min_h_0()
-                    .w_full()
-                    .p(px(10.0))
-                    .overflow_y_scroll()
-                    .child(self.render_sftp_drawer_with_width(Some(id), panel_width, true, cx))
-                    .into_any_element(),
+                Some(id) if self.session_supports_sftp(id) => {
+                    if let Some(st) = self.session_drawers.get(&id).filter(|st| st.ssh_conn.is_some()) {
+                        let cwd = st.sftp_navigation.cwd.clone();
+                        let parent_dir = if cwd == "/" {
+                            "/".to_string()
+                        } else {
+                            let trimmed = cwd.trim_end_matches('/');
+                            match trimmed.rfind('/') {
+                                Some(0) | None => "/".to_string(),
+                                Some(idx) => trimmed[..idx].to_string(),
+                            }
+                        };
+                        let remote_entries = st.browser.entries(&st.sftp_entries, cx);
+                        let can_transfer = st.sftp.is_some()
+                            && st.sftp_navigation.pending.is_none()
+                            && st.sftp_error.is_none();
+                        let columns = self.sftp_columns(true);
+                        let inner_width = (panel_width - 16.0).max(0.0);
+                        let (show_size, show_permissions, show_modified) =
+                            effective_sftp_columns(columns, inner_width);
+
+                        let mut remote_list = v_flex().w_full().min_w_0().gap(px(2.0));
+                        if st.sftp_navigation.pending.is_some() {
+                            remote_list = remote_list.child(
+                                div()
+                                    .p(px(8.0))
+                                    .text_size(p.font_caption())
+                                    .text_color(p.text_muted)
+                                    .child(tr(
+                                        lang,
+                                        "Loading remote directory…",
+                                        "正在加载远程目录…",
+                                    )),
+                            );
+                        } else if let Some(ref err) = st.sftp_error {
+                            remote_list = remote_list.child(
+                                div()
+                                    .w_full()
+                                    .min_w_0()
+                                    .p(px(8.0))
+                                    .text_size(p.font_caption())
+                                    .text_color(p.danger_fg)
+                                    .child(err.clone()),
+                            );
+                        } else {
+                            if cwd != "/" {
+                                let up_dir = parent_dir.clone();
+                                remote_list = remote_list.child(
+                                    h_flex()
+                                        .id("sftp-ent-parent")
+                                        .w_full()
+                                        .min_w_0()
+                                        .h(row_h)
+                                        .overflow_hidden()
+                                        .px(px(8.0))
+                                        .gap(px(6.0))
+                                        .rounded(p.radius_control())
+                                        .items_center()
+                                        .justify_between()
+                                        .cursor_pointer()
+                                        .hover(move |s| s.bg(p.hover))
+                                        .on_click(cx.listener(
+                                            move |this, event: &ClickEvent, _, cx| {
+                                                if event.click_count() >= 2 {
+                                                    this.navigate_sftp_dir_manually(
+                                                        id,
+                                                        up_dir.clone(),
+                                                        cx,
+                                                    );
+                                                }
+                                            },
+                                        ))
+                                        .child(
+                                            h_flex()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .gap(px(6.0))
+                                                .items_center()
+                                                .child(div().w(px(16.0)).flex_shrink_0())
+                                                .child(
+                                                    Icon::new(IconName::FolderOpen)
+                                                        .xsmall()
+                                                        .text_color(p.accent_ink(p.card)),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .text_size(p.font_item())
+                                                        .font_weight(FontWeight::MEDIUM)
+                                                        .text_color(p.text_primary)
+                                                        .child(".."),
+                                                ),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex_shrink_0()
+                                                .text_size(p.font_caption())
+                                                .text_color(p.text_muted)
+                                                .child(tr(lang, "Parent", "上级目录")),
+                                        )
+                                        .test_support(),
+                                );
+                            }
+                            if remote_entries.is_empty() {
+                                remote_list = remote_list.child(
+                                    div()
+                                        .p(px(8.0))
+                                        .text_size(p.font_caption())
+                                        .text_color(p.text_muted)
+                                        .child(if st.sftp_entries.is_empty() {
+                                            tr(lang, "(Empty directory)", "（空目录）")
+                                        } else {
+                                            tr(
+                                                lang,
+                                                "No matching files",
+                                                "没有符合筛选条件的文件",
+                                            )
+                                        }),
+                                );
+                            }
+                            for entry in remote_entries {
+                                let remote_drag_shell = drag_shell.clone();
+                                let e_path = entry.path.clone();
+                                let ctx_entry = entry.clone();
+                                let dbl_entry = entry.clone();
+                                let e_is_dir = entry.is_dir;
+                                let is_selected = st.browser.checked.contains(&entry.path);
+                                let check_entry = entry.clone();
+                                let (icon_name, icon_color) = sftp_entry_lucide_icon(&entry, &p);
+                                let size_str = if e_is_dir {
+                                    "—".to_string()
+                                } else {
+                                    format_bytes(entry.size)
+                                };
+                                let mode_str = entry
+                                    .permissions
+                                    .map(format_mode_octal)
+                                    .unwrap_or_else(|| "—".to_owned());
+                                let mtime_str = format_mtime(entry.mtime);
+
+                                remote_list = remote_list.child(
+                                    h_flex()
+                                        .id(SharedString::from(format!("sftp-ent-{}", entry.path)))
+                                        .w_full()
+                                        .min_w_0()
+                                        .h(row_h)
+                                        .overflow_hidden()
+                                        .px(px(8.0))
+                                        .gap(px(6.0))
+                                        .rounded(p.radius_control())
+                                        .items_center()
+                                        .cursor_pointer()
+                                        .when(is_selected, |el| el.bg(p.active_pill))
+                                        .when(!is_selected, |el| el.hover(move |s| s.bg(p.hover)))
+                                        .on_drag(
+                                            RemoteDrag {
+                                                session: id,
+                                                entry: entry.clone(),
+                                            },
+                                            move |drag, _, _, cx| {
+                                                let preview_label =
+                                                    if drag.entry.name.trim().is_empty() {
+                                                        drag.entry.path.clone()
+                                                    } else {
+                                                        drag.entry.name.clone()
+                                                    };
+                                                let preview =
+                                                    cx.new(|_| DragPreview::new(preview_label));
+                                                if let Some(shell) = remote_drag_shell.upgrade() {
+                                                    shell.update(cx, |shell, cx| {
+                                                        shell.files.download_drag =
+                                                            Some(preview.downgrade());
+                                                        cx.notify();
+                                                    });
+                                                }
+                                                preview
+                                            },
+                                        )
+                                        .on_mouse_down(
+                                            MouseButton::Right,
+                                            cx.listener(
+                                                move |this, event: &MouseDownEvent, window, cx| {
+                                                    cx.stop_propagation();
+                                                    this.select_sftp_entry(
+                                                        id,
+                                                        ctx_entry.clone(),
+                                                        cx,
+                                                    );
+                                                    this.context_menu_selected = 0;
+                                                    this.active_context_menu =
+                                                        Some(ActiveContextMenu::SftpEntry {
+                                                            session_id: id,
+                                                            entry: ctx_entry.clone(),
+                                                            position: event.position,
+                                                        });
+                                                    window.focus(&this.focus_handle, cx);
+                                                    cx.notify();
+                                                },
+                                            ),
+                                        )
+                                        .on_click(cx.listener(
+                                            move |this, event: &ClickEvent, window, cx| {
+                                                if e_is_dir && event.click_count() >= 2 {
+                                                    this.navigate_sftp_dir_manually(
+                                                        id,
+                                                        e_path.clone(),
+                                                        cx,
+                                                    );
+                                                } else if !e_is_dir && event.click_count() >= 2 {
+                                                    this.open_remote_editor(
+                                                        id, &dbl_entry, false, window, cx,
+                                                    );
+                                                } else {
+                                                    this.select_sftp_entry(
+                                                        id,
+                                                        dbl_entry.clone(),
+                                                        cx,
+                                                    );
+                                                }
+                                            },
+                                        ))
+                                        .child(
+                                            Checkbox::new(SharedString::from(format!(
+                                                "remote-check-{}",
+                                                entry.path
+                                            )))
+                                            .small()
+                                            .accessibility_label(entry.name.clone())
+                                            .checked(is_selected)
+                                            .on_change(cx.listener(
+                                                move |shell, checked: &bool, _, cx| {
+                                                    cx.stop_propagation();
+                                                    if let Some(state) =
+                                                        shell.session_drawers.get_mut(&id)
+                                                    {
+                                                        let browser = &mut state.browser;
+                                                        if *checked {
+                                                            browser
+                                                                .checked
+                                                                .insert(check_entry.path.clone());
+                                                        } else {
+                                                            browser
+                                                                .checked
+                                                                .remove(&check_entry.path);
+                                                        }
+                                                        browser.selected = None;
+                                                        cx.notify();
+                                                    }
+                                                },
+                                            )),
+                                        )
+                                        .child(
+                                            h_flex()
+                                                .flex_1()
+                                                .min_w(px(72.0))
+                                                .gap(px(6.0))
+                                                .items_center()
+                                                .overflow_hidden()
+                                                .child(
+                                                    div().flex_shrink_0().child(
+                                                        Icon::new(icon_name)
+                                                            .xsmall()
+                                                            .text_color(icon_color),
+                                                    ),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .flex_1()
+                                                        .min_w_0()
+                                                        .overflow_hidden()
+                                                        .whitespace_nowrap()
+                                                        .truncate()
+                                                        .text_size(p.font_item())
+                                                        .text_color(p.text_primary)
+                                                        .child(entry.name.clone()),
+                                                ),
+                                        )
+                                        .when(show_size, |el| {
+                                            el.child(local_cell_mono(
+                                                size_str,
+                                                SFTP_COL_SIZE_WIDTH,
+                                                true,
+                                                p,
+                                            ))
+                                        })
+                                        .when(show_permissions, |el| {
+                                            el.child(
+                                                h_flex()
+                                                    .w(px(SFTP_COL_MODE_WIDTH))
+                                                    .flex_shrink_0()
+                                                    .justify_center()
+                                                    .child(
+                                                        div()
+                                                            .whitespace_nowrap()
+                                                            .font_family(ui_mono_font())
+                                                            .font_features(tabular_features())
+                                                            .text_size(p.font_caption())
+                                                            .text_color(p.text_muted)
+                                                            .child(mode_str),
+                                                    ),
+                                            )
+                                        })
+                                        .when(show_modified, |el| {
+                                            el.child(local_cell_mono(
+                                                mtime_str,
+                                                SFTP_COL_MTIME_WIDTH,
+                                                true,
+                                                p,
+                                            ))
+                                        })
+                                        .test_support(),
+                                );
+                            }
+                        }
+
+                        v_flex()
+                            .id("sftp-transfer-drop")
+                            .flex_1()
+                            .min_h_0()
+                            .min_w_0()
+                            .w_full()
+                            .child(
+                                v_flex()
+                                    .w_full()
+                                    .min_h(toolbar_min_h)
+                                    .flex_shrink_0()
+                                    .justify_center()
+                                    .p(px(8.0))
+                                    .border_b_1()
+                                    .border_color(p.border_hairline)
+                                    .child(self.render_sftp_controls(id, st, can_transfer, true, cx)),
+                            )
+                            .child(self.render_sftp_table_header_in(
+                                id,
+                                &st.browser,
+                                columns,
+                                inner_width,
+                                true,
+                                cx,
+                            ))
+                            .child(
+                                div()
+                                    .id("files-remote-scroll")
+                                    .flex_1()
+                                    .min_h_0()
+                                    .w_full()
+                                    .p(px(8.0))
+                                    .overflow_y_scroll()
+                                    .child(remote_list),
+                            )
+                            .into_any_element()
+                    } else {
+                        div()
+                            .id("files-remote-scroll")
+                            .flex_1()
+                            .min_h_0()
+                            .w_full()
+                            .p(px(8.0))
+                            .overflow_y_scroll()
+                            .child(self.render_sftp_drawer_with_width(Some(id), panel_width, true, cx))
+                            .into_any_element()
+                    }
+                }
                 Some(id) => v_flex()
                     .flex_1()
                     .min_w_0()
                     .p(px(16.0))
                     .gap(px(8.0))
-                    .child(div().text_xs().text_color(p.accent).child("SFTP"))
-                    .child(div().text_xs().text_color(p.text_muted).child(tr(
-                        lang,
-                        "Waiting for the SSH connection…",
-                        "正在等待 SSH 连接…",
-                    )))
+                    .child(protocol_badge(tr(lang, "Auto", "自动"), &p))
+                    .child(
+                        div()
+                            .text_size(p.font_caption())
+                            .text_color(p.text_muted)
+                            .child(tr(
+                                lang,
+                                "Waiting for the SSH connection…",
+                                "正在等待 SSH 连接…",
+                            )),
+                    )
                     .when_some(self.render_ssh_status(id, cx), |panel, status| {
                         panel.child(status)
                     })
@@ -1242,17 +2067,50 @@ impl AppShell {
                     .min_w_0()
                     .items_center()
                     .justify_center()
-                    .gap(px(10.0))
-                    .child(div().text_sm().text_color(p.text_muted).child(tr(
-                        lang,
-                        "Server files",
-                        "服务器文件",
-                    )))
+                    .gap(px(SPACE_2))
+                    .p(px(24.0))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .size(px(36.0))
+                            .rounded(p.radius_control())
+                            .bg(p.accent_soft)
+                            .border_1()
+                            .border_color(p.accent_line)
+                            .child(
+                                Icon::new(IconName::FolderOpen)
+                                    .small()
+                                    .text_color(p.accent_ink(p.bg_1.blend(p.accent_soft))),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_size(p.font_body())
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(p.text_secondary)
+                            .child(tr(lang, "No SSH host selected", "未选择 SSH 主机")),
+                    )
+                    .child(
+                        div()
+                            .max_w(px(320.0))
+                            .text_center()
+                            .text_size(p.font_caption())
+                            .line_height(p.style.line_height(17.5))
+                            .text_color(p.text_muted)
+                            .child(tr(
+                                lang,
+                                "Choose a saved SSH host to browse remote files and transfer between your computer and the server.",
+                                "选择已保存的 SSH 主机，即可浏览远端文件并在本机与服务器之间传输。",
+                            )),
+                    )
                     .child(
                         Button::new("files-choose-host")
                             .small()
                             .outline()
-                            .label(tr(lang, "Choose SSH Host", "选择 SSH 主机"))
+                            .label(tr(lang, "Choose SSH Host", "选择主机"))
+                            .accessibility_label(tr(lang, "Choose SSH Host", "选择 SSH 主机"))
                             .tab_stop(true)
                             .on_click(cx.listener(|shell, _, window, cx| {
                                 shell.open_remote_files_picker(window, cx);
@@ -1261,33 +2119,12 @@ impl AppShell {
                     .into_any_element(),
             })
             .when(upload_dragging, |panel| {
-                panel.child(
-                    div()
-                        .id("files-upload-hint")
-                        .absolute()
-                        .inset_0()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .border_1()
-                        .border_dashed()
-                        .border_color(p.accent)
-                        .bg(p.accent.opacity(0.08))
-                        .child(
-                            h_flex()
-                                .gap(px(8.0))
-                                .items_center()
-                                .px(px(12.0))
-                                .py(px(8.0))
-                                .rounded(p.radius_control())
-                                .bg(p.popover)
-                                .text_color(p.accent)
-                                .text_sm()
-                                .child(Icon::new(IconName::ArrowUp).small())
-                                .child(tr(lang, "Drop here to upload", "拖动到此处上传")),
-                        )
-                        .test_support(),
-                )
+                panel.child(transfer_drop_overlay(
+                    "files-upload-hint",
+                    IconName::ArrowUp,
+                    tr(lang, "Drop here to upload", "拖动到此处上传"),
+                    &p,
+                ))
             })
             .test_support();
 
@@ -1323,29 +2160,42 @@ impl AppShell {
             .child(
                 h_flex()
                     .w_full()
-                    .h(px(32.0))
+                    .h(px(TERMINAL_STATUS_BAR_HEIGHT_PX))
                     .flex_shrink_0()
                     .gap(px(12.0))
                     .px(px(14.0))
                     .items_center()
+                    .bg(p.status_bar)
                     .border_t_1()
                     .border_color(p.border_hairline)
                     .child(
-                        div()
-                            .text_xs()
-                            .text_color(if ready { p.success_fg } else { p.text_muted })
-                            .child(if ready {
-                                tr(lang, "Connected", "已连接")
-                            } else {
-                                tr(lang, "Not connected", "未连接")
-                            }),
+                        h_flex()
+                            .items_center()
+                            .gap(px(6.0))
+                            .child(
+                                div()
+                                    .size(px(6.0))
+                                    .flex_shrink_0()
+                                    .rounded_full()
+                                    .bg(if ready { p.success_dot } else { p.text_muted }),
+                            )
+                            .child(
+                                div()
+                                    .text_size(p.font_micro())
+                                    .text_color(if ready { p.success_fg } else { p.text_muted })
+                                    .child(if ready {
+                                        tr(lang, "Connected", "已连接")
+                                    } else {
+                                        tr(lang, "Not connected", "未连接")
+                                    }),
+                            ),
                     )
                     .when(self.files.deferred_conflict.is_some(), |bar| {
                         bar.child(
                             Button::new("files-conflict-resume")
                                 .xsmall()
                                 .primary()
-                                .label(tr(lang, "Resolve conflict", "处理同名项"))
+                                .label(tr(lang, "Resolve conflict", "处理冲突"))
                                 .on_click(cx.listener(|shell, _, _, cx| {
                                     shell.files.deferred_conflict = None;
                                     cx.notify();
@@ -1355,18 +2205,60 @@ impl AppShell {
                     .when(
                         !local_selection.is_empty() || !remote_selection.is_empty(),
                         |bar| {
-                            bar.child(div().text_xs().text_color(p.text_muted).child(format!(
-                                "{} {} · {} {}",
-                                tr(lang, "Local selected", "本地已选"),
-                                local_selection.len(),
-                                tr(lang, "Remote selected", "远端已选"),
-                                remote_selection.len()
-                            )))
+                            bar.child(
+                                div()
+                                    .text_size(p.font_micro())
+                                    .text_color(p.text_muted)
+                                    .child(format!(
+                                        "{} {} · {} {}",
+                                        tr(lang, "Local selected", "本地已选"),
+                                        local_selection.len(),
+                                        tr(lang, "Remote selected", "远端已选"),
+                                        remote_selection.len()
+                                    )),
+                            )
                         },
                     ),
             )
             .test_support()
     }
+}
+
+fn transfer_drop_overlay(
+    id: &'static str,
+    icon: IconName,
+    label: &'static str,
+    p: &UiSemanticPalette,
+) -> AnyElement {
+    div()
+        .id(id)
+        .absolute()
+        .inset_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .border_1()
+        .border_dashed()
+        .border_color(p.accent)
+        .bg(p.accent.opacity(0.08))
+        .child(
+            h_flex()
+                .gap(px(8.0))
+                .items_center()
+                .px(px(12.0))
+                .py(px(8.0))
+                .rounded(p.radius_control())
+                .bg(p.popover)
+                .border_1()
+                .border_color(p.border_strong)
+                .shadow_md()
+                .text_color(p.accent_ink(p.popover))
+                .text_size(p.font_body())
+                .child(Icon::new(icon).small())
+                .child(label),
+        )
+        .test_support()
+        .into_any_element()
 }
 
 fn local_cell(value: String, width: f32, p: UiSemanticPalette) -> Div {
@@ -1376,8 +2268,23 @@ fn local_cell(value: String, width: f32, p: UiSemanticPalette) -> Div {
         .overflow_hidden()
         .whitespace_nowrap()
         .truncate()
-        .text_xs()
+        .text_size(p.font_caption())
         .text_color(p.text_muted)
+        .child(value)
+}
+
+fn local_cell_mono(value: String, width: f32, align_right: bool, p: UiSemanticPalette) -> Div {
+    div()
+        .w(px(width))
+        .flex_shrink_0()
+        .overflow_hidden()
+        .whitespace_nowrap()
+        .truncate()
+        .font_family(ui_mono_font())
+        .font_features(tabular_features())
+        .text_size(p.font_caption())
+        .text_color(p.text_muted)
+        .when(align_right, |el| el.text_right())
         .child(value)
 }
 
@@ -1389,30 +2296,50 @@ fn local_header(
     h_flex()
         .w_full()
         .h(px(28.0))
-        .px(px(18.0))
+        .px(px(16.0))
         .gap(px(6.0))
         .items_center()
         .flex_shrink_0()
+        .bg(p.bg_2)
         .border_b_1()
         .border_color(p.border_hairline)
-        .text_xs()
+        .text_size(p.font_micro())
+        .font_weight(FontWeight::MEDIUM)
         .text_color(p.text_muted)
+        .child(div().w(px(16.0)).flex_shrink_0())
         .child(div().flex_1().min_w_0().child(tr(lang, "Name", "名称")))
         .when(width >= 290.0, |row| {
-            row.child(local_cell(tr(lang, "Size", "大小").into(), 68.0, p))
+            row.child(
+                div()
+                    .w(px(68.0))
+                    .flex_shrink_0()
+                    .text_right()
+                    .child(tr(lang, "Size", "大小")),
+            )
         })
         .when(width >= 370.0, |row| {
-            row.child(local_cell(tr(lang, "Type", "类型").into(), 54.0, p))
+            row.child(
+                div()
+                    .w(px(54.0))
+                    .flex_shrink_0()
+                    .child(tr(lang, "Type", "类型")),
+            )
         })
         .when(width >= 460.0, |row| {
-            row.child(local_cell(tr(lang, "Modified", "修改时间").into(), 92.0, p))
+            row.child(
+                div()
+                    .w(px(92.0))
+                    .flex_shrink_0()
+                    .text_right()
+                    .child(tr(lang, "Modified", "修改时间")),
+            )
         })
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        AppShell, FileWorkspaceTarget, normalize_local_path, read_local_directory,
+        AppShell, FileWorkspaceTarget, LocalCreateKind, create_local_entry, normalize_local_path, read_local_directory,
         resolve_local_path,
     };
     use crate::shell::ActiveModal;
@@ -1433,6 +2360,22 @@ mod tests {
     use pipit_vault::VaultService;
     use std::sync::Arc;
     use uuid::Uuid;
+
+    #[test]
+    fn local_creation_never_overwrites_or_escapes_the_directory() {
+        let directory = tempfile::tempdir().unwrap();
+        create_local_entry(directory.path(), "draft.txt", LocalCreateKind::File).unwrap();
+        create_local_entry(directory.path(), "folder", LocalCreateKind::Directory).unwrap();
+        assert!(directory.path().join("draft.txt").is_file());
+        assert!(directory.path().join("folder").is_dir());
+        std::fs::write(directory.path().join("draft.txt"), "keep").unwrap();
+        assert!(create_local_entry(directory.path(), "draft.txt", LocalCreateKind::File).is_err());
+        assert_eq!(std::fs::read_to_string(directory.path().join("draft.txt")).unwrap(), "keep");
+        assert!(create_local_entry(directory.path(), "folder", LocalCreateKind::Directory).is_err());
+        for name in ["", ".", "..", "../outside", "folder/file", "folder\\file"] {
+            assert!(create_local_entry(directory.path(), name, LocalCreateKind::File).is_err());
+        }
+    }
 
     #[test]
     fn local_listing_orders_folders_first_and_resolves_parent_paths() {
@@ -1464,6 +2407,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("one.txt"), b"data").unwrap();
         std::fs::write(dir.path().join("two.txt"), b"another file").unwrap();
+        std::fs::write(dir.path().join(".hidden.txt"), b"hidden").unwrap();
         let settings = Arc::new(SettingsStore::open(dir.path().join("settings.json")));
         let vault = Arc::new(VaultService::open(&dir.path().join("vault.db")).unwrap());
         let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -1537,10 +2481,20 @@ mod tests {
             assert!(window.try_find("files-refresh").is_none());
             assert!(window.try_find("files-local-upload-drop").is_none());
             assert!(window.try_find("files-upload-hint").is_none());
-            assert_eq!(
-                window.find("files-local-path").bounds().center().y,
-                window.find("files-local-filter-input").bounds().center().y
-            );
+            assert!(window.try_find("files-download-hint").is_none());
+            let path = window.find("files-local-path-breadcrumb").bounds();
+            let filter = window.find("files-local-filter-input").bounds();
+            assert!((path.center().y - filter.center().y).abs() <= gpui_kit::px(1.0));
+            assert!(path.right() <= filter.left());
+            assert!(window.find("files-local-hidden").bounds().top() >= path.bottom());
+            let counts = window.find("files-local-counts").bounds();
+            let new = window.find("files-local-new").bounds();
+            let hidden = window.find("files-local-hidden").bounds();
+            assert!(counts.right() <= new.left());
+            assert!(new.right() <= hidden.left());
+            assert!((counts.center().y - hidden.center().y).abs() <= gpui_kit::px(1.0));
+            window.click("files-local-path-edit", cx);
+            assert!(window.find("files-local-path").visible());
             assert!(shell.read(cx).active_modal.is_none());
             window.click("files-choose-host", cx);
             assert!(matches!(
@@ -1595,11 +2549,26 @@ mod tests {
                 window.find("files-remote-host").label(),
                 Some("Fixture host · 192.0.2.10")
             );
+            let name = window.find("files-remote-host-name").bounds();
+            let address = window.find("files-remote-host-address").bounds();
+            assert!(name.right() <= address.left());
+            assert!((name.center().y - address.center().y).abs() <= gpui_kit::px(1.0));
             assert_eq!(window.find("files-local-path").value(), Some("draft"));
+            let hidden = SharedString::from(format!(
+                "local-entry-{}",
+                dir.path().join(".hidden.txt").display()
+            ));
+            assert!(window.try_find(hidden.clone()).is_none());
+            window.click("files-local-hidden", cx);
+            assert!(window.find(hidden.clone()).visible());
+            window.click("files-local-hidden", cx);
+            assert!(window.try_find(hidden).is_none());
             let row = SharedString::from(format!(
                 "local-entry-{}",
                 dir.path().join("one.txt").display()
             ));
+            window.click("local-parent", cx);
+            assert_eq!(shell.read(cx).files.cwd, dir.path());
             window.click(row.clone(), cx);
             assert_eq!(
                 shell.read(cx).files.selected,
@@ -1622,6 +2591,9 @@ mod tests {
                 dir.path().join("two.txt").display()
             ));
             assert!(window.find(matching_row).visible());
+            assert_eq!(window.find("files-local-total-count").label(), Some("1 items"));
+            assert_eq!(window.find("files-local-file-count").label(), Some("1 items"));
+            assert_eq!(window.find("files-local-folder-count").label(), Some("0 items"));
             assert!(shell.read(cx).selected_local_entries(cx).is_empty());
             assert_eq!(window.find("files-local-path").value(), Some("draft"));
             shell.update(cx, |shell, cx| {
@@ -1663,6 +2635,53 @@ mod tests {
             assert!(window.try_find("remote-files-workspace").is_none());
         })
         .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn local_new_menu_creates_files_and_folders(cx: &mut TestAppContext) {
+        cx.background_executor.allow_parking();
+        cx.update(gpui_kit::init);
+        let directory = tempfile::tempdir().unwrap();
+        let settings = Arc::new(SettingsStore::open(directory.path().join("settings.json")));
+        let vault = Arc::new(VaultService::open(&directory.path().join("vault.db")).unwrap());
+        let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
+        let (handle, shell) = cx.update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                cx.new(|cx| AppShell::new(
+                    Arc::new(SessionRegistry::new()), vault, settings,
+                    Arc::new(RwLock::new(ThemeRegistry::new())),
+                    runtime.handle().clone(), window, cx,
+                ))
+            }).unwrap()
+        });
+        cx.update_window(handle, |_, window, cx| {
+            shell.update(cx, |shell, _| shell.files.cwd = directory.path().to_path_buf());
+            window.render_frame(cx);
+            window.click("rail-files", cx);
+        }).unwrap();
+        cx.run_until_parked();
+        for (item, name) in [(0, "created.txt"), (1, "created-folder")] {
+            cx.update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                window.click("files-local-new", cx);
+                assert!(window.find("popup-menu").visible());
+                for _ in 0..=item { window.press("down", cx); }
+                window.press("enter", cx);
+            }).unwrap();
+            cx.run_until_parked();
+            cx.update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                assert!(window.find("files-local-new-name").visible());
+                shell.update(cx, |shell, cx| {
+                    shell.files.create_name.update(cx, |input, cx| input.set_value(name, window, cx));
+                });
+                window.render_frame(cx);
+                window.click("files-local-create", cx);
+                assert!(directory.path().join(name).exists());
+                assert!(shell.read(cx).files.creating.is_none());
+            }).unwrap();
+            cx.run_until_parked();
+        }
     }
 
     #[gpui_kit::test]

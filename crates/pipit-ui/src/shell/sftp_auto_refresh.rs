@@ -5,6 +5,8 @@ use pipit_core::{SessionId, SessionState};
 use pipit_transport::{SftpEntry, TransferState};
 use uuid::Uuid;
 
+use crate::i18n::tr;
+
 use super::{AppShell, ShellAsyncMessage};
 
 const REFRESH_INTERVAL: Duration = Duration::from_secs(10);
@@ -195,6 +197,7 @@ impl AppShell {
                     };
                     let directory = state.sftp_navigation.cwd.clone();
                     let tx = self.async_tx.clone();
+                    let lang = self.lang();
                     self.tokio_handle.spawn(async move {
                         let result = match tokio::time::timeout(
                             Duration::from_secs(20),
@@ -203,7 +206,12 @@ impl AppShell {
                         .await
                         {
                             Ok(result) => result.map_err(|error| error.to_string()),
-                            Err(_) => Err("Remote directory request timed out".to_owned()),
+                            Err(_) => Err(tr(
+                                lang,
+                                "Remote directory request timed out",
+                                "远程目录请求超时",
+                            )
+                            .to_owned()),
                         };
                         let _ = tx
                             .send(ShellAsyncMessage::SftpAutoRefreshLoaded {

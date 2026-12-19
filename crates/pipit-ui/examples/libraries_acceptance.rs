@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use gpui_kit::component::{ThemeMode, TitleBar};
 use gpui_kit::*;
+use gpui_kit::test::TestWindowExt;
 use parking_lot::RwLock;
 use pipit_core::{
     AppLanguage, AppearanceMode, HostProfile, NoteRecord, ProtocolConfig, SecretText,
@@ -25,6 +26,10 @@ struct AcceptanceResources {
 impl Global for AcceptanceResources {}
 
 fn main() {
+    let arguments: Vec<_> = std::env::args().collect();
+    let capture = arguments.iter().find_map(|arg| arg.strip_prefix("--capture=")).map(std::path::PathBuf::from);
+    let light = arguments.iter().any(|arg| arg == "--light");
+    let english = arguments.iter().any(|arg| arg == "--en");
     let (window_width, window_height) = if std::env::args().any(|arg| arg == "--wide") {
         (1280., 800.)
     } else {
@@ -44,8 +49,8 @@ fn main() {
     let settings = Arc::new(SettingsStore::open(directory.path().join("settings.json")));
     settings
         .update(|settings| {
-            settings.language = AppLanguage::ZhCn;
-            settings.appearance_mode = AppearanceMode::Dark;
+            settings.language = if english { AppLanguage::En } else { AppLanguage::ZhCn };
+            settings.appearance_mode = if light { AppearanceMode::Light } else { AppearanceMode::Dark };
             settings.reduce_motion = true;
         })
         .unwrap();
@@ -246,18 +251,18 @@ fn main() {
             .unwrap();
     }
     eprintln!("Disposable acceptance data: {}", directory.path().display());
-    let evidence =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../测试/片段笔记库验收");
+    let evidence = capture.clone().unwrap_or_else(||
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../测试/片段笔记库验收"));
     std::fs::create_dir_all(&evidence).unwrap();
     let data_path = directory.path().to_owned();
-    gpui_kit::application().with_assets(gpui_kit::assets::AllAssets).run(move |cx| {
+    gpui_kit::application().with_assets(pipit_ui::CrispIconAssets).run(move |cx| {
         gpui_kit::init(cx);
-        gpui_kit::component::set_locale("zh-CN");
+        gpui_kit::component::set_locale(if english { "en" } else { "zh-CN" });
         let themes = Arc::new(RwLock::new(ThemeRegistry::new()));
         let settings_snapshot = settings.snapshot();
-        let theme = themes.write().resolve_active_theme(AppearanceMode::Dark,
-            &settings_snapshot.dark_theme_id, &settings_snapshot.light_theme_id, true).clone();
-        apply_ui_theme(ThemeMode::Dark, &theme, cx);
+        let theme = themes.write().resolve_active_theme(settings_snapshot.appearance_mode,
+            &settings_snapshot.dark_theme_id, &settings_snapshot.light_theme_id, !light).clone();
+        apply_ui_theme(if light { ThemeMode::Light } else { ThemeMode::Dark }, &theme, cx);
         cx.set_global(AcceptanceResources { _runtime: runtime, _directory: directory });
         cx.on_action(|_: &Quit, cx| cx.quit());
         cx.bind_keys([
@@ -275,11 +280,37 @@ fn main() {
         options.window_bounds = Some(WindowBounds::Windowed(Bounds::centered(None, size(px(window_width), px(window_height)), cx)));
         options.window_min_size = Some(size(px(720.), px(480.)));
         if let Some(titlebar) = &mut options.titlebar { titlebar.title = Some("Pipit Term · 资源库验收".into()); }
-        gpui_kit::open_window(options, cx, |window, cx| {
+        let (handle, _) = gpui_kit::open_window(options, cx, |window, cx| {
             eprintln!("Native window scale: {}", window.scale_factor());
             std::fs::write(evidence.join("原生窗口信息.txt"), format!("临时 Vault：{}\n原生窗口 scale：{}\n实现：pipit-ui::AppShell\n窗口：TitleBar::window_options()，{window_width}×{window_height}\n", data_path.display(), window.scale_factor())).unwrap();
             cx.new(|cx| AppShell::new(Arc::new(SessionRegistry::new()), vault, settings, themes, runtime_handle, window, cx))
         }).unwrap();
         cx.activate(true);
+        if let Some(capture) = capture {
+            cx.spawn(async move |cx| {
+                cx.background_executor().timer(std::time::Duration::from_millis(350)).await;
+                for (name, actions) in [
+                    ("snippets", vec!["rail-snippets"]),
+                    ("snippet-editor", vec!["snippet-edit"]),
+                    ("notes", vec!["rail-notes"]),
+                    ("note-source", vec!["note-toggle-preview"]),
+                    ("note-menu", vec!["note-more"]),
+                ] {
+                    cx.update(|cx| cx.update_window(handle.into(), |_, window, cx| {
+                        window.render_frame(cx);
+                        for action in actions {
+                            window.click(action, cx);
+                            window.render_frame(cx);
+                        }
+                    }).unwrap());
+                    cx.background_executor().timer(std::time::Duration::from_millis(100)).await;
+                    cx.update(|cx| cx.update_window(handle.into(), |_, window, cx| {
+                        window.render_frame(cx);
+                        window.render_to_image().unwrap().save(capture.join(format!("{name}.png"))).unwrap();
+                    }).unwrap());
+                }
+                cx.update(|cx| cx.quit());
+            }).detach();
+        }
     });
 }

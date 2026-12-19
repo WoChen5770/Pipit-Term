@@ -350,18 +350,46 @@ pub enum HostOs {
     CentOs,
     MacOs,
     Windows,
+    Fedora,
+    Arch,
+    Rocky,
+    Alma,
+    OpenSuse,
+    FnOs,
+    Synology,
+    TrueNas,
+    Unraid,
+    OpenMediaVault,
+    OpenWrt,
+    ImmortalWrt,
+    Proxmox,
+    FreeBsd,
 }
 
 impl HostOs {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 22] = [
         Self::Server,
+        Self::Windows,
+        Self::MacOs,
         Self::Linux,
         Self::Ubuntu,
         Self::Debian,
         Self::Alpine,
         Self::CentOs,
-        Self::MacOs,
-        Self::Windows,
+        Self::Fedora,
+        Self::Arch,
+        Self::Rocky,
+        Self::Alma,
+        Self::OpenSuse,
+        Self::FnOs,
+        Self::Synology,
+        Self::TrueNas,
+        Self::Unraid,
+        Self::OpenMediaVault,
+        Self::OpenWrt,
+        Self::ImmortalWrt,
+        Self::Proxmox,
+        Self::FreeBsd,
     ];
 
     pub fn name(self) -> &'static str {
@@ -374,27 +402,56 @@ impl HostOs {
             Self::CentOs => "CentOS",
             Self::MacOs => "macOS",
             Self::Windows => "Windows",
+            Self::Fedora => "Fedora",
+            Self::Arch => "Arch Linux",
+            Self::Rocky => "Rocky Linux",
+            Self::Alma => "AlmaLinux",
+            Self::OpenSuse => "openSUSE",
+            Self::FnOs => "fnOS",
+            Self::Synology => "Synology DSM",
+            Self::TrueNas => "TrueNAS",
+            Self::Unraid => "Unraid",
+            Self::OpenMediaVault => "OpenMediaVault",
+            Self::OpenWrt => "OpenWrt",
+            Self::ImmortalWrt => "ImmortalWrt",
+            Self::Proxmox => "Proxmox VE",
+            Self::FreeBsd => "FreeBSD",
         }
     }
 
     pub fn from_ssh_probe(stdout: &str) -> Option<Self> {
-        let system = stdout
-            .lines()
-            .find(|line| !line.trim().is_empty())?
-            .trim()
-            .to_ascii_lowercase();
-        let id = stdout
-            .lines()
-            .find_map(|line| line.strip_prefix("ID="))
-            .map(|id| id.trim().trim_matches(['\'', '"']).to_ascii_lowercase());
-        match (system.as_str(), id.as_deref()) {
-            ("linux", Some("ubuntu")) => Some(Self::Ubuntu),
-            ("linux", Some("debian")) => Some(Self::Debian),
-            ("linux", Some("alpine")) => Some(Self::Alpine),
-            ("linux", Some("centos")) => Some(Self::CentOs),
-            ("linux", _) => Some(Self::Linux),
-            ("darwin", _) => Some(Self::MacOs),
-            (system, _)
+        let field = |key: &str| {
+            stdout.lines().find_map(|line| {
+                line.trim()
+                    .strip_prefix(key)
+                    .map(|value| value.trim().trim_matches(['\'', '"']).to_ascii_lowercase())
+            })
+        };
+        if let Some(product) = field("PIPIT_SYSTEM=")
+            && let Some(system) = Self::from_system_id(&product)
+        {
+            return Some(system);
+        }
+        if let Some(system) = field("ID=").and_then(|id| Self::from_system_id(&id)) {
+            return Some(system);
+        }
+        let system = field("PIPIT_KERNEL=").or_else(|| {
+            stdout
+                .lines()
+                .map(str::trim)
+                .map(str::to_ascii_lowercase)
+                .find(|line| {
+                    matches!(line.as_str(), "linux" | "darwin" | "freebsd")
+                        || line.starts_with("mingw")
+                        || line.starts_with("cygwin")
+                        || line.starts_with("microsoft windows")
+                })
+        })?;
+        match system.as_str() {
+            "linux" => Some(Self::Linux),
+            "darwin" => Some(Self::MacOs),
+            "freebsd" => Some(Self::FreeBsd),
+            system
                 if system.starts_with("mingw")
                     || system.starts_with("cygwin")
                     || system.starts_with("microsoft windows") =>
@@ -403,6 +460,30 @@ impl HostOs {
             }
             _ => None,
         }
+    }
+
+    fn from_system_id(id: &str) -> Option<Self> {
+        Some(match id {
+            "ubuntu" => Self::Ubuntu,
+            "debian" => Self::Debian,
+            "alpine" => Self::Alpine,
+            "centos" => Self::CentOs,
+            "fedora" => Self::Fedora,
+            "arch" | "archlinux" => Self::Arch,
+            "rocky" => Self::Rocky,
+            "almalinux" => Self::Alma,
+            "opensuse" | "opensuse-leap" | "opensuse-tumbleweed" => Self::OpenSuse,
+            "fnos" | "fn" => Self::FnOs,
+            "synology" | "dsm" => Self::Synology,
+            "truenas" | "truenas-scale" | "freenas" => Self::TrueNas,
+            "unraid" => Self::Unraid,
+            "openmediavault" => Self::OpenMediaVault,
+            "openwrt" => Self::OpenWrt,
+            "immortalwrt" => Self::ImmortalWrt,
+            "proxmox" | "pve" => Self::Proxmox,
+            "freebsd" => Self::FreeBsd,
+            _ => return None,
+        })
     }
 }
 

@@ -51,15 +51,15 @@ fn titlebar_command_jobs_button_opens_the_inspector(cx: &mut TestAppContext) {
         window.render_frame(cx);
         assert_eq!(
             window.find("tab-pinned-home").label(),
-            Some("Pipit Term Workbench")
+            Some("Hosts")
         );
         assert_eq!(
             window.find("tab-pinned-home").description(),
-            Some("Workbench")
+            Some("Hosts")
         );
         assert_eq!(
             window.find("tab-pinned-home").bounds().size,
-            size(px(22.0), px(22.0))
+            size(px(30.0), px(30.0))
         );
         assert!(window.try_find("mcp-panel-open-settings").is_none());
         window.click("titlebar-command-jobs", cx);

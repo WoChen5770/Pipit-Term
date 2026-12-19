@@ -19,6 +19,10 @@ use uuid::Uuid;
 
 use crate::ssh::SshConnectionHandle;
 
+mod scp;
+mod service;
+pub use service::SftpService;
+
 const CHUNK_SIZE: usize = 64 * 1024;
 const MAX_KEEP_BOTH_NAMES: u16 = 1000;
 const POSIX_RENAME: &str = "posix-rename@openssh.com";
@@ -199,18 +203,42 @@ pub struct SftpEntry {
 }
 
 /// Multiplexed SFTP service operating over an existing `SshConnectionHandle`.
-pub struct SftpService {
+struct SftpBackend {
     session: SftpSession,
     connection: SshConnectionHandle,
 }
 
-impl SftpService {
+impl SftpBackend {
     /// Open an `"sftp"` subsystem channel on an active `SshConnectionHandle` without re-authenticating.
     pub async fn from_ssh(conn: &SshConnectionHandle) -> CoreResult<Self> {
-        let channel = conn.open_sftp_channel().await?;
-        let session = SftpSession::new(channel.into_stream())
-            .await
-            .map_err(|e| CoreError::Transport(format!("SFTP session init failed: {e}")))?;
+        let subsystem = tokio::time::timeout(Duration::from_secs(4), async {
+            let channel = conn.open_sftp_channel().await?;
+            SftpSession::new(channel.into_stream())
+                .await
+                .map_err(|error| CoreError::Transport(format!("SFTP session init failed: {error}")))
+        })
+        .await
+        .unwrap_or_else(|_| {
+            Err(CoreError::Transport("SFTP subsystem initialization timed out".into()))
+        });
+        let session = match subsystem {
+            Ok(session) => session,
+            Err(subsystem_error) => {
+                let fallback = tokio::time::timeout(Duration::from_secs(4), async {
+                    let channel = conn.open_sftp_exec_channel().await?;
+                    SftpSession::new(channel.into_stream())
+                        .await
+                        .map_err(|error| CoreError::Transport(format!("SFTP server init failed: {error}")))
+                })
+                .await
+                .unwrap_or_else(|_| {
+                    Err(CoreError::Transport("SFTP server initialization timed out".into()))
+                });
+                fallback.map_err(|error| CoreError::Transport(format!(
+                    "SFTP unavailable: subsystem: {subsystem_error}; server exec: {error}"
+                )))?
+            }
+        };
         Ok(Self {
             session,
             connection: conn.clone(),
@@ -315,46 +343,6 @@ impl SftpService {
             .set_metadata(path, attrs)
             .await
             .map_err(|e| CoreError::Transport(format!("SFTP chmod: {e}")))
-    }
-
-    /// Download without replacing any existing file.
-    pub async fn download_file(
-        &self,
-        remote_path: &str,
-        local_dest: &Path,
-        progress: Arc<AtomicU64>,
-        cancel: CancellationToken,
-    ) -> CoreResult<()> {
-        let options = TransferCopy {
-            progress,
-            cancel,
-            conflict: ConflictPolicy::Ask,
-            download: None,
-        };
-        self.download(remote_path, local_dest, &options)
-            .await
-            .map(|_| ())
-            .map_err(|error| CoreError::Transport(error.to_string()))
-    }
-
-    /// Upload without replacing any existing file.
-    pub async fn upload_file(
-        &self,
-        local_src: &Path,
-        remote_dest: &str,
-        progress: Arc<AtomicU64>,
-        cancel: CancellationToken,
-    ) -> CoreResult<()> {
-        let options = TransferCopy {
-            progress,
-            cancel,
-            conflict: ConflictPolicy::Ask,
-            download: None,
-        };
-        self.upload(local_src, remote_dest, &options)
-            .await
-            .map(|_| ())
-            .map_err(|error| CoreError::Transport(error.to_string()))
     }
 
     pub async fn download(

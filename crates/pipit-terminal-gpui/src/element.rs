@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use chrono::{Local, TimeZone};
+use gpui_kit::component::ActiveTheme;
 use gpui_kit::*;
 use pipit_core::{RgbColor, SessionRegistry, TerminalSize};
 use pipit_terminal::{CursorStyle, RenderCell, RenderSnapshot, TerminalSession};
@@ -11,6 +12,70 @@ use crate::view::TerminalView;
 
 /// Padding around the terminal cell grid inside the element bounds.
 pub const TERMINAL_PADDING_PX: f32 = 6.0;
+
+/// A permanently reserved lane prevents history growth from reflowing the grid.
+pub(crate) const SCROLLBAR_LANE_PX: f32 = 10.0;
+
+/// Window-space geometry shared by painting and pointer interaction. Offsets count
+/// backwards from the live bottom, whereas the thumb moves down towards it.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct TerminalScrollbar {
+    pub track: Bounds<Pixels>,
+    pub thumb: Bounds<Pixels>,
+    history_size: usize,
+}
+
+impl TerminalScrollbar {
+    pub(crate) fn new(
+        bounds: Bounds<Pixels>,
+        padding: f32,
+        history_size: usize,
+        rows: usize,
+        display_offset: usize,
+        alt_screen: bool,
+    ) -> Option<Self> {
+        let height = (f32::from(bounds.size.height) - 2.0 * padding).max(0.0);
+        if alt_screen
+            || history_size == 0
+            || rows == 0
+            || height <= 0.0
+            || f32::from(bounds.size.width) < SCROLLBAR_LANE_PX
+        {
+            return None;
+        }
+        let track = Bounds {
+            origin: point(
+                bounds.right() - px(SCROLLBAR_LANE_PX),
+                bounds.top() + px(padding),
+            ),
+            size: size(px(SCROLLBAR_LANE_PX), px(height)),
+        };
+        let thumb_height = (height * rows as f32 / (history_size as f32 + rows as f32))
+            .max(24.0)
+            .min(height);
+        let progress = 1.0 - display_offset.min(history_size) as f32 / history_size as f32;
+        Some(Self {
+            track,
+            thumb: Bounds {
+                origin: point(
+                    track.left() + px(3.0),
+                    track.top() + px((height - thumb_height) * progress),
+                ),
+                size: size(px(4.0), px(thumb_height)),
+            },
+            history_size,
+        })
+    }
+
+    pub(crate) fn offset_for_pointer(&self, y: Pixels, grab_offset: f32) -> usize {
+        let travel = f32::from(self.track.size.height - self.thumb.size.height);
+        if travel <= 0.0 {
+            return 0;
+        }
+        let progress = ((f32::from(y - self.track.top()) - grab_offset) / travel).clamp(0.0, 1.0);
+        ((1.0 - progress) * self.history_size as f32).round() as usize
+    }
+}
 
 /// Layout metrics computed during `prepaint` and shared back to `TerminalView`
 /// for mouse hit-testing and macOS IME `bounds_for_range`.
@@ -26,6 +91,7 @@ pub struct TerminalLayoutMetrics {
     pub cursor_row: usize,
     pub cursor_col: usize,
     pub scale_factor: f32,
+    pub(crate) scrollbar: Option<TerminalScrollbar>,
 }
 
 impl Default for TerminalLayoutMetrics {
@@ -41,6 +107,7 @@ impl Default for TerminalLayoutMetrics {
             cursor_row: 0,
             cursor_col: 0,
             scale_factor: 1.0,
+            scrollbar: None,
         }
     }
 }
@@ -209,7 +276,8 @@ impl Element for TerminalElement {
         let cell_width = px((raw_cell_w * scale).round() / scale);
         let line_height = px((raw_line_h * scale).round() / scale);
 
-        let inner_w = (f32::from(bounds.size.width) - 2.0 * self.padding_px).max(1.0);
+        let inner_w =
+            (f32::from(bounds.size.width) - 2.0 * self.padding_px - SCROLLBAR_LANE_PX).max(1.0);
         let inner_h = (f32::from(bounds.size.height) - 2.0 * self.padding_px).max(1.0);
 
         let gutter_width = if self.timestamps && inner_w >= 22.0 * f32::from(cell_width) {
@@ -261,6 +329,16 @@ impl Element for TerminalElement {
             cursor_row,
             cursor_col,
             scale_factor: scale,
+            scrollbar: snapshot.as_ref().and_then(|snapshot| {
+                TerminalScrollbar::new(
+                    bounds,
+                    self.padding_px,
+                    snapshot.history_size,
+                    snapshot.rows,
+                    snapshot.display_offset,
+                    snapshot.modes.alt_screen,
+                )
+            }),
         };
 
         // Update view's cached layout metrics for mouse hit-testing & IME bounds_for_range.
@@ -313,6 +391,33 @@ impl Element for TerminalElement {
         cx: &mut App,
     ) {
         let paint_bounds = prepaint.metrics.bounds;
+        let theme_bg = cx.theme().background;
+        let scrollbar_color = if self.view.read(cx).scrollbar_active() {
+            cx.theme().scrollbar_thumb_hover
+        } else {
+            cx.theme().scrollbar_thumb
+        };
+        // Capture only an already-started scrollbar drag. Pointer motion/release
+        // outside the pane must not leave a stuck drag or reach a remote app.
+        let view = self.view.clone();
+        window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+            if phase == DispatchPhase::Capture {
+                view.update(cx, |view, cx| {
+                    view.handle_scrollbar_drag(event, cx);
+                });
+            }
+        });
+        let view = self.view.clone();
+        window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
+            if phase == DispatchPhase::Capture {
+                view.update(cx, |view, cx| {
+                    view.finish_scrollbar_drag(event, cx);
+                });
+            }
+        });
+        let theme_success = cx.theme().success;
+        let theme_danger = cx.theme().danger;
+        let theme_link = cx.theme().link;
         // Register native macOS IME input handler bound to this terminal element's visible bounds.
         window.handle_input(
             &self.focus_handle,
@@ -320,18 +425,26 @@ impl Element for TerminalElement {
             cx,
         );
 
-        // Clip all terminal drawing (quads, glyphs, underlines, cursors, IME preedit) strictly
-        // inside pane bounds so wide glyphs or overlays never bleed into sibling panes/chrome.
+        // Paint the lane background too, but clip glyphs, inline images and IME
+        // preedit before it so they cannot run underneath the scrollbar.
+        let background = prepaint.snapshot.as_ref().map_or(theme_bg, |snapshot| {
+            rgb_to_hsla(snapshot.default_bg, self.background_alpha)
+        });
+        window.paint_quad(fill(paint_bounds, background));
+        let content_bounds = Bounds {
+            size: size(
+                (paint_bounds.size.width - px(SCROLLBAR_LANE_PX)).max(px(0.0)),
+                paint_bounds.size.height,
+            ),
+            ..paint_bounds
+        };
         window.with_content_mask(
             Some(ContentMask {
-                bounds: paint_bounds,
+                bounds: content_bounds,
             }),
             |window| {
                 let Some(ref snap) = prepaint.snapshot else {
-                    window.paint_quad(fill(
-                        paint_bounds,
-                        rgb_to_hsla(RgbColor::from_hex(0x16181D), 1.0),
-                    ));
+                    window.paint_quad(fill(paint_bounds, theme_bg));
                     return;
                 };
 
@@ -345,16 +458,12 @@ impl Element for TerminalElement {
                 // -------------------------------------------------------------------
                 // Pass 1: Base background + run-length merged non-default cell backgrounds
                 // -------------------------------------------------------------------
-                window.paint_quad(fill(
-                    paint_bounds,
-                    rgb_to_hsla(snap.default_bg, self.background_alpha),
-                ));
-
                 for (row_idx, row_cells) in snap.cells.iter().enumerate() {
                     let y = origin_y + px(row_idx as f32 * line_h);
                     if self.zebra_stripes
                         && !snap.modes.alt_screen
-                        && (row_idx + snap.history_size).saturating_sub(snap.display_offset) % 2 == 1
+                        && (row_idx + snap.history_size).saturating_sub(snap.display_offset) % 2
+                            == 1
                     {
                         let stripe = Bounds {
                             origin: point(origin_x - metrics.gutter_width, y),
@@ -432,19 +541,29 @@ impl Element for TerminalElement {
                     if end <= start {
                         continue;
                     }
-                    let status = match block.exit_code {
-                        Some(0) => RgbColor::from_hex(0x36a875),
-                        Some(_) => RgbColor::from_hex(0xe6686e),
-                        None => snap.default_fg,
+                    let status_color = match block.exit_code {
+                        Some(0) => theme_success.opacity(0.85),
+                        Some(_) => theme_danger.opacity(0.85),
+                        None => rgb_to_hsla(snap.default_fg, 0.55),
                     };
+                    let has_margin = (origin_x - paint_bounds.origin.x) >= px(4.0);
                     let indicator = Bounds {
                         origin: point(
-                            (origin_x - px(4.0)).max(paint_bounds.origin.x),
+                            if has_margin {
+                                origin_x - px(4.0)
+                            } else {
+                                paint_bounds.origin.x
+                            },
                             origin_y + px(start as f32 * line_h + 1.0),
                         ),
                         size: size(px(2.0), px((end - start) as f32 * line_h - 2.0)),
                     };
-                    window.paint_quad(fill(indicator, rgb_to_hsla(status, 0.85)));
+                    let final_color = if has_margin {
+                        status_color
+                    } else {
+                        status_color.opacity(0.6)
+                    };
+                    window.paint_quad(fill(indicator, final_color));
                 }
 
                 // -------------------------------------------------------------------
@@ -494,6 +613,17 @@ impl Element for TerminalElement {
                             ),
                         };
                         window.paint_quad(fill(quad_bounds, color));
+                        if is_active {
+                            let outline_color = rgb_to_hsla(
+                                contrasting_cursor_fg(snap.search_active_bg, snap.default_bg),
+                                0.9,
+                            );
+                            window.paint_quad(outline(
+                                quad_bounds,
+                                outline_color,
+                                BorderStyle::Solid,
+                            ));
+                        }
                     }
                 }
 
@@ -548,7 +678,10 @@ impl Element for TerminalElement {
                                 origin_x - metrics.gutter_width,
                                 origin_y + px(row_idx as f32 * line_h),
                             ),
-                            rgb_to_hsla(snap.default_fg, 0.56),
+                            rgb_to_hsla(
+                                snap.default_fg,
+                                readable_annotation_alpha(snap.default_fg, snap.default_bg, 0.56),
+                            ),
                             prepaint,
                             window,
                             cx,
@@ -574,20 +707,28 @@ impl Element for TerminalElement {
                     );
                 }
 
-                // Hovered URL underline
+                // Hovered URL underline (snapped to physical pixels and colored with theme accent)
                 if let Some(ref link) = self.hovered_link
                     && link.row < snap.rows
                     && link.start_col <= link.end_col
                 {
-                    let y = origin_y + px((link.row + 1) as f32 * line_h) - px(2.0);
+                    let scale = metrics.scale_factor.max(1.0);
+                    let snap_px = |v: Pixels| px((f32::from(v) * scale).round() / scale);
+                    let thickness = px((1.5 * scale).round().max(1.0) / scale);
+                    let y = snap_px(origin_y + px((link.row + 1) as f32 * line_h) - px(2.0));
                     let quad_bounds = Bounds {
                         origin: point(origin_x + px(link.start_col as f32 * cell_w), y),
                         size: size(
                             px((link.end_col - link.start_col + 1) as f32 * cell_w),
-                            px(1.5),
+                            thickness,
                         ),
                     };
-                    window.paint_quad(fill(quad_bounds, rgb_to_hsla(snap.cursor_color, 0.95)));
+                    let link_color = if theme_link.a > 0.0 {
+                        theme_link.opacity(0.95)
+                    } else {
+                        rgb_to_hsla(snap.cursor_color, 0.95)
+                    };
+                    window.paint_quad(fill(quad_bounds, link_color));
                 }
 
                 if let Some(hint) = &prepaint.ghost_hint {
@@ -597,7 +738,10 @@ impl Element for TerminalElement {
                             origin_x + px(snap.cursor.col as f32 * cell_w),
                             origin_y + px(snap.cursor.row as f32 * line_h),
                         ),
-                        rgb_to_hsla(snap.default_fg, 0.48),
+                        rgb_to_hsla(
+                            snap.default_fg,
+                            readable_annotation_alpha(snap.default_fg, snap.default_bg, 0.48),
+                        ),
                         prepaint,
                         window,
                         cx,
@@ -611,6 +755,16 @@ impl Element for TerminalElement {
                     let cur_x = origin_x + px(snap.cursor.col as f32 * cell_w);
                     let cur_y = origin_y + px(snap.cursor.row as f32 * line_h);
                     let cur_color = rgb_to_hsla(snap.cursor_color, 0.9);
+                    let is_wide = snap
+                        .cells
+                        .get(snap.cursor.row)
+                        .and_then(|r| r.get(snap.cursor.col))
+                        .is_some_and(|c| c.flags.wide_char);
+                    let cursor_width = if is_wide {
+                        px(cell_w * 2.0)
+                    } else {
+                        metrics.cell_width
+                    };
 
                     match snap.cursor.style {
                         CursorStyle::Beam => {
@@ -623,14 +777,14 @@ impl Element for TerminalElement {
                         CursorStyle::Underline => {
                             let cur_bounds = Bounds {
                                 origin: point(cur_x, cur_y + metrics.line_height - px(2.0)),
-                                size: size(metrics.cell_width, px(2.0)),
+                                size: size(cursor_width, px(2.0)),
                             };
                             window.paint_quad(fill(cur_bounds, cur_color));
                         }
                         CursorStyle::HollowBlock => {
                             let cur_bounds = Bounds {
                                 origin: point(cur_x, cur_y),
-                                size: size(metrics.cell_width, metrics.line_height),
+                                size: size(cursor_width, metrics.line_height),
                             };
                             window.paint_quad(outline(cur_bounds, cur_color, BorderStyle::Solid));
                         }
@@ -681,6 +835,9 @@ impl Element for TerminalElement {
                 }
             },
         );
+        if let Some(scrollbar) = prepaint.metrics.scrollbar {
+            window.paint_quad(fill(scrollbar.thumb, scrollbar_color).corner_radii(px(2.0)));
+        }
     }
 }
 
@@ -717,30 +874,55 @@ fn paint_terminal_annotation(
     );
 }
 
+fn relative_luminance(color: RgbColor) -> f64 {
+    fn channel(byte: u8) -> f64 {
+        let s = f64::from(byte) / 255.0;
+        if s <= 0.04045 {
+            s / 12.92
+        } else {
+            ((s + 0.055) / 1.055).powf(2.4)
+        }
+    }
+    0.2126 * channel(color.r) + 0.7152 * channel(color.g) + 0.0722 * channel(color.b)
+}
+
+fn contrast_ratio(a: RgbColor, b: RgbColor) -> f64 {
+    let a = relative_luminance(a);
+    let b = relative_luminance(b);
+    let (hi, lo) = if a >= b { (a, b) } else { (b, a) };
+    (hi + 0.05) / (lo + 0.05)
+}
+
+fn composite_over(foreground: RgbColor, background: RgbColor, alpha: f32) -> RgbColor {
+    let alpha = alpha.clamp(0.0, 1.0);
+    let blend = |fg: u8, bg: u8| -> u8 {
+        (f32::from(fg) * alpha + f32::from(bg) * (1.0 - alpha)).round() as u8
+    };
+    RgbColor::new(
+        blend(foreground.r, background.r),
+        blend(foreground.g, background.g),
+        blend(foreground.b, background.b),
+    )
+}
+
+fn readable_annotation_alpha(foreground: RgbColor, background: RgbColor, min_alpha: f32) -> f32 {
+    const CANDIDATES: [f32; 11] = [
+        0.48, 0.56, 0.60, 0.64, 0.68, 0.72, 0.78, 0.84, 0.92, 0.96, 1.0,
+    ];
+    CANDIDATES
+        .into_iter()
+        .filter(|alpha| *alpha >= min_alpha)
+        .find(|alpha| {
+            contrast_ratio(composite_over(foreground, background, *alpha), background) >= 4.5
+        })
+        .unwrap_or(1.0)
+}
+
 /// Choose a high-contrast foreground color for text rendered on top of a filled block cursor.
 pub fn contrasting_cursor_fg(cursor_color: RgbColor, default_bg: RgbColor) -> RgbColor {
-    fn luminance(c: RgbColor) -> f64 {
-        fn channel(byte: u8) -> f64 {
-            let s = f64::from(byte) / 255.0;
-            if s <= 0.04045 {
-                s / 12.92
-            } else {
-                ((s + 0.055) / 1.055).powf(2.4)
-            }
-        }
-        0.2126 * channel(c.r) + 0.7152 * channel(c.g) + 0.0722 * channel(c.b)
-    }
-
-    let l_cur = luminance(cursor_color);
-    let l_bg = luminance(default_bg);
-    let (hi, lo) = if l_cur >= l_bg {
-        (l_cur, l_bg)
-    } else {
-        (l_bg, l_cur)
-    };
-    if (hi + 0.05) / (lo + 0.05) >= 4.5 {
+    if contrast_ratio(cursor_color, default_bg) >= 4.5 {
         default_bg
-    } else if l_cur > 0.35 {
+    } else if relative_luminance(cursor_color) > 0.35 {
         RgbColor::from_hex(0x0B0D12)
     } else {
         RgbColor::from_hex(0xFFFFFF)
@@ -970,10 +1152,72 @@ fn format_local_row_timestamp(timestamp_ms: u64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{TerminalLayoutMetrics, contrasting_cursor_fg, format_local_row_timestamp};
+    use super::{
+        SCROLLBAR_LANE_PX, TerminalLayoutMetrics, TerminalScrollbar, composite_over,
+        contrast_ratio, contrasting_cursor_fg, format_local_row_timestamp,
+        readable_annotation_alpha,
+    };
     use chrono::{Local, TimeZone};
     use gpui_kit::{Bounds, point, px, size};
     use pipit_core::RgbColor;
+
+    #[test]
+    fn scrollbar_geometry_maps_history_endpoints_and_clamps_dragging() {
+        let bounds = Bounds {
+            origin: point(px(30.0), px(20.0)),
+            size: size(px(800.0), px(400.0)),
+        };
+        for padding in [0.0, 6.0, 32.0] {
+            let bottom = TerminalScrollbar::new(bounds, padding, 1000, 24, 0, false).unwrap();
+            let top = TerminalScrollbar::new(bounds, padding, 1000, 24, 1000, false).unwrap();
+            assert_eq!(top.thumb.top(), top.track.top());
+            assert_eq!(bottom.thumb.bottom(), bottom.track.bottom());
+            assert_eq!(bottom.track.size.width, px(SCROLLBAR_LANE_PX));
+            assert_eq!(bottom.thumb.size.width, px(4.0));
+            assert!(bottom.thumb.size.height >= px(24.0));
+            let grab = 7.0;
+            assert_eq!(
+                bottom.offset_for_pointer(top.track.top() + px(grab), grab),
+                1000
+            );
+            assert_eq!(
+                bottom.offset_for_pointer(bottom.thumb.top() + px(grab), grab),
+                0
+            );
+            assert_eq!(
+                bottom.offset_for_pointer(bounds.top() - px(1000.0), grab),
+                1000
+            );
+            assert_eq!(
+                bottom.offset_for_pointer(bounds.bottom() + px(1000.0), grab),
+                0
+            );
+            let middle = TerminalScrollbar::new(bounds, padding, 1000, 24, 500, false).unwrap();
+            assert_eq!(
+                middle.offset_for_pointer(middle.thumb.top() + px(grab), grab),
+                500
+            );
+        }
+    }
+
+    #[test]
+    fn scrollbar_requires_history_and_primary_screen_and_handles_tiny_panes() {
+        let bounds = Bounds {
+            origin: point(px(0.0), px(0.0)),
+            size: size(px(400.0), px(200.0)),
+        };
+        assert!(TerminalScrollbar::new(bounds, 6.0, 0, 24, 0, false).is_none());
+        assert!(TerminalScrollbar::new(bounds, 6.0, 100, 24, 0, true).is_none());
+        assert!(TerminalScrollbar::new(bounds, 6.0, 100, 0, 0, false).is_none());
+        assert!(TerminalScrollbar::new(bounds, 100.0, 100, 24, 0, false).is_none());
+        let tiny = Bounds {
+            size: size(px(30.0), px(20.0)),
+            ..bounds
+        };
+        let bar = TerminalScrollbar::new(tiny, 6.0, 100, 24, 0, false).unwrap();
+        assert_eq!(bar.thumb.size.height, bar.track.size.height);
+        assert_eq!(bar.offset_for_pointer(px(-100.0), 0.0), 0);
+    }
 
     #[test]
     fn contrasting_cursor_fg_picks_readable_color_for_dark_and_light_cursors() {
@@ -991,6 +1235,28 @@ mod tests {
         let fg_fallback =
             contrasting_cursor_fg(RgbColor::from_hex(0x1D4ED8), RgbColor::from_hex(0x1E293B));
         assert_eq!(fg_fallback, RgbColor::from_hex(0xFFFFFF));
+    }
+
+    #[test]
+    fn annotation_alpha_keeps_timestamps_and_ghost_hints_readable() {
+        for (fg, bg, min_alpha) in [
+            (0x20242C, 0xFFFFFF, 0.56),
+            (0x30352F, 0xFBF9F4, 0.56),
+            (0xF0F2F5, 0x121417, 0.56),
+            (0xE8F1F6, 0x0D1720, 0.56),
+            (0x20242C, 0xFFFFFF, 0.48),
+            (0x30352F, 0xFBF9F4, 0.48),
+            (0xF0F2F5, 0x121417, 0.48),
+            (0xE8F1F6, 0x0D1720, 0.48),
+        ] {
+            let foreground = RgbColor::from_hex(fg);
+            let background = RgbColor::from_hex(bg);
+            let alpha = readable_annotation_alpha(foreground, background, min_alpha);
+            assert!(alpha >= min_alpha);
+            assert!(
+                contrast_ratio(composite_over(foreground, background, alpha), background) >= 4.5
+            );
+        }
     }
 
     #[test]

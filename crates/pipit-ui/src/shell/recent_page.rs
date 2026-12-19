@@ -2,11 +2,16 @@
 use super::home_page::HomeGroupFilter;
 use super::{ActiveWorkspaceView, AppShell};
 use crate::actions::ui_mono_font;
+use crate::design_tokens::{SPACE_1, SPACE_2, SPACE_3, protocol_badge_colors};
 use crate::i18n::tr;
+use crate::ui_kit::{
+    StatusChip, segmented_option, segmented_shell, status_chip, surface_card,
+};
 use crate::ui_theme::UiSemanticPalette;
 use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::component::Disableable;
-use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::button::ButtonVariants;
+use pipit_ui_controls::Button;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
 use gpui_kit::component::{Icon, IconName, Sizable, h_flex, v_flex};
@@ -18,7 +23,7 @@ use pipit_core::session_history::{
     TimelineState, TimelineStatusFilter, destination_fingerprint, exact_running_attempt,
     project_timeline,
 };
-use pipit_core::{SessionId, SessionState, VaultStatus};
+use pipit_core::{ResolvedLanguage, SessionId, SessionState, VaultStatus};
 use pipit_terminal::{RecordedSegment, RecordingPlayer, SessionRecordingIndex, TerminalSession};
 use pipit_terminal_gpui::TerminalView;
 use std::collections::{HashMap, HashSet};
@@ -105,6 +110,86 @@ mod tests {
             cx,
         );
     }
+
+    #[gpui_kit::test]
+    fn initial_placeholders_follow_saved_language(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let directory = tempfile::tempdir().unwrap();
+        let settings = Arc::new(SettingsStore::open(directory.path().join("settings.json")));
+        settings
+            .update(|settings| settings.language = pipit_core::AppLanguage::ZhCn)
+            .unwrap();
+        let vault =
+            Arc::new(VaultService::open(&directory.path().join("vault.db")).unwrap());
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let (handle, shell) = cx.update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                cx.new(|cx| {
+                    AppShell::new(
+                        Arc::new(SessionRegistry::new()),
+                        vault,
+                        settings,
+                        Arc::new(RwLock::new(ThemeRegistry::new())),
+                        runtime.handle().clone(),
+                        window,
+                        cx,
+                    )
+                })
+            })
+            .unwrap()
+        });
+        cx.update_window(handle, |_, _, cx| {
+            shell.update(cx, |shell, cx| {
+                assert_eq!(
+                    shell
+                        .recent_page
+                        .search
+                        .read(cx)
+                        .presentation()
+                        .placeholder()
+                        .as_str(),
+                    "搜索主机、地址或已保存命令"
+                );
+                assert_eq!(
+                    shell
+                        .notes
+                        .search
+                        .read(cx)
+                        .presentation()
+                        .placeholder()
+                        .as_str(),
+                    "搜索标题、正文或标签…"
+                );
+                assert_eq!(
+                    shell
+                        .snippets
+                        .search
+                        .read(cx)
+                        .presentation()
+                        .placeholder()
+                        .as_str(),
+                    "搜索名称、命令或标签…"
+                );
+                assert_eq!(
+                    shell
+                        .ai_panel
+                        .prompt
+                        .read(cx)
+                        .presentation()
+                        .placeholder()
+                        .as_str(),
+                    "询问当前终端相关问题…"
+                );
+            });
+        })
+        .unwrap();
+        cx.update_window(handle, |_, window, _| window.remove_window())
+            .unwrap();
+    }
+
     #[gpui_kit::test]
     fn history_reconnect_checks_identity_and_preserves_offline_context(cx: &mut TestAppContext) {
         cx.update(gpui_kit::init);
@@ -317,9 +402,13 @@ pub(super) struct HistoryReading {
     _slider_subscription: Subscription,
 }
 impl RecentPage {
-    pub fn new(window: &mut Window, cx: &mut Context<AppShell>) -> Self {
+    pub fn new(lang: ResolvedLanguage, window: &mut Window, cx: &mut Context<AppShell>) -> Self {
         let search = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("搜索主机、地址或已保存命令 / Search history")
+            InputState::new(window, cx).placeholder(tr(
+                lang,
+                "Search hosts, addresses, or saved commands",
+                "搜索主机、地址或已保存命令",
+            ))
         });
         let subscription = cx.subscribe(&search, |shell, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
@@ -369,6 +458,15 @@ fn local_time(ms: u64) -> String {
         .map(|time| {
             time.with_timezone(&chrono::Local)
                 .format("%H:%M:%S")
+                .to_string()
+        })
+        .unwrap_or_else(|| "—".into())
+}
+fn local_time_short(ms: u64) -> String {
+    chrono::DateTime::from_timestamp_millis(ms.try_into().unwrap_or(i64::MAX))
+        .map(|time| {
+            time.with_timezone(&chrono::Local)
+                .format("%H:%M")
                 .to_string()
         })
         .unwrap_or_else(|| "—".into())
@@ -523,6 +621,8 @@ impl AppShell {
         let palette = UiSemanticPalette::current(cx);
         let lang = self.lang();
         let narrow = available < px(700.);
+        let compact_action_h = palette.style.row_height(24.0, 24.0);
+        let accent_soft_ink = palette.accent_ink(palette.card.blend(palette.accent_soft));
         if !self.workspace_ui_unlocked() {
             return v_flex()
                 .id("recent-page")
@@ -562,8 +662,8 @@ impl AppShell {
             .map(|host| host.name)
             .unwrap_or_else(|| tr(lang, "All hosts", "全部主机").into());
 
-        // Left segmented status tabs (matching prototype `.seg`)
-        let mut seg = h_flex().gap(px(2.)).items_center();
+        // Left segmented status tabs
+        let mut seg = segmented_shell(&palette).h(palette.style.omnibox_h());
         for (status, label) in [
             (
                 TimelineStatusFilter::All,
@@ -577,55 +677,35 @@ impl AppShell {
         ] {
             let active = self.recent_page.filter.status == status;
             seg = seg.child(
-                div()
-                    .id(SharedString::from(format!("recent-filter-{status:?}")))
-                    .cursor_pointer()
-                    .px(px(12.))
-                    .py(px(6.))
-                    .rounded(palette.radius_control())
-                    .text_xs()
-                    .font_weight(FontWeight::MEDIUM)
-                    .whitespace_nowrap()
-                    .bg(if active {
-                        palette.accent_soft
-                    } else {
-                        Hsla::transparent_black()
-                    })
-                    .text_color(if active {
-                        palette.accent
-                    } else {
-                        palette.text_muted
-                    })
-                    .hover(|s| {
-                        if active {
-                            s
-                        } else {
-                            s.text_color(palette.text_primary)
-                        }
-                    })
-                    .on_click(cx.listener(move |shell, _, _, cx| {
-                        shell.recent_page.filter.status = status;
-                        cx.notify();
-                    }))
-                    .child(label)
-                    .test_support(),
+                segmented_option(
+                    SharedString::from(format!("recent-filter-{status:?}")),
+                    label,
+                    active,
+                    &palette,
+                )
+                .h(palette.style.omnibox_h() - px(6.0))
+                .on_click(cx.listener(move |shell, _, _, cx| {
+                    shell.recent_page.filter.status = status;
+                    cx.notify();
+                }))
+                .test_support(),
             );
         }
 
         let mut filters = h_flex()
             .w_full()
             .min_w_0()
-            .gap(px(9.))
+            .gap(px(SPACE_2))
             .flex_wrap()
             .items_center()
             .child(seg)
             .when(!narrow, |row| row.child(div().flex_1()))
             .child(
                 h_flex()
-                    .w(px(if narrow { 180. } else { 260. }))
+                    .w(px(if narrow { 220. } else { 330. }))
                     .min_w(px(140.))
                     .h(palette.style.omnibox_h())
-                    .px(px(10.))
+                    .px(px(SPACE_2))
                     .gap(px(6.))
                     .items_center()
                     .rounded(palette.radius_control())
@@ -649,6 +729,7 @@ impl AppShell {
                 Button::new("recent-host-filter")
                     .outline()
                     .small()
+                    .h(palette.style.omnibox_h())
                     .icon(Icon::new(LucideIcon::Server).size(px(13.)))
                     .label(host_name)
                     .on_click(cx.listener(|shell, _, _, cx| {
@@ -661,7 +742,8 @@ impl AppShell {
                 Button::new("recent-clear-filters")
                     .ghost()
                     .small()
-                    .label(tr(lang, "Clear", "清除筛选"))
+                    .h(palette.style.omnibox_h())
+                    .label(tr(lang, "Reset Filters", "重置筛选"))
                     .on_click(
                         cx.listener(|shell, _, window, cx| shell.clear_recent_filters(window, cx)),
                     ),
@@ -671,7 +753,11 @@ impl AppShell {
         let subtitle = if lang.is_zh() {
             format!("{count} 次会话 · {host_count} 台主机")
         } else {
-            format!("{count} sessions · {host_count} hosts")
+            format!(
+                "{count} {} · {host_count} {}",
+                if count == 1 { "session" } else { "sessions" },
+                if host_count == 1 { "host" } else { "hosts" }
+            )
         };
 
         let pad_x = palette.style.page_pad(narrow);
@@ -690,11 +776,10 @@ impl AppShell {
                     .items_baseline()
                     .gap(px(14.))
                     .child(
-                        div()
-                            .text_size(palette.font_page_title())
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(palette.text_primary)
-                            .child(tr(lang, "Recent Connections", "最近连接")),
+                        crate::ui_kit::workspace_page_title(
+                            tr(lang, "Recent Connections", "最近连接"),
+                            &palette,
+                        ),
                     )
                     .child(
                         div()
@@ -717,16 +802,28 @@ impl AppShell {
         if self.recent_page.host_picker {
             let mut hosts = self.vault.list_hosts().unwrap_or_default();
             hosts.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.meta.id.cmp(&b.meta.id)));
-            let mut picker = h_flex()
+            let selected_host = self.recent_page.filter.host_id;
+            let mut picker_items = h_flex()
                 .id("recent-host-picker")
-                .px(px(if narrow { 16. } else { 34. }))
-                .pb(px(12.))
+                .w_full()
+                .max_h(px(220.))
+                .overflow_y_scroll()
                 .gap(px(6.))
                 .flex_wrap()
                 .child(
                     Button::new("recent-host-all")
-                        .outline()
                         .xsmall()
+                        .h(compact_action_h)
+                        .map(|button| {
+                            if selected_host.is_none() {
+                                button
+                                    .ghost()
+                                    .bg(palette.accent_soft)
+                                    .text_color(accent_soft_ink)
+                            } else {
+                                button.outline()
+                            }
+                        })
                         .label(tr(lang, "All hosts", "全部主机"))
                         .on_click(cx.listener(|shell, _, _, cx| {
                             shell.recent_page.filter.host_id = None;
@@ -736,11 +833,22 @@ impl AppShell {
                 );
             for host in hosts {
                 let id = host.meta.id;
+                let active = selected_host == Some(id);
                 let label = format!("{} · {}", host.name, host.connection_address());
-                picker = picker.child(
+                picker_items = picker_items.child(
                     Button::new(SharedString::from(format!("recent-host-{id}")))
-                        .ghost()
                         .xsmall()
+                        .h(compact_action_h)
+                        .map(|button| {
+                            if active {
+                                button
+                                    .ghost()
+                                    .bg(palette.accent_soft)
+                                    .text_color(accent_soft_ink)
+                            } else {
+                                button.ghost()
+                            }
+                        })
                         .label(label)
                         .on_click(cx.listener(move |shell, _, _, cx| {
                             shell.recent_page.filter.host_id = Some(id);
@@ -749,32 +857,95 @@ impl AppShell {
                         })),
                 );
             }
-            page = page.child(picker);
+            page = page.child(
+                div().px(px(pad_x)).pb(px(12.)).child(
+                    surface_card(&palette)
+                        .w_full()
+                        .p(px(SPACE_2))
+                        .shadow_md()
+                        .child(picker_items),
+                ),
+            );
         }
         if count == 0 {
+            let has_filters = !self.recent_page.filter.is_empty();
             page = page.child(
                 v_flex()
                     .id("recent-empty-state")
                     .flex_1()
                     .items_center()
                     .justify_center()
-                    .gap(px(10.))
-                    .text_color(palette.text_muted)
+                    .gap(px(SPACE_3))
+                    .py(px(88.))
                     .child(
-                        Icon::new(IconName::Search)
-                            .size(px(24.))
-                            .text_color(palette.text_faint),
+                        div()
+                            .size(px(44.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(palette.radius_control())
+                            .bg(palette.bg_2)
+                            .border_1()
+                            .border_color(palette.border_hairline)
+                            .child(
+                                Icon::new(if has_filters {
+                                    LucideIcon::Search
+                                } else {
+                                    LucideIcon::Clock
+                                })
+                                .size(px(20.))
+                                .text_color(palette.accent_ink(palette.bg_2)),
+                            ),
                     )
-                    .child(tr(lang, "No matching sessions", "没有符合条件的会话"))
                     .child(
-                        Button::new("recent-empty-clear")
-                            .outline()
-                            .small()
-                            .label(tr(lang, "Clear filters", "清除筛选"))
-                            .on_click(cx.listener(|shell, _, window, cx| {
-                                shell.clear_recent_filters(window, cx)
-                            })),
+                        v_flex()
+                            .items_center()
+                            .gap(px(SPACE_1))
+                            .text_center()
+                            .child(
+                                div()
+                                    .text_size(palette.font_body())
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(palette.text_primary)
+                                    .child(if has_filters {
+                                        tr(lang, "No matching sessions", "没有符合条件的会话")
+                                    } else {
+                                        tr(lang, "No connection records yet", "暂无连接记录")
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .max_w(px(360.))
+                                    .text_size(palette.font_caption())
+                                    .text_color(palette.text_muted)
+                                    .child(if has_filters {
+                                        tr(
+                                            lang,
+                                            "Try a different keyword, host, or status filter.",
+                                            "试试调整关键词、主机或状态筛选。",
+                                        )
+                                    } else {
+                                        tr(
+                                            lang,
+                                            "Connections you start will appear here in timeline order.",
+                                            "建立连接后，会按时间线显示在这里。",
+                                        )
+                                    }),
+                            ),
                     )
+                    .when(has_filters, |empty| {
+                        empty.child(
+                            Button::new("recent-empty-clear")
+                                .outline()
+                                .small()
+                                .h(palette.style.omnibox_h())
+                                .rounded(palette.radius_control())
+                                .label(tr(lang, "Reset Filters", "重置筛选"))
+                                .on_click(cx.listener(|shell, _, window, cx| {
+                                    shell.clear_recent_filters(window, cx)
+                                })),
+                        )
+                    })
                     .test_support(),
             );
         } else {
@@ -784,10 +955,11 @@ impl AppShell {
                 .min_h_0()
                 .w_full()
                 .overflow_y_scroll()
-                .px(px(if narrow { 16. } else { 34. }))
+                .px(px(pad_x))
                 .pb(px(32.));
             for group in &groups {
                 let day_label = format_timeline_day_label(&group.date, lang);
+                let show_date = day_label != group.date;
                 list = list.child(
                     h_flex()
                         .w_full()
@@ -797,22 +969,19 @@ impl AppShell {
                         .items_center()
                         .child(
                             div()
-                                .text_sm()
+                                .text_size(palette.font_subtitle())
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(palette.text_primary)
                                 .child(day_label),
                         )
-                        .when(
-                            group.date != format_timeline_day_label(&group.date, lang),
-                            |row| {
-                                row.child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(palette.text_muted)
-                                        .child(group.date.clone()),
-                                )
-                            },
-                        )
+                        .when(show_date, |row| {
+                            row.child(
+                                div()
+                                    .text_size(palette.font_caption())
+                                    .text_color(palette.text_muted)
+                                    .child(group.date.clone()),
+                            )
+                        })
                         .child(div().h(px(1.)).flex_1().bg(palette.border_hairline)),
                 );
                 let total = group.entries.len();
@@ -833,7 +1002,7 @@ impl AppShell {
                 div()
                     .px(px(20.))
                     .pb(px(8.))
-                    .text_xs()
+                    .text_size(palette.font_caption())
                     .text_color(palette.danger_fg)
                     .child(error),
             );
@@ -852,6 +1021,7 @@ impl AppShell {
         let palette = UiSemanticPalette::current(cx);
         let lang = self.lang();
         let id = row.attempt.id;
+        let replay_ink = palette.accent_ink(palette.card.blend(palette.accent_soft));
         let open_row = row.clone();
         let card_row = row.clone();
         let play_row = row.clone();
@@ -872,31 +1042,41 @@ impl AppShell {
             TimelineState::Failed => tr(lang, "Failed", "失败"),
             TimelineState::Cancelled => tr(lang, "Cancelled", "已取消"),
         };
+        let accessible_label = format!(
+            "{}, {}, {} {}, {state_label}",
+            row.title,
+            row.address,
+            local_date(row.start_ms),
+            local_time(row.start_ms)
+        );
         let duration_label = format_duration_label(row.elapsed_ms, lang);
         let command_count_label = if row.commands.is_empty() {
             tr(lang, "No commands", "无命令记录").to_owned()
         } else if lang.is_zh() {
             format!("{} 条命令", row.commands.len())
+        } else if row.commands.len() == 1 {
+            "1 cmd".to_string()
         } else {
             format!("{} cmds", row.commands.len())
         };
         let last_command = row.commands.last().cloned();
 
-        let (tile_color, tile_icon) = match row.protocol.as_str() {
-            "SSH" => (palette.accent, LucideIcon::Server),
-            "RDP" | "VNC" => (palette.warning_dot, LucideIcon::Monitor),
-            _ => (palette.success_dot, LucideIcon::Terminal),
+        let tile_colors = protocol_badge_colors(&row.protocol, palette.is_dark);
+        let tile_icon = match row.protocol.as_str() {
+            "SSH" => LucideIcon::Server,
+            "RDP" | "VNC" => LucideIcon::Monitor,
+            _ => LucideIcon::Terminal,
+        };
+        let time_col_w = px(((if narrow { 46. } else { 68. }) * palette.style.font_scale.max(1.)).round());
+        let time_text = if narrow {
+            local_time_short(row.start_ms)
+        } else {
+            local_time(row.start_ms)
         };
 
         h_flex()
             .id(SharedString::from(format!("recent-row-{id}")))
-            .aria_label(format!(
-                "{}, {}, {} {}, {state_label}",
-                row.title,
-                row.address,
-                local_date(row.start_ms),
-                local_time(row.start_ms)
-            ))
+            .aria_label(accessible_label.clone())
             .w_full()
             .min_w_0()
             .py(px(4.))
@@ -905,15 +1085,15 @@ impl AppShell {
             // Time column
             .child(
                 div()
-                    .w(px(if narrow { 38. } else { 48. }))
+                    .w(time_col_w)
                     .flex_shrink_0()
                     .flex()
                     .items_center()
                     .justify_end()
                     .font_family(ui_mono_font())
-                    .text_size(px(12.))
+                    .text_size(palette.font_caption())
                     .text_color(palette.text_secondary)
-                    .child(local_time(row.start_ms)),
+                    .child(time_text),
             )
             // Vertical timeline rail + dot
             .child(
@@ -961,7 +1141,12 @@ impl AppShell {
                     .border_color(palette.border_hairline)
                     .bg(palette.card)
                     .cursor_pointer()
+                    .focusable()
+                    .tab_stop(true)
+                    .role(Role::Button)
+                    .aria_label(accessible_label)
                     .hover(|s| s.bg(palette.bg_2).border_color(palette.accent_line))
+                    .focus_visible(move |s| s.bg(palette.bg_2).border_color(palette.accent))
                     .on_click(cx.listener(move |shell, _, window, cx| {
                         shell.open_timeline_entry(card_row.clone(), window, cx)
                     }))
@@ -969,14 +1154,18 @@ impl AppShell {
                     .when(!narrow, |card| {
                         card.child(
                             div()
-                                .size(px(37.))
+                                .size(px(32.))
                                 .flex_shrink_0()
                                 .rounded(palette.radius_control())
-                                .bg(tile_color.opacity(0.12))
+                                .bg(tile_colors.bg)
                                 .flex()
                                 .items_center()
                                 .justify_center()
-                                .child(Icon::new(tile_icon).size(px(18.)).text_color(tile_color)),
+                                .child(
+                                    Icon::new(tile_icon)
+                                        .size(px(16.))
+                                        .text_color(tile_colors.fg),
+                                ),
                         )
                     })
                     // Main info column
@@ -993,47 +1182,24 @@ impl AppShell {
                                     .child(
                                         div()
                                             .truncate()
-                                            .text_size(px(14.))
+                                            .text_size(palette.font_subtitle())
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(palette.text_primary)
                                             .child(row.title.clone()),
                                     )
                                     .when(is_live, |line| {
-                                        line.child(
-                                            h_flex()
-                                                .flex_shrink_0()
-                                                .gap(px(4.))
-                                                .px(px(7.))
-                                                .py(px(1.))
-                                                .rounded(palette.radius_badge())
-                                                .bg(palette.success_dot.opacity(0.14))
-                                                .items_center()
-                                                .child(
-                                                    div()
-                                                        .size(px(5.))
-                                                        .rounded_full()
-                                                        .bg(palette.success_dot),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .text_size(px(10.))
-                                                        .text_color(palette.success_dot)
-                                                        .child(state_label),
-                                                ),
-                                        )
+                                        line.child(status_chip(
+                                            state_label,
+                                            StatusChip::Ok,
+                                            &palette,
+                                        ))
                                     })
                                     .when(is_lost, |line| {
-                                        line.child(
-                                            div()
-                                                .flex_shrink_0()
-                                                .px(px(7.))
-                                                .py(px(1.))
-                                                .rounded(palette.radius_badge())
-                                                .bg(palette.danger_dot.opacity(0.14))
-                                                .text_size(px(10.))
-                                                .text_color(palette.danger_fg)
-                                                .child(state_label),
-                                        )
+                                        line.child(status_chip(
+                                            state_label,
+                                            StatusChip::Error,
+                                            &palette,
+                                        ))
                                     })
                                     .when(!narrow && !row.address.is_empty(), |line| {
                                         line.child(
@@ -1042,7 +1208,7 @@ impl AppShell {
                                                 .min_w_0()
                                                 .truncate()
                                                 .font_family(ui_mono_font())
-                                                .text_size(px(11.))
+                                                .text_size(palette.font_micro())
                                                 .text_color(palette.text_muted)
                                                 .child(row.address.clone()),
                                         )
@@ -1053,7 +1219,7 @@ impl AppShell {
                                     .min_w_0()
                                     .gap(px(4.))
                                     .font_family(ui_mono_font())
-                                    .text_size(px(12.))
+                                    .text_size(palette.font_item())
                                     .when_some(last_command, |line, cmd| {
                                         line.child(
                                             div()
@@ -1088,13 +1254,13 @@ impl AppShell {
                                 .gap(px(2.))
                                 .child(
                                     div()
-                                        .text_xs()
+                                        .text_size(palette.font_caption())
                                         .text_color(palette.text_secondary)
                                         .child(duration_label),
                                 )
                                 .child(
                                     div()
-                                        .text_size(px(11.))
+                                        .text_size(palette.font_micro())
                                         .text_color(palette.text_muted)
                                         .child(command_count_label),
                                 ),
@@ -1103,7 +1269,7 @@ impl AppShell {
                     // Action buttons column
                     .child(
                         h_flex()
-                            .w(px(if narrow { 96. } else { 148. }))
+                            .w(px(if narrow { 96. } else { 160. }))
                             .flex_shrink_0()
                             .justify_end()
                             .items_center()
@@ -1114,7 +1280,7 @@ impl AppShell {
                                         .ghost()
                                         .small()
                                         .bg(palette.accent_soft)
-                                        .text_color(palette.accent)
+                                        .text_color(replay_ink)
                                         .label(tr(lang, "Replay", "回放"))
                                         .on_click(cx.listener(move |shell, _, window, cx| {
                                             cx.stop_propagation();
@@ -1130,10 +1296,10 @@ impl AppShell {
                             .when(!is_live && !has_recording && !narrow, |actions| {
                                 actions.child(
                                     div()
-                                        .text_size(px(11.))
+                                        .text_size(palette.font_micro())
                                         .text_color(palette.text_muted)
                                         .mr(px(4.))
-                                        .child(tr(lang, "No cast", "无录像")),
+                                        .child(tr(lang, "No recording", "无录像")),
                                 )
                             })
                             .child(
@@ -1147,7 +1313,7 @@ impl AppShell {
                                         }
                                     })
                                     .label(if is_live {
-                                        tr(lang, "Enter →", "进入会话")
+                                        tr(lang, "Enter", "进入会话")
                                     } else {
                                         tr(lang, "View", "查看")
                                     })
@@ -1500,6 +1666,9 @@ impl AppShell {
         let palette = UiSemanticPalette::current(cx);
         let lang = self.lang();
         let narrow = available < px(820.);
+        let compact_action_h = palette.style.row_height(24.0, 24.0);
+        let header_soft_ink = palette.accent_ink(palette.canvas.blend(palette.accent_soft));
+        let sidebar_soft_ink = palette.accent_ink(palette.sidebar.blend(palette.accent_soft));
         let has_playback = reading.view.is_some();
         let play_mode = reading.playback_mode && has_playback;
         let date_meta = if reading.row.address.is_empty() {
@@ -1534,6 +1703,7 @@ impl AppShell {
                     .small()
                     .bg(palette.bg_2)
                     .icon(IconName::ArrowLeft)
+                    .accessibility_label(tr(lang, "Back to timeline", "返回时间线"))
                     .tooltip(tr(lang, "Back to timeline", "返回时间线"))
                     .on_click(cx.listener(|shell, _, window, cx| {
                         shell.recent_page.request_generation += 1;
@@ -1558,8 +1728,9 @@ impl AppShell {
             )
             .child(
                 div()
+                    .min_w_0()
                     .truncate()
-                    .text_sm()
+                    .text_size(palette.font_subtitle())
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(palette.text_primary)
                     .child(reading.row.title.clone()),
@@ -1568,7 +1739,7 @@ impl AppShell {
                 row.child(
                     div()
                         .truncate()
-                        .text_xs()
+                        .text_size(palette.font_caption())
                         .text_color(palette.text_muted)
                         .child(date_meta),
                 )
@@ -1588,14 +1759,14 @@ impl AppShell {
                         } else {
                             LucideIcon::Eye
                         })
-                        .size(px(11.))
-                        .text_color(palette.accent),
+                        .size(px(12.))
+                        .text_color(header_soft_ink),
                     )
                     .child(
                         div()
-                            .text_size(px(10.))
+                            .text_size(palette.font_micro())
                             .font_weight(FontWeight::MEDIUM)
-                            .text_color(palette.accent)
+                            .text_color(header_soft_ink)
                             .child(if play_mode {
                                 tr(lang, "Replay", "录像回放")
                             } else {
@@ -1616,7 +1787,7 @@ impl AppShell {
                             button
                                 .ghost()
                                 .bg(palette.accent_soft)
-                                .text_color(palette.accent)
+                                .text_color(header_soft_ink)
                         }
                     })
                     .label(if play_mode {
@@ -1642,6 +1813,7 @@ impl AppShell {
                 Button::new("history-toggle-command-directory")
                     .outline()
                     .xsmall()
+                    .h(compact_action_h)
                     .label(format!(
                         "{} ({})",
                         tr(lang, "Commands", "命令目录"),
@@ -1684,24 +1856,32 @@ impl AppShell {
                     .text_color(palette.text_secondary)
                     .child(
                         div()
-                            .text_sm()
+                            .text_size(palette.font_subtitle())
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(palette.text_primary)
                             .child(tr(lang, "Connection summary", "连接摘要")),
                     )
                     .child(
-                        div().text_xs().text_color(palette.text_muted).child(format!(
-                            "{} · {} {}",
-                            reading.row.protocol,
-                            local_date(reading.row.start_ms),
-                            local_time(reading.row.start_ms)
-                        )),
+                        div()
+                            .text_size(palette.font_caption())
+                            .text_color(palette.text_muted)
+                            .child(format!(
+                                "{} · {} {}",
+                                reading.row.protocol,
+                                local_date(reading.row.start_ms),
+                                local_time(reading.row.start_ms)
+                            )),
                     )
-                    .child(div().text_xs().text_color(palette.text_muted).child(tr(
-                        lang,
-                        "No recorded output is available. Saved commands are listed on the right; reading never connects or executes.",
-                        "未录制终端输出。已保存命令列在右侧命令目录中，查看不会建立连接或重放命令。",
-                    ))),
+                    .child(
+                        div()
+                            .text_size(palette.font_caption())
+                            .text_color(palette.text_muted)
+                            .child(tr(
+                                lang,
+                                "No recorded output is available. Saved commands are listed on the right; reading never connects or executes.",
+                                "未录制终端输出。已保存命令列在右侧命令目录中，查看不会建立连接或重放命令。",
+                            )),
+                    ),
             );
         }
         if reading.loading && reading.view.is_none() {
@@ -1709,7 +1889,7 @@ impl AppShell {
                 div()
                     .px(px(16.))
                     .py(px(6.))
-                    .text_xs()
+                    .text_size(palette.font_caption())
                     .text_color(palette.text_muted)
                     .child(tr(lang, "Loading local history…", "正在加载本机历史…")),
             );
@@ -1719,7 +1899,7 @@ impl AppShell {
                 div()
                     .px(px(16.))
                     .py(px(6.))
-                    .text_xs()
+                    .text_size(palette.font_caption())
                     .text_color(palette.danger_fg)
                     .child(error.clone()),
             );
@@ -1744,14 +1924,14 @@ impl AppShell {
                     .items_baseline()
                     .child(
                         div()
-                            .text_sm()
+                            .text_size(palette.font_subtitle())
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(palette.text_primary)
                             .child(tr(lang, "Commands", "命令目录")),
                     )
                     .child(
                         div()
-                            .text_xs()
+                            .text_size(palette.font_caption())
                             .text_color(palette.text_muted)
                             .child(reading.commands.len().to_string()),
                     ),
@@ -1780,12 +1960,17 @@ impl AppShell {
                     .gap(px(4.))
                     .rounded(palette.radius_control())
                     .cursor_pointer()
+                    .focusable()
+                    .tab_stop(true)
+                    .role(Role::Button)
+                    .aria_label(event.command.expose().to_owned())
                     .bg(if active {
                         palette.accent_soft
                     } else {
                         Hsla::transparent_black()
                     })
                     .hover(|s| if active { s } else { s.bg(palette.bg_2) })
+                    .focus_visible(move |s| s.bg(palette.hover))
                     .on_click(cx.listener(move |shell, _, window, cx| {
                         if let Some(reading) = shell.recent_page.reading.as_mut() {
                             reading.selected_command = Some(idx);
@@ -1800,9 +1985,9 @@ impl AppShell {
                             .child(
                                 div()
                                     .font_family(ui_mono_font())
-                                    .text_size(px(11.))
+                                    .text_size(palette.font_micro())
                                     .text_color(if active {
-                                        palette.accent
+                                        sidebar_soft_ink
                                     } else {
                                         palette.text_muted
                                     })
@@ -1819,9 +2004,13 @@ impl AppShell {
                                 row.child(
                                     div()
                                         .font_family(ui_mono_font())
-                                        .text_size(px(10.))
+                                        .text_size(palette.font_micro())
                                         .text_color(palette.danger_fg)
-                                        .child(format!("exit {code}")),
+                                        .child(if lang.is_zh() {
+                                            format!("退出码 {code}")
+                                        } else {
+                                            format!("exit {code}")
+                                        }),
                                 )
                             }),
                     )
@@ -1829,9 +2018,9 @@ impl AppShell {
                         div()
                             .w_full()
                             .font_family(ui_mono_font())
-                            .text_size(px(12.))
+                            .text_size(palette.font_item())
                             .text_color(if active {
-                                palette.accent
+                                sidebar_soft_ink
                             } else {
                                 palette.text_secondary
                             })
@@ -1844,7 +2033,7 @@ impl AppShell {
                 div()
                     .px(px(6.))
                     .py(px(12.))
-                    .text_xs()
+                    .text_size(palette.font_caption())
                     .text_color(palette.text_muted)
                     .child(tr(lang, "No confirmed commands", "无已核实命令记录")),
             );
@@ -1872,6 +2061,7 @@ impl AppShell {
         let mut footer = h_flex()
             .w_full()
             .flex_shrink_0()
+            .flex_wrap()
             .gap(px(10.))
             .items_center()
             .px(px(if narrow { 12. } else { 20. }))
@@ -1881,6 +2071,11 @@ impl AppShell {
             .bg(palette.canvas);
 
         if play_mode {
+            let playback_label = if reading.playing {
+                tr(lang, "Pause", "暂停")
+            } else {
+                tr(lang, "Play", "播放")
+            };
             footer = footer
                 .child(
                     Button::new("history-play-pause")
@@ -1892,11 +2087,8 @@ impl AppShell {
                         } else {
                             LucideIcon::Play
                         })
-                        .tooltip(if reading.playing {
-                            tr(lang, "Pause", "暂停")
-                        } else {
-                            tr(lang, "Play", "播放")
-                        })
+                        .accessibility_label(playback_label)
+                        .tooltip(playback_label)
                         .on_click(cx.listener(|shell, _, window, cx| {
                             if let Some(reading) = shell.recent_page.reading.as_mut() {
                                 if reading.position_secs >= reading.total_secs {
@@ -1911,7 +2103,7 @@ impl AppShell {
                 .child(
                     div()
                         .font_family(ui_mono_font())
-                        .text_size(px(11.))
+                        .text_size(palette.font_micro())
                         .text_color(palette.text_muted)
                         .child(format_mm_ss(reading.position_secs)),
                 )
@@ -1924,7 +2116,7 @@ impl AppShell {
                 .child(
                     div()
                         .font_family(ui_mono_font())
-                        .text_size(px(11.))
+                        .text_size(palette.font_micro())
                         .text_color(palette.text_muted)
                         .child(format_mm_ss(reading.total_secs)),
                 )
@@ -1935,9 +2127,12 @@ impl AppShell {
                             let active = (reading.speed - speed).abs() < 0.01;
                             Button::new(SharedString::from(format!("history-speed-{speed}")))
                                 .xsmall()
+                                .h(compact_action_h)
                                 .map(|b| {
                                     if active {
-                                        b.ghost().bg(palette.accent_soft).text_color(palette.accent)
+                                        b.ghost()
+                                            .bg(palette.accent_soft)
+                                            .text_color(header_soft_ink)
                                     } else {
                                         b.ghost()
                                     }
@@ -1962,7 +2157,7 @@ impl AppShell {
                     div()
                         .flex_1()
                         .min_w_0()
-                        .text_xs()
+                        .text_size(palette.font_caption())
                         .text_color(palette.text_muted)
                         .child(if !reconnect_allowed {
                             tr(
@@ -2008,7 +2203,7 @@ impl AppShell {
                     Button::new("history-reconnect-cancel")
                         .ghost()
                         .small()
-                        .label(tr(lang, "Close new session", "关闭新会话"))
+                        .label(tr(lang, "Close new session", "关闭会话"))
                         .on_click(cx.listener(move |shell, _, window, cx| {
                             shell.close_session_tab(id, window, cx);
                             shell.active_view = ActiveWorkspaceView::HostsHome;
@@ -2053,11 +2248,12 @@ impl AppShell {
                     .children(reading.commands.iter().rev().take(3).map(|event| {
                         let selected = event.clone();
                         Button::new(SharedString::from(format!(
-                            "history-narrow-command-{}",
-                            event.id.prompt_generation
+                            "history-narrow-command-{}-{}",
+                            event.id.prompt_generation, event.id.sequence
                         )))
                         .ghost()
                         .xsmall()
+                        .h(compact_action_h)
                         .label(event.command.expose().to_owned())
                         .on_click(cx.listener(
                             move |shell, _, window, cx| {
@@ -2072,8 +2268,8 @@ impl AppShell {
                 div()
                     .px(px(16.))
                     .py(px(5.))
-                    .text_xs()
-                    .text_color(palette.accent)
+                    .text_size(palette.font_caption())
+                    .text_color(palette.accent_ink(palette.canvas))
                     .border_t_1()
                     .border_color(palette.accent_line)
                     .child(tr(
@@ -2101,26 +2297,63 @@ impl AppShell {
     ) -> AnyElement {
         let palette = UiSemanticPalette::current(cx);
         let lang = self.lang();
+        let action_size = palette.style.row_height(24.0, 24.0);
         v_flex()
             .id("history-narrow-directory")
             .absolute()
             .right_0()
             .top_0()
             .bottom_0()
-            .w(px(260.))
+            .w(px(272.))
             .min_h_0()
-            .bg(palette.card)
+            .bg(palette.popover)
             .border_l_1()
             .border_color(palette.border_subtle)
+            .shadow_lg()
             .child(
-                Button::new("history-narrow-directory-close")
-                    .ghost()
-                    .small()
-                    .label(tr(lang, "Close command directory", "收起命令目录"))
-                    .on_click(cx.listener(|shell, _, _, cx| {
-                        shell.recent_page.command_directory_open = false;
-                        cx.notify();
-                    })),
+                h_flex()
+                    .w_full()
+                    .px(px(SPACE_3))
+                    .py(px(SPACE_2))
+                    .gap(px(SPACE_2))
+                    .items_center()
+                    .border_b_1()
+                    .border_color(palette.border_hairline)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(palette.font_subtitle())
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(palette.text_primary)
+                            .child(tr(lang, "Commands", "命令目录")),
+                    )
+                    .child(
+                        div()
+                            .text_size(palette.font_caption())
+                            .font_family(ui_mono_font())
+                            .text_color(palette.text_muted)
+                            .child(reading.commands.len().to_string()),
+                    )
+                    .child(
+                        Button::new("history-narrow-directory-close")
+                            .ghost()
+                            .xsmall()
+                            .size(action_size)
+                            .p_0()
+                            .icon(IconName::Close)
+                            .accessibility_label(tr(
+                                lang,
+                                "Close command directory",
+                                "收起命令目录",
+                            ))
+                            .tooltip(tr(lang, "Close command directory", "收起命令目录"))
+                            .on_click(cx.listener(|shell, _, _, cx| {
+                                shell.recent_page.command_directory_open = false;
+                                cx.notify();
+                            })),
+                    ),
             )
             .child(
                 v_flex()
@@ -2128,20 +2361,49 @@ impl AppShell {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
+                    .p(px(SPACE_2))
+                    .gap(px(4.))
                     .children(reading.commands.iter().map(|event| {
-                        let event = event.clone();
-                        Button::new(SharedString::from(format!(
-                            "history-narrow-directory-command-{}",
-                            event.id.prompt_generation
-                        )))
-                        .ghost()
-                        .xsmall()
-                        .label(event.command.expose().to_owned())
-                        .on_click(cx.listener(
-                            move |shell, _, window, cx| {
-                                shell.locate_history_command(&event, window, cx)
-                            },
-                        ))
+                        let event_clone = event.clone();
+                        let command_label = event.command.expose().to_owned();
+                        v_flex()
+                            .id(SharedString::from(format!(
+                                "history-narrow-directory-command-{}-{}",
+                                event.id.prompt_generation, event.id.sequence
+                            )))
+                            .w_full()
+                            .min_w_0()
+                            .px(px(SPACE_2))
+                            .py(px(6.))
+                            .gap(px(2.))
+                            .rounded(palette.radius_control())
+                            .cursor_pointer()
+                            .focusable()
+                            .tab_stop(true)
+                            .role(Role::Button)
+                            .aria_label(command_label.clone())
+                            .hover(|s| s.bg(palette.hover))
+                            .focus_visible(move |s| s.bg(palette.hover))
+                            .on_click(cx.listener(move |shell, _, window, cx| {
+                                shell.locate_history_command(&event_clone, window, cx)
+                            }))
+                            .child(
+                                div()
+                                    .font_family(ui_mono_font())
+                                    .text_size(palette.font_micro())
+                                    .text_color(palette.text_muted)
+                                    .child(local_time_short(event.submitted_ms)),
+                            )
+                            .child(
+                                div()
+                                    .w_full()
+                                    .min_w_0()
+                                    .truncate()
+                                    .font_family(ui_mono_font())
+                                    .text_size(palette.font_item())
+                                    .text_color(palette.text_secondary)
+                                    .child(command_label),
+                            )
                     })),
             )
             .into_any_element()

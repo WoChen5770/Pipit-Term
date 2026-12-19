@@ -1,9 +1,60 @@
-use pipit_core::HighlightRule;
+use pipit_core::{HighlightRule, RgbColor};
 use regex::{Regex, RegexBuilder, RegexSet, RegexSetBuilder};
 
 use crate::snapshot::RenderCell;
 
 const REGEX_SIZE_LIMIT: usize = 2 * 1024 * 1024;
+const MIN_HIGHLIGHT_CONTRAST: f32 = 4.5;
+
+/// Return a highlight foreground that preserves the selected hue as closely as
+/// possible while reaching WCAG AA contrast against the terminal cell background.
+pub fn readable_highlight_fg(fg: RgbColor, bg: RgbColor) -> RgbColor {
+    if contrast_ratio(fg, bg) >= MIN_HIGHLIGHT_CONTRAST {
+        return fg;
+    }
+    let black = RgbColor::new(0, 0, 0);
+    let white = RgbColor::new(255, 255, 255);
+    let target = if contrast_ratio(black, bg) >= contrast_ratio(white, bg) {
+        black
+    } else {
+        white
+    };
+    for step in 1..=40 {
+        let candidate = mix(fg, target, step as f32 / 40.0);
+        if contrast_ratio(candidate, bg) >= MIN_HIGHLIGHT_CONTRAST {
+            return candidate;
+        }
+    }
+    target
+}
+
+fn mix(from: RgbColor, to: RgbColor, amount: f32) -> RgbColor {
+    let channel = |start: u8, end: u8| {
+        (f32::from(start) + (f32::from(end) - f32::from(start)) * amount).round() as u8
+    };
+    RgbColor::new(
+        channel(from.r, to.r),
+        channel(from.g, to.g),
+        channel(from.b, to.b),
+    )
+}
+
+fn contrast_ratio(a: RgbColor, b: RgbColor) -> f32 {
+    let (a, b) = (relative_luminance(a), relative_luminance(b));
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
+fn relative_luminance(color: RgbColor) -> f32 {
+    let linear = |channel: u8| {
+        let value = f32::from(channel) / 255.0;
+        if value <= 0.04045 {
+            value / 12.92
+        } else {
+            ((value + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * linear(color.r) + 0.7152 * linear(color.g) + 0.0722 * linear(color.b)
+}
 
 /// Compiled keyword highlighting matcher operating solely on visible `RenderSnapshot` rows
 /// without mutating underlying `alacritty_terminal` grid cells or plain-text copy output.
@@ -75,11 +126,14 @@ impl HighlightMatcher {
                     let start_col = byte_to_col[m.start()];
                     let end_col = byte_to_col[(m.end() - 1).min(byte_to_col.len() - 1)];
                     for cell in &mut row_cells[start_col..=end_col] {
-                        if let Some(fg) = rule.fg {
-                            cell.fg = fg;
-                        }
                         if let Some(bg) = rule.bg {
                             cell.bg = bg;
+                            if rule.fg.is_none() {
+                                cell.fg = readable_highlight_fg(cell.fg, cell.bg);
+                            }
+                        }
+                        if let Some(fg) = rule.fg {
+                            cell.fg = readable_highlight_fg(fg, cell.bg);
                         }
                         if rule.bold {
                             cell.flags.bold = true;
@@ -96,7 +150,7 @@ impl HighlightMatcher {
 
 #[cfg(test)]
 mod tests {
-    use pipit_core::{HighlightRuleSet, RgbColor, TerminalPalette, TerminalSize};
+    use pipit_core::{HighlightRuleSet, TerminalPalette, TerminalSize};
     use uuid::Uuid;
 
     use super::*;
@@ -145,5 +199,17 @@ mod tests {
             enabled: true,
         }];
         assert!(HighlightMatcher::compile(bad).is_err());
+    }
+
+    #[test]
+    fn highlight_foreground_is_adapted_for_light_and_dark_cells() {
+        let yellow = RgbColor::from_hex(0xFDE047);
+        let light = RgbColor::from_hex(0xFFFFFF);
+        let dark = RgbColor::from_hex(0x111827);
+
+        assert_eq!(readable_highlight_fg(yellow, dark), yellow);
+        let adapted = readable_highlight_fg(yellow, light);
+        assert_ne!(adapted, yellow);
+        assert!(contrast_ratio(adapted, light) >= MIN_HIGHLIGHT_CONTRAST);
     }
 }

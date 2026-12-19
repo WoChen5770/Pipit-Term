@@ -7,6 +7,7 @@ license.workspace = true
 [dependencies]
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 gpui-kit.workspace = true
+pipit-ui-controls.workspace = true
 image.workspace = true
 parking_lot.workspace = true
 pipit-core.workspace = true

@@ -102,7 +102,7 @@ Modern infrastructure teams juggle terminal emulators, SSH managers, SFTP client
     <td width="50%" valign="top">
       <h3>📁 SFTP, ZMODEM, TRZSZ &amp; Remote Ops</h3>
       <ul>
-        <li><strong>File Transfers</strong>: Integrated SFTP browser drawer, ZMODEM &amp; TRZSZ transfers, managed transfer queue, and a standalone syntax-highlighted <strong>Remote File Editor</strong> window.</li>
+        <li><strong>File Transfers</strong>: Integrated remote file browser, ZMODEM &amp; TRZSZ transfers, managed transfer queue, and a standalone syntax-highlighted <strong>Remote File Editor</strong> window. Pipit prefers SFTP (including an existing <code>sftp-server</code> at common locations), then automatically retries traditional SCP over the same authenticated SSH connection. The file header shows the selected protocol; nothing is installed remotely. SCP browsing requires a POSIX shell with GNU/BusyBox-compatible <code>stat</code> and <code>readlink</code>. SCP supports file/folder transfers, but download pause restarts from the beginning; revision-guarded editor saves, key deployment and replacement of existing folders require SFTP.</li>
         <li><strong>Live Host Telemetry</strong>: Real-time CPU, Memory, Disk, Network, and GPU/accelerator probes directly in the host inventory and session panel.</li>
         <li><strong>Systems &amp; Containers</strong>: Remote process explorer, listening port inspector, and Docker / Podman container management with live logs and stats.</li>
       </ul>
@@ -482,6 +482,8 @@ Contributions, bug reports, theme submissions, and feature ideas are warmly welc
 ## 📄 License & Acknowledgments
 
 Pipit Term is open-source software licensed under the **MIT License** (see [`LICENSE`](LICENSE)).
+
+Bundled operating-system marks retain their original colors and respective owners' rights; sources and brand-use information are recorded in [`assets/host-systems/README.md`](assets/host-systems/README.md).
 
 Built on the shoulders of the Rust open-source ecosystem, including **GPUI / gpui-kit**, **alacritty_terminal**, **russh**, **IronRDP**, **Argon2**, and the open-source typeface families documented in [`assets/fonts/README.md`](assets/fonts/README.md).
 

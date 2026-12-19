@@ -1,7 +1,9 @@
 use std::{collections::HashSet, sync::Arc, time::Duration};
 
-use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::{Sizable, h_flex, v_flex};
+use gpui_kit::assets::IconName as LucideIcon;
+use gpui_kit::component::button::ButtonVariants;
+use pipit_ui_controls::Button;
+use gpui_kit::component::{Icon, IconName, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use pipit_core::{HostProfile, ProtocolConfig, ResolvedLanguage};
@@ -11,8 +13,8 @@ use uuid::Uuid;
 
 use crate::actions::ui_mono_font;
 use crate::design_tokens::{
-    FONT_CAPTION_PX, FONT_ITEM_PX, HOST_CARD_METER_HEIGHT_PX, HOST_CARD_METRICS_HEIGHT_PX,
-    HOST_METRIC_COLUMN_WIDTHS_PX, HOST_METRIC_LINE_HEIGHT_PX, SPACE_1, SPACE_2,
+    HOST_CARD_METER_HEIGHT_PX, HOST_CARD_METRICS_HEIGHT_PX, HOST_METRIC_COLUMN_WIDTHS_PX,
+    HOST_METRIC_LINE_HEIGHT_PX, SPACE_1, SPACE_2,
 };
 use crate::i18n::tr;
 use crate::ui_theme::UiSemanticPalette;
@@ -21,6 +23,7 @@ use crate::vault_bridge::VaultHostKeyStore;
 use super::{AppShell, ShellAsyncMessage, drawers::RightRailTool, home_page::HostSortColumn};
 
 const HOST_LIST_METRICS_HEIGHT_PX: f32 = HOST_METRIC_LINE_HEIGHT_PX;
+const HOST_CARD_NETWORK_LINE_HEIGHT_PX: f32 = 15.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum MetricTone {
@@ -58,6 +61,24 @@ impl MetricTone {
             Self::Danger => palette.danger_fg,
             _ => palette.accent,
         }
+    }
+}
+
+fn rtt_signal_bars(result: Option<RttProbeResult>) -> usize {
+    match result {
+        Some(RttProbeResult::Reachable(duration)) => {
+            let ms = duration.as_millis();
+            if ms < 50 {
+                4
+            } else if ms < 150 {
+                3
+            } else if ms < 300 {
+                2
+            } else {
+                1
+            }
+        }
+        _ => 0,
     }
 }
 
@@ -222,7 +243,7 @@ impl HostTelemetry {
                 return metrics;
             }
             OneShotSnapshot::Idle => (
-                tr(lang, "Get metrics", "点击获取"),
+                tr(lang, "Get metrics", "获取指标"),
                 true,
                 Some(
                     tr(
@@ -235,7 +256,7 @@ impl HostTelemetry {
             ),
             OneShotSnapshot::Probing => (tr(lang, "Sampling…", "采样中…"), false, None),
             OneShotSnapshot::RequiresSession => (
-                tr(lang, "Connect to Inspect", "连接后查看"),
+                tr(lang, "Connect to inspect", "连接后查看"),
                 false,
                 Some(
                     tr(
@@ -440,6 +461,7 @@ impl AppShell {
         host: &HostProfile,
         metrics: &HostTelemetry,
         inline: bool,
+        prominent: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let palette = UiSemanticPalette::current(cx);
@@ -452,37 +474,50 @@ impl AppShell {
                 metrics.label.clone()
             }
         });
-        let caption = if inline {
-            SharedString::from(if metrics.actionable { "↻" } else { "!" })
-        } else {
-            label.clone()
-        };
         let explanation = if inline && explanation != metrics.label {
             format!("{label} · {explanation}")
         } else {
             explanation
         };
         let key = host.meta.id;
-        let element = div()
-            .min_w_0()
-            .truncate()
-            .h(px(HOST_METRIC_LINE_HEIGHT_PX))
-            .line_height(px(HOST_METRIC_LINE_HEIGHT_PX))
-            .text_size(px(FONT_CAPTION_PX))
-            .child(caption);
+        let line_h = palette.style.line_height(HOST_METRIC_LINE_HEIGHT_PX);
+        let element = if inline {
+            h_flex()
+                .flex_shrink_0()
+                .h(line_h)
+                .items_center()
+                .justify_center()
+                .child(if metrics.actionable {
+                    Icon::new(IconName::RefreshCw).size(px(11.0))
+                } else {
+                    Icon::new(LucideIcon::CircleAlert).size(px(11.0))
+                })
+                .into_any_element()
+        } else {
+            div()
+                .min_w_0()
+                .truncate()
+                .h(line_h)
+                .line_height(line_h)
+                .text_size(palette.font_caption())
+                .child(label.clone())
+                .into_any_element()
+        };
         if metrics.actionable {
             let host = host.clone();
+            let action_ink = palette.accent_ink(palette.card.blend(palette.accent_soft));
             Button::new(SharedString::from(format!("host-telemetry-action-{key}")))
+                .preserve_layout()
                 .ghost()
                 .xsmall()
-                .h(px(HOST_METRIC_LINE_HEIGHT_PX))
+                .h(if prominent { px(24.0) } else { line_h })
                 .max_w_full()
-                .rounded(palette.radius_control())
+                .rounded(palette.radius_badge())
                 .bg(palette.accent_soft)
-                .px(px(SPACE_1))
+                .px(px(if prominent { SPACE_2 } else { SPACE_1 }))
                 .py_0()
                 .justify_start()
-                .text_color(palette.accent)
+                .text_color(action_ink)
                 .accessibility_label(label)
                 .tooltip(explanation)
                 .tab_stop(true)
@@ -493,8 +528,12 @@ impl AppShell {
                 }))
                 .into_any_element()
         } else {
-            element
+            div()
                 .id(SharedString::from(format!("host-telemetry-state-{key}")))
+                .flex()
+                .items_center()
+                .min_w_0()
+                .h(line_h)
                 .aria_label(label)
                 .text_color(if inline {
                     palette.warning_fg
@@ -505,6 +544,7 @@ impl AppShell {
                     gpui_kit::component::tooltip::Tooltip::new(explanation.clone())
                         .build(window, cx)
                 })
+                .child(element)
                 .test_support()
                 .into_any_element()
         }
@@ -580,6 +620,9 @@ impl AppShell {
     ) -> impl IntoElement {
         let palette = UiSemanticPalette::current(cx);
         let lang = self.lang();
+        let metrics_height = palette
+            .style
+            .row_height(HOST_CARD_METRICS_HEIGHT_PX, HOST_CARD_METRICS_HEIGHT_PX);
         let mut panel = v_flex()
             .id(SharedString::from(format!(
                 "home-card-metrics-{}",
@@ -587,68 +630,62 @@ impl AppShell {
             )))
             .w_full()
             .min_w_0()
-            .h(px(HOST_CARD_METRICS_HEIGHT_PX))
-            .min_h(px(HOST_CARD_METRICS_HEIGHT_PX))
-            .max_h(px(HOST_CARD_METRICS_HEIGHT_PX))
+            .h(metrics_height)
+            .min_h(metrics_height)
+            .max_h(metrics_height)
             .flex_shrink_0()
-            .justify_center()
-            .gap(px(SPACE_1))
+            .pt(px(10.0))
+            .justify_start()
             .overflow_hidden();
-        if metrics.sample.is_some() {
+        {
             let meters = [HostMetric::Cpu, HostMetric::Memory, HostMetric::Disk]
                 .map(|metric| self.render_card_resource(host, metrics, metric, &palette, cx));
-            panel = panel
-                .child(
-                    h_flex()
-                        .w_full()
-                        .min_w_0()
-                        .gap(px(SPACE_2))
-                        .children(meters),
-                )
-                .child(
-                    h_flex()
-                        .w_full()
-                        .min_w_0()
-                        .gap(px(SPACE_1))
-                        .child(
-                            self.render_metric(
-                                host,
-                                metrics,
-                                HostMetric::Load,
-                                true,
-                                lang,
-                                &palette,
-                                cx,
-                            )
-                            .flex_shrink_0(),
-                        )
-                        .child(
-                            self.render_metric(
-                                host,
-                                metrics,
-                                HostMetric::Network,
-                                true,
-                                lang,
-                                &palette,
-                                cx,
-                            )
+            let status = metrics.show_status.then(|| {
+                self.render_telemetry_status(host, metrics, false, metrics.actionable, cx)
+            });
+            panel = panel.child(
+                h_flex()
+                    .w_full()
+                    .min_w_0()
+                    .gap(px(6.0))
+                    .items_stretch()
+                    .children(meters),
+            );
+            panel = panel.child(
+                h_flex()
+                    .id(SharedString::from(format!(
+                        "host-card-load-row-{}",
+                        host.meta.id
+                    )))
+                    .w_full()
+                    .min_w_0()
+                    .gap(px(SPACE_1))
+                    .items_center()
+                    .justify_between()
+                    .py(px(2.0))
+                    .border_t_1()
+                    .border_color(palette.border_hairline)
+                    .child(
+                        self.render_metric(host, metrics, HostMetric::Load, true, lang, &palette, cx)
                             .flex_1(),
-                        ),
-                );
+                    )
+                    .children(status)
+                    .child(
+                        self.render_metric(
+                            host,
+                            metrics,
+                            HostMetric::Network,
+                            true,
+                            lang,
+                            &palette,
+                            cx,
+                        )
+                        .flex_1(),
+                    )
+                    .test_support(),
+            );
         }
-        panel
-            .when(metrics.show_status, |panel| {
-                panel.child(
-                    h_flex()
-                        .w_full()
-                        .min_w_0()
-                        .h(px(HOST_METRIC_LINE_HEIGHT_PX))
-                        .flex_shrink_0()
-                        .justify_center()
-                        .child(self.render_telemetry_status(host, metrics, false, cx)),
-                )
-            })
-            .test_support()
+        panel.test_support()
     }
 
     fn render_card_resource(
@@ -658,21 +695,54 @@ impl AppShell {
         metric: HostMetric,
         palette: &UiSemanticPalette,
         cx: &mut Context<Self>,
-    ) -> Div {
+    ) -> AnyElement {
         let value = metrics
             .sample
             .as_ref()
             .and_then(|sample| metric.sample(sample, &metrics.accelerators));
         let fill = value.filter(|value| *value > 0.0);
+        let resource_height = px(8.0
+            + f32::from(palette.style.line_height(HOST_METRIC_LINE_HEIGHT_PX))
+            + 2.0
+            + HOST_CARD_METER_HEIGHT_PX);
         v_flex()
-            .w_full()
+            .id(SharedString::from(format!(
+                "host-card-resource-{}-{}",
+                host.meta.id, metric as usize
+            )))
+            .h(resource_height)
+            .min_h(resource_height)
+            .max_h(resource_height)
+            .flex_shrink_0()
             .min_w_0()
             .gap(px(2.0))
             .flex_1()
+            .px(px(6.0))
+            .py(px(4.0))
+            .rounded(palette.radius_control_inner())
+            .bg(palette.canvas)
             .child(
-                self.render_metric(host, metrics, metric, true, self.lang(), palette, cx)
+                h_flex()
                     .w_full()
-                    .justify_between(),
+                    .min_w_0()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(4.0))
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .text_size(palette.font_micro())
+                            .line_height(palette.style.line_height(14.0))
+                            .text_color(palette.text_muted)
+                            .child(metric.label(self.lang())),
+                    )
+                    .child(
+                        self.render_metric(host, metrics, metric, false, self.lang(), palette, cx)
+                            .flex_1()
+                            .min_w_0()
+                            .justify_end()
+                            .font_weight(FontWeight::SEMIBOLD),
+                    ),
             )
             .child(
                 div()
@@ -683,7 +753,7 @@ impl AppShell {
                     .w_full()
                     .h(px(HOST_CARD_METER_HEIGHT_PX))
                     .flex_shrink_0()
-                    .rounded_full()
+                    .rounded(palette.radius_badge())
                     .overflow_hidden()
                     .bg(palette.border_subtle)
                     .when_some(fill, |track, value| {
@@ -695,13 +765,15 @@ impl AppShell {
                                 )))
                                 .h_full()
                                 .w(relative((value / 100.0).clamp(0.0, 1.0)))
-                                .rounded_full()
+                                .rounded(palette.radius_badge())
                                 .bg(MetricTone::percentage(value).fill(palette))
                                 .test_support(),
                         )
                     })
                     .test_support(),
             )
+            .test_support()
+            .into_any_element()
     }
 
     fn render_network_metric(
@@ -722,7 +794,7 @@ impl AppShell {
                 "↑",
                 tr(lang, "Upload", "上传"),
                 sample.map(|sample| sample.net_tx_bytes_per_sec),
-                palette.accent,
+                palette.accent_ink(palette.card),
             ),
             (
                 "download",
@@ -740,30 +812,36 @@ impl AppShell {
                 )
             })
             .join(" ");
-        let values = h_flex()
+        let values = div()
             .id(SharedString::from(format!(
                 "host-metric-value-{}-5",
                 host.meta.id
             )))
             .min_w_0()
             .w_full()
+            .flex()
             .gap(px(SPACE_1))
-            .when(card, |row| row.justify_end())
+            .when(card, |row| row.flex_col().items_end().gap_0())
             .when(!card, |row| row.justify_center())
             .aria_label(format!("{} {description}", HostMetric::Network.label(lang)))
             .children(readings.map(|(key, arrow, label, bytes, color)| {
                 let rate = bytes.map(compact_rate).unwrap_or_else(|| "—".into());
+                let line_height = if card {
+                    HOST_CARD_NETWORK_LINE_HEIGHT_PX
+                } else {
+                    HOST_METRIC_LINE_HEIGHT_PX
+                };
                 h_flex()
                     .id(SharedString::from(format!(
                         "host-metric-network-{key}-{}",
                         host.meta.id
                     )))
-                    .h(px(HOST_METRIC_LINE_HEIGHT_PX))
+                    .h(px(line_height))
                     .flex_shrink_0()
                     .gap(px(2.0))
                     .whitespace_nowrap()
                     .font_family(ui_mono_font())
-                    .text_size(px(FONT_CAPTION_PX))
+                    .text_size(palette.font_caption())
                     .aria_label(format!("{label} {rate}"))
                     .child(div().text_color(color).child(arrow))
                     .child(
@@ -782,7 +860,11 @@ impl AppShell {
             .id(HostMetric::Network as usize)
             .min_w_0()
             .w_full()
-            .h(px(HOST_METRIC_LINE_HEIGHT_PX))
+            .h(px(if card {
+                HOST_CARD_NETWORK_LINE_HEIGHT_PX * 2.0
+            } else {
+                HOST_METRIC_LINE_HEIGHT_PX
+            }))
             .tooltip(move |window, cx| {
                 gpui_kit::component::tooltip::Tooltip::new(description.clone()).build(window, cx)
             })
@@ -827,12 +909,13 @@ impl AppShell {
                 )))
                 .justify_center()
                 .flex_shrink_0()
+                .gap(px(SPACE_1))
                 .h(px(HOST_METRIC_LINE_HEIGHT_PX))
                 .w(px(HOST_METRIC_COLUMN_WIDTHS_PX[metric as usize]))
                 .child(reading)
                 .when(
                     metric == HostMetric::Network && metrics.show_status,
-                    |cell| cell.child(self.render_telemetry_status(host, metrics, true, cx)),
+                    |cell| cell.child(self.render_telemetry_status(host, metrics, true, false, cx)),
                 )
                 .test_support()
         };
@@ -855,7 +938,7 @@ impl AppShell {
                     .h(px(HOST_LIST_METRICS_HEIGHT_PX))
                     .flex_shrink_0()
                     .pl(px(SPACE_2))
-                    .child(self.render_telemetry_status(host, metrics, false, cx)),
+                    .child(self.render_telemetry_status(host, metrics, false, false, cx)),
             );
         }
         row.children(HostMetric::LIST[1..].iter().copied().map(metric_cell))
@@ -878,7 +961,12 @@ impl AppShell {
         let label = metric.label(lang);
         let refreshable = metrics.can_refresh_metric(metric);
         let refresh_label = tr(lang, "Click to refresh", "点击重新获取");
-        let accent = palette.accent;
+        let accent = palette.accent_ink(palette.card);
+        let rtt_bars = if metric == HostMetric::Rtt {
+            rtt_signal_bars(self.host_telemetry_probes.rtt(&probe_key(host)))
+        } else {
+            0
+        };
         let description = if metric == HostMetric::Accelerators && metrics.accelerator_absent {
             tr(
                 lang,
@@ -897,12 +985,12 @@ impl AppShell {
             .min_w_0()
             .truncate()
             .font_family(ui_mono_font())
-            .text_size(px(if metric == HostMetric::Rtt {
-                FONT_CAPTION_PX
+            .text_size(if metric == HostMetric::Rtt {
+                palette.font_caption()
             } else {
-                FONT_ITEM_PX
-            }))
-            .line_height(px(HOST_METRIC_LINE_HEIGHT_PX))
+                palette.font_item()
+            })
+            .line_height(palette.style.line_height(HOST_METRIC_LINE_HEIGHT_PX))
             .text_color(color)
             .aria_label(format!("{label} {reading}"))
             .when(refreshable, |value| {
@@ -961,18 +1049,26 @@ impl AppShell {
                         .flex_shrink_0()
                         .items_end()
                         .gap(px(1.0))
-                        .children(
-                            [3.0, 6.0, 9.0, 12.0].map(|height| {
-                                div().w(px(2.0)).h(px(height)).rounded_full().bg(color)
-                            }),
-                        ),
+                        .children([3.0, 6.0, 9.0, 12.0].into_iter().enumerate().map(
+                            |(index, height)| {
+                                div()
+                                    .w(px(2.0))
+                                    .h(px(height))
+                                    .rounded(palette.radius_indicator())
+                                    .bg(if index < rtt_bars {
+                                        color
+                                    } else {
+                                        palette.border_subtle
+                                    })
+                            },
+                        )),
                 )
             })
             .when(card, |cell| {
                 cell.child(
                     div()
                         .flex_shrink_0()
-                        .text_size(px(FONT_CAPTION_PX))
+                        .text_size(palette.font_caption())
                         .text_color(palette.text_muted)
                         .child(label),
                 )
@@ -1032,6 +1128,7 @@ mod tests {
         ResolvedLanguage, RttProbeResult, SPACE_2, compact_rate, metric_sort_key,
         monitor_status_label, rtt_reading,
     };
+    use crate::design_tokens::HOST_CARD_FOOTER_HEIGHT_PX;
     use crate::ThemeRegistry;
 
     fn sample() -> HostMetricSample {
@@ -1237,7 +1334,7 @@ mod tests {
         assert!(!metrics.can_refresh_metric(HostMetric::Cpu));
 
         let idle = HostTelemetry::from_snapshot(OneShotSnapshot::Idle, lang);
-        assert_eq!(idle.label, "点击获取");
+        assert_eq!(idle.label, "获取指标");
         assert!(idle.actionable);
         let probing = HostTelemetry::from_snapshot(OneShotSnapshot::Probing, lang);
         assert_eq!(probing.label, "采样中…");
@@ -1321,13 +1418,12 @@ mod tests {
                     .child(
                         gpui_kit::component::v_flex()
                             .id("telemetry-layout-card")
-                            // Minimum card width minus border and 12px horizontal padding.
-                            .w(px(268.0))
+                            .w(px(164.0))
                             .child(shell.render_host_card_metrics(&self.host, &self.metrics, cx))
                             .child(
                                 gpui_kit::component::h_flex()
                                     .id("telemetry-layout-footer")
-                                    .h(px(38.0))
+                                    .h(px(HOST_CARD_FOOTER_HEIGHT_PX))
                                     .child(shell.render_card_latency(&self.host, &self.metrics, cx))
                                     .test_support(),
                             )
@@ -1480,6 +1576,7 @@ mod tests {
         let id = host.meta.id;
         let element =
             |prefix: &str, metric: usize| SharedString::from(format!("{prefix}-{id}-{metric}"));
+        let mut resource_height = None;
         for (name, metrics) in states {
             let sample = metrics.sample.clone();
             let status = metrics.show_status.then(|| metrics.label.clone());
@@ -1498,7 +1595,7 @@ mod tests {
                 let list = window
                     .find(SharedString::from(format!("home-list-metrics-{id}")))
                     .bounds();
-                assert_eq!(list.size.width, px(448.0), "{name}");
+                assert_eq!(list.size.width, px(408.0), "{name}");
                 assert_eq!(list.size.height, px(HOST_LIST_METRICS_HEIGHT_PX), "{name}");
                 let record = window.find("telemetry-layout-list").bounds();
                 assert_eq!(record.size.height, px(44.0));
@@ -1508,12 +1605,11 @@ mod tests {
                     .find(SharedString::from(format!("home-card-metrics-{id}")))
                     .bounds();
                 let footer = window.find("telemetry-layout-footer").bounds();
-                assert_eq!(
-                    middle.size.height,
-                    px(HOST_CARD_METRICS_HEIGHT_PX),
-                    "{name}"
-                );
-                assert_eq!(footer.size.height, px(38.0));
+                let expected_metrics_height = crate::ui_theme::UiSemanticPalette::current(cx)
+                    .style
+                    .row_height(HOST_CARD_METRICS_HEIGHT_PX, HOST_CARD_METRICS_HEIGHT_PX);
+                assert_eq!(middle.size.height, expected_metrics_height, "{name}");
+                assert_eq!(footer.size.height, px(HOST_CARD_FOOTER_HEIGHT_PX));
                 assert_eq!(middle.bottom(), footer.top(), "{name}");
                 assert!(
                     window
@@ -1547,6 +1643,41 @@ mod tests {
                     } else {
                         assert!(window.within(scope).try_find(state_id).is_none());
                     }
+                }
+
+                let resource_boxes = [1, 2, 3].map(|metric| {
+                    window
+                        .within("telemetry-layout-card")
+                        .find(element("host-card-resource", metric))
+                        .bounds()
+                });
+                if let Some(expected) = resource_height {
+                    assert_eq!(resource_boxes[0].size.height, expected, "{name}");
+                } else {
+                    resource_height = Some(resource_boxes[0].size.height);
+                }
+                assert_eq!(resource_boxes[0].size.height, resource_boxes[1].size.height);
+                assert_eq!(resource_boxes[1].size.height, resource_boxes[2].size.height);
+                assert_eq!(resource_boxes[0].top(), resource_boxes[1].top());
+                assert_eq!(resource_boxes[1].top(), resource_boxes[2].top());
+                let load_row = window
+                    .within("telemetry-layout-card")
+                    .find(SharedString::from(format!("host-card-load-row-{id}")))
+                    .bounds();
+                assert_eq!(load_row.bottom(), middle.bottom(), "{name}");
+                if actionable && status.is_some() {
+                    let action = window
+                        .within("telemetry-layout-card")
+                        .find(SharedString::from(format!("host-telemetry-action-{id}")))
+                        .bounds();
+                    assert!(
+                        (action.center().y - load_row.center().y).abs() <= px(1.0),
+                        "{name}"
+                    );
+                    assert!(
+                        (action.center().x - load_row.center().x).abs() <= px(1.0),
+                        "{name}"
+                    );
                 }
 
                 if let Some(sample) = &sample {
@@ -1645,6 +1776,15 @@ mod tests {
                             "负载 —"
                         })
                     );
+                    for metric in [1, 2, 3, 4, 5] {
+                        let reading = window
+                            .within("telemetry-layout-card")
+                            .find(element("host-metric-value", metric))
+                            .bounds();
+                        assert!(reading.left() >= middle.left(), "{name}: {metric}");
+                        assert!(reading.right() <= middle.right(), "{name}: {metric}");
+                        assert!(reading.bottom() <= middle.bottom(), "{name}: {metric}");
+                    }
                 }
             })
             .unwrap();

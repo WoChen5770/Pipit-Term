@@ -110,7 +110,7 @@ fn main() {
     } else {
         size(px(1020.0), px(780.0))
     };
-    gpui_kit::application().with_assets(gpui_kit::assets::AllAssets).run(move |cx| {
+    gpui_kit::application().with_assets(pipit_ui::CrispIconAssets).run(move |cx| {
         gpui_kit::init(cx);
         pipit_ui::register_terminal_fonts(cx);
         let themes = Arc::new(RwLock::new(ThemeRegistry::new()));
