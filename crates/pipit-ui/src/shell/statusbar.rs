@@ -129,8 +129,6 @@ impl AppShell {
             .px(px(12.0))
             .gap(px(8.0))
             .bg(p.status_bar)
-            .border_t_1()
-            .border_color(p.border_hairline)
             .font_features(FontFeatures(Arc::new(vec![("tnum".into(), 1)])))
             .text_size(p.font_caption())
             .text_color(p.text_muted)

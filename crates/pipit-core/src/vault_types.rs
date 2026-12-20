@@ -283,6 +283,7 @@ impl Zeroize for SshHostConfig {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ProtocolConfig {
     Ssh(SshHostConfig),
+    Adb(crate::AdbConfig),
     Serial(crate::wave5_types::SerialConfig),
     Telnet(crate::wave5_types::TelnetConfig),
     Mosh(crate::wave5_types::MoshConfig),
@@ -294,6 +295,7 @@ impl ProtocolConfig {
     pub fn protocol_label(&self) -> &'static str {
         match self {
             Self::Ssh(_) => "SSH",
+            Self::Adb(_) => "ADB",
             Self::Serial(_) => "Serial",
             Self::Telnet(_) => "Telnet",
             Self::Mosh(_) => "Mosh",
@@ -314,7 +316,7 @@ impl Zeroize for ProtocolConfig {
             Self::Mosh(cfg) => cfg.zeroize(),
             Self::Rdp(cfg) => cfg.zeroize(),
             Self::Vnc(cfg) => cfg.zeroize(),
-            Self::Serial(_) | Self::Telnet(_) => {}
+            Self::Serial(_) | Self::Telnet(_) | Self::Adb(_) => {}
         }
     }
 }
@@ -488,11 +490,18 @@ impl HostOs {
 }
 
 impl HostProfile {
+    pub fn connection_identity(&self) -> String {
+        match &self.protocol {
+            ProtocolConfig::Adb(config) => config.target.identity(),
+            _ => self.connection_address(),
+        }
+    }
     pub fn connection_address(&self) -> String {
         use crate::connection_address;
 
         match &self.protocol {
             ProtocolConfig::Ssh(c) => connection_address(&c.username, &c.hostname, c.port),
+            ProtocolConfig::Adb(config) => config.target.address(),
             ProtocolConfig::Mosh(c) => {
                 connection_address(&c.ssh.username, &c.ssh.hostname, c.ssh.port)
             }
@@ -522,6 +531,11 @@ impl HostProfile {
     pub fn subtitle(&self) -> String {
         match &self.protocol {
             ProtocolConfig::Ssh(c) => format!("{}@{}", c.username, c.hostname),
+            ProtocolConfig::Adb(config) => format!(
+                "ADB {} {}",
+                config.target.mode_label(),
+                config.target.address()
+            ),
             ProtocolConfig::Mosh(c) => format!("MOSH {}@{}", c.ssh.username, c.ssh.hostname),
             ProtocolConfig::Serial(c) => format!("{} @ {}bps", c.port_name, c.baud_rate),
             ProtocolConfig::Telnet(c) => format!("TELNET {}:{}", c.hostname, c.port),

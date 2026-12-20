@@ -13,7 +13,7 @@ use crate::session::TerminalSize;
 pub enum TransportOutput {
     /// Raw UTF-8 / VT byte chunk from the remote or local PTY.
     Data(Bytes),
-    /// An SSH shell ended while the terminal view remains available for reconnect.
+    /// A shell ended while the terminal view remains available for reconnect.
     Detached,
     /// Transport reached EOF / process terminated with optional exit code.
     Exited(Option<i32>),
@@ -52,6 +52,10 @@ pub trait TerminalTransport: Send + Sync {
 
     /// Human-readable protocol badge (e.g., `"Local PTY"`, `"SSH"`, `"Mosh"`).
     fn protocol_label(&self) -> &'static str;
+
+    fn connection_identity(&self) -> Option<String> {
+        None
+    }
 
     fn local_shell_program(&self) -> Option<&str> {
         None

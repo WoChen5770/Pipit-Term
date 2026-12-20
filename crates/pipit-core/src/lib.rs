@@ -2,6 +2,8 @@
 //!
 //! This crate is strictly UI-agnostic and MUST NOT depend on GPUI or platform GUI frameworks.
 
+pub mod adb;
+pub use adb::{AdbConfig, AdbSettings, AdbTarget, valid_adb_serial};
 pub mod ai_settings;
 pub mod cloud;
 pub mod deep_link;

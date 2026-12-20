@@ -98,7 +98,9 @@ impl AppShell {
                 .h(row_h)
                 .p_0()
                 .rounded(palette.radius_control())
-                .when(selected, |button| button.bg(palette.accent_soft))
+                .when(selected && filter == HomeGroupFilter::All, |button| {
+                    button.bg(palette.accent_soft)
+                })
                 .on_click(cx.listener(move |this, _, _, cx| {
                     for id in &expand_ids {
                         this.home_nav_collapsed_groups.remove(id);

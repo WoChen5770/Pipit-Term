@@ -1026,6 +1026,29 @@ fn default_window_fits_four_compact_host_cards(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn list_header_select_all_follows_selection_without_shifting_name(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let harness = InventoryHarness::new(cx, HostsViewMode::CompactList);
+    harness.update(cx, |fixture, _, window, cx| {
+        let header = "home-header-select-all";
+        let name_left = window.find("home-sort-name").bounds().left();
+        assert!(window.try_find(header).is_none());
+        click_content(window, id("host-select", fixture.host(0)), cx);
+        assert_check(window, header, CheckState::Mixed);
+        assert_eq!(window.find("home-sort-name").bounds().left(), name_left);
+        window.click(header, cx);
+        window.render_frame(cx);
+        assert_check(window, header, CheckState::Checked);
+        window.click(header, cx);
+        window.render_frame(cx);
+        assert!(window.try_find(header).is_none());
+        assert_batch(window, 0);
+        assert_eq!(window.find("home-sort-name").bounds().left(), name_left);
+    });
+    harness.close(cx);
+}
+
+#[gpui_kit::test]
 fn card_body_click_does_not_select_while_checkbox_still_selects(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     let fixture = InventoryFixture::mixed();
@@ -3100,13 +3123,15 @@ fn inventory_t15_vault_states_and_selected_transition_lock_do_not_reveal_old_inv
             if transition {
                 click_nav(window, fixture.group("prod"), cx);
             }
-            if mode == HostsViewMode::CompactList {
-                window.click("home-header-select-all", cx);
-            } else {
+            if mode == HostsViewMode::CardGrid {
                 window.click("home-mode-list", cx);
                 window.render_frame(cx);
-                window.click("home-header-select-all", cx);
-                window.render_frame(cx);
+            }
+            let first = fixture.host(if transition { 3 } else { 0 });
+            click_content(window, id("host-select", first), cx);
+            window.click("home-header-select-all", cx);
+            window.render_frame(cx);
+            if mode == HostsViewMode::CardGrid {
                 window.click("home-mode-grid", cx);
                 window.render_frame(cx);
             }

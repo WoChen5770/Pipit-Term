@@ -282,6 +282,14 @@ Grab the latest release for your platform from [GitHub Releases](https://github.
 > [!TIP]
 > Pipit Term registers deep-link handlers for `pipit://`, `ssh://`, and `telnet://` URLs so you can launch sessions directly from browsers, docs, or incident runbooks.
 
+### Android ADB Connections
+
+Install [Android SDK Platform-Tools](https://developer.android.com/tools/releases/platform-tools), then choose **New Host → ADB**. USB connections use the complete device serial; enable USB debugging and accept authorization on the device. Wireless connections use the host and **connection port** displayed in Android's Wireless debugging settings. For first-time Android 11+ pairing, expand **Pair device** and enter its separate pairing port and six-digit code. Saving a host does not require the device to be online.
+
+Use **ADB tool → Choose path** for a local executable override, or keep automatic detection (`PIPIT_ADB`, PATH, Android SDK paths, Homebrew). This path and pairing codes are not included in host sync or configuration exports. Existing TCP ADB endpoints are supported with an explicit port; the app does not enable `adb tcpip` or bundle adb.
+
+Quick Connect and the Hosts search accept `adb usb:R58M1234ABC`, `adb tcp:192.0.2.10:44643`, or `adb tcp:[2001:db8::7]:37123`. Select the candidate to connect; temporary targets are not saved automatically. Saved ADB hosts support history reconnect and workspace restoration; restored panes wait for an explicit connection action. Files open in the Android device panel, which also retains screen mirroring. Upgrade every sync client before sharing host records containing the new ADB protocol. Older clients cannot read ADB records; before downgrading, back up the vault and export compatible configurations without ADB. Do not overwrite a newer sync container with an older client.
+
 ### Build from Source
 
 **Prerequisites**: Rust stable toolchain (Edition 2024 support, install via [rustup.rs](https://rustup.rs/)).

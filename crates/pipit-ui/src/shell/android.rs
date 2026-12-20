@@ -1,5 +1,3 @@
-use std::sync::Arc;
-
 use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::base::Disableable;
 use gpui_kit::component::button::ButtonVariants;
@@ -10,8 +8,10 @@ use gpui_kit::component::{Icon, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use pipit_android::{Adb, AdbDevice, AdbFile, AdbMirror};
-use pipit_core::{CoreResult, SessionDestination, TerminalSize};
+use pipit_core::{AdbConfig, AdbTarget, CoreResult, SessionDestination};
+use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
+use zeroize::Zeroizing;
 
 use crate::actions::ui_mono_font;
 use crate::design_tokens::{SPACE_1, SPACE_2, SPACE_3, SPACE_4};
@@ -33,12 +33,21 @@ pub(super) struct AndroidWorkspace {
     browsing: Option<(AdbDevice, String, Vec<AdbFile>)>,
     busy: bool,
     message: Option<(String, bool)>,
+    cancel: CancellationToken,
+    pair_open: bool,
+    pair_address: Entity<InputState>,
+    pair_code: Entity<InputState>,
+}
+
+impl Drop for AndroidWorkspace {
+    fn drop(&mut self) { self.cancel.cancel(); }
 }
 
 enum AndroidResult {
     Devices(Vec<AdbDevice>),
     Files(AdbDevice, String, Vec<AdbFile>),
     Copied,
+    Paired(Vec<AdbDevice>, Option<String>),
 }
 
 impl AppShell {
@@ -49,8 +58,13 @@ impl AppShell {
         self.active_context_menu = None;
         self.active_modal = Some(ActiveModal::Android);
         let lang = self.lang();
+        let cancel = CancellationToken::new();
         self.android = Some(AndroidWorkspace {
-            adb: Adb::default(),
+            adb: Adb::new(&self.settings.adb).with_cancellation(cancel.clone()),
+            cancel,
+            pair_open: false,
+            pair_address: cx.new(|cx| InputState::new(window, cx).placeholder(tr(lang, "Pairing host:port", "配对主机和端口"))),
+            pair_code: cx.new(|cx| InputState::new(window, cx).placeholder(tr(lang, "Six-digit code", "六位配对码")).masked(true)),
             epoch: Uuid::new_v4(),
             address: cx.new(|cx| {
                 InputState::new(window, cx).placeholder(tr(
@@ -72,7 +86,7 @@ impl AppShell {
         let Some(state) = self.android.as_ref() else {
             return;
         };
-        let adb = state.adb.clone();
+        let adb = Adb::new(&self.settings.adb).with_cancellation(state.cancel.clone());
         self.android_task(
             async move {
                 if let Some(address) = connect {
@@ -126,6 +140,28 @@ impl AppShell {
                 state.busy = false;
                 match result {
                     Ok(AndroidResult::Devices(devices)) => state.devices = devices,
+                    Ok(AndroidResult::Paired(devices, connection_error)) => {
+                        state.devices = devices;
+                        state.message = Some(match connection_error {
+                            Some(error) => (
+                                format!(
+                                    "{}: {}",
+                                    tr(lang, "Paired; connection failed", "配对完成，连接失败"),
+                                    super::adb_sessions::adb_error_message(lang, &error)
+                                ),
+                                true,
+                            ),
+                            None => (
+                                tr(
+                                    lang,
+                                    "Paired. Connect using the debugging port",
+                                    "配对完成，请使用连接端口连接",
+                                )
+                                .into(),
+                                false,
+                            ),
+                        });
+                    }
                     Ok(AndroidResult::Files(device, path, files)) => {
                         state.browsing = Some((device, path, files))
                     }
@@ -133,7 +169,10 @@ impl AppShell {
                         state.message =
                             Some((tr(lang, "File transferred", "文件传输完成").into(), false))
                     }
-                    Err(error) => state.message = Some((error, true)),
+                    Err(error) => {
+                        state.message =
+                            Some((super::adb_sessions::adb_error_message(lang, &error), true))
+                    }
                 }
                 cx.notify();
             });
@@ -209,40 +248,112 @@ impl AppShell {
         .detach();
     }
 
-    fn android_shell(&mut self, device: &AdbDevice, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(state) = self.android.as_ref() else {
+    fn android_pair(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let lang = self.lang();
+        let Some(state) = self.android.as_mut() else {
             return;
         };
-        match state.adb.shell(&device.serial) {
-            Ok(terminal) => {
-                self.dismiss_modal(window, cx);
-                self.mount_terminal_transport(
-                    format!("{} · ADB", device.model),
-                    Some("Android".into()),
-                    Some(destination(device)),
-                    Arc::new(terminal),
-                    TerminalSize::default(),
-                    None,
-                    window,
-                    cx,
-                );
-            }
-            Err(error) => {
-                if let Some(state) = self.android.as_mut() {
-                    state.message = Some((error.to_string(), true));
-                }
-                cx.notify();
-            }
+        if state.busy {
+            return;
+        }
+        let address = state.pair_address.read(cx).value().to_string();
+        let code = Zeroizing::new(state.pair_code.read(cx).value().to_string());
+        crate::ui_kit::reset_secret_input(
+            &state.pair_code,
+            tr(lang, "Six-digit code", "六位配对码"),
+            window,
+            cx,
+        );
+        let adb = state.adb.clone();
+        let connection = state.address.read(cx).value().to_string();
+        self.android_task(
+            async move {
+                adb.pair(&address, &code).await?;
+                drop(code);
+                let connection_error = if let Some(target) = AdbTarget::parse_wireless(&connection)
+                {
+                    adb.prepare(&AdbConfig { target })
+                        .await
+                        .err()
+                        .map(|error| error.to_string())
+                } else {
+                    None
+                };
+                adb.devices()
+                    .await
+                    .map(|devices| AndroidResult::Paired(devices, connection_error))
+            },
+            cx,
+        );
+    }
+
+    pub(super) fn close_android_operation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(state) = self.android.as_mut() {
+            state.cancel.cancel();
+            crate::ui_kit::reset_secret_input(&state.pair_code, "", window, cx);
+            state.epoch = Uuid::new_v4();
         }
     }
 
-    fn android_mirror(&mut self, device: &AdbDevice, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(state) = self.android.as_ref() else {
+    pub(super) fn finish_android_modal_close(&mut self) {
+        self.android = None;
+    }
+
+    fn android_shell(&mut self, device: &AdbDevice, window: &mut Window, cx: &mut Context<Self>) {
+        let target = if device.wireless {
+            AdbTarget::parse_wireless(&device.serial)
+        } else {
+            None
+        }
+        .or_else(|| AdbTarget::usb(&device.serial));
+        let Some(target) = target else {
             return;
         };
+        self.dismiss_modal(window, cx);
+        self.launch_adb_session(
+            format!("{} · ADB", device.model),
+            Some("Android".into()),
+            AdbConfig { target },
+            destination(device),
+            None,
+            window,
+            cx,
+        );
+    }
+
+    pub(super) fn open_adb_host_files(
+        &mut self,
+        config: AdbConfig,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_android(window, cx);
+        let Some(state) = self.android.as_mut() else {
+            return;
+        };
+        state.cancel.cancel();
+        state.cancel = CancellationToken::new();
+        state.adb = Adb::new(&self.settings.adb).with_cancellation(state.cancel.clone());
+        state.epoch = Uuid::new_v4();
+        state.busy = false;
+        let adb = state.adb.clone();
+        self.android_task(
+            async move {
+                let device = adb.prepare(&config).await?;
+                let files = adb.list_files(&device.serial, "/sdcard").await?;
+                Ok(AndroidResult::Files(device, "/sdcard".into(), files))
+            },
+            cx,
+        );
+    }
+
+    fn android_mirror(&mut self, device: &AdbDevice, window: &mut Window, cx: &mut Context<Self>) {
+        if self.android.is_none() {
+            return;
+        }
         let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
         match AdbMirror::new(
-            state.adb.clone(),
+            Adb::new(&self.settings.adb),
             device.serial.clone(),
             &self.tokio_handle,
             move |state| {
@@ -451,43 +562,108 @@ impl AppShell {
                 .child(list_card);
         } else {
             let address_empty = state.address.read(cx).value().trim().is_empty();
-            body = body.child(
-                h_flex()
-                    .w_full()
-                    .min_w_0()
-                    .gap(px(SPACE_2))
-                    .items_center()
-                    .child(div().flex_1().min_w_0().child(small_input(&state.address)))
-                    .child(
-                        Button::new("android-wireless")
-                            .small()
-                            .outline()
-                            .icon(Icon::new(LucideIcon::Plug).xsmall())
-                            .disabled(state.busy || address_empty)
-                            .label(tr(lang, "Connect", "连接"))
-                            .on_click(cx.listener(|shell, _, _, cx| {
-                                if let Some(address) = shell
-                                    .android
-                                    .as_ref()
-                                    .map(|state| state.address.read(cx).value().trim().to_string())
-                                    .filter(|addr| !addr.is_empty())
-                                {
-                                    shell.refresh_android_devices(Some(address), cx);
+            body = body
+                .child(
+                    h_flex()
+                        .w_full()
+                        .min_w_0()
+                        .gap(px(SPACE_2))
+                        .items_center()
+                        .child(div().flex_1().min_w_0().child(small_input(&state.address)))
+                        .child(
+                            Button::new("android-wireless")
+                                .small()
+                                .outline()
+                                .icon(Icon::new(LucideIcon::Plug).xsmall())
+                                .disabled(state.busy || address_empty)
+                                .label(tr(lang, "Connect", "连接"))
+                                .on_click(cx.listener(|shell, _, _, cx| {
+                                    if let Some(address) = shell
+                                        .android
+                                        .as_ref()
+                                        .map(|state| {
+                                            state.address.read(cx).value().trim().to_string()
+                                        })
+                                        .filter(|addr| !addr.is_empty())
+                                    {
+                                        shell.refresh_android_devices(Some(address), cx);
+                                    }
+                                })),
+                        )
+                        .child(
+                            Button::new("android-refresh")
+                                .small()
+                                .outline()
+                                .icon(Icon::new(LucideIcon::RefreshCw).xsmall())
+                                .disabled(state.busy)
+                                .label(tr(lang, "Refresh", "刷新"))
+                                .on_click(cx.listener(|shell, _, _, cx| {
+                                    shell.refresh_android_devices(None, cx);
+                                })),
+                        ),
+                )
+                .child(
+                    Button::new("android-pair-toggle")
+                        .small()
+                        .outline()
+                        .label(tr(lang, "Pair device", "配对设备"))
+                        .on_click(cx.listener(|view, _, window, cx| {
+                            if let Some(state) = view.android.as_mut() {
+                                if state.busy {
+                                    state.cancel.cancel();
+                                    state.cancel = CancellationToken::new();
+                                    state.adb = Adb::new(&view.settings.adb)
+                                        .with_cancellation(state.cancel.clone());
+                                    state.epoch = Uuid::new_v4();
+                                    state.busy = false;
                                 }
-                            })),
+                                state.pair_open = !state.pair_open;
+                                crate::ui_kit::reset_secret_input(&state.pair_code, "", window, cx);
+                            }
+                            cx.notify();
+                        })),
+                );
+            if state.pair_open {
+                body = body
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .min_w_0()
+                            .gap(px(SPACE_2))
+                            .items_center()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(small_input(&state.pair_address)),
+                            )
+                            .child(
+                                div()
+                                    .w(px(112.0))
+                                    .child(small_input(&state.pair_code).disabled(state.busy)),
+                            )
+                            .child(
+                                Button::new("android-pair")
+                                    .small()
+                                    .outline()
+                                    .disabled(state.busy)
+                                    .label(tr(lang, "Pair", "配对"))
+                                    .on_click(cx.listener(|view, _, window, cx| {
+                                        view.android_pair(window, cx)
+                                    })),
+                            ),
                     )
                     .child(
-                        Button::new("android-refresh")
-                            .small()
-                            .outline()
-                            .icon(Icon::new(LucideIcon::RefreshCw).xsmall())
-                            .disabled(state.busy)
-                            .label(tr(lang, "Refresh", "刷新"))
-                            .on_click(cx.listener(|shell, _, _, cx| {
-                                shell.refresh_android_devices(None, cx);
-                            })),
-                    ),
-            );
+                        div()
+                            .text_size(palette.font_caption())
+                            .text_color(palette.text_muted)
+                            .child(tr(
+                                lang,
+                                "Pairing port differs from connection port",
+                                "配对端口与连接端口不同",
+                            )),
+                    );
+            }
             if !state.busy && state.devices.is_empty() {
                 body = body.child(
                     inset_group_card(&palette).child(
@@ -696,6 +872,9 @@ fn adb_state_badge(lang: ResolvedLanguage, state: &str) -> (&'static str, Status
         "device" => (tr(lang, "Ready", "已就绪"), StatusChip::Ok),
         "unauthorized" => (tr(lang, "Unauthorized", "未授权"), StatusChip::Warn),
         "offline" => (tr(lang, "Offline", "离线"), StatusChip::Error),
+        "recovery" => (tr(lang, "Recovery", "恢复模式"), StatusChip::Warn),
+        "sideload" => (tr(lang, "Sideload", "刷入模式"), StatusChip::Warn),
+        "no" | "no permissions" => (tr(lang, "No permission", "无设备权限"), StatusChip::Error),
         _ => (tr(lang, "Unknown", "未知"), StatusChip::Neutral),
     }
 }

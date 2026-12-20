@@ -1,4 +1,5 @@
 mod ai_panel;
+mod adb_sessions;
 mod android;
 mod command_control;
 mod credential_fill;
@@ -844,6 +845,7 @@ pub struct AppShell {
     remote_editors: HashMap<Uuid, remote_editor::RemoteEditor>,
     tmux_workspaces: HashMap<SessionId, tmux::TmuxWorkspace>,
     ssh_sessions: HashMap<SessionId, ssh_sessions::LiveSshSession>,
+    adb_sessions: HashMap<SessionId, adb_sessions::LiveAdbSession>,
     activity: session_activity::SessionActivity,
     local_history: Arc<pipit_vault::LocalHistoryStore>,
     shared_history: Arc<RwLock<Option<pipit_core::command_history::HistorySnapshot>>>,
@@ -1189,6 +1191,7 @@ impl AppShell {
                                 shell.remote_views.monitors.release(id);
                                 shell.cancel_ssh_attempt(id, window, cx);
                                 shell.ssh_sessions.remove(&id);
+                                shell.adb_sessions.remove(&id);
                                 shell.workspace_panes.remove(&id);
                                 shell.close_remote_editors(id, window, cx);
                                 if let Some(mut drawer) = shell.session_drawers.remove(&id) {
@@ -1266,6 +1269,7 @@ impl AppShell {
                                 shell.rename_tab = None;
                                 shell.cancel_vault_password_attempt();
                                 shell.pause_saved_ssh_attempts(cx);
+                                shell.pause_adb_attempts("Workspace locked");
                                 shell.command_control_lock();
                                 shell.ai_panel.clear_private_context();
                                 shell.command_bar = input_tools::CommandBar::new(window, cx);
@@ -1681,6 +1685,7 @@ impl AppShell {
             transfer_manager,
             remote_editors: HashMap::new(),
             ssh_sessions: HashMap::new(),
+            adb_sessions: HashMap::new(),
             tmux_workspaces: HashMap::new(),
             activity,
             local_history,
@@ -1750,6 +1755,7 @@ impl AppShell {
         self.clear_session_tabs();
         self.panels.clear();
         self.ssh_sessions.clear();
+        self.adb_sessions.clear();
         self.remote_editors.clear();
         self.workspace_panes.clear();
         for drawer in self.session_drawers.values_mut() {
@@ -1867,6 +1873,9 @@ impl AppShell {
             return;
         }
         self.select_session_tab(anchor_id, window, cx);
+        if self.duplicate_adb_session(anchor_id, placement, window, cx) {
+            return;
+        }
         if self.is_live_ssh(anchor_id) {
             self.duplicate_live_ssh_with_split(anchor_id, Some(placement), window, cx);
             return;
@@ -2573,6 +2582,12 @@ impl AppShell {
         cx: &mut Context<Self>,
     ) {
         let prev = self.settings.clone();
+        if prev.adb != next.adb {
+            self.pause_adb_attempts("Connection canceled");
+            if let Some(ActiveModal::HostEditor(editor)) = self.active_modal.as_mut() {
+                editor.clear_test();
+            }
+        }
         let prev_lang = prev.language.resolve();
         self.settings = next.clone();
         if prev.vault_security.workspace_lock_enabled != next.vault_security.workspace_lock_enabled
@@ -3142,6 +3157,7 @@ impl AppShell {
     ) -> Option<SessionId> {
         let id = SessionId::new();
         let mut meta = SessionMetadata::new_terminal(id, title, transport.protocol_label());
+        meta.destination_identity = transport.connection_identity();
         meta.group = group;
         meta.destination = destination;
         meta.terminal_size = Some(initial_size);
@@ -3781,6 +3797,22 @@ impl AppShell {
                 .map(|g| g.name)
         });
         match &host.protocol {
+            ProtocolConfig::Adb(config) => {
+                if open_files {
+                    self.open_adb_host_files(config.clone(), window, cx);
+                } else {
+                    self.launch_adb_session(
+                        host.name.clone(),
+                        group_name,
+                        config.clone(),
+                        destination,
+                        workspace_slot,
+                        window,
+                        cx,
+                    );
+                }
+                return;
+            }
             ProtocolConfig::Ssh(ssh) => {
                 self.launch_ssh_session(
                     host.name.clone(),
@@ -4092,6 +4124,7 @@ impl AppShell {
         self.ai_panel.remove_session(id);
         self.cancel_ssh_attempt(id, window, cx);
         self.ssh_sessions.remove(&id);
+        self.adb_sessions.remove(&id);
         self.close_remote_editors(id, window, cx);
         if self
             .rename_tab
@@ -4851,6 +4884,9 @@ impl Render for AppShell {
                             .h_full()
                             .overflow_hidden();
                         if let Some(connection_status) = self.render_ssh_status(session_id, cx) {
+                            center_col = center_col.child(connection_status);
+                        }
+                        if let Some(connection_status) = self.render_adb_status(session_id, cx) {
                             center_col = center_col.child(connection_status);
                         }
                         if let Some(restore_status) = self.render_workspaces_status(session_id, cx)

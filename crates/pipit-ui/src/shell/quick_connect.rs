@@ -155,12 +155,28 @@ impl AppShell {
     ) -> Vec<Candidate> {
         let lang = self.lang();
         let query = query.trim();
-        let temporary_result = parse_temporary_ssh(query, temporary, "").map(|ssh| Candidate {
-            name: tr(lang, "Temporary SSH", "临时 SSH").to_owned(),
-            destination: format!("SSH · {}", ssh.display_label()),
-            target: QuickConnectTarget::TemporarySsh(ssh),
-            source: tr(lang, "Quick SSH", "临时连接").to_owned(),
-        });
+        let temporary_result = parse_temporary_ssh(query, temporary, "")
+            .map(|ssh| Candidate {
+                name: tr(lang, "Temporary SSH", "临时 SSH").to_owned(),
+                destination: format!("SSH · {}", ssh.display_label()),
+                target: QuickConnectTarget::TemporarySsh(ssh),
+                source: tr(lang, "Quick SSH", "临时连接").to_owned(),
+            })
+            .or_else(|| {
+                (!open_files)
+                    .then(|| pipit_core::AdbConfig::parse(query))
+                    .flatten()
+                    .map(|config| Candidate {
+                        name: tr(lang, "Temporary ADB", "临时 ADB").into(),
+                        destination: format!(
+                            "ADB {} · {}",
+                            config.target.mode_label(),
+                            config.target.address()
+                        ),
+                        target: QuickConnectTarget::TemporaryAdb(config),
+                        source: tr(lang, "Temporary connection", "临时连接").into(),
+                    })
+            });
         if temporary {
             return temporary_result.into_iter().collect();
         }
@@ -388,6 +404,22 @@ impl AppShell {
                     None,
                     true,
                     open_files,
+                    window,
+                    cx,
+                );
+            }
+            QuickConnectTarget::TemporaryAdb(config) => {
+                let address = config.target.address();
+                self.launch_adb_session(
+                    address.clone(),
+                    None,
+                    config,
+                    pipit_core::SessionDestination {
+                        host_profile_id: None,
+                        address,
+                        temporary_ssh: false,
+                    },
+                    None,
                     window,
                     cx,
                 );
@@ -795,7 +827,9 @@ fn candidate_group(candidate: &Candidate) -> u8 {
     match &candidate.target {
         QuickConnectTarget::Snippet(_) => GROUP_SNIPPETS,
         QuickConnectTarget::Session(_) => GROUP_ACTIVE,
-        QuickConnectTarget::TemporarySsh(_) => GROUP_TEMPORARY,
+        QuickConnectTarget::TemporarySsh(_) | QuickConnectTarget::TemporaryAdb(_) => {
+            GROUP_TEMPORARY
+        }
         _ if candidate.source.contains("RECENT")
             || candidate.source.contains("Recent")
             || candidate.source.contains("最近") =>
@@ -831,6 +865,20 @@ fn parsed_target_chip(
     candidates: &[Candidate],
     _lang: pipit_core::ResolvedLanguage,
 ) -> Option<(Vec<String>, String)> {
+    if let Some(config) = candidates
+        .iter()
+        .find_map(|candidate| match &candidate.target {
+            QuickConnectTarget::TemporaryAdb(config) => Some(config),
+            _ => None,
+        })
+    {
+        let parts = vec![
+            "ADB".into(),
+            config.target.mode_label().into(),
+            config.target.address(),
+        ];
+        return Some((parts.clone(), parts.join(" · ")));
+    }
     let candidate = candidates
         .iter()
         .find(|candidate| matches!(candidate.target, QuickConnectTarget::TemporarySsh(_)))?;
@@ -849,13 +897,38 @@ fn parsed_target_chip(
 
 fn quick_connect_placeholder(lang: pipit_core::ResolvedLanguage, temporary: bool) -> &'static str {
     if temporary {
-        tr(lang, "Enter user@host:port", "输入 user@host:port")
+        tr(
+            lang,
+            "Enter SSH or adb usb:serial / adb tcp:host:port",
+            "输入 SSH 或 adb usb:序列号 / adb tcp:主机:端口",
+        )
     } else {
         tr(
             lang,
             "Search hosts / snippets or type user@host:port",
             "搜索主机 / 快捷片段，或输入 user@host:port",
         )
+    }
+}
+
+#[cfg(test)]
+mod adb_tests {
+    use super::*;
+
+    #[::core::prelude::v1::test]
+    fn temporary_adb_preview_has_a_protocol_mode_and_exact_target() {
+        let config = pipit_core::AdbConfig::parse("adb usb:device-one").unwrap();
+        let candidate = Candidate {
+            target: QuickConnectTarget::TemporaryAdb(config),
+            name: "Temporary ADB".into(),
+            destination: "ADB USB · device-one".into(),
+            source: "Temporary connection".into(),
+        };
+        assert_eq!(candidate_group(&candidate), GROUP_TEMPORARY);
+        let (parts, label) =
+            parsed_target_chip(&[candidate], pipit_core::ResolvedLanguage::En).unwrap();
+        assert_eq!(parts, ["ADB", "USB", "device-one"]);
+        assert_eq!(label, "ADB · USB · device-one");
     }
 }
 

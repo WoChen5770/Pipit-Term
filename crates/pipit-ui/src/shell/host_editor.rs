@@ -2,26 +2,27 @@ use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::base::Popover;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::button::ButtonVariants;
-use pipit_ui_controls::Button;
 use gpui_kit::component::color_picker::{ColorPickerEvent, ColorPickerState};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, IconName, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use pipit_android::{Adb, AdbDevice};
 use pipit_core::{
-    AuthMethod, DesktopScalingMode, HostAppearance, HostOs, HostProfile, MoshConfig, MoshPredictionPolicy,
-    ProtocolConfig, ProxyJumpSpec, RdpConfig, ResolvedLanguage, RgbColor, SecretText, SerialConfig,
-    SshHostConfig, SshProxyConfig, TelnetConfig, TerminalSize, TotpConfig, VaultRecordMeta,
-    VncConfig,
+    AdbConfig, AdbTarget, AuthMethod, DesktopScalingMode, HostAppearance, HostOs, HostProfile,
+    MoshConfig, MoshPredictionPolicy, ProtocolConfig, ProxyJumpSpec, RdpConfig, ResolvedLanguage,
+    RgbColor, SecretText, SerialConfig, SshHostConfig, SshProxyConfig, TelnetConfig, TerminalSize,
+    TotpConfig, VaultRecordMeta, VncConfig,
 };
 use pipit_transport::{SshAttempt, SshFailure, SshProgress, SshTransport, discover_serial_ports};
+use pipit_ui_controls::Button;
+use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
+use zeroize::Zeroizing;
 
 use crate::actions::{shortcut_label, ui_mono_font};
-use crate::design_tokens::{
-    SPACE_1, SPACE_2, SPACE_3, SPACE_4, SPACE_6, protocol_badge_colors,
-};
+use crate::design_tokens::{SPACE_1, SPACE_2, SPACE_3, SPACE_4, SPACE_6, protocol_badge_colors};
 use crate::i18n::tr;
 use crate::ui_kit::{
     inset_group_card, inset_group_divider, kbd_cap, segmented_option, segmented_shell, small_switch,
@@ -36,6 +37,7 @@ use super::{
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum EditorDropdown {
+    AdbDevice,
     HostIcon,
     Group,
     Tags,
@@ -88,6 +90,7 @@ enum HostEditorTest {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum EditorProtocolKind {
     Ssh,
+    Adb,
     Mosh,
     Serial,
     Telnet,
@@ -96,18 +99,20 @@ enum EditorProtocolKind {
 }
 
 impl EditorProtocolKind {
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 7] = [
         Self::Ssh,
-        Self::Mosh,
-        Self::Serial,
         Self::Telnet,
+        Self::Mosh,
         Self::Rdp,
+        Self::Serial,
         Self::Vnc,
+        Self::Adb,
     ];
 
     fn label(self) -> &'static str {
         match self {
             Self::Ssh => "SSH",
+            Self::Adb => "ADB",
             Self::Mosh => "Mosh",
             Self::Serial => "Serial",
             Self::Telnet => "Telnet",
@@ -119,7 +124,7 @@ impl EditorProtocolKind {
     fn default_port(self) -> Option<u16> {
         match self {
             Self::Ssh | Self::Mosh => Some(22),
-            Self::Serial => None,
+            Self::Serial | Self::Adb => None,
             Self::Telnet => Some(23),
             Self::Rdp => Some(3389),
             Self::Vnc => Some(5900),
@@ -173,6 +178,7 @@ fn port_after_switch(
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum EditorError {
+    AdbSerial,
     Hostname,
     Port,
     SerialDevice,
@@ -188,6 +194,11 @@ enum EditorError {
 impl EditorError {
     fn message(self, lang: ResolvedLanguage) -> &'static str {
         match self {
+            Self::AdbSerial => tr(
+                lang,
+                "Enter a valid ADB device serial.",
+                "请输入有效的 ADB 设备序列号。",
+            ),
             Self::Hostname => tr(
                 lang,
                 "Enter a hostname or IP address.",
@@ -318,6 +329,17 @@ fn ssh_config(protocol: &ProtocolConfig) -> Option<&SshHostConfig> {
 }
 
 pub(crate) struct HostEditor {
+    adb_wireless: bool,
+    adb_serial: Entity<InputState>,
+    adb_host: Entity<InputState>,
+    adb_port: Entity<InputState>,
+    adb_devices: Vec<AdbDevice>,
+    adb_pair_open: bool,
+    adb_pair_host: Entity<InputState>,
+    adb_pair_port: Entity<InputState>,
+    adb_pair_code: Entity<InputState>,
+    adb_operation: Option<(Uuid, CancellationToken)>,
+    adb_feedback: Option<(String, bool)>,
     existing: Option<HostProfile>,
     protocol: EditorProtocolKind,
     group_id: Option<Uuid>,
@@ -357,14 +379,22 @@ pub(crate) struct HostEditor {
 }
 
 impl HostEditor {
+    pub(super) fn clear_adb_secret(&self, window: &mut Window, cx: &mut App) {
+        crate::ui_kit::reset_secret_input(&self.adb_pair_code, "", window, cx);
+    }
     pub(super) fn reset_color(&mut self, window: &mut Window, cx: &mut Context<AppShell>) {
         self.color = None;
-        self.color_picker.update(cx, |picker, cx| picker.clear_value(window, cx));
+        self.color_picker
+            .update(cx, |picker, cx| picker.clear_value(window, cx));
         self.clear_test();
         cx.notify();
     }
 
     pub(super) fn clear_test(&mut self) {
+        if let Some((_, cancel)) = self.adb_operation.take() {
+            cancel.cancel();
+        }
+        self.adb_feedback = None;
         if let Some(HostEditorTest::Running { attempt, .. }) = self.connection_test.take() {
             attempt.cancel();
         }
@@ -373,6 +403,12 @@ impl HostEditor {
     pub(super) fn focus_target(&self, window: &mut Window, cx: &mut Context<AppShell>) {
         let field = if self.protocol == EditorProtocolKind::Serial {
             &self.serial_device
+        } else if self.protocol == EditorProtocolKind::Adb {
+            if self.adb_wireless {
+                &self.adb_host
+            } else {
+                &self.adb_serial
+            }
         } else {
             &self.host
         };
@@ -399,6 +435,25 @@ impl HostEditor {
         let serial_device = self.serial_device.read(cx).value();
         let serial_device = serial_device.trim();
         let protocol = match self.protocol {
+            EditorProtocolKind::Adb => {
+                let target = if self.adb_wireless {
+                    let port = self
+                        .adb_port
+                        .read(cx)
+                        .value()
+                        .trim()
+                        .parse::<u16>()
+                        .ok()
+                        .filter(|port| *port != 0)
+                        .ok_or(EditorError::Port)?;
+                    AdbTarget::wireless(&self.adb_host.read(cx).value(), port)
+                        .ok_or(EditorError::Hostname)?
+                } else {
+                    AdbTarget::usb(&self.adb_serial.read(cx).value())
+                        .ok_or(EditorError::AdbSerial)?
+                };
+                ProtocolConfig::Adb(AdbConfig { target })
+            }
             EditorProtocolKind::Serial => {
                 let baud_rate =
                     serial_baud(serial_device, self.serial_baud.read(cx).value().trim())?;
@@ -418,11 +473,16 @@ impl HostEditor {
         let name = self.name.read(cx).value();
         let name = name.trim();
         let name = if !name.is_empty() {
-            name
+            name.to_owned()
         } else if self.protocol == EditorProtocolKind::Serial {
-            serial_device
+            serial_device.to_owned()
+        } else if self.protocol == EditorProtocolKind::Adb {
+            match &protocol {
+                ProtocolConfig::Adb(config) => config.target.address(),
+                _ => unreachable!(),
+            }
         } else {
-            host
+            host.to_owned()
         };
         let notes = self.notes.read(cx).value();
         Ok(HostProfile {
@@ -430,7 +490,7 @@ impl HostEditor {
                 || VaultRecordMeta::new(Uuid::nil()),
                 |host| host.meta.clone(),
             ),
-            name: name.to_owned(),
+            name,
             group_id: self.group_id,
             tags: self.selected_tags.clone(),
             protocol,
@@ -572,7 +632,7 @@ impl HostEditor {
                     },
                 }
             })),
-            EditorProtocolKind::Serial => unreachable!(),
+            EditorProtocolKind::Serial | EditorProtocolKind::Adb => unreachable!(),
         }
     }
 
@@ -585,8 +645,21 @@ impl HostEditor {
     ) {
         self.error = Some(error.message(lang).to_owned());
         let input = match error {
-            EditorError::Hostname => &self.host,
-            EditorError::Port => &self.port,
+            EditorError::AdbSerial => &self.adb_serial,
+            EditorError::Hostname => {
+                if self.protocol == EditorProtocolKind::Adb {
+                    &self.adb_host
+                } else {
+                    &self.host
+                }
+            }
+            EditorError::Port => {
+                if self.protocol == EditorProtocolKind::Adb {
+                    &self.adb_port
+                } else {
+                    &self.port
+                }
+            }
             EditorError::SerialDevice => &self.serial_device,
             EditorError::Baud => &self.serial_baud,
             EditorError::Username => &self.username,
@@ -607,6 +680,566 @@ impl Drop for HostEditor {
 }
 
 impl AppShell {
+    fn run_editor_adb_operation(
+        &mut self,
+        refresh: bool,
+        pairing: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let lang = self.lang();
+        let Some(ActiveModal::HostEditor(editor)) = self.active_modal.as_mut() else {
+            return;
+        };
+        if let Some((_, cancel)) = editor.adb_operation.take() {
+            cancel.cancel();
+            crate::ui_kit::reset_secret_input(
+                &editor.adb_pair_code,
+                tr(lang, "Six-digit code", "六位配对码"),
+                window,
+                cx,
+            );
+            editor.adb_feedback = Some((tr(lang, "Canceled", "已取消").into(), false));
+            cx.notify();
+            return;
+        }
+        let config = match editor.profile(&self.settings, cx) {
+            Ok(HostProfile {
+                protocol: ProtocolConfig::Adb(config),
+                ..
+            }) => Some(config),
+            _ if refresh || pairing => None,
+            Err(error) => {
+                editor.show_error(error, lang, window, cx);
+                cx.notify();
+                return;
+            }
+            _ => return,
+        };
+        let pair_host = editor.adb_pair_host.read(cx).value();
+        let pair_port = editor.adb_pair_port.read(cx).value();
+        let pair_host = if pair_host.trim().is_empty() {
+            editor.adb_host.read(cx).value()
+        } else {
+            pair_host
+        };
+        let pair_target = pair_port
+            .trim()
+            .parse::<u16>()
+            .ok()
+            .and_then(|port| AdbTarget::wireless(pair_host.trim(), port));
+        let code = Zeroizing::new(if pairing {
+            editor.adb_pair_code.read(cx).value().to_string()
+        } else {
+            String::new()
+        });
+        if pairing {
+            crate::ui_kit::reset_secret_input(
+                &editor.adb_pair_code,
+                tr(lang, "Six-digit code", "六位配对码"),
+                window,
+                cx,
+            );
+            if pair_target.is_none()
+                || code.len() != 6
+                || !code.bytes().all(|byte| byte.is_ascii_digit())
+            {
+                editor.adb_feedback = Some((
+                    tr(
+                        lang,
+                        "Enter the pairing address, port and six-digit code",
+                        "请填写配对地址、端口和六位码",
+                    )
+                    .into(),
+                    true,
+                ));
+                cx.notify();
+                return;
+            }
+        }
+        let id = Uuid::new_v4();
+        let cancel = CancellationToken::new();
+        editor.adb_operation = Some((id, cancel.clone()));
+        editor.adb_feedback = Some((tr(lang, "Working…", "正在处理…").into(), false));
+        let adb = Adb::new(&self.settings.adb).with_cancellation(cancel.clone());
+        let runtime = self.tokio_handle.clone();
+        cx.spawn_in(window, async move |view, cx| {
+            let result = runtime
+                .spawn(async move {
+                    if refresh {
+                        return adb
+                            .devices()
+                            .await
+                            .map(|devices| (Some(devices), String::new(), false));
+                    }
+                    if pairing {
+                        adb.pair(&pair_target.unwrap().address(), &code).await?;
+                    }
+                    drop(code);
+                    let has_connection_target = config.is_some();
+                    let result = if let Some(config) = config {
+                        adb.prepare(&config).await.map(|_| ())
+                    } else {
+                        Ok(())
+                    };
+                    if pairing {
+                        let failed = result.is_err();
+                        return Ok((
+                            None,
+                            match result {
+                                Ok(()) if has_connection_target => {
+                                    tr(lang, "Paired. Device ready", "配对完成，设备已就绪").into()
+                                }
+                                Ok(()) => tr(
+                                    lang,
+                                    "Paired. Enter the connection port",
+                                    "配对完成，请填写连接端口",
+                                )
+                                .into(),
+                                Err(error) => format!(
+                                    "{}: {}",
+                                    tr(lang, "Paired; connection failed", "配对完成，连接失败"),
+                                    super::adb_sessions::adb_error_message(
+                                        lang,
+                                        &error.to_string()
+                                    )
+                                ),
+                            },
+                            failed,
+                        ));
+                    }
+                    result.map(|_| {
+                        (
+                            None,
+                            tr(lang, "ADB connection verified", "ADB 连接已验证").into(),
+                            false,
+                        )
+                    })
+                })
+                .await
+                .map_err(|error| error.to_string())
+                .and_then(|result| {
+                    result.map_err(|error: pipit_core::CoreError| error.to_string())
+                });
+            let _ = view.update_in(cx, |view, _, cx| {
+                let Some(ActiveModal::HostEditor(editor)) = view.active_modal.as_mut() else {
+                    return;
+                };
+                if cancel.is_cancelled()
+                    || !editor
+                        .adb_operation
+                        .as_ref()
+                        .is_some_and(|(current, _)| *current == id)
+                {
+                    return;
+                }
+                editor.adb_operation = None;
+                editor.adb_feedback = Some(match result {
+                    Ok((devices, message, failed)) => {
+                        if let Some(devices) = devices {
+                            editor.adb_devices = devices;
+                        }
+                        (
+                            if message.is_empty() {
+                                tr(lang, "Devices refreshed", "设备已刷新").into()
+                            } else {
+                                message
+                            },
+                            failed,
+                        )
+                    }
+                    Err(error) => (super::adb_sessions::adb_error_message(lang, &error), true),
+                });
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn choose_editor_adb_tool(
+        &mut self,
+        automatic: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if automatic {
+            if let Err(error) = self
+                .settings_store
+                .update(|settings| settings.adb.program = None)
+            {
+                self.show_toast(error.to_string(), cx);
+                return;
+            }
+            self.pause_adb_attempts("Connection canceled");
+            self.settings.adb.program = None;
+            if let Some(ActiveModal::HostEditor(editor)) = self.active_modal.as_mut() {
+                editor.clear_test();
+            }
+            cx.notify();
+            return;
+        }
+        let Some(ActiveModal::HostEditor(editor)) = self.active_modal.as_ref() else {
+            return;
+        };
+        let input_id = editor.adb_serial.entity_id();
+        let dialog = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some(
+                tr(
+                    self.lang(),
+                    "Choose adb from Platform-Tools",
+                    "选择 Platform-Tools 中的 adb",
+                )
+                .into(),
+            ),
+        });
+        cx.spawn_in(window, async move |view, cx| {
+            let Some(path) = dialog
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .flatten()
+                .and_then(|paths| paths.into_iter().next())
+            else {
+                return;
+            };
+            let _ = view.update_in(cx, |view, _, cx| {
+                let Some(ActiveModal::HostEditor(editor)) = view.active_modal.as_mut() else {
+                    return;
+                };
+                if editor.adb_serial.entity_id() != input_id {
+                    return;
+                }
+                editor.clear_test();
+                if let Err(error) = view
+                    .settings_store
+                    .update(|settings| settings.adb.program = Some(path.clone()))
+                {
+                    editor.error = Some(error.to_string());
+                } else {
+                    view.settings.adb.program = Some(path);
+                    view.pause_adb_attempts("Connection canceled");
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn render_editor_adb(
+        &self,
+        editor: &HostEditor,
+        palette: &UiSemanticPalette,
+        dropdown_width: Pixels,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let lang = self.lang();
+        let mut fields = v_flex()
+            .w_full()
+            .min_w_0()
+            .gap(px(SPACE_2))
+            .child(editor_field(
+                tr(lang, "Connection", "连接方式"),
+                segmented_shell(palette).children([false, true].into_iter().map(|wireless| {
+                    segmented_option(
+                        if wireless {
+                            "host-editor-adb-wireless"
+                        } else {
+                            "host-editor-adb-usb"
+                        },
+                        if wireless {
+                            tr(lang, "Wireless", "无线")
+                        } else {
+                            "USB"
+                        },
+                        editor.adb_wireless == wireless,
+                        palette,
+                    )
+                    .on_click(cx.listener(move |view, _, window, cx| {
+                        if let Some(ActiveModal::HostEditor(editor)) = view.active_modal.as_mut() {
+                            editor.adb_wireless = wireless;
+                            editor.adb_pair_open = false;
+                            editor.clear_test();
+                            crate::ui_kit::reset_secret_input(
+                                &editor.adb_pair_code,
+                                tr(lang, "Six-digit code", "六位配对码"),
+                                window,
+                                cx,
+                            );
+                            editor.focus_target(window, cx);
+                        }
+                        cx.notify();
+                    }))
+                    .test_support()
+                })),
+                palette,
+            ));
+        if editor.adb_wireless {
+            fields = fields
+                .child(
+                    editor_row()
+                        .child(
+                            editor_field(
+                                tr(lang, "Host", "主机"),
+                                editor_input(&editor.adb_host, palette).font_family(ui_mono_font()),
+                                palette,
+                            )
+                            .id("host-editor-adb-host-field"),
+                        )
+                        .child(
+                            editor_field(
+                                tr(lang, "Connect port", "连接端口"),
+                                div()
+                                    .w(px(112.0))
+                                    .child(editor_input(&editor.adb_port, palette)),
+                                palette,
+                            )
+                            .id("host-editor-adb-port-field"),
+                        ),
+                )
+                .child(
+                    div()
+                        .text_size(palette.font_caption())
+                        .text_color(palette.text_muted)
+                        .child(tr(
+                            lang,
+                            "Use the port shown on Wireless debugging",
+                            "使用无线调试页显示的连接端口",
+                        )),
+                )
+                .child(editor_field(
+                    tr(lang, "Pairing", "无线配对"),
+                    h_flex().items_center().child(
+                        Button::new("host-editor-adb-pair-toggle")
+                            .small()
+                            .outline()
+                            .label(tr(lang, "Pair device", "配对设备"))
+                            .on_click(cx.listener(|view, _, window, cx| {
+                                let lang = view.lang();
+                                if let Some(ActiveModal::HostEditor(editor)) =
+                                    view.active_modal.as_mut()
+                                {
+                                    editor.adb_pair_open = !editor.adb_pair_open;
+                                    editor.clear_test();
+                                    crate::ui_kit::reset_secret_input(
+                                        &editor.adb_pair_code,
+                                        tr(lang, "Six-digit code", "六位配对码"),
+                                        window,
+                                        cx,
+                                    );
+                                }
+                                cx.notify();
+                            })),
+                    ),
+                    palette,
+                ));
+            if editor.adb_pair_open {
+                fields = fields
+                    .child(
+                        editor_row()
+                            .child(editor_field(
+                                tr(lang, "Pair host", "配对主机"),
+                                editor_input(&editor.adb_pair_host, palette),
+                                palette,
+                            ))
+                            .child(editor_field(
+                                tr(lang, "Pair port", "配对端口"),
+                                div()
+                                    .w(px(112.0))
+                                    .child(editor_input(&editor.adb_pair_port, palette)),
+                                palette,
+                            )),
+                    )
+                    .child(editor_field(
+                        tr(lang, "Pair code", "配对码"),
+                        h_flex()
+                            .gap(px(SPACE_2))
+                            .child(
+                                div().w(px(112.0)).child(
+                                    editor_input(&editor.adb_pair_code, palette)
+                                        .disabled(editor.adb_operation.is_some()),
+                                ),
+                            )
+                            .child(
+                                Button::new("host-editor-adb-pair")
+                                    .small()
+                                    .outline()
+                                    .label(tr(lang, "Pair", "配对"))
+                                    .on_click(cx.listener(|view, _, window, cx| {
+                                        view.run_editor_adb_operation(false, true, window, cx)
+                                    })),
+                            ),
+                        palette,
+                    ))
+                    .child(
+                        div()
+                            .text_size(palette.font_caption())
+                            .text_color(palette.text_muted)
+                            .child(tr(
+                                lang,
+                                "Pairing and connection use separate ports",
+                                "配对端口与连接端口分别填写",
+                            )),
+                    );
+            }
+        } else {
+            let open = editor.open_dropdown == Some(EditorDropdown::AdbDevice);
+            let picker = editor_dropdown(
+                "host-editor-adb-devices",
+                dropdown_trigger(
+                    "host-editor-adb-device-trigger",
+                    tr(lang, "Select device", "选择设备"),
+                    open,
+                    palette,
+                    |_, _, _| {},
+                ),
+                open,
+                EditorDropdown::AdbDevice,
+                cx,
+            )
+            .when(open, |popover| {
+                let mut list = v_flex()
+                    .id("host-editor-adb-device-menu")
+                    .w(dropdown_width.max(px(250.0)))
+                    .max_h(px(180.0))
+                    .overflow_y_scroll()
+                    .p(px(4.0))
+                    .rounded(palette.radius_control())
+                    .bg(palette.popover)
+                    .border_1()
+                    .border_color(palette.border_strong);
+                if editor.adb_devices.is_empty() {
+                    list = list.child(div().p(px(6.0)).child(tr(
+                        lang,
+                        "Refresh to discover devices",
+                        "刷新以发现设备",
+                    )));
+                }
+                for (index, device) in editor
+                    .adb_devices
+                    .iter()
+                    .filter(|device| !device.wireless)
+                    .enumerate()
+                {
+                    let serial = device.serial.clone();
+                    let label = format!(
+                        "{} · {} · {}",
+                        device.model,
+                        serial,
+                        super::adb_sessions::adb_device_state(lang, &device.state)
+                    );
+                    list = list.child(dropdown_option_row(
+                        ("host-editor-adb-device", index),
+                        label,
+                        None,
+                        editor.adb_serial.read(cx).value().as_str() == serial,
+                        palette,
+                        cx.listener(move |view, _, window, cx| {
+                            if let Some(ActiveModal::HostEditor(editor)) =
+                                view.active_modal.as_mut()
+                            {
+                                editor.adb_serial.update(cx, |input, cx| {
+                                    input.set_value(serial.clone(), window, cx)
+                                });
+                                editor.open_dropdown = None;
+                                editor.clear_test();
+                            }
+                            cx.notify();
+                        }),
+                    ));
+                }
+                popover.content(move |_, _, _| list)
+            });
+            let device_field = editor_field(
+                tr(lang, "Device", "设备"),
+                h_flex()
+                    .w_full()
+                    .gap(px(SPACE_2))
+                    .child(div().flex_1().min_w_0().child(picker))
+                    .child(
+                        Button::new("host-editor-adb-refresh")
+                            .small()
+                            .outline()
+                            .label(tr(lang, "Refresh", "刷新"))
+                            .on_click(cx.listener(|view, _, window, cx| {
+                                view.run_editor_adb_operation(true, false, window, cx)
+                            })),
+                    ),
+                palette,
+            );
+            let serial_field = editor_field(
+                tr(lang, "Serial", "序列号"),
+                editor_input(&editor.adb_serial, palette).font_family(ui_mono_font()),
+                palette,
+            )
+            .id("host-editor-adb-serial-field");
+            fields = fields.child(editor_row().child(device_field).child(serial_field));
+            if let Some(device) = editor
+                .adb_devices
+                .iter()
+                .find(|device| device.serial == editor.adb_serial.read(cx).value().trim())
+            {
+                fields = fields.child(
+                    div()
+                        .text_size(palette.font_caption())
+                        .text_color(if device.authorized() {
+                            palette.success_fg
+                        } else {
+                            palette.warning_fg
+                        })
+                        .child(super::adb_sessions::adb_device_state(lang, &device.state)),
+                );
+            }
+        }
+        fields
+    }
+
+    fn render_editor_adb_tool(&self, palette: &UiSemanticPalette, cx: &mut Context<Self>) -> Div {
+        let lang = self.lang();
+        let path = Adb::new(&self.settings.adb).program().display().to_string();
+        editor_row()
+            .child(editor_field(
+                tr(lang, "ADB tool", "ADB 工具"),
+                h_flex()
+                    .gap(px(SPACE_2))
+                    .child(
+                        Button::new("host-editor-adb-tool")
+                            .small()
+                            .outline()
+                            .label(tr(lang, "Choose path", "选择路径"))
+                            .on_click(cx.listener(|view, _, window, cx| {
+                                view.choose_editor_adb_tool(false, window, cx)
+                            })),
+                    )
+                    .child(
+                        Button::new("host-editor-adb-tool-auto")
+                            .small()
+                            .outline()
+                            .label(tr(lang, "Automatic", "自动检测"))
+                            .on_click(cx.listener(|view, _, window, cx| {
+                                view.choose_editor_adb_tool(true, window, cx)
+                            })),
+                    ),
+                palette,
+            ))
+            .child(
+                div()
+                    .id("host-editor-adb-path")
+                    .flex_1()
+                    .min_w(px(220.0))
+                    .h(palette.style.control_h_sm())
+                    .line_height(palette.style.control_h_sm())
+                    .truncate()
+                    .text_size(palette.font_caption())
+                    .text_color(palette.text_muted)
+                    .child(path.clone())
+                    .tooltip(move |window, cx| Tooltip::new(path.clone()).build(window, cx)),
+            )
+    }
+
     fn choose_host_key_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(ActiveModal::HostEditor(editor)) = self.active_modal.as_ref() else {
             return;
@@ -673,7 +1306,17 @@ impl AppShell {
         let mut rdp_password = "";
         let mut vnc_password = "";
         let mut username = "root";
+        let (adb_wireless, adb_serial, adb_host, adb_port) = match original {
+            Some(ProtocolConfig::Adb(AdbConfig {
+                target: AdbTarget::Usb { serial },
+            })) => (false, serial.as_str(), "", None),
+            Some(ProtocolConfig::Adb(AdbConfig {
+                target: AdbTarget::Wireless { hostname, port },
+            })) => (true, "", hostname.as_str(), Some(*port)),
+            _ => (false, "", "", None),
+        };
         let (protocol, host, port) = match original {
+            Some(ProtocolConfig::Adb(_)) => (EditorProtocolKind::Adb, "", None),
             Some(ProtocolConfig::Ssh(ssh)) => (
                 EditorProtocolKind::Ssh,
                 ssh.hostname.as_str(),
@@ -799,6 +1442,25 @@ impl AppShell {
             })
         };
         let mut editor = HostEditor {
+            adb_wireless,
+            adb_serial: input(adb_serial, tr(lang, "Device serial", "设备序列号"), false),
+            adb_host: input(
+                adb_host,
+                tr(lang, "Wireless debugging host", "无线调试主机"),
+                false,
+            ),
+            adb_port: input(
+                &adb_port.map(|port| port.to_string()).unwrap_or_default(),
+                tr(lang, "Connection port", "连接端口"),
+                false,
+            ),
+            adb_devices: Vec::new(),
+            adb_pair_open: false,
+            adb_pair_host: input(adb_host, tr(lang, "Pairing host", "配对主机"), false),
+            adb_pair_port: input("", tr(lang, "Pairing port", "配对端口"), false),
+            adb_pair_code: input("", tr(lang, "Six-digit code", "六位配对码"), true),
+            adb_operation: None,
+            adb_feedback: None,
             existing: existing.cloned(),
             protocol,
             group_id: existing.and_then(|host| host.group_id),
@@ -816,6 +1478,8 @@ impl AppShell {
                         "Defaults to the serial device",
                         "未填写时使用串口设备名",
                     )
+                } else if protocol == EditorProtocolKind::Adb {
+                    tr(lang, "Defaults to the device or address", "默认为设备或地址")
                 } else {
                     tr(lang, "Defaults to hostname or IP", "默认为主机名或 IP")
                 },
@@ -890,6 +1554,11 @@ impl AppShell {
             ._subscriptions
             .push(cx.observe(&color_picker, |_, _, cx| cx.notify()));
         for input in [
+            &editor.adb_serial,
+            &editor.adb_host,
+            &editor.adb_port,
+            &editor.adb_pair_host,
+            &editor.adb_pair_port,
             &editor.host,
             &editor.port,
             &editor.username,
@@ -1076,7 +1745,7 @@ impl AppShell {
         };
         let target_changed = editor.existing.as_ref().is_some_and(|existing| {
             existing.protocol.protocol_label() != profile.protocol.protocol_label()
-                || existing.connection_address() != profile.connection_address()
+                || existing.connection_identity() != profile.connection_identity()
         });
         match self.vault.save_host(profile) {
             Ok(profile) => {
@@ -1134,12 +1803,23 @@ impl AppShell {
                     "Defaults to the serial device",
                     "未填写时使用串口设备名",
                 )
+            } else if protocol == EditorProtocolKind::Adb {
+                tr(lang, "Defaults to the device or address", "默认为设备或地址")
             } else {
                 tr(lang, "Defaults to hostname or IP", "默认为主机名或 IP")
             };
             input.set_placeholder(placeholder, window, cx);
         });
         editor.protocol = protocol;
+        if protocol != EditorProtocolKind::Adb {
+            editor.adb_pair_open = false;
+            crate::ui_kit::reset_secret_input(
+                &editor.adb_pair_code,
+                tr(lang, "Six-digit code", "六位配对码"),
+                window,
+                cx,
+            );
+        }
         editor.open_dropdown = None;
         editor.error = None;
         editor.clear_test();
@@ -1157,35 +1837,51 @@ impl AppShell {
         let palette = UiSemanticPalette::current(cx);
         let lang = self.lang();
         let protocol_colors = protocol_badge_colors(editor.protocol.label(), palette.is_dark);
-        let testing = matches!(editor.connection_test, Some(HostEditorTest::Running { .. }));
-        let test_feedback = editor.connection_test.as_ref().map(|test| match test {
-            HostEditorTest::Running {
-                progress: Some(progress),
-                ..
-            } => (
-                format!(
-                    "{} ({}/{})",
-                    super::ssh_sessions::ssh_stage_label(lang, progress.stage),
-                    progress.hop,
-                    progress.total_hops
+        let testing = matches!(editor.connection_test, Some(HostEditorTest::Running { .. }))
+            || editor.adb_operation.is_some();
+        let test_feedback = editor
+            .connection_test
+            .as_ref()
+            .map(|test| match test {
+                HostEditorTest::Running {
+                    progress: Some(progress),
+                    ..
+                } => (
+                    format!(
+                        "{} ({}/{})",
+                        super::ssh_sessions::ssh_stage_label(lang, progress.stage),
+                        progress.hop,
+                        progress.total_hops
+                    ),
+                    palette.text_secondary,
                 ),
-                palette.text_secondary,
-            ),
-            HostEditorTest::Running { .. } => (
-                tr(lang, "Testing connection…", "正在测试连接…").to_owned(),
-                palette.text_secondary,
-            ),
-            HostEditorTest::Succeeded => (
-                tr(
-                    lang,
-                    "SSH authentication verified. Shell and SFTP were not tested.",
-                    "SSH 认证已验证。交互终端和 SFTP 尚未测试。",
-                )
-                .to_owned(),
-                palette.success_fg,
-            ),
-            HostEditorTest::Failed(error) => (error.clone(), palette.danger_fg),
-        });
+                HostEditorTest::Running { .. } => (
+                    tr(lang, "Testing connection…", "正在测试连接…").to_owned(),
+                    palette.text_secondary,
+                ),
+                HostEditorTest::Succeeded => (
+                    tr(
+                        lang,
+                        "SSH authentication verified. Shell and SFTP were not tested.",
+                        "SSH 认证已验证。交互终端和 SFTP 尚未测试。",
+                    )
+                    .to_owned(),
+                    palette.success_fg,
+                ),
+                HostEditorTest::Failed(error) => (error.clone(), palette.danger_fg),
+            })
+            .or_else(|| {
+                editor.adb_feedback.clone().map(|(message, failed)| {
+                    (
+                        message,
+                        if failed {
+                            palette.danger_fg
+                        } else {
+                            palette.success_fg
+                        },
+                    )
+                })
+            });
         let rail = self.render_host_editor_navigation(editor, &palette, cx);
         let dialog_width = px(680.0).min(viewport.width - px(32.0));
         let dialog_height = px(620.0).min(viewport.height - px(48.0));
@@ -1224,9 +1920,8 @@ impl AppShell {
                     .items_center()
                     .gap(px(SPACE_3))
                     .px(px(SPACE_4))
-                    .py(px(SPACE_3))
-                    .border_b_1()
-                    .border_color(palette.border_hairline)
+                    .pt(px(SPACE_3))
+                    .pb(px(SPACE_1))
                     .child(
                         div()
                             .flex_shrink_0()
@@ -1372,7 +2067,7 @@ impl AppShell {
                             .justify_end()
                             .flex_wrap()
                             .gap(px(SPACE_2))
-                            .when(editor.protocol == EditorProtocolKind::Ssh, |buttons| {
+                            .when(matches!(editor.protocol, EditorProtocolKind::Ssh | EditorProtocolKind::Adb), |buttons| {
                                 buttons.child(
                                     Button::new("host-editor-test")
                                         .small()
@@ -1383,7 +2078,9 @@ impl AppShell {
                                             tr(lang, "Test Connection", "测试连接")
                                         })
                                         .on_click(cx.listener(|this, _, window, cx| {
-                                            this.start_ssh_test(window, cx)
+                                            if matches!(&this.active_modal, Some(ActiveModal::HostEditor(editor)) if editor.protocol == EditorProtocolKind::Adb) {
+                                                this.run_editor_adb_operation(false, false, window, cx);
+                                            } else { this.start_ssh_test(window, cx); }
                                         })),
                                 )
                             })
@@ -1434,8 +2131,6 @@ impl AppShell {
             .gap(px(SPACE_2))
             .px(px(SPACE_4))
             .py(px(SPACE_2))
-            .border_b_1()
-            .border_color(palette.border_hairline)
             .child(
                 div()
                     .flex_shrink_0()
@@ -1480,8 +2175,33 @@ impl AppShell {
         let contents = v_flex()
             .w_full()
             .min_w_0()
-            .gap(px(SPACE_3))
-            .child(self.render_editor_general(editor, protocol, palette, dropdown_width, cx))
+            .gap(px(SPACE_2))
+            .child(
+                inset_group_card(palette)
+                    .p(px(SPACE_3))
+                    .gap(px(SPACE_2))
+                    .child(editor_section_title(
+                        tr(self.lang(), "General", "基本信息"),
+                        palette,
+                    ))
+                    .child(self.render_editor_connection(
+                        editor,
+                        protocol,
+                        palette,
+                        dropdown_width,
+                        cx,
+                    ))
+                    .child(self.render_editor_general(
+                        editor,
+                        protocol,
+                        palette,
+                        dropdown_width,
+                        cx,
+                    ))
+                    .when(protocol == EditorProtocolKind::Adb, |card| {
+                        card.child(self.render_editor_adb_tool(palette, cx))
+                    }),
+            )
             .when(
                 matches!(
                     protocol,
@@ -1500,7 +2220,12 @@ impl AppShell {
                 },
             )
             .when(protocol.uses_ssh(), |el| {
-                el.child(self.render_editor_advanced(editor, palette, dropdown_width, cx))
+                el.child(
+                    div()
+                        .id("host-editor-advanced-section")
+                        .child(self.render_editor_advanced(editor, palette, dropdown_width, cx))
+                        .test_support(),
+                )
             });
         v_flex()
             .flex_1()
@@ -1545,6 +2270,215 @@ impl AppShell {
                     .child(contents)
                     .test_support(),
             )
+    }
+
+    fn render_editor_connection(
+        &self,
+        editor: &HostEditor,
+        protocol: EditorProtocolKind,
+        palette: &UiSemanticPalette,
+        dropdown_width: Pixels,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let lang = self.lang();
+        if protocol == EditorProtocolKind::Adb {
+            self.render_editor_adb(editor, palette, dropdown_width, cx)
+        } else if protocol == EditorProtocolKind::Serial {
+            let serial_open = editor.open_dropdown == Some(EditorDropdown::SerialDevice);
+            let baud_open = editor.open_dropdown == Some(EditorDropdown::SerialBaud);
+            let current_device = editor.serial_device.read(cx).value().to_string();
+            let mut serial_options = editor.serial_ports.clone();
+            if !current_device.is_empty()
+                && !serial_options.iter().any(|port| port == &current_device)
+            {
+                serial_options.push(current_device);
+            }
+            let current_baud = editor.serial_baud.read(cx).value().to_string();
+            let mut baud_options = vec![
+                "9600".to_owned(),
+                "19200".to_owned(),
+                "38400".to_owned(),
+                "57600".to_owned(),
+                "115200".to_owned(),
+            ];
+            if !current_baud.is_empty() && !baud_options.iter().any(|baud| baud == &current_baud) {
+                baud_options.push(current_baud);
+            }
+            let serial_picker = editor_dropdown(
+                "host-editor-serial-device-popover",
+                editable_dropdown_trigger(
+                    "host-editor-serial-device-trigger",
+                    &editor.serial_device,
+                    serial_open,
+                    palette,
+                )
+                .font_family(ui_mono_font()),
+                serial_open,
+                EditorDropdown::SerialDevice,
+                cx,
+            )
+            .when(serial_open, |el| {
+                let mut list = v_flex()
+                    .id("host-editor-serial-device-menu")
+                    .max_h(px(160.0))
+                    .overflow_y_scroll()
+                    .gap(px(2.0));
+                if serial_options.is_empty() {
+                    list = list.child(
+                        div()
+                            .px(px(6.0))
+                            .py(px(4.0))
+                            .text_size(palette.font_caption())
+                            .text_color(palette.text_muted)
+                            .child(tr(
+                                lang,
+                                "No serial devices detected. Type a device path directly.",
+                                "未检测到串口设备，可直接输入设备路径。",
+                            )),
+                    );
+                } else {
+                    for (index, port) in serial_options.iter().enumerate() {
+                        let port_value = port.clone();
+                        let selected =
+                            editor.serial_device.read(cx).value().as_str() == port.as_str();
+                        list = list.child(
+                            dropdown_option_row(
+                                ("host-editor-serial-device-opt", index),
+                                port.clone(),
+                                None,
+                                selected,
+                                palette,
+                                cx.listener(move |this, _, window, cx| {
+                                    if let Some(ActiveModal::HostEditor(editor)) =
+                                        this.active_modal.as_mut()
+                                    {
+                                        editor.serial_device.update(cx, |input, cx| {
+                                            input.set_value(port_value.clone(), window, cx)
+                                        });
+                                        editor.open_dropdown = None;
+                                        editor.clear_test();
+                                        editor.error = None;
+                                        cx.notify();
+                                    }
+                                }),
+                            )
+                            .test_support(),
+                        );
+                    }
+                }
+                let menu = v_flex()
+                    .id("host-editor-serial-device-popover-menu")
+                    .w(dropdown_width)
+                    .p(px(4.0))
+                    .gap(px(2.0))
+                    .rounded(palette.radius_control())
+                    .bg(palette.popover)
+                    .border_1()
+                    .border_color(palette.border_strong)
+                    .shadow_sm()
+                    .test_support()
+                    .child(list.test_support());
+                el.content(move |_, _, _| menu)
+            });
+            let baud_picker = editor_dropdown(
+                "host-editor-serial-baud-popover",
+                editable_dropdown_trigger(
+                    "host-editor-serial-baud-trigger",
+                    &editor.serial_baud,
+                    baud_open,
+                    palette,
+                )
+                .font_family(ui_mono_font()),
+                baud_open,
+                EditorDropdown::SerialBaud,
+                cx,
+            )
+            .when(baud_open, |el| {
+                let mut list = v_flex()
+                    .id("host-editor-serial-baud-menu")
+                    .max_h(px(160.0))
+                    .overflow_y_scroll()
+                    .gap(px(2.0));
+                for (index, baud) in baud_options.iter().enumerate() {
+                    let baud_value = baud.clone();
+                    let selected = editor.serial_baud.read(cx).value().as_str() == baud.as_str();
+                    list = list.child(
+                        dropdown_option_row(
+                            ("host-editor-serial-baud-opt", index),
+                            baud.clone(),
+                            None,
+                            selected,
+                            palette,
+                            cx.listener(move |this, _, window, cx| {
+                                if let Some(ActiveModal::HostEditor(editor)) =
+                                    this.active_modal.as_mut()
+                                {
+                                    editor.serial_baud.update(cx, |input, cx| {
+                                        input.set_value(baud_value.clone(), window, cx)
+                                    });
+                                    editor.open_dropdown = None;
+                                    editor.clear_test();
+                                    editor.error = None;
+                                    cx.notify();
+                                }
+                            }),
+                        )
+                        .test_support(),
+                    );
+                }
+                let menu = v_flex()
+                    .id("host-editor-serial-baud-popover-menu")
+                    .w(px(112.0))
+                    .p(px(4.0))
+                    .gap(px(2.0))
+                    .rounded(palette.radius_control())
+                    .bg(palette.popover)
+                    .border_1()
+                    .border_color(palette.border_strong)
+                    .shadow_sm()
+                    .test_support()
+                    .child(list.test_support());
+                el.content(move |_, _, _| menu)
+            });
+            editor_row()
+                .child(
+                    editor_field(
+                        tr(lang, "Serial device", "串口设备"),
+                        serial_picker,
+                        palette,
+                    )
+                    .id("host-editor-serial-device-field"),
+                )
+                .child(
+                    editor_field(
+                        tr(lang, "Baud rate", "波特率"),
+                        div().w(px(112.0)).flex_shrink_0().child(baud_picker),
+                        palette,
+                    )
+                    .id("host-editor-serial-baud-field"),
+                )
+        } else {
+            editor_row()
+                .child(
+                    editor_field(
+                        tr(lang, "Hostname or IP", "主机名或 IP"),
+                        editor_input(&editor.host, palette).font_family(ui_mono_font()),
+                        palette,
+                    )
+                    .id("host-editor-address-field"),
+                )
+                .child(
+                    editor_field(
+                        tr(lang, "Port", "端口"),
+                        div()
+                            .w(px(112.0))
+                            .flex_shrink_0()
+                            .child(editor_input(&editor.port, palette).font_family(ui_mono_font())),
+                        palette,
+                    )
+                    .id("host-editor-port-field"),
+                )
+        }
     }
 
     fn render_editor_general(
@@ -1827,223 +2761,6 @@ impl AppShell {
             el.content(move |_, _, _| menu)
         });
 
-        let mut fields = inset_group_card(palette)
-            .p(px(SPACE_3))
-            .gap(px(SPACE_3))
-            .child(editor_section_title(
-                tr(lang, "General", "基本信息"),
-                palette,
-            ));
-        if protocol == EditorProtocolKind::Serial {
-            let serial_open = editor.open_dropdown == Some(EditorDropdown::SerialDevice);
-            let baud_open = editor.open_dropdown == Some(EditorDropdown::SerialBaud);
-            let current_device = editor.serial_device.read(cx).value().to_string();
-            let mut serial_options = editor.serial_ports.clone();
-            if !current_device.is_empty()
-                && !serial_options.iter().any(|port| port == &current_device)
-            {
-                serial_options.push(current_device);
-            }
-            let current_baud = editor.serial_baud.read(cx).value().to_string();
-            let mut baud_options = vec![
-                "9600".to_owned(),
-                "19200".to_owned(),
-                "38400".to_owned(),
-                "57600".to_owned(),
-                "115200".to_owned(),
-            ];
-            if !current_baud.is_empty() && !baud_options.iter().any(|baud| baud == &current_baud) {
-                baud_options.push(current_baud);
-            }
-            let serial_picker = editor_dropdown(
-                "host-editor-serial-device-popover",
-                editable_dropdown_trigger(
-                    "host-editor-serial-device-trigger",
-                    &editor.serial_device,
-                    serial_open,
-                    palette,
-                )
-                .font_family(ui_mono_font()),
-                serial_open,
-                EditorDropdown::SerialDevice,
-                cx,
-            )
-            .when(serial_open, |el| {
-                let mut list = v_flex()
-                    .id("host-editor-serial-device-menu")
-                    .max_h(px(160.0))
-                    .overflow_y_scroll()
-                    .gap(px(2.0));
-                if serial_options.is_empty() {
-                    list = list.child(
-                        div()
-                            .px(px(6.0))
-                            .py(px(4.0))
-                            .text_size(palette.font_caption())
-                            .text_color(palette.text_muted)
-                            .child(tr(
-                                lang,
-                                "No serial devices detected. Type a device path directly.",
-                                "未检测到串口设备，可直接输入设备路径。",
-                            )),
-                    );
-                } else {
-                    for (index, port) in serial_options.iter().enumerate() {
-                        let port_value = port.clone();
-                        let selected =
-                            editor.serial_device.read(cx).value().as_str() == port.as_str();
-                        list = list.child(
-                            dropdown_option_row(
-                                ("host-editor-serial-device-opt", index),
-                                port.clone(),
-                                None,
-                                selected,
-                                palette,
-                                cx.listener(move |this, _, window, cx| {
-                                    if let Some(ActiveModal::HostEditor(editor)) =
-                                        this.active_modal.as_mut()
-                                    {
-                                        editor.serial_device.update(cx, |input, cx| {
-                                            input.set_value(port_value.clone(), window, cx)
-                                        });
-                                        editor.open_dropdown = None;
-                                        editor.clear_test();
-                                        editor.error = None;
-                                        cx.notify();
-                                    }
-                                }),
-                            )
-                            .test_support(),
-                        );
-                    }
-                }
-                let menu = v_flex()
-                    .id("host-editor-serial-device-popover-menu")
-                    .w(dropdown_width)
-                    .p(px(4.0))
-                    .gap(px(2.0))
-                    .rounded(palette.radius_control())
-                    .bg(palette.popover)
-                    .border_1()
-                    .border_color(palette.border_strong)
-                    .shadow_sm()
-                    .test_support()
-                    .child(list.test_support());
-                el.content(move |_, _, _| menu)
-            });
-            let baud_picker = editor_dropdown(
-                "host-editor-serial-baud-popover",
-                editable_dropdown_trigger(
-                    "host-editor-serial-baud-trigger",
-                    &editor.serial_baud,
-                    baud_open,
-                    palette,
-                )
-                .font_family(ui_mono_font()),
-                baud_open,
-                EditorDropdown::SerialBaud,
-                cx,
-            )
-            .when(baud_open, |el| {
-                let mut list = v_flex()
-                    .id("host-editor-serial-baud-menu")
-                    .max_h(px(160.0))
-                    .overflow_y_scroll()
-                    .gap(px(2.0));
-                for (index, baud) in baud_options.iter().enumerate() {
-                    let baud_value = baud.clone();
-                    let selected = editor.serial_baud.read(cx).value().as_str() == baud.as_str();
-                    list = list.child(
-                        dropdown_option_row(
-                            ("host-editor-serial-baud-opt", index),
-                            baud.clone(),
-                            None,
-                            selected,
-                            palette,
-                            cx.listener(move |this, _, window, cx| {
-                                if let Some(ActiveModal::HostEditor(editor)) =
-                                    this.active_modal.as_mut()
-                                {
-                                    editor
-                                        .serial_baud
-                                        .update(cx, |input, cx| {
-                                            input.set_value(baud_value.clone(), window, cx)
-                                        });
-                                    editor.open_dropdown = None;
-                                    editor.clear_test();
-                                    editor.error = None;
-                                    cx.notify();
-                                }
-                            }),
-                        )
-                        .test_support(),
-                    );
-                }
-                let menu = v_flex()
-                    .id("host-editor-serial-baud-popover-menu")
-                    .w(px(112.0))
-                    .p(px(4.0))
-                    .gap(px(2.0))
-                    .rounded(palette.radius_control())
-                    .bg(palette.popover)
-                    .border_1()
-                    .border_color(palette.border_strong)
-                    .shadow_sm()
-                    .test_support()
-                    .child(list.test_support());
-                el.content(move |_, _, _| menu)
-            });
-            fields = fields.child(
-                h_flex()
-                    .items_center()
-                    .gap(px(SPACE_6))
-                    .child(
-                        editor_field(
-                            tr(lang, "Serial device", "串口设备"),
-                            serial_picker,
-                            palette,
-                        )
-                        .id("host-editor-serial-device-field"),
-                    )
-                    .child(
-                        editor_field(
-                            tr(lang, "Baud rate", "波特率"),
-                            div()
-                                .w(px(112.0))
-                                .flex_shrink_0()
-                                .child(baud_picker),
-                            palette,
-                        )
-                        .id("host-editor-serial-baud-field"),
-                    ),
-            );
-        } else {
-            fields = fields.child(
-                h_flex()
-                    .items_start()
-                    .gap(px(SPACE_6))
-                    .child(
-                        editor_field(
-                            tr(lang, "Hostname or IP", "主机名或 IP"),
-                            editor_input(&editor.host, palette).font_family(ui_mono_font()),
-                            palette,
-                        )
-                        .id("host-editor-address-field"),
-                    )
-                    .child(
-                            editor_field(
-                            tr(lang, "Port", "端口"),
-                                div()
-                                    .w(px(112.0))
-                                    .flex_shrink_0()
-                                    .child(editor_input(&editor.port, palette).font_family(ui_mono_font())),
-                            palette,
-                        )
-                        .id("host-editor-port-field"),
-                    ),
-            );
-        }
-
         let color_dot = host_color_dot(
             "host-editor",
             editor.color,
@@ -2132,54 +2849,32 @@ impl AppShell {
             popover.content(move |_, _, _| menu)
         });
 
-        fields
+        v_flex()
+            .gap(px(SPACE_2))
             .child(
-                h_flex()
-                    .items_start()
-                    .gap(px(SPACE_6))
+                editor_row()
                     .child(
                         editor_field(
                             tr(lang, "Display name", "显示名称"),
                             editor_input(&editor.name, palette),
                             palette,
                         )
-                        .id("host-editor-name-field"),
+                        .id("host-editor-name-field")
+                        .test_support(),
                     )
-                    .child(editor_field(
-                        tr(lang, "Group", "分组"),
-                        group_picker,
-                        palette,
-                    )),
+                    .child(
+                        editor_field(tr(lang, "Group", "分组"), group_picker, palette)
+                            .id("host-editor-group-field")
+                            .test_support(),
+                    ),
             )
             .child(
-                h_flex()
-                    .items_start()
-                    .gap(px(SPACE_6))
+                editor_row()
                     .child(
                         editor_field(tr(lang, "Tags", "标签"), tags_picker, palette)
                             .id("host-editor-tags-field")
                             .test_support(),
                     )
-                    .child(
-                        editor_field(tr(lang, "Color", "颜色"), color_dot, palette)
-                            .id("host-editor-color-field")
-                            .test_support(),
-                    ),
-            )
-            .child(
-                h_flex()
-                    .items_start()
-                    .gap(px(SPACE_6))
-                    .child(
-                        editor_field(tr(lang, "Host icon", "主机图标"), icon_picker, palette)
-                            .id("host-editor-icon-field")
-                            .test_support(),
-                    ),
-            )
-            .child(
-                h_flex()
-                    .items_start()
-                    .gap(px(SPACE_6))
                     .child(
                         editor_field(
                             tr(lang, "Notes", "备注"),
@@ -2188,6 +2883,19 @@ impl AppShell {
                         )
                         .id("host-editor-notes-field")
                         .test_support(),
+                    ),
+            )
+            .child(
+                editor_row()
+                    .child(
+                        editor_field(tr(lang, "Host icon", "主机图标"), icon_picker, palette)
+                            .id("host-editor-icon-field")
+                            .test_support(),
+                    )
+                    .child(
+                        editor_field(tr(lang, "Color", "颜色"), color_dot, palette)
+                            .id("host-editor-color-field")
+                            .test_support(),
                     ),
             )
     }
@@ -2202,7 +2910,7 @@ impl AppShell {
         let lang = self.lang();
         let fields = inset_group_card(palette)
             .p(px(SPACE_3))
-            .gap(px(SPACE_3))
+            .gap(px(SPACE_2))
             .child(editor_section_title(
                 tr(lang, "Authentication", "身份验证"),
                 palette,
@@ -2218,9 +2926,7 @@ impl AppShell {
         }
         if protocol == EditorProtocolKind::Rdp {
             return fields.child(
-                h_flex()
-                    .items_start()
-                    .gap(px(SPACE_6))
+                editor_row()
                     .child(editor_field(
                         username_label,
                         editor_input(&editor.username, palette),
@@ -2274,17 +2980,37 @@ impl AppShell {
                     }))
                     .test_support()
                 }));
-        let extra = match editor.auth {
-            EditorAuthKind::Password => Some(
-                editor_field(
-                    password_label,
-                    editor_input(&editor.password, palette).mask_toggle(),
-                    palette,
-                )
-                .into_any_element(),
-            ),
-            EditorAuthKind::PrivateKeyFile => Some(
-                editor_field(
+        fields
+            .child(
+                editor_row()
+                    .child(
+                        editor_field(
+                            username_label,
+                            editor_input(&editor.username, palette),
+                            palette,
+                        )
+                        .id("host-editor-username-field")
+                        .test_support(),
+                    )
+                    .when(editor.auth == EditorAuthKind::Password, |row| {
+                        row.child(
+                            editor_field(
+                                password_label,
+                                editor_input(&editor.password, palette).mask_toggle(),
+                                palette,
+                            )
+                            .id("host-editor-password-field")
+                            .test_support(),
+                        )
+                    }),
+            )
+            .child(
+                editor_field_wide(tr(lang, "Method", "验证方式"), choices, palette)
+                    .id("host-editor-method-field")
+                    .test_support(),
+            )
+            .when(editor.auth == EditorAuthKind::PrivateKeyFile, |fields| {
+                fields.child(editor_field_wide(
                     tr(lang, "Private key file", "私钥文件"),
                     h_flex()
                         .w_full()
@@ -2307,27 +3033,8 @@ impl AppShell {
                                 })),
                         ),
                     palette,
-                )
-                .into_any_element(),
-            ),
-            _ => None,
-        };
-        fields
-            .child(
-                editor_field(
-                    username_label,
-                    editor_input(&editor.username, palette),
-                    palette,
-                )
-                .id("host-editor-username-field")
-                .test_support(),
-            )
-            .child(
-                editor_field_wide(tr(lang, "Method", "验证方式"), choices, palette)
-                    .id("host-editor-method-field")
-                    .test_support(),
-            )
-            .when_some(extra, |fields, field| fields.child(field))
+                ))
+            })
     }
 
     fn render_editor_advanced(
@@ -2503,7 +3210,7 @@ impl AppShell {
             EditorKeepalive::Custom => tr(lang, "Custom", "自行输入").to_owned(),
         };
         let keepalive_picker = v_flex()
-            .w(px(128.0))
+            .w(px(96.0))
             .flex_shrink_0()
             .gap(px(4.0))
             .child(
@@ -2593,15 +3300,13 @@ impl AppShell {
 
         inset_group_card(palette)
             .p(px(SPACE_3))
-            .gap(px(SPACE_3))
+            .gap(px(SPACE_2))
             .child(editor_section_title(
                 tr(lang, "Advanced", "高级选项"),
                 palette,
             ))
             .child(
-                h_flex()
-                    .items_start()
-                    .gap(px(SPACE_6))
+                editor_row()
                     .child(
                         editor_field(tr(lang, "Jump host", "跳板机"), jump_picker, palette)
                             .id("host-editor-jump-field")
@@ -2618,9 +3323,7 @@ impl AppShell {
                     ),
             )
             .child(
-                h_flex()
-                    .items_start()
-                    .gap(px(SPACE_6))
+                editor_row()
                     .child(
                         editor_field(
                             tr(lang, "Outbound Proxy", "出站代理"),
@@ -2644,8 +3347,9 @@ impl AppShell {
                 h_flex()
                     .items_start()
                     .flex_wrap()
-                    .pl(px(EDITOR_FIELD_LABEL_WIDTH))
-                    .gap(px(14.0))
+                    .pt(px(SPACE_1))
+                    .gap_x(px(SPACE_3))
+                    .gap_y(px(SPACE_2))
                     .child(
                         h_flex()
                             .id("host-editor-keepalive-setting")
@@ -3110,6 +3814,14 @@ fn editor_section_title(title: &'static str, palette: &UiSemanticPalette) -> Div
         .child(title)
 }
 
+fn editor_row() -> Div {
+    h_flex()
+        .items_start()
+        .flex_wrap()
+        .gap_x(px(SPACE_6))
+        .gap_y(px(SPACE_2))
+}
+
 fn editor_field(
     label: &'static str,
     control: impl IntoElement,
@@ -3135,7 +3847,7 @@ fn editor_field_with_max_width(
     h_flex()
         .flex_1()
         .max_w(px(max_width))
-        .min_w_0()
+        .min_w(px(220.0))
         .items_center()
         .gap(px(SPACE_1))
         .child(
@@ -3221,6 +3933,292 @@ mod tests {
             );
         }
         panic!("could not reveal {id} in the host editor");
+    }
+
+    #[gpui_kit::test]
+    fn editor_sections_prioritize_connection_and_group_related_fields(cx: &mut TestAppContext) {
+        use gpui_kit::test::TestWindowExt;
+        use parking_lot::RwLock;
+        use pipit_core::{SessionRegistry, SettingsStore};
+        use pipit_vault::VaultService;
+        use std::sync::Arc;
+
+        cx.update(gpui_kit::init);
+        let directory = tempfile::tempdir().unwrap();
+        let vault = Arc::new(VaultService::open(&directory.path().join("vault.db")).unwrap());
+        vault.initialize("fixture master password").unwrap();
+        let settings = Arc::new(SettingsStore::open(directory.path().join("settings.json")));
+        settings
+            .update(|settings| settings.reduce_motion = true)
+            .unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let (handle, shell) = cx.update(|cx| {
+            gpui_kit::open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        point(px(0.0), px(0.0)),
+                        size(px(1000.0), px(800.0)),
+                    ))),
+                    ..Default::default()
+                },
+                cx,
+                |window, cx| {
+                    cx.new(|cx| {
+                        AppShell::new(
+                            Arc::new(SessionRegistry::new()),
+                            vault,
+                            settings,
+                            Arc::new(RwLock::new(crate::ThemeRegistry::new())),
+                            runtime.handle().clone(),
+                            window,
+                            cx,
+                        )
+                    })
+                },
+            )
+            .unwrap()
+        });
+
+        cx.update_window(handle, |_, window, cx| {
+            shell.update(cx, |shell, cx| shell.open_host_editor(None, window, cx));
+            for protocol in EditorProtocolKind::ALL {
+                shell.update(cx, |shell, cx| {
+                    shell.switch_editor_protocol(protocol, window, cx);
+                });
+                window.render_frame(cx);
+                let target = match protocol {
+                    EditorProtocolKind::Adb => "host-editor-adb-serial-field",
+                    Serial => "host-editor-serial-device-field",
+                    _ => "host-editor-address-field",
+                };
+                let connection = window.within(target).find("input-state").bounds();
+                let group = window.find("host-editor-group-field").bounds();
+                let tags = window.find("host-editor-tags-field").bounds();
+                let icon = window.find("host-editor-icon-field").bounds();
+                let color = window.find("host-editor-color-field").bounds();
+                let name = window.find("host-editor-name-field").bounds();
+                let notes = window.find("host-editor-notes-field").bounds();
+                assert!(connection.bottom() <= name.top());
+                assert_eq!(name.top(), group.top());
+                assert!(name.right() <= group.left());
+                assert_eq!(tags.top(), notes.top());
+                assert!(tags.right() <= notes.left());
+                assert_eq!(icon.top(), color.top());
+                assert!(icon.right() <= color.left());
+                assert!(group.bottom() <= tags.top());
+                assert!(tags.bottom() <= icon.top());
+                if matches!(protocol, Ssh | Mosh | Rdp | Vnc) {
+                    let auth = window.find("host-editor-auth-section").bounds();
+                    assert!(icon.bottom() <= auth.top());
+                } else {
+                    assert!(window.try_find("host-editor-auth-section").is_none());
+                }
+                if protocol.uses_ssh() {
+                    let username = window.find("host-editor-username-field").bounds();
+                    let password = window.find("host-editor-password-field").bounds();
+                    assert_eq!(username.top(), password.top());
+                    assert!(username.right() <= password.left());
+                    let advanced = window.find("host-editor-advanced-section").bounds();
+                    let totp = window.find("host-editor-totp-field").bounds();
+                    assert!(totp.top() >= advanced.top() && totp.bottom() <= advanced.bottom());
+                    assert_eq!(
+                        totp.top(),
+                        window.find("host-editor-jump-field").bounds().top()
+                    );
+                    let settings = [
+                        "host-editor-keepalive-setting",
+                        "host-editor-reconnect-setting",
+                        "host-editor-x11-setting",
+                        "host-editor-legacy-setting",
+                    ]
+                    .map(|id| window.find(id).bounds());
+                    for pair in settings.windows(2) {
+                        assert_eq!(pair[0].top(), pair[1].top(), "{settings:?} in {advanced:?}");
+                        assert!(pair[0].right() <= pair[1].left());
+                    }
+                    assert!(settings[3].right() <= advanced.right());
+                } else {
+                    assert!(window.try_find("host-editor-advanced-section").is_none());
+                    assert!(window.try_find("host-editor-totp-field").is_none());
+                }
+                assert!(window.find("host-editor-connect").visible());
+            }
+        })
+        .unwrap();
+        cx.simulate_window_resize(handle.into(), size(px(480.0), px(520.0)));
+        cx.update_window(handle, |_, window, cx| {
+            for protocol in EditorProtocolKind::ALL {
+                shell.update(cx, |shell, cx| {
+                    shell.switch_editor_protocol(protocol, window, cx);
+                    if let Some(ActiveModal::HostEditor(editor)) = shell.active_modal.as_mut() {
+                        editor.adb_wireless = true;
+                    }
+                });
+                window.render_frame(cx);
+                let viewport = window.find("host-editor-workspace").bounds();
+                for field in [
+                    "host-editor-name-field",
+                    "host-editor-group-field",
+                    "host-editor-tags-field",
+                    "host-editor-icon-field",
+                    "host-editor-color-field",
+                    "host-editor-notes-field",
+                    "host-editor-password-field",
+                ] {
+                    if let Some(field) = window.try_find(field) {
+                        let bounds = field.bounds();
+                        assert!(bounds.left() >= viewport.left());
+                        assert!(bounds.right() <= viewport.right());
+                    }
+                }
+                let (first, second) = match protocol {
+                    EditorProtocolKind::Adb => {
+                        ("host-editor-adb-host-field", "host-editor-adb-port-field")
+                    }
+                    Serial => (
+                        "host-editor-serial-device-field",
+                        "host-editor-serial-baud-field",
+                    ),
+                    _ => ("host-editor-address-field", "host-editor-port-field"),
+                };
+                let first = window.within(first).find("input-state").bounds();
+                let second = window.within(second).find("input-state").bounds();
+                assert!(first.bottom() <= second.top());
+                assert!(second.right() <= viewport.right());
+                assert!(window.find("host-editor-connect").visible());
+            }
+            window.remove_window();
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn adb_editor_preserves_targets_clears_pairing_and_saves_offline(cx: &mut TestAppContext) {
+        use gpui_kit::test::TestWindowExt;
+        use parking_lot::RwLock;
+        use pipit_core::{SessionRegistry, SettingsStore};
+        use pipit_vault::VaultService;
+        use std::sync::Arc;
+        cx.update(gpui_kit::init);
+        let directory = tempfile::tempdir().unwrap();
+        let vault = Arc::new(VaultService::open(&directory.path().join("vault.db")).unwrap());
+        vault.initialize("fixture master password").unwrap();
+        let settings = Arc::new(SettingsStore::open(directory.path().join("settings.json")));
+        settings
+            .update(|settings| {
+                settings.reduce_motion = true;
+                settings.vault_security.workspace_lock_enabled = false;
+            })
+            .unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let (handle, shell) = cx.update(|cx| {
+            gpui_kit::open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        point(px(0.0), px(0.0)),
+                        size(px(1000.0), px(800.0)),
+                    ))),
+                    ..Default::default()
+                },
+                cx,
+                |window, cx| {
+                    cx.new(|cx| {
+                        AppShell::new(
+                            Arc::new(SessionRegistry::new()),
+                            vault.clone(),
+                            settings,
+                            Arc::new(RwLock::new(crate::ThemeRegistry::new())),
+                            runtime.handle().clone(),
+                            window,
+                            cx,
+                        )
+                    })
+                },
+            )
+            .unwrap()
+        });
+        cx.update_window(handle, |_, window, cx| {
+            shell.update(cx, |shell, cx| {
+                shell.open_host_editor(None, window, cx);
+            });
+            window.render_frame(cx);
+            window.click("host-editor-protocol-ADB", cx);
+            shell.update(cx, |shell, cx| {
+                let Some(ActiveModal::HostEditor(editor)) = shell.active_modal.as_mut() else {
+                    panic!("host editor");
+                };
+                assert_eq!(editor.protocol, EditorProtocolKind::Adb);
+                editor
+                    .adb_serial
+                    .update(cx, |input, cx| input.set_value("first-device", window, cx));
+                editor
+                    .adb_host
+                    .update(cx, |input, cx| input.set_value("2001:db8::7", window, cx));
+                editor
+                    .adb_port
+                    .update(cx, |input, cx| input.set_value("37123", window, cx));
+                editor.adb_pair_open = true;
+                editor
+                    .adb_pair_code
+                    .update(cx, |input, cx| input.set_value("123456", window, cx));
+            });
+            window.render_frame(cx);
+            window.click("host-editor-adb-wireless", cx);
+            shell.update(cx, |shell, cx| {
+                let Some(ActiveModal::HostEditor(editor)) = shell.active_modal.as_mut() else {
+                    panic!("host editor");
+                };
+                assert!(editor.adb_wireless);
+                assert!(editor.adb_pair_code.read(cx).value().is_empty());
+                assert_eq!(editor.adb_serial.read(cx).value().as_str(), "first-device");
+                assert_eq!(
+                    editor
+                        .profile(&shell.settings, cx)
+                        .unwrap()
+                        .connection_address(),
+                    "[2001:db8::7]:37123"
+                );
+                let input = editor.adb_host.clone();
+                input.update(cx, |state, cx| {
+                    state.replace_and_mark_text_in_range(None, "phone", None, window, cx)
+                });
+                assert!(input.read(cx).is_composing());
+                input.update(cx, |state, cx| state.set_value("2001:db8::7", window, cx));
+                editor
+                    .adb_pair_code
+                    .update(cx, |input, cx| input.set_value("123456", window, cx));
+                editor.adb_pair_open = true;
+                shell.switch_editor_protocol(EditorProtocolKind::Ssh, window, cx);
+                shell.switch_editor_protocol(EditorProtocolKind::Adb, window, cx);
+                let Some(ActiveModal::HostEditor(editor)) = shell.active_modal.as_ref() else {
+                    panic!("host editor");
+                };
+                assert!(editor.adb_pair_code.read(cx).value().is_empty());
+                assert_eq!(editor.adb_port.read(cx).value().as_str(), "37123");
+                shell.submit_host_editor(false, window, cx);
+                assert!(shell.registry.is_empty());
+            });
+            let profile = vault.list_hosts().unwrap().pop().unwrap();
+            assert_eq!(profile.connection_address(), "[2001:db8::7]:37123");
+            assert_eq!(profile.protocol.protocol_label(), "ADB");
+            shell.update(cx, |shell, cx| shell.open_host_editor(Some(&profile), window, cx));
+            shell.update(cx, |shell, cx| {
+                let Some(ActiveModal::HostEditor(editor)) = shell.active_modal.as_mut() else { panic!("host editor"); };
+                assert!(editor.adb_wireless);
+                let cancel = CancellationToken::new();
+                editor.adb_operation = Some((Uuid::new_v4(), cancel.clone()));
+                editor.clear_test();
+                assert!(cancel.is_cancelled());
+                shell.dismiss_modal(window, cx);
+            });
+            window.remove_window();
+        }).unwrap();
     }
 
     #[gpui_kit::test]
@@ -3561,6 +4559,7 @@ mod tests {
                 ScrollDelta::Pixels(point(px(0.0), px(1200.0))),
                 cx,
             );
+            reveal_editor_control("host-editor-group-trigger", window, cx);
             let tags_top = window.find("host-editor-tags-field").bounds().top();
             window.click("host-editor-group-trigger", cx);
             let menu = window.find("host-editor-group-popover-menu").bounds();

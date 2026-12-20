@@ -44,7 +44,7 @@ impl From<&ProtocolConfig> for TcpRttTarget {
         let (host, port) = match protocol {
             ProtocolConfig::Ssh(config) => return ssh(config),
             ProtocolConfig::Mosh(config) => return ssh(&config.ssh),
-            ProtocolConfig::Serial(_) => return Self::Unsupported,
+            ProtocolConfig::Serial(_) | ProtocolConfig::Adb(_) => return Self::Unsupported,
             ProtocolConfig::Rdp(config) if config.via_ssh_jump.is_some() => return Self::Indirect,
             ProtocolConfig::Vnc(config) if config.via_ssh_jump.is_some() => return Self::Indirect,
             ProtocolConfig::Rdp(config) => (&config.hostname, config.port),

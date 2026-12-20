@@ -343,6 +343,11 @@ impl AppShell {
         if !self.ensure_workspace_ui_access(window, cx) {
             return;
         }
+        if let Some(session) = self.contextual_session()
+            && self.open_adb_session_files(session, window, cx)
+        {
+            return;
+        }
         if self.file_workspace_visible() {
             return;
         }

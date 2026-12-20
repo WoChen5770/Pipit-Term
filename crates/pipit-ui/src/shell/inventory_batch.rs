@@ -11,7 +11,7 @@ use crate::design_tokens::SPACE_2;
 use crate::i18n::tr;
 use crate::ui_theme::UiSemanticPalette;
 
-const PROTOCOLS: [&str; 6] = ["SSH", "Serial", "Telnet", "Mosh", "RDP", "VNC"];
+const PROTOCOLS: [&str; 7] = ["SSH", "ADB", "Serial", "Telnet", "Mosh", "RDP", "VNC"];
 
 fn protocol_display_label(value: &str, lang: pipit_core::ResolvedLanguage) -> &str {
     match value {

@@ -12,6 +12,7 @@ pub enum QuickConnectTarget {
     SavedHost(Uuid),
     Snippet(Uuid),
     TemporarySsh(AdhocSshTarget),
+    TemporaryAdb(crate::AdbConfig),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -47,6 +48,12 @@ pub fn connection_address(username: &str, hostname: &str, port: u16) -> String {
 /// Parse an explicit connection target entered in the Hosts Hub search field.
 pub fn parse_quick_connect(input: &str, default_username: &str) -> Option<ProtocolConfig> {
     let input = input.trim();
+    if input
+        .split_once(' ')
+        .is_some_and(|(scheme, _)| scheme.eq_ignore_ascii_case("adb"))
+    {
+        return crate::AdbConfig::parse(input).map(ProtocolConfig::Adb);
+    }
     let (scheme, endpoint) = input
         .split_once("://")
         .or_else(|| input.split_once(' '))

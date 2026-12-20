@@ -156,8 +156,6 @@ impl AppShell {
         TitleBar::new()
             .h(px(TOP_TAB_BAR_HEIGHT_PX))
             .bg(p.title_bar)
-            .border_b_1()
-            .border_color(p.border_hairline)
             .when(cfg!(target_os = "macos"), |bar| bar.pl(px(0.0)))
             .child(
                 h_flex()

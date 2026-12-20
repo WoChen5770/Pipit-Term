@@ -108,6 +108,10 @@ pub(super) fn network_hostname(protocol: &ProtocolConfig) -> Option<&str> {
         ProtocolConfig::Rdp(config) => Some(&config.hostname),
         ProtocolConfig::Vnc(config) => Some(&config.hostname),
         ProtocolConfig::Serial(_) => None,
+        ProtocolConfig::Adb(config) => match &config.target {
+            pipit_core::AdbTarget::Wireless { hostname, .. } => Some(hostname),
+            pipit_core::AdbTarget::Usb { .. } => None,
+        },
     }
 }
 
@@ -135,6 +139,7 @@ pub(super) enum HostMenuAction {
     Open,
     NewSession,
     Sftp,
+    AdbFiles,
     Edit,
     Duplicate,
     Move,
@@ -147,6 +152,7 @@ impl HostMenuAction {
             Self::Open => "ctx-host-open",
             Self::NewSession => "ctx-host-new-session",
             Self::Sftp => "ctx-host-sftp",
+            Self::AdbFiles => "ctx-host-adb-files",
             Self::Edit => "ctx-host-edit",
             Self::Duplicate => "ctx-host-dup",
             Self::Move => "ctx-host-move",
@@ -159,6 +165,7 @@ impl HostMenuAction {
             Self::Open => tr(lang, "Open Session", "打开会话"),
             Self::NewSession => tr(lang, "New Session", "新建会话"),
             Self::Sftp => tr(lang, "Open SFTP", "打开 SFTP"),
+            Self::AdbFiles => tr(lang, "Open Files", "打开文件"),
             Self::Edit => tr(lang, "Edit Host…", "编辑主机…"),
             Self::Duplicate => tr(lang, "Duplicate Host", "复制主机"),
             Self::Move => tr(lang, "Move to Group…", "移动到分组…"),
@@ -171,6 +178,7 @@ impl HostMenuAction {
             Self::Open => IconName::Play,
             Self::NewSession => IconName::Plus,
             Self::Sftp => IconName::FolderOpen,
+            Self::AdbFiles => IconName::FolderOpen,
             Self::Duplicate => IconName::Copy,
             Self::Edit => IconName::Settings2,
             Self::Move => IconName::Folder,
@@ -180,7 +188,7 @@ impl HostMenuAction {
 
     pub(super) fn group(self) -> u8 {
         match self {
-            Self::Open | Self::NewSession | Self::Sftp => 0,
+            Self::Open | Self::NewSession | Self::Sftp | Self::AdbFiles => 0,
             Self::Edit | Self::Duplicate | Self::Move => 2,
             Self::Delete => 3,
         }
@@ -1366,6 +1374,9 @@ impl AppShell {
         if matches!(host.protocol, pipit_core::ProtocolConfig::Ssh(_)) {
             actions.push(HostMenuAction::Sftp);
         }
+        if matches!(host.protocol, ProtocolConfig::Adb(_)) {
+            actions.push(HostMenuAction::AdbFiles);
+        }
         if !host.meta.id.is_nil() && self.workspace_ui_unlocked() {
             actions.extend([
                 HostMenuAction::Edit,
@@ -1400,6 +1411,7 @@ impl AppShell {
                 }
             }
             HostMenuAction::Edit => self.open_host_editor(Some(host), window, cx),
+            HostMenuAction::AdbFiles => self.launch_saved_host_with_files(host, true, window, cx),
             HostMenuAction::Duplicate => {
                 let mut duplicate = host.clone();
                 duplicate.meta = pipit_core::VaultRecordMeta::new(Uuid::nil());
@@ -1589,6 +1601,7 @@ impl AppShell {
                     ProtocolConfig::Serial(_) => IconName::Network,
                     ProtocolConfig::Ssh(_) | ProtocolConfig::Mosh(_) => IconName::SquareTerminal,
                     ProtocolConfig::Telnet(_) => IconName::Globe,
+                    ProtocolConfig::Adb(_) => IconName::LayoutDashboard,
                 };
                 (icon, None, 0x728097)
             }
@@ -1898,11 +1911,7 @@ impl AppShell {
                             .h(px(if compact { 34.0 } else { 30.0 }))
                             .items_center()
                             .gap(px(SPACE_2))
-                            .when(compact, |row| {
-                                row.px(px(HOST_LIST_PADDING_PX))
-                                    .border_b_1()
-                                    .border_color(palette.border_hairline)
-                            })
+                            .when(compact, |row| row.px(px(HOST_LIST_PADDING_PX)))
                             .when(!compact, |row| row.mb(px(6.0)))
                             .child(div().w(px(HOST_LIST_CHECK_TRACK_PX)).flex_shrink_0().child(
                                 self.render_inventory_checkbox(
@@ -2168,8 +2177,6 @@ impl AppShell {
                                     .bg(palette.canvas.blend(
                                         palette.card.opacity(if *depth == 0 { 0.25 } else { 0.65 }),
                                     ))
-                                    .border_b_1()
-                                    .border_color(palette.border_hairline)
                             })
                             .when(!compact, |row| row.mt(px(SPACE_3)).mb(px(SPACE_1)))
                             .child(div().w(px(HOST_LIST_CHECK_TRACK_PX)).flex_shrink_0().child(
@@ -2330,9 +2337,18 @@ impl AppShell {
                     h_flex()
                         .w_full()
                         .min_w_0()
-                        .child(div().w(px(HOST_LIST_CHECK_TRACK_PX)).flex_shrink_0().child(
-                            self.render_home_select_all("home-header-select-all".into(), hosts, cx),
-                        ))
+                        .child(
+                            div()
+                                .w(px(HOST_LIST_CHECK_TRACK_PX))
+                                .flex_shrink_0()
+                                .when(hosts.iter().any(|host| self.host_is_selected(host)), |slot| {
+                                    slot.child(self.render_home_select_all(
+                                        "home-header-select-all".into(),
+                                        hosts,
+                                        cx,
+                                    ))
+                                }),
+                        )
                         .child(
                             self.render_host_column_header(
                                 "home-sort-name",
@@ -2401,16 +2417,27 @@ impl AppShell {
         let palette = UiSemanticPalette::current(cx);
         let lang = self.lang();
         let (icon, system_label, _) = self.host_icon_meta(host);
-        let raw_icon_color = super::host_color::resolved_host_color(host.appearance.color, palette.accent);
-        let icon_color = contrast_safe_icon_color(raw_icon_color.into(), &[palette.card], palette.text_primary);
+        let raw_icon_color =
+            super::host_color::resolved_host_color(host.appearance.color, palette.accent);
+        let icon_color =
+            contrast_safe_icon_color(raw_icon_color.into(), &[palette.card], palette.text_primary);
         let id = host.meta.id;
         let key = id.to_string();
         let hostname = network_hostname(&host.protocol)
             .map(|host| host.trim().trim_matches(['[', ']']))
             .filter(|host| !host.is_empty());
-        let endpoint = hostname
-            .map(str::to_owned)
-            .unwrap_or_else(|| host.connection_address());
+        let endpoint = if matches!(host.protocol, ProtocolConfig::Adb(_)) {
+            host.connection_address()
+        } else {
+            hostname
+                .map(str::to_owned)
+                .unwrap_or_else(|| host.connection_address())
+        };
+        let hostname = if matches!(host.protocol, ProtocolConfig::Adb(_)) {
+            Some(endpoint.as_str())
+        } else {
+            hostname
+        };
         let name = host.name.trim();
         let has_name = !name.is_empty();
         let drag_label = if has_name {
@@ -2498,9 +2525,14 @@ impl AppShell {
                 .child(name.to_owned())
                 .test_support()
         });
-        let protocol = div()
+        let adb_mode = match &host.protocol {
+            ProtocolConfig::Adb(config) => Some(config.target.mode_label()),
+            _ => None,
+        };
+        let protocol = h_flex()
             .id(SharedString::from(format!("host-protocol-{key}")))
             .flex_shrink_0()
+            .gap(px(4.0))
             .when(!compact, |badge| badge.ml_auto())
             .child(
                 protocol_badge(host.protocol.protocol_label(), &palette)
@@ -2509,6 +2541,18 @@ impl AppShell {
                     .text_size(palette.font_micro())
                     .line_height(palette.style.line_height(14.0)),
             )
+            .when_some(adb_mode, |badge, mode| {
+                badge.child(
+                    div()
+                        .id(SharedString::from(format!("host-adb-mode-{key}")))
+                        .role(Role::Label)
+                        .aria_label(mode)
+                        .text_size(palette.font_micro())
+                        .text_color(palette.text_secondary)
+                        .child(mode)
+                        .test_support(),
+                )
+            })
             .test_support();
         let tag = host.tags.first().map(|tag| {
             let help = host.tags.join(", ");
@@ -2583,10 +2627,17 @@ impl AppShell {
                 .object_fit(ObjectFit::Contain)
                 .into_any_element()
         } else {
-            Icon::new(icon)
-                .size(px(if compact { 17.0 } else { 20.0 }))
-                .text_color(icon_color)
-                .into_any_element()
+            Icon::new(
+                if matches!(host.protocol, ProtocolConfig::Adb(_)) && host.appearance.icon.is_none()
+                {
+                    LucideIcon::Smartphone
+                } else {
+                    icon.into()
+                },
+            )
+            .size(px(if compact { 17.0 } else { 20.0 }))
+            .text_color(icon_color)
+            .into_any_element()
         };
         let tile = h_flex()
             .relative()
@@ -2675,8 +2726,13 @@ impl AppShell {
                 .into_any_element()
         };
         let target = host.clone();
-        let sftp_label = tr(lang, "Open SFTP", "打开 SFTP");
-        let sftp = matches!(host.protocol, ProtocolConfig::Ssh(_)).then(|| {
+        let adb_files = matches!(host.protocol, ProtocolConfig::Adb(_));
+        let sftp_label = if adb_files {
+            tr(lang, "Open Files", "打开文件")
+        } else {
+            tr(lang, "Open SFTP", "打开 SFTP")
+        };
+        let sftp = (adb_files || matches!(host.protocol, ProtocolConfig::Ssh(_))).then(|| {
             Button::new(SharedString::from(format!("host-sftp-{key}")))
                 .ghost()
                 .xsmall()
@@ -2688,7 +2744,16 @@ impl AppShell {
                 .tab_stop(true)
                 .on_click(cx.listener(move |this, _, window, cx| {
                     cx.stop_propagation();
-                    this.run_host_menu_action(&target, HostMenuAction::Sftp, window, cx);
+                    this.run_host_menu_action(
+                        &target,
+                        if adb_files {
+                            HostMenuAction::AdbFiles
+                        } else {
+                            HostMenuAction::Sftp
+                        },
+                        window,
+                        cx,
+                    );
                 }))
         });
         let mut actions = h_flex()
@@ -2729,7 +2794,6 @@ impl AppShell {
             .min_w_0()
             .relative()
             .overflow_hidden()
-            .when(compact && !last_in_list, |row| row.border_b_1())
             .when(compact && last_in_list, |row| row.rounded_b(palette.radius_card()))
             .when(!compact, |card| card.border_1())
             .border_color(if selected {
@@ -2802,6 +2866,17 @@ impl AppShell {
                 .items_center()
                 .w_full()
                 .h(px(COMPACT_HOST_ROW_HEIGHT_PX))
+                .when(!last_in_list, |row| {
+                    row.child(
+                        div()
+                            .absolute()
+                            .bottom_0()
+                            .left(px(layout.padding + HOST_LIST_CHECK_TRACK_PX))
+                            .right(px(layout.padding))
+                            .h(px(1.0))
+                            .bg(palette.border_hairline.opacity(0.5)),
+                    )
+                })
                 .when(depth > 0, |row| {
                     let step = HOST_LIST_INDENT_PX;
                     row.when(indent > 0.0, |row| {
@@ -2844,8 +2919,6 @@ impl AppShell {
                             .h(px(HOST_CARD_FOOTER_HEIGHT_PX))
                             .items_center()
                             .justify_between()
-                            .border_t_1()
-                            .border_color(palette.border_hairline)
                             .child(self.render_card_latency(host, &metrics, cx))
                             .child(actions)
                             .test_support(),

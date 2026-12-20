@@ -43,11 +43,14 @@ pub(super) struct TabDrag {
 pub(super) fn session_host_address(meta: &SessionMetadata) -> Option<&str> {
     if !matches!(
         meta.protocol_label.as_str(),
-        "SSH" | "Mosh" | "Telnet" | "RDP" | "VNC"
+        "SSH" | "Mosh" | "Telnet" | "RDP" | "VNC" | "ADB"
     ) {
         return None;
     }
     let address = meta.destination.as_ref()?.address.split(" · ").next()?;
+    if meta.protocol_label == "ADB" {
+        return Some(address);
+    }
     let endpoint = address.rsplit('@').next()?;
     if endpoint.parse::<std::net::IpAddr>().is_ok() {
         return Some(endpoint);
@@ -202,23 +205,20 @@ fn measure_tab_text(
         .width()
 }
 
-const INACTIVE_IP_UNDERLINE_CHARS: usize = 4;
-const ACTIVE_IP_UNDERLINE_TRIM_CHARS: usize = 2;
-
-fn session_tab_ip_underline_target_width(ip: &str, ip_width: Pixels, active: bool) -> Pixels {
-    let char_count = ip.chars().count();
-    if char_count == 0 || ip_width <= px(0.0) {
-        return px(0.0);
-    }
-    let active_chars = char_count
-        .saturating_sub(ACTIVE_IP_UNDERLINE_TRIM_CHARS)
-        .max(1);
-    let target_chars = if active {
-        active_chars
+fn top_tab_background(palette: &UiSemanticPalette, active: bool) -> Hsla {
+    let (mut color, shade) = if active {
+        (palette.tab_active, 0.015)
     } else {
-        INACTIVE_IP_UNDERLINE_CHARS.min(active_chars)
+        (palette.bg_2, 0.025)
     };
-    (ip_width * target_chars as f32) / char_count as f32
+    color.l = (color.l - shade).max(0.0);
+    color
+}
+
+fn session_tab_ip_underline_width(ip_width: Pixels, progress: f32) -> Pixels {
+    let expanded = (ip_width * 0.6).min(px(64.0));
+    let resting = (expanded * 0.5).min(px(18.0));
+    resting + (expanded - resting) * progress
 }
 
 #[derive(Clone, Copy)]
@@ -308,7 +308,8 @@ impl AppShell {
         let color = super::home_page::contrast_safe_icon_color(
             raw_color.into(),
             &[
-                palette.tab_active,
+                top_tab_background(palette, true),
+                top_tab_background(palette, false),
                 palette.title_bar,
                 palette.tab_bar,
                 palette.hover,
@@ -321,10 +322,18 @@ impl AppShell {
                 .object_fit(ObjectFit::Contain)
                 .into_any_element()
         } else {
-            Icon::new(fallback_icon)
-                .size(px(14.0))
-                .text_color(color)
-                .into_any_element()
+            Icon::new(
+                if matches!(host.protocol, pipit_core::ProtocolConfig::Adb(_))
+                    && host.appearance.icon.is_none()
+                {
+                    gpui_kit::assets::IconName::Smartphone
+                } else {
+                    fallback_icon.into()
+                },
+            )
+            .size(px(14.0))
+            .text_color(color)
+            .into_any_element()
         };
         Some((mark, system_label))
     }
@@ -421,17 +430,16 @@ impl AppShell {
                 );
                 let title_width = ip_width + px(2.0);
                 let underline = tab_color.map(|color| {
-                    let target_width = session_tab_ip_underline_target_width(&ip, ip_width, active);
-                    let animated_width = px(motion::animate_f32(
-                        SharedString::from(format!("top-tab-ip-color-width-{sid}")),
-                        f32::from(target_width),
+                    let progress = motion::animate_f32(
+                        SharedString::from(format!("top-tab-ip-emphasis-{sid}")),
+                        if active { 100.0 } else { 0.0 },
                         reduced,
                         window,
                         cx,
-                    ))
-                    .clamp(px(0.0), title_width);
-                    let left = ((title_width - animated_width) * 0.5).max(px(0.0));
-                    (color, left, animated_width)
+                    ) / 100.0;
+                    let width = session_tab_ip_underline_width(ip_width, progress);
+                    let left = (title_width - width) * 0.5;
+                    (color.opacity(0.52 + 0.4 * progress), left, width)
                 });
                 (ip, title_width, underline)
             });
@@ -460,13 +468,7 @@ impl AppShell {
                     .rounded(p.radius_control())
                     .overflow_hidden()
                     .cursor_pointer()
-                    .border_1()
-                    .border_color(if active {
-                        p.border_subtle
-                    } else {
-                        Hsla::transparent_black()
-                    })
-                    .bg(if active { p.tab_active } else { p.bg_2 })
+                    .bg(top_tab_background(&p, active))
                     .text_color(if active {
                         p.text_primary
                     } else {
@@ -571,8 +573,7 @@ impl AppShell {
                                             .left(left)
                                             .w(width)
                                             .top_full()
-                                            .mt(px(0.0))
-                                            .h(px(3.0))
+                                            .h(px(2.0))
                                             .rounded_full()
                                             .bg(color)
                                             .test_support(),
@@ -695,13 +696,7 @@ impl AppShell {
             .rounded(p.radius_control())
             .overflow_hidden()
             .cursor_pointer()
-            .border_1()
-            .border_color(if active {
-                p.border_subtle
-            } else {
-                Hsla::transparent_black()
-            })
-            .bg(if active { p.tab_active } else { p.bg_2 })
+            .bg(top_tab_background(&p, active))
             .text_color(if active {
                 p.text_primary
             } else {
@@ -752,7 +747,7 @@ impl AppShell {
                 Icon::new(IconName::Settings)
                     .xsmall()
                     .text_color(if active {
-                        p.accent_ink(p.tab_active)
+                        p.accent_ink(top_tab_background(&p, true))
                     } else {
                         p.text_muted
                     }),
@@ -1773,11 +1768,11 @@ mod tests {
                 address,
             );
             let expected_inactive_underline =
-                super::session_tab_ip_underline_target_width(address, expected_ip_width, false);
+                super::session_tab_ip_underline_width(expected_ip_width, 0.0);
             assert!((underline.size.width - expected_inactive_underline).abs() <= px(1.0));
             assert!((underline.center().x - title.bounds().center().x).abs() <= px(1.0));
             assert_eq!(underline.top() - title.bounds().bottom(), px(0.0));
-            assert_eq!(underline.size.height, px(3.0));
+            assert_eq!(underline.size.height, px(2.0));
             assert!(underline.bottom() <= tab.bounds().bottom());
 
             let mut long_name_host = vault.get_host(host.meta.id).unwrap();
@@ -2012,59 +2007,21 @@ mod tests {
     }
 
     #[::core::prelude::v1::test]
-    fn ip_underline_target_width_uses_four_chars_inactive_and_len_minus_two_active() {
-        let assert_close = |actual: gpui_kit::Pixels, expected: gpui_kit::Pixels| {
-            assert!(
-                (actual - expected).abs() <= px(0.01),
-                "actual={actual:?} expected={expected:?}"
-            );
-        };
-        assert_close(
-            super::session_tab_ip_underline_target_width("192.168.123.254", px(150.0), false),
-            px(40.0),
-        );
-        assert_close(
-            super::session_tab_ip_underline_target_width("192.168.123.254", px(150.0), true),
-            px(130.0),
-        );
-        assert_close(
-            super::session_tab_ip_underline_target_width("192.168.123.5", px(130.0), false),
-            px(40.0),
-        );
-        assert_close(
-            super::session_tab_ip_underline_target_width("192.168.123.5", px(130.0), true),
-            px(110.0),
-        );
-        assert_close(
-            super::session_tab_ip_underline_target_width("1.1.1.1", px(70.0), false),
-            px(40.0),
-        );
-        assert_close(
-            super::session_tab_ip_underline_target_width("1.1.1.1", px(70.0), true),
-            px(50.0),
-        );
-        assert_close(
-            super::session_tab_ip_underline_target_width("::1", px(30.0), false),
-            px(10.0),
-        );
-        assert_close(
-            super::session_tab_ip_underline_target_width("::1", px(30.0), true),
-            px(10.0),
-        );
-        assert_close(
-            super::session_tab_ip_underline_target_width("::", px(20.0), false),
-            px(10.0),
-        );
-        assert_close(
-            super::session_tab_ip_underline_target_width("", px(100.0), true),
-            px(0.0),
-        );
+    fn ip_underline_scales_with_text_and_caps_long_addresses() {
+        use super::session_tab_ip_underline_width as width;
+        for (text, resting, expanded) in [
+            (0.0, 0.0, 0.0),
+            (20.0, 6.0, 12.0),
+            (70.0, 18.0, 42.0),
+            (150.0, 18.0, 64.0),
+        ] {
+            assert!((width(px(text), 0.0) - px(resting)).abs() < px(0.01));
+            assert!((width(px(text), 1.0) - px(expanded)).abs() < px(0.01));
+        }
     }
 
     #[gpui_kit::test]
-    fn ip_tab_underline_animates_from_four_chars_to_ip_len_minus_two_on_foreground(
-        cx: &mut TestAppContext,
-    ) {
+    fn ip_tab_underline_expands_from_center_on_foreground(cx: &mut TestAppContext) {
         cx.update(gpui_kit::init);
         let directory = tempfile::tempdir().unwrap();
         let settings = Arc::new(SettingsStore::open(directory.path().join("settings.json")));
@@ -2143,8 +2100,7 @@ mod tests {
                 let palette = crate::ui_theme::UiSemanticPalette::current(cx);
                 let font_family = cx.theme().font_family.clone();
                 let font_size = palette.font_item();
-                let inactive_a = super::session_tab_ip_underline_target_width(
-                    address_a,
+                let inactive_a = super::session_tab_ip_underline_width(
                     super::measure_tab_text(
                         window,
                         &font_family,
@@ -2152,10 +2108,9 @@ mod tests {
                         gpui_kit::FontWeight::MEDIUM,
                         address_a,
                     ),
-                    false,
+                    0.0,
                 );
-                let active_a = super::session_tab_ip_underline_target_width(
-                    address_a,
+                let active_a = super::session_tab_ip_underline_width(
                     super::measure_tab_text(
                         window,
                         &font_family,
@@ -2163,10 +2118,9 @@ mod tests {
                         gpui_kit::FontWeight::SEMIBOLD,
                         address_a,
                     ),
-                    true,
+                    1.0,
                 );
-                let inactive_b = super::session_tab_ip_underline_target_width(
-                    address_b,
+                let inactive_b = super::session_tab_ip_underline_width(
                     super::measure_tab_text(
                         window,
                         &font_family,
@@ -2174,10 +2128,9 @@ mod tests {
                         gpui_kit::FontWeight::MEDIUM,
                         address_b,
                     ),
-                    false,
+                    0.0,
                 );
-                let active_b = super::session_tab_ip_underline_target_width(
-                    address_b,
+                let active_b = super::session_tab_ip_underline_width(
                     super::measure_tab_text(
                         window,
                         &font_family,
@@ -2185,7 +2138,7 @@ mod tests {
                         gpui_kit::FontWeight::SEMIBOLD,
                         address_b,
                     ),
-                    true,
+                    1.0,
                 );
 
                 let underline_a = window.find(underline_a_id.clone()).bounds();
@@ -2208,7 +2161,7 @@ mod tests {
                 let start_b = window.find(underline_b_id.clone()).bounds();
                 assert!(
                     (start_b.size.width - inactive_b).abs() <= px(1.0),
-                    "tab B underline should start expanding from the 4-char width: {start_b:?}"
+                    "tab B underline should start expanding from its resting width: {start_b:?}"
                 );
                 (inactive_b, active_b, inactive_a, active_a)
             })

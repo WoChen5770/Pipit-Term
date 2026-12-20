@@ -560,7 +560,7 @@ impl AppShell {
         for entry in &mut entries {
             if let Some(host) = entry.host_id.and_then(|id| hosts.get(&id)) {
                 entry.title = host.name.clone();
-                let current = destination_fingerprint(&entry.protocol, &host.connection_address());
+                let current = destination_fingerprint(&entry.protocol, &host.connection_identity());
                 let saved = self
                     .activity
                     .destination_fingerprint(entry.attempt.id)
@@ -1063,6 +1063,7 @@ impl AppShell {
 
         let tile_colors = protocol_badge_colors(&row.protocol, palette.is_dark);
         let tile_icon = match row.protocol.as_str() {
+            "ADB" => LucideIcon::Smartphone,
             "SSH" => LucideIcon::Server,
             "RDP" | "VNC" => LucideIcon::Monitor,
             _ => LucideIcon::Terminal,
@@ -2052,7 +2053,7 @@ impl AppShell {
                         *expected
                             == destination_fingerprint(
                                 host.protocol.protocol_label(),
-                                &host.connection_address(),
+                                &host.connection_identity(),
                             )
                     })
             });
@@ -2478,7 +2479,7 @@ impl AppShell {
                 *expected
                     != destination_fingerprint(
                         host.protocol.protocol_label(),
-                        &host.connection_address(),
+                        &host.connection_identity(),
                     )
             })
         {

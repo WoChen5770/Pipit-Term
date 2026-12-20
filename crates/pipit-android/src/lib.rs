@@ -1,16 +1,18 @@
 mod mirror;
+mod runner;
+mod shell;
 
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
 use std::time::Duration;
 
-use pipit_core::{CoreError, CoreResult, TerminalSize, TerminalTransport, TransportOutput};
+use pipit_core::{AdbConfig, AdbSettings, AdbTarget, CoreError, CoreResult, TerminalSize};
 use pipit_transport::{LocalPtyConfig, LocalPtyTransport};
-use tokio::io::AsyncReadExt;
 use tokio::process::Command;
+use tokio_util::sync::CancellationToken;
 
 pub use mirror::AdbMirror;
+pub use shell::AdbShell;
 
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(12);
 const LIST_LIMIT: usize = 2 * 1024 * 1024;
@@ -38,32 +40,107 @@ pub struct AdbFile {
 #[derive(Clone)]
 pub struct Adb {
     program: PathBuf,
+    cancel: CancellationToken,
 }
 
 impl Default for Adb {
     fn default() -> Self {
-        let candidate = std::env::var_os("PIPIT_ADB").map(PathBuf::from);
-        let program = candidate
-            .or_else(|| {
-                let binary = if cfg!(windows) { "adb.exe" } else { "adb" };
-                std::env::var_os("PATH").and_then(|path| {
-                    std::env::split_paths(&path)
-                        .map(|directory| directory.join(binary))
-                        .find(|path| path.is_file())
-                })
-            })
-            .or_else(|| {
-                ["/opt/homebrew/bin/adb", "/usr/local/bin/adb"]
-                    .into_iter()
-                    .map(PathBuf::from)
-                    .find(|path| path.is_file())
-            })
-            .unwrap_or_else(|| PathBuf::from("adb"));
-        Self { program }
+        Self::new(&AdbSettings::default())
     }
 }
 
 impl Adb {
+    pub fn new(settings: &AdbSettings) -> Self {
+        Self {
+            program: runner::resolve(settings),
+            cancel: CancellationToken::new(),
+        }
+    }
+
+    pub fn with_cancellation(mut self, cancel: CancellationToken) -> Self {
+        self.cancel = cancel;
+        self
+    }
+
+    pub fn program(&self) -> &Path {
+        &self.program
+    }
+
+    pub async fn device_state(&self, serial: &str) -> CoreResult<String> {
+        let output = self
+            .run(
+                self.command(Some(serial))?.arg("get-state"),
+                4096,
+                COMMAND_TIMEOUT,
+            )
+            .await?;
+        Ok(String::from_utf8_lossy(&output).trim().to_owned())
+    }
+
+    pub async fn pair(&self, address: &str, code: &str) -> CoreResult<()> {
+        let target = AdbTarget::parse_wireless(address)
+            .ok_or_else(|| error("Invalid ADB pairing address or port"))?;
+        if code.len() != 6 || !code.bytes().all(|byte| byte.is_ascii_digit()) {
+            return Err(error("Enter a six-digit ADB pairing code"));
+        }
+        let response = runner::run(
+            self.command(None)?.args(["pair", &target.address()]),
+            4096,
+            COMMAND_TIMEOUT,
+            &self.cancel,
+            Some(code.as_bytes()),
+        )
+        .await?;
+        if !String::from_utf8_lossy(&response).contains("Successfully paired") {
+            return Err(error(
+                "ADB pairing failed. Check the pairing address and code.",
+            ));
+        }
+        Ok(())
+    }
+
+    pub async fn prepare(&self, config: &AdbConfig) -> CoreResult<AdbDevice> {
+        if !config.target.is_valid() {
+            return Err(error("Invalid ADB device target"));
+        }
+        let serial = config.target.address();
+        if matches!(config.target, AdbTarget::Wireless { .. }) {
+            self.connect(&serial).await?;
+        }
+        let mut device = self
+            .devices()
+            .await?
+            .into_iter()
+            .find(|device| device.serial == serial);
+        if device.is_none() && matches!(config.target, AdbTarget::Wireless { .. }) {
+            let state = self.device_state(&serial).await?;
+            device = Some(AdbDevice {
+                serial: serial.clone(),
+                model: serial.clone(),
+                state,
+                wireless: true,
+            });
+        }
+        let device =
+            device.ok_or_else(|| error("ADB device not found. Reconnect the selected device."))?;
+        if !device.authorized() {
+            return Err(error(match device.state.as_str() {
+                "unauthorized" => {
+                    "ADB device is unauthorized. Confirm debugging access on the device."
+                }
+                "offline" => "ADB device is offline. Reconnect the device.",
+                _ => "ADB device is not ready for an interactive shell.",
+            }));
+        }
+        self.run(
+            self.command(Some(&serial))?.args(["shell", "-T", "true"]),
+            4096,
+            COMMAND_TIMEOUT,
+        )
+        .await?;
+        Ok(device)
+    }
+
     pub async fn devices(&self) -> CoreResult<Vec<AdbDevice>> {
         let output = self
             .run(
@@ -77,14 +154,9 @@ impl Adb {
 
     /// Join a device that already allows wireless ADB or has been paired.
     pub async fn connect(&self, address: &str) -> CoreResult<()> {
-        let address = address.trim();
-        if address.contains('@') {
-            return Err(error("Enter a wireless ADB host and port"));
-        }
-        let target = pipit_core::parse_temporary_ssh(address, true, "_")
-            .filter(|target| address.ends_with(&format!(":{}", target.port)))
-            .ok_or_else(|| error("Enter a wireless ADB host and port"))?;
-        let address = pipit_core::connection_address("", &target.hostname, target.port);
+        let address = AdbTarget::parse_wireless(address)
+            .ok_or_else(|| error("Enter a wireless ADB host and port"))?
+            .address();
         let response = self
             .run(
                 self.command(None)?.args(["connect", &address]),
@@ -102,7 +174,7 @@ impl Adb {
         }
     }
 
-    pub fn shell(&self, serial: &str) -> CoreResult<AdbShell> {
+    pub fn shell(&self, serial: &str) -> CoreResult<LocalPtyTransport> {
         if !valid_serial(serial) {
             return Err(error("Invalid ADB device serial"));
         }
@@ -111,7 +183,10 @@ impl Adb {
             vec!["-s".into(), serial.into(), "shell".into(), "-tt".into()],
         )
         .with_size(TerminalSize::default());
-        LocalPtyTransport::spawn(command).map(AdbShell)
+        if self.cancel.is_cancelled() {
+            return Err(error("ADB operation canceled"));
+        }
+        LocalPtyTransport::spawn(command)
     }
 
     pub async fn list_files(&self, serial: &str, directory: &str) -> CoreResult<Vec<AdbFile>> {
@@ -243,62 +318,7 @@ impl Adb {
         limit: usize,
         timeout: Duration,
     ) -> CoreResult<Vec<u8>> {
-        let mut child = command.kill_on_drop(true).stdin(Stdio::null())
-            .stdout(Stdio::piped()).stderr(Stdio::null()).spawn()
-            .map_err(|cause| {
-                if cause.kind() == std::io::ErrorKind::NotFound {
-                    error("ADB was not found. Install Android SDK Platform-Tools and add adb to PATH.")
-                } else {
-                    io_error(cause)
-                }
-            })?;
-        tokio::time::timeout(timeout, async move {
-            let mut output = Vec::new();
-            let stdout = child
-                .stdout
-                .take()
-                .ok_or_else(|| error("ADB output is unavailable"))?;
-            stdout
-                .take((limit + 1) as u64)
-                .read_to_end(&mut output)
-                .await
-                .map_err(io_error)?;
-            if output.len() > limit {
-                return Err(error("ADB response exceeds the supported size"));
-            }
-            if !child.wait().await.map_err(io_error)?.success() {
-                return Err(error(
-                    "ADB command failed. Verify the device is connected and authorized.",
-                ));
-            }
-            Ok(output)
-        })
-        .await
-        .map_err(|_| error("ADB command timed out"))?
-    }
-}
-
-pub struct AdbShell(LocalPtyTransport);
-
-impl TerminalTransport for AdbShell {
-    fn write(&self, data: &[u8]) -> CoreResult<()> {
-        self.0.write(data)
-    }
-
-    fn resize(&self, size: TerminalSize) -> CoreResult<()> {
-        self.0.resize(size)
-    }
-
-    fn take_output_rx(&self) -> Option<tokio::sync::mpsc::Receiver<TransportOutput>> {
-        self.0.take_output_rx()
-    }
-
-    fn close(&self) -> CoreResult<()> {
-        self.0.close()
-    }
-
-    fn protocol_label(&self) -> &'static str {
-        "ADB Shell"
+        runner::run(command, limit, timeout, &self.cancel, None).await
     }
 }
 
@@ -311,12 +331,7 @@ fn error(message: &str) -> CoreError {
 }
 
 fn valid_serial(serial: &str) -> bool {
-    !serial.is_empty()
-        && serial.len() <= 200
-        && !serial.starts_with('-')
-        && serial
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || b"._:%-[]".contains(&byte))
+    pipit_core::valid_adb_serial(serial)
 }
 
 fn parse_devices(output: &str) -> Vec<AdbDevice> {
@@ -385,7 +400,7 @@ fn quote_path(path: &str) -> CoreResult<String> {
 }
 
 #[cfg(test)]
-mod tests {
+mod parsing_tests {
     use super::*;
 
     #[test]
@@ -407,3 +422,6 @@ mod tests {
         assert!(quote_path("-x").is_err());
     }
 }
+
+#[cfg(test)]
+mod tests;

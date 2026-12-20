@@ -1056,7 +1056,7 @@ mod tests {
             let is_dark = theme.is_dark;
             let p = UiSemanticPalette::from_theme(is_dark, theme);
             for surface in [p.canvas, p.sidebar, p.card, p.hover, p.active_pill] {
-                for label in ["SSH", "Mosh", "Serial", "Telnet", "RDP", "VNC"] {
+                for label in ["SSH", "ADB", "Mosh", "Serial", "Telnet", "RDP", "VNC"] {
                     let badge = protocol_badge_colors(label, is_dark);
                     assert_readable(badge.fg, surface.blend(badge.bg));
                 }

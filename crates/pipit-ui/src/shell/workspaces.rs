@@ -1260,6 +1260,102 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn saved_adb_workspace_restores_offline_and_connects_in_the_original_slot(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(gpui_kit::init);
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let settings = Arc::new(SettingsStore::open(directory.path().join("settings.json")));
+        settings
+            .update(|settings| {
+                settings.reduce_motion = true;
+                settings.vault_security.workspace_lock_enabled = false;
+            })
+            .unwrap();
+        let vault = Arc::new(VaultService::open(&directory.path().join("vault.db")).unwrap());
+        vault.initialize("fixture password").unwrap();
+        let host = vault
+            .save_host(pipit_core::HostProfile {
+                meta: pipit_core::VaultRecordMeta::new(Uuid::nil()),
+                name: "ADB phone".into(),
+                group_id: None,
+                tags: Vec::new(),
+                notes: None,
+                appearance: Default::default(),
+                protocol: pipit_core::ProtocolConfig::Adb(
+                    pipit_core::AdbConfig::parse("adb usb:fixture-device").unwrap(),
+                ),
+            })
+            .unwrap();
+        let template_id = Uuid::new_v4();
+        let file = WorkspaceFile {
+            version: VERSION,
+            last: Some(template_id),
+            templates: vec![Template {
+                id: template_id,
+                name: "ADB layout".into(),
+                updated_ms: 0,
+                layout: tab(SavedPane {
+                    key: Uuid::new_v4(),
+                    target: WorkspaceTarget::Host {
+                        profile: host.meta.id,
+                        label: Some(host.name.clone()),
+                    },
+                }),
+            }],
+        };
+        write_json_atomic(&directory.path().join("workspaces.json"), &file).unwrap();
+        let registry = Arc::new(SessionRegistry::new());
+        let (handle, shell) = cx.update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                cx.new(|cx| {
+                    AppShell::new(
+                        registry.clone(),
+                        vault,
+                        settings,
+                        Arc::new(RwLock::new(ThemeRegistry::new())),
+                        runtime.handle().clone(),
+                        window,
+                        cx,
+                    )
+                })
+            })
+            .unwrap()
+        });
+        cx.update_window(handle, |_, window, cx| {
+            shell.update(cx, |shell, cx| {
+                shell.restore_last_workspace(window, cx);
+                let placeholder = registry.list().pop().unwrap();
+                assert_eq!(placeholder.protocol_label, "Workspace");
+                assert!(matches!(
+                    placeholder.state,
+                    SessionState::Disconnected { .. }
+                ));
+                assert!(shell.adb_sessions.is_empty());
+                shell.connect_workspace_pane(placeholder.id, window, cx);
+                let sessions = registry.list();
+                assert_eq!(sessions.len(), 1);
+                assert_eq!(sessions[0].protocol_label, "ADB");
+            assert_eq!(sessions[0].destination_identity.as_deref(), Some("USB:fixture-device"));
+                assert_eq!(
+                    sessions[0].destination.as_ref().unwrap().host_profile_id,
+                    Some(host.meta.id)
+                );
+                assert!(matches!(sessions[0].state, SessionState::Connecting));
+                assert!(registry.get(placeholder.id).is_none());
+                let layout = shell.capture_workspace(cx).unwrap();
+                assert_eq!(layout_summary(&layout), (1, 1, 1));
+                shell.close_workspace_sessions();
+            })
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
     fn restores_saved_split_layout_on_request_without_opening_connections(cx: &mut TestAppContext) {
         cx.update(gpui_kit::init);
         let runtime = tokio::runtime::Builder::new_current_thread()

@@ -253,7 +253,10 @@ impl SessionActivity {
                         destination_fingerprint: metadata.destination.as_ref().map(|destination| {
                             pipit_core::session_history::destination_fingerprint(
                                 &metadata.protocol_label,
-                                &destination.address,
+                                metadata
+                                    .destination_identity
+                                    .as_deref()
+                                    .unwrap_or(&destination.address),
                             )
                         }),
                     },
@@ -313,7 +316,16 @@ impl SessionActivity {
                 self.finish(*id, Outcome::Ended);
                 self.identities.remove(id);
             }
-            SessionEvent::MetadataUpdated(_) => {}
+            SessionEvent::MetadataUpdated(metadata) => {
+                if metadata.protocol_label == "ADB"
+                    && let Some(identity) = self.identities.get_mut(&metadata.id)
+                    && let Some(target) = metadata.destination_identity.as_deref()
+                {
+                    identity.destination_fingerprint = Some(
+                        pipit_core::session_history::destination_fingerprint("ADB", target),
+                    );
+                }
+            }
         }
     }
 
@@ -438,6 +450,20 @@ impl SessionActivity {
         }
     }
 
+    pub(super) fn adb_failure(&mut self, session: SessionId, error: &str) {
+        if let Some(attempt) = self.attempts.get_mut(&session) {
+            attempt.stage = Some(if error.contains("tool") || error.contains("target") {
+                Phase::Configuration
+            } else if error.contains("unauthorized") || error.contains("pairing") {
+                Phase::Authentication
+            } else if error.contains("PTY") || error.contains("shell") {
+                Phase::Shell
+            } else {
+                Phase::Dial
+            });
+        }
+    }
+
     fn finish(&mut self, session: SessionId, outcome: Outcome) {
         let Some(attempt) = self.attempts.remove(&session) else {
             return;
@@ -526,7 +552,7 @@ pub(super) fn write_json_atomic(path: &Path, data: &impl Serialize) -> io::Resul
 
 fn diagnostic_connection(record: &ConnectionLog) -> serde_json::Value {
     let protocol = match record.protocol.as_str() {
-        stable @ ("SSH" | "RDP" | "VNC" | "Mosh" | "Serial" | "Telnet" | "Local PTY") => stable,
+        stable @ ("SSH" | "RDP" | "VNC" | "Mosh" | "Serial" | "Telnet" | "Local PTY" | "ADB") => stable,
         _ => "Unknown",
     };
     serde_json::json!({
@@ -537,6 +563,46 @@ fn diagnostic_connection(record: &ConnectionLog) -> serde_json::Value {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn adb_identity_and_failure_stage_survive_history_without_device_details_in_diagnostics() {
+        use super::*;
+        let directory = tempfile::tempdir().unwrap();
+        let mut activity = SessionActivity::open(directory.path().join("connections.json"));
+        let id = SessionId::new();
+        let mut metadata = pipit_core::SessionMetadata::new_terminal(id, "Phone", "ADB");
+        metadata.state = SessionState::Connecting;
+        metadata.destination_identity = Some("USB:device-private-serial".into());
+        metadata.destination = Some(pipit_core::SessionDestination {
+            host_profile_id: Some(Uuid::new_v4()),
+            address: "device-private-serial".into(),
+            temporary_ssh: false,
+        });
+        activity.handle(&SessionEvent::Registered(metadata.clone()));
+        metadata.destination_identity = Some("Wi-Fi:192.0.2.1:37123".into());
+        activity.handle(&SessionEvent::MetadataUpdated(metadata));
+        activity.adb_failure(id, "ADB device is unauthorized");
+        activity.handle(&SessionEvent::StateChanged {
+            id,
+            state: SessionState::Disconnected {
+                reason: Some("ADB device is unauthorized".into()),
+            },
+        });
+        let log = activity.history.entries.back().unwrap();
+        assert!(matches!(log.failure_stage, Some(Phase::Authentication)));
+        assert_eq!(
+            log.destination_fingerprint.as_deref(),
+            Some(
+                pipit_core::session_history::destination_fingerprint(
+                    "ADB",
+                    "Wi-Fi:192.0.2.1:37123",
+                )
+                .as_str()
+            )
+        );
+        let diagnostic = diagnostic_connection(log).to_string();
+        assert!(diagnostic.contains("ADB"));
+        assert!(!diagnostic.contains("device-private-serial"));
+    }
     use super::{Outcome, Phase, SessionActivity, diagnostic_connection};
     use pipit_core::{SessionDestination, SessionEvent, SessionId, SessionMetadata, SessionState};
     use pipit_transport::SshStage;

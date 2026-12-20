@@ -2872,6 +2872,39 @@ mod tests {
     }
 
     #[test]
+    fn adb_profiles_round_trip_through_encrypted_records_and_sync_snapshots() {
+        let directory = tempdir().unwrap();
+        let path = directory.path().join("vault.db");
+        let vault = make_test_vault(&path);
+        vault.initialize("fixture password").unwrap();
+        let profile = vault
+            .save_host(HostProfile {
+                meta: VaultRecordMeta::new(Uuid::nil()),
+                name: "ADB phone".into(),
+                group_id: None,
+                tags: vec!["android".into()],
+                notes: Some("wireless phone".into()),
+                appearance: Default::default(),
+                protocol: ProtocolConfig::Adb(
+                    pipit_core::AdbConfig::parse("adb tcp:192.0.2.1:37123").unwrap(),
+                ),
+            })
+            .unwrap();
+        let snapshot = vault.export_sync_snapshot().unwrap();
+        let encoded = serde_json::to_vec(&snapshot).unwrap();
+        let decoded: VaultSyncSnapshot = serde_json::from_slice(&encoded).unwrap();
+        assert_eq!(decoded.hosts[&profile.meta.id], profile);
+        vault.apply_sync_snapshot(decoded).unwrap();
+        vault.lock();
+        drop(vault);
+        let reopened = make_test_vault(&path);
+        let attempt = reopened.begin_unlock_attempt();
+        let prepared = reopened.prepare_unlock_with_password(attempt, "fixture password").unwrap();
+        reopened.complete_unlock(prepared).unwrap();
+        assert_eq!(reopened.get_host(profile.meta.id).unwrap(), profile);
+    }
+
+    #[test]
     fn master_password_minimum_is_six_characters() {
         let dir = tempdir().unwrap();
         let svc = make_test_vault(&dir.path().join("vault.db"));

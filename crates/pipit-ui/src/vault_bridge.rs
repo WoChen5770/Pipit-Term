@@ -62,6 +62,15 @@ fn host_search_haystack(host: &HostProfile) -> String {
         ProtocolConfig::Vnc(cfg) => ("vnc", cfg.hostname.as_str(), ""),
         ProtocolConfig::Telnet(cfg) => ("telnet", cfg.hostname.as_str(), ""),
         ProtocolConfig::Serial(cfg) => ("serial", cfg.port_name.as_str(), ""),
+        ProtocolConfig::Adb(cfg) => {
+            return format!(
+                "{} adb {} {} {}",
+                host.name,
+                cfg.target.mode_label(),
+                cfg.target.address(),
+                host.tags.join(" ")
+            );
+        }
     };
 
     format!(

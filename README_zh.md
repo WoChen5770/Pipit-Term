@@ -282,6 +282,14 @@ http_headers = { Authorization = "Bearer <你的-pipit-token>" }
 > [!TIP]
 > Pipit Term 会自动注册 `pipit://`、`ssh://` 与 `telnet://` 协议深链接，可直接从浏览器、文档或告警工单中一键唤起会话。
 
+### Android ADB 连接
+
+安装 [Android SDK Platform-Tools](https://developer.android.com/tools/releases/platform-tools)，然后选择「新建主机 → ADB」。USB 连接使用完整设备序列号，需要开启 USB 调试并在设备上确认授权。无线连接填写 Android「无线调试」页显示的主机和**连接端口**；Android 11+ 首次连接可展开「配对设备」，填写单独的配对端口和六位配对码。保存主机不要求设备在线。
+
+「ADB 工具 → 选择路径」可设置本机程序，也可保留自动检测（`PIPIT_ADB`、PATH、Android SDK 目录和 Homebrew）。本机路径、配对码和 ADB 密钥不随主机同步或配置导出。已有传统 TCP ADB 服务可填写实际端口连接，应用不自动开启 `adb tcpip`，也不内置下载 adb。
+
+主机页搜索和快速连接支持 `adb usb:R58M1234ABC`、`adb tcp:192.0.2.10:44643` 或 `adb tcp:[2001:db8::7]:37123`，选中候选后连接，临时目标不会自动保存。已保存 ADB 主机支持历史重连和工作区恢复；恢复布局后需要手动连接。文件入口复用 Android 设备面板，投屏入口继续保留。含新增 ADB 协议记录的主机同步要求所有参与客户端升级到支持版本。旧版无法读取 ADB 记录；回滚前先备份保险库并导出不含 ADB 的兼容配置，不要用旧版覆盖新版同步容器。
+
 ### 从源码编译
 
 **环境要求**：Rust Stable 工具链（支持 Edition 2024，可通过 [rustup.rs](https://rustup.rs/) 安装）。

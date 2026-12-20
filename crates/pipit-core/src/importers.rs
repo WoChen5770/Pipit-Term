@@ -549,6 +549,16 @@ pub fn resolve_import_duplicates(
 }
 
 pub fn import_hosts_match(left: &HostProfile, right: &HostProfile) -> bool {
+    if matches!(left.protocol, ProtocolConfig::Adb(_))
+        || matches!(right.protocol, ProtocolConfig::Adb(_))
+    {
+        return match (&left.protocol, &right.protocol) {
+            (ProtocolConfig::Adb(left), ProtocolConfig::Adb(right)) => {
+                left.target.identity() == right.target.identity()
+            }
+            _ => false,
+        };
+    }
     left.name == right.name
         || match (left.try_ssh_config(), right.try_ssh_config()) {
             (Some(left), Some(right)) => {

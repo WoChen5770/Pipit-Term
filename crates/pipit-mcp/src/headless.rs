@@ -281,6 +281,7 @@ impl HeadlessRuntime {
                 ProtocolConfig::Vnc(_) => "vnc",
                 ProtocolConfig::Telnet(_) => "telnet",
                 ProtocolConfig::Serial(_) => "serial",
+                ProtocolConfig::Adb(_) => "adb",
             };
             items.push(json!({
                 "host_id": host.meta.id,

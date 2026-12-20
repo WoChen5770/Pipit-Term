@@ -272,7 +272,7 @@ impl AppShell {
                     this.run_workspace_tool(WorkspaceTool::Notes, window, cx);
                 })),
             ))
-            .child(rail_divider(&palette))
+            .child(div().h(px(8.0)).flex_shrink_0())
             .child(nav_item(
                 "rail-new-tab",
                 Icon::new(IconName::Plus),
@@ -283,8 +283,7 @@ impl AppShell {
                     this.spawn_local_pty_tab(None, window, cx);
                 })),
             ))
-            .child(div().flex_1().min_h_0())
-            .child(rail_divider(&palette))
+            .child(div().flex_1().min_h(px(8.0)))
             .child(
                 v_flex()
                     .flex_shrink_0()
@@ -332,15 +331,6 @@ impl AppShell {
             )
             .test_support()
     }
-}
-
-fn rail_divider(palette: &UiSemanticPalette) -> Div {
-    div()
-        .w_full()
-        .flex_shrink_0()
-        .px(px(8.0))
-        .py(px(4.0))
-        .child(div().w_full().h(px(1.0)).bg(palette.border_hairline))
 }
 
 #[cfg(test)]

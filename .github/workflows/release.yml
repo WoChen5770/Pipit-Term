@@ -120,6 +120,11 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:
+      - name: Check out release notes
+        uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github/releases
+
       - name: Download Windows artifacts
         uses: actions/download-artifact@v4
         with:
@@ -136,6 +141,5 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           generate_release_notes: true
-          body: |
-            Unlock your Vault with its Master Password after updating. If you previously saved a WebDAV app password in the system credential store, unlock the Vault and enter it once in Preferences → WebDAV Sync.
+          body_path: .github/releases/${{ github.ref_name }}.md
           files: release-assets/*

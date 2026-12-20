@@ -260,6 +260,9 @@ impl AppShell {
         self.active_context_menu = None;
         self.cancel_vault_password_attempt();
         self.clear_vault_password_inputs(window, cx);
+        if matches!(self.active_modal, Some(ActiveModal::Android)) {
+            self.close_android_operation(window, cx);
+        }
         let mut previous_focus = None;
         let mut resume_editor = None;
         if let Some(mut modal) = self.active_modal.take() {
@@ -270,7 +273,10 @@ impl AppShell {
                 } => {
                     previous_focus = focus.take();
                 }
-                ActiveModal::HostEditor(editor) => editor.clear_test(),
+                ActiveModal::HostEditor(editor) => {
+                    editor.clear_test();
+                    editor.clear_adb_secret(window, cx);
+                }
                 ActiveModal::RemoteConfirmation => self.remote_views.cancel_pending(),
                 #[cfg(any(windows, target_os = "macos"))]
                 ActiveModal::ExternalTool(id) => self.cancel_external_tool(*id),
@@ -308,6 +314,9 @@ impl AppShell {
                 _ => {}
             }
             self.closing_modal = Some(modal);
+        }
+        if matches!(self.closing_modal, Some(ActiveModal::Android)) {
+            self.finish_android_modal_close();
         }
         self.restore_workspace_focus(window, cx);
         if let Some(editor) = resume_editor {
@@ -1236,10 +1245,18 @@ impl AppShell {
                         .object_fit(ObjectFit::Contain)
                         .into_any_element()
                 } else {
-                    Icon::new(icon)
-                        .xsmall()
-                        .text_color(color)
-                        .into_any_element()
+                    Icon::new(
+                        if matches!(host.protocol, pipit_core::ProtocolConfig::Adb(_))
+                            && host.appearance.icon.is_none()
+                        {
+                            gpui_kit::assets::IconName::Smartphone
+                        } else {
+                            icon.into()
+                        },
+                    )
+                    .xsmall()
+                    .text_color(color)
+                    .into_any_element()
                 };
                 let header = self.grouped_menu_header_mark(
                     mark,

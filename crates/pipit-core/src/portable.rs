@@ -90,6 +90,11 @@ impl PortableBundle {
             ));
         }
         for host in &mut file.hosts {
+            if let ProtocolConfig::Adb(config) = &host.profile.protocol
+                && !config.target.is_valid()
+            {
+                return Err("portable configuration contains an invalid ADB target".into());
+            }
             host.authentication_required |= remove_credentials(&mut host.profile.protocol);
         }
         Ok(file)
@@ -106,6 +111,7 @@ fn remove_credentials(protocol: &mut ProtocolConfig) -> bool {
         }
         ProtocolConfig::Vnc(config) => config.password.take().is_some(),
         ProtocolConfig::Serial(_) | ProtocolConfig::Telnet(_) => false,
+        ProtocolConfig::Adb(_) => true,
     }
 }
 

@@ -544,6 +544,40 @@ mod tests {
     }
 
     #[test]
+    fn adb_target_and_metadata_merge_without_losing_the_protocol() {
+        let profile = pipit_core::HostProfile {
+            meta: VaultRecordMeta::new(Uuid::nil()),
+            name: "Phone".into(),
+            group_id: None,
+            tags: Vec::new(),
+            notes: None,
+            appearance: Default::default(),
+            protocol: pipit_core::ProtocolConfig::Adb(
+                pipit_core::AdbConfig::parse("adb tcp:192.0.2.1:37123").unwrap(),
+            ),
+        };
+        let mut base = VaultSyncSnapshot::default();
+        base.hosts.insert(profile.meta.id, profile.clone());
+        let mut local = base.clone();
+        let mut remote = base.clone();
+        local
+            .hosts
+            .get_mut(&profile.meta.id)
+            .unwrap()
+            .tags
+            .push("android".into());
+        remote.hosts.get_mut(&profile.meta.id).unwrap().protocol = pipit_core::ProtocolConfig::Adb(
+            pipit_core::AdbConfig::parse("adb tcp:192.0.2.1:44643").unwrap(),
+        );
+        let merged = ThreeWayMerger::merge(&base, &local, &remote, ConflictPolicy::Report);
+        assert!(merged.conflicts.is_empty());
+        let result = &merged.merged.hosts[&profile.meta.id];
+        assert_eq!(result.tags, ["android"]);
+        assert_eq!(result.connection_address(), "192.0.2.1:44643");
+        assert_eq!(result.protocol.protocol_label(), "ADB");
+    }
+
+    #[test]
     fn note_fields_merge_independently_and_keep_both_preserves_remote_text() {
         let note = NoteRecord {
             meta: VaultRecordMeta::new(Uuid::new_v4()),

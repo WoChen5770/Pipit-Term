@@ -673,6 +673,7 @@ impl SessionHistorySettings {
 #[serde(default)]
 pub struct AppSettings {
     pub schema_version: u32,
+    pub adb: crate::AdbSettings,
     // General & Layout
     pub language: AppLanguage,
     pub default_shell: String,
@@ -756,6 +757,7 @@ impl Default for AppSettings {
     fn default() -> Self {
         Self {
             schema_version: SETTINGS_SCHEMA_VERSION,
+            adb: crate::AdbSettings::default(),
             language: AppLanguage::System,
             default_shell: String::new(),
             sidebar_mode: SidebarMode::Expanded,

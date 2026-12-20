@@ -430,6 +430,7 @@ pub fn protocol_badge_colors(protocol_label: &str, is_dark: bool) -> ProtocolBad
     let (dark_tint, dark_fg, light_bg, light_fg) =
         match protocol_label.to_ascii_uppercase().as_str() {
             "SSH" => (SKY, 0xA7CFFF, 0xDBEAFE, 0x1E40AF),
+            "ADB" => (0x4ADE80, 0x86EFAC, 0xDCFCE7, 0x166534),
             "MOSH" => (0x2DD4BF, 0x75E5D7, 0xCCFBF1, 0x115E59),
             "SERIAL" => (AMBER, AMBER, 0xFEF3C7, 0x92400E),
             "RDP" => (0xC084FC, 0xDEC6FF, 0xF3E8FF, 0x7E22CE),
