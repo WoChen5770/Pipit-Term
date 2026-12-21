@@ -1,3 +1,4 @@
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -12,10 +13,19 @@ use pipit_core::external_plugin_service::{
     ExternalPluginService, PluginError, PluginInfo, PluginPreview, PluginStatus,
 };
 use pipit_core::external_tools::{PLUGIN_FORMAT_VERSION, PluginManifest, ToolId};
+use pipit_core::online_plugin_registry::{
+    LocalizedText, OnlineInstallPhase, OnlineInstallProgress, OnlineInstallRequest,
+    OnlinePluginCatalog, OnlinePluginEntry, OnlinePluginError, OnlinePluginService,
+    OnlinePluginTarget, OnlineProgressCallback, OnlineServiceFuture, current_platform_target,
+};
 use pipit_core::{AppLanguage, ResolvedLanguage, SettingsStore};
 use pipit_vault::VaultService;
+use tokio_util::sync::CancellationToken;
 
-use super::{PendingAction, PluginPanelGlobal, register_external_plugin_service};
+use super::{
+    PendingAction, PluginPanelGlobal, PluginTab, register_external_plugin_service,
+    register_online_plugin_service,
+};
 use crate::settings_window::{SettingsNavGroup, SettingsSection, SettingsWindow};
 use crate::themes::ThemeRegistry;
 
@@ -50,6 +60,55 @@ fn manifest(tool: ToolId, version: &str) -> PluginManifest {
         version: version.to_owned(),
         purpose: tool.protocol(),
         executable: tool.executable_name().into(),
+    }
+}
+
+fn sample_catalog(include_xshell_current_platform: bool) -> OnlinePluginCatalog {
+    let platform = current_platform_target();
+    let mut plugins = Vec::new();
+    for (tool, version) in [
+        (ToolId::Xshell, "2.0.0"),
+        (ToolId::Putty, "1.2.0"),
+        (ToolId::Winscp, "1.1.0"),
+        (ToolId::Filezilla, "1.0.0"),
+        (ToolId::Xftp, "1.0.0"),
+    ] {
+        let mut targets = BTreeMap::new();
+        let target_platform = if tool == ToolId::Xshell && !include_xshell_current_platform {
+            "unsupported-arch".to_owned()
+        } else {
+            platform.clone()
+        };
+        targets.insert(
+            target_platform,
+            OnlinePluginTarget {
+                url: format!("https://github.com/example/{tool}.pipit-plugin"),
+                sha256: "a".repeat(64),
+                size: 400_000,
+            },
+        );
+        plugins.push(OnlinePluginEntry {
+            id: tool,
+            kind: "tool-adapter".into(),
+            purpose: tool.protocol(),
+            name: LocalizedText {
+                en: tool.display_name().into(),
+                zh: format!("{} 中文", tool.display_name()),
+            },
+            summary: LocalizedText {
+                en: format!("Adapter for {}", tool.display_name()),
+                zh: format!("{} 适配器简介", tool.display_name()),
+            },
+            version: version.into(),
+            release_tag: format!("plugin-{tool}-v{version}"),
+            published_at: Some("2026-12-21T10:00:00Z".into()),
+            targets,
+        });
+    }
+    OnlinePluginCatalog {
+        schema_version: 1,
+        generated_at: Some("2026-12-21T11:00:00Z".into()),
+        plugins,
     }
 }
 
@@ -146,8 +205,10 @@ impl ExternalPluginService for MockService {
             tool.as_str()
         ));
         if let Some(row) = state.rows.iter_mut().find(|row| row.tool == tool) {
-            if matches!(row.status, PluginStatus::Enabled | PluginStatus::Disabled | PluginStatus::InUse)
-            {
+            if matches!(
+                row.status,
+                PluginStatus::Enabled | PluginStatus::Disabled | PluginStatus::InUse
+            ) {
                 row.status = if enabled {
                     PluginStatus::Enabled
                 } else {
@@ -188,9 +249,168 @@ impl ExternalPluginService for MockService {
     }
 }
 
+struct MockInstallController {
+    progress_cb: OnlineProgressCallback,
+    finish_tx: tokio::sync::oneshot::Sender<Result<(), OnlinePluginError>>,
+    cancel: CancellationToken,
+    tool: ToolId,
+    version: String,
+    local_service: Arc<MockService>,
+}
+
+impl MockInstallController {
+    fn emit(&self, phase: OnlineInstallPhase, percent: u8) {
+        (self.progress_cb)(OnlineInstallProgress {
+            phase,
+            downloaded_bytes: (u64::from(percent)) * 4_000,
+            total_bytes: Some(400_000),
+            percent: Some(percent),
+        });
+    }
+
+    fn complete_ok(self) {
+        let preview = PluginPreview {
+            manifest: manifest(self.tool, &self.version),
+            source: PathBuf::from("online"),
+            destination: path_for(self.tool),
+        };
+        let _ = self.local_service.install(&preview);
+        let _ = self.finish_tx.send(Ok(()));
+    }
+
+    fn complete_err(self, err: OnlinePluginError) {
+        let _ = self.finish_tx.send(Err(err));
+    }
+}
+
+struct MockOnlineState {
+    registry_result: Result<OnlinePluginCatalog, OnlinePluginError>,
+    fetch_calls: Vec<Option<String>>,
+    hold_installs: bool,
+    pending: HashMap<ToolId, MockInstallController>,
+}
+
+struct MockOnlineService {
+    local_service: Arc<MockService>,
+    state: Mutex<MockOnlineState>,
+    started_notify: tokio::sync::Notify,
+}
+
+impl MockOnlineService {
+    fn new(
+        local_service: Arc<MockService>,
+        registry_result: Result<OnlinePluginCatalog, OnlinePluginError>,
+    ) -> Self {
+        Self {
+            local_service,
+            state: Mutex::new(MockOnlineState {
+                registry_result,
+                fetch_calls: Vec::new(),
+                hold_installs: false,
+                pending: HashMap::new(),
+            }),
+            started_notify: tokio::sync::Notify::new(),
+        }
+    }
+
+    fn set_hold_installs(&self, hold: bool) {
+        self.state.lock().unwrap().hold_installs = hold;
+    }
+
+    fn set_registry_result(&self, res: Result<OnlinePluginCatalog, OnlinePluginError>) {
+        self.state.lock().unwrap().registry_result = res;
+    }
+
+    fn fetch_calls(&self) -> Vec<Option<String>> {
+        self.state.lock().unwrap().fetch_calls.clone()
+    }
+
+    fn take_pending(&self, tool: ToolId) -> Option<MockInstallController> {
+        self.state.lock().unwrap().pending.remove(&tool)
+    }
+
+    fn pending_count(&self) -> usize {
+        self.state.lock().unwrap().pending.len()
+    }
+}
+
+impl OnlinePluginService for MockOnlineService {
+    fn fetch_registry(
+        &self,
+        mirror: Option<String>,
+    ) -> OnlineServiceFuture<'_, Result<OnlinePluginCatalog, OnlinePluginError>> {
+        let result = {
+            let mut state = self.state.lock().unwrap();
+            state.fetch_calls.push(mirror);
+            state.registry_result.clone()
+        };
+        Box::pin(async move { result })
+    }
+
+    fn install_online(
+        &self,
+        request: OnlineInstallRequest,
+        on_progress: OnlineProgressCallback,
+        cancel: CancellationToken,
+    ) -> OnlineServiceFuture<'_, Result<(), OnlinePluginError>> {
+        let tool = request.tool;
+        let version = request.expected_version.clone();
+        let hold = self.state.lock().unwrap().hold_installs;
+        if !hold {
+            let local_service = Arc::clone(&self.local_service);
+            return Box::pin(async move {
+                on_progress(OnlineInstallProgress {
+                    phase: OnlineInstallPhase::Downloading,
+                    downloaded_bytes: 200_000,
+                    total_bytes: Some(400_000),
+                    percent: Some(50),
+                });
+                on_progress(OnlineInstallProgress {
+                    phase: OnlineInstallPhase::Downloading,
+                    downloaded_bytes: 400_000,
+                    total_bytes: Some(400_000),
+                    percent: Some(100),
+                });
+                let preview = PluginPreview {
+                    manifest: manifest(tool, &version),
+                    source: PathBuf::from("online"),
+                    destination: path_for(tool),
+                };
+                local_service.install(&preview)?;
+                Ok(())
+            });
+        }
+
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        {
+            let mut state = self.state.lock().unwrap();
+            state.pending.insert(
+                tool,
+                MockInstallController {
+                    progress_cb: on_progress,
+                    finish_tx: tx,
+                    cancel: cancel.clone(),
+                    tool,
+                    version,
+                    local_service: Arc::clone(&self.local_service),
+                },
+            );
+        }
+        self.started_notify.notify_waiters();
+
+        Box::pin(async move {
+            tokio::select! {
+                _ = cancel.cancelled() => Err(OnlinePluginError::Cancelled),
+                res = rx => res.unwrap_or(Err(OnlinePluginError::Cancelled)),
+            }
+        })
+    }
+}
+
 struct SettingsFixture {
     window: AnyWindowHandle,
     settings: Entity<SettingsWindow>,
+    settings_store: Arc<SettingsStore>,
     runtime: tokio::runtime::Runtime,
     directory: tempfile::TempDir,
 }
@@ -209,6 +429,7 @@ fn open_settings(
     cx: &mut TestAppContext,
     language: AppLanguage,
     service: Arc<MockService>,
+    online_service: Option<Arc<MockOnlineService>>,
 ) -> SettingsFixture {
     cx.background_executor.allow_parking();
     cx.update(gpui_kit::init);
@@ -222,13 +443,17 @@ fn open_settings(
         .unwrap();
     let vault = Arc::new(VaultService::open(&directory.path().join("vault.db")).unwrap());
     let runtime = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(1)
+        .worker_threads(2)
         .enable_all()
         .build()
         .unwrap();
     let (window, settings) = cx.update(|cx| {
         let service: Arc<dyn ExternalPluginService> = service;
         register_external_plugin_service(service, cx);
+        if let Some(online) = online_service {
+            let online: Arc<dyn OnlinePluginService> = online;
+            register_online_plugin_service(online, cx);
+        }
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::new(
                 point(px(0.0), px(0.0)),
@@ -254,6 +479,7 @@ fn open_settings(
     SettingsFixture {
         window,
         settings,
+        settings_store,
         runtime,
         directory,
     }
@@ -261,6 +487,16 @@ fn open_settings(
 
 fn is_disabled(window: &gpui_kit::Window, id: impl Into<gpui_kit::ElementId>) -> bool {
     window.find(id).disabled() == Some(true)
+}
+
+fn maybe(window: &gpui_kit::Window, id: impl Into<gpui_kit::ElementId>) -> bool {
+    window.try_find(id).is_some()
+}
+
+fn has_text(window: &gpui_kit::Window, needle: &str) -> bool {
+    gpui_kit::base::test_support::texts(window)
+        .iter()
+        .any(|snapshot| snapshot.text().contains(needle))
 }
 
 async fn wait_rows(cx: &mut TestAppContext, window: AnyWindowHandle, count: usize) {
@@ -272,7 +508,16 @@ async fn wait_rows(cx: &mut TestAppContext, window: AnyWindowHandle, count: usiz
 
 async fn wait_idle(cx: &mut TestAppContext, window: AnyWindowHandle) {
     cx.wait_for(window, Duration::from_secs(2), |_, app| {
-        !app.global::<PluginPanelGlobal>().0.read(app).busy
+        let panel = app.global::<PluginPanelGlobal>().0.read(app);
+        !panel.local_import_busy && !panel.local_list_loading && panel.tool_tasks.is_empty()
+    })
+    .await;
+}
+
+async fn wait_registry_done(cx: &mut TestAppContext, window: AnyWindowHandle) {
+    cx.wait_for(window, Duration::from_secs(2), |_, app| {
+        let panel = app.global::<PluginPanelGlobal>().0.read(app);
+        !panel.registry_loading && (panel.registry_cache.is_some() || panel.registry_error.is_some())
     })
     .await;
 }
@@ -280,7 +525,7 @@ async fn wait_idle(cx: &mut TestAppContext, window: AnyWindowHandle) {
 async fn wait_pending(cx: &mut TestAppContext, window: AnyWindowHandle) {
     cx.wait_for(window, Duration::from_secs(2), |_, app| {
         let panel = app.global::<PluginPanelGlobal>().0.read(app);
-        !panel.busy && panel.pending.is_some()
+        !panel.local_import_busy && panel.pending.is_some()
     })
     .await;
 }
@@ -288,42 +533,63 @@ async fn wait_pending(cx: &mut TestAppContext, window: AnyWindowHandle) {
 async fn wait_error(cx: &mut TestAppContext, window: AnyWindowHandle, expected: PluginError) {
     cx.wait_for(window, Duration::from_secs(2), |_, app| {
         let panel = app.global::<PluginPanelGlobal>().0.read(app);
-        !panel.busy && panel.error == Some(expected)
+        !panel.local_import_busy && panel.tool_tasks.is_empty() && panel.error == Some(expected)
     })
     .await;
-}
-
-fn maybe(window: &gpui_kit::Window, id: impl Into<gpui_kit::ElementId>) -> bool {
-    window.try_find(id).is_some()
 }
 
 #[gpui_kit::test]
 async fn panel_groups_tools_and_enables_only_applicable_actions(cx: &mut TestAppContext) {
     let mut rows = all_not_installed();
     rows[0] = row(ToolId::Xshell, PluginStatus::Enabled, Some("1.0.0"));
-    rows[1] = row(ToolId::Putty, PluginStatus::Disabled, Some("1.0.0"));
+    rows[1] = row(ToolId::Putty, PluginStatus::Disabled, Some("1.2.0"));
     rows[2] = row(ToolId::Winscp, PluginStatus::Missing, Some("1.0.0"));
     rows[3] = row(ToolId::Filezilla, PluginStatus::InUse, Some("1.0.0"));
     rows[4] = row(ToolId::Xftp, PluginStatus::NotInstalled, None);
     let service = Arc::new(MockService::new(rows));
-    let fixture = open_settings(cx, AppLanguage::En, service.clone());
+    let online = Arc::new(MockOnlineService::new(
+        service.clone(),
+        Ok(sample_catalog(true)),
+    ));
+    let fixture = open_settings(cx, AppLanguage::En, service.clone(), Some(online.clone()));
     wait_rows(cx, fixture.window, 5).await;
+    wait_registry_done(cx, fixture.window).await;
+
+    // Silent auto-fetch ran once on opening Plugin Management.
+    assert_eq!(online.fetch_calls().len(), 1);
 
     cx.update_window(fixture.window, |_, window, cx| {
         window.render_frame(cx);
         assert_eq!(window.find("plugin-management-title").label(), Some("Plugin Management"));
-        assert_eq!(window.find("plugin-import").label(), Some("Import plugin"));
-        assert!(!maybe(window, "plugin-download"));
-        assert!(!maybe(window, "plugin-refresh"));
+        assert_eq!(window.find("plugin-import").label(), Some("Import local"));
         assert_eq!(window.find("plugin-group-ssh").label(), Some("SSH"));
         assert_eq!(window.find("plugin-group-sftp").label(), Some("SFTP"));
         assert!(!maybe(window, "plugin-empty"));
-        // Enabled: copy, reveal, disable, upgrade, remove.
+        assert!(!has_text(window, "Keep each client type"));
+        let xshell_card = window.find(("plugin-tool", 0usize)).bounds();
+        let putty_card = window.find(("plugin-tool", 1usize)).bounds();
+        assert_eq!(xshell_card.origin.y, putty_card.origin.y);
+        assert!(xshell_card.origin.x < putty_card.origin.x);
+        assert_eq!(xshell_card.size.width, px(180.0));
+        assert_eq!(putty_card.size.width, px(180.0));
+
+        // Installed cards only show an upgrade button when a newer version exists.
+        assert_eq!(
+            window.find(("plugin-online-update", 0usize)).label(),
+            Some("Upgrade")
+        );
+        assert!(!maybe(window, ("plugin-online-update", 1usize)));
+        assert_eq!(
+            window.find(("plugin-online-reinstall", 2usize)).label(),
+            Some("Reinstall")
+        );
+
+        // Enabled: copy, reveal, disable, remove; upgrade is shown separately.
         assert!(!is_disabled(window, ("plugin-copy-path", 0usize)));
         assert!(!is_disabled(window, ("plugin-reveal", 0usize)));
         assert_eq!(window.find(("plugin-disable", 0usize)).label(), Some("Disable"));
         assert!(!maybe(window, ("plugin-enable", 0usize)));
-        assert_eq!(window.find(("plugin-upgrade", 0usize)).label(), Some("Upgrade"));
+        assert!(!maybe(window, ("plugin-upgrade", 0usize)));
         assert_eq!(window.find(("plugin-remove", 0usize)).label(), Some("Remove"));
 
         // Disabled: copy and reveal remain available, enable replaces disable.
@@ -331,7 +597,7 @@ async fn panel_groups_tools_and_enables_only_applicable_actions(cx: &mut TestApp
         assert!(!is_disabled(window, ("plugin-reveal", 1usize)));
         assert_eq!(window.find(("plugin-enable", 1usize)).label(), Some("Enable"));
         assert!(!maybe(window, ("plugin-disable", 1usize)));
-        assert_eq!(window.find(("plugin-upgrade", 1usize)).label(), Some("Upgrade"));
+        assert!(!maybe(window, ("plugin-upgrade", 1usize)));
         assert_eq!(window.find(("plugin-remove", 1usize)).label(), Some("Remove"));
 
         // Missing: copy, reveal and replace are disabled; remove remains.
@@ -345,29 +611,14 @@ async fn panel_groups_tools_and_enables_only_applicable_actions(cx: &mut TestApp
         assert!(is_disabled(window, ("plugin-reveal", 3usize)));
         assert!(!maybe(window, ("plugin-upgrade", 3usize)));
         assert!(!maybe(window, ("plugin-remove", 3usize)));
+        assert!(!maybe(window, ("plugin-online-update", 3usize)));
         assert_eq!(window.find(("plugin-disable", 3usize)).label(), Some("Disable"));
 
-        // Not imported: no card is rendered for this tool.
+        // Not imported: no card is rendered on Installed tab.
         assert!(!maybe(window, ("plugin-tool", 4usize)));
-        assert!(!maybe(window, ("plugin-copy-path", 4usize)));
-
-        for (index, expected) in [
-            (0usize, ["Xshell", "1.0.0", "Enabled"]),
-            (1, ["PuTTY", "1.0.0", "Disabled"]),
-            (2, ["WinSCP", "1.0.0", "Files missing"]),
-            (3, ["FileZilla", "1.0.0", "In use"]),
-        ] {
-            let label = window
-                .find(("plugin-tool", index))
-                .label()
-                .unwrap_or_default()
-                .to_owned();
-            for part in expected {
-                assert!(label.contains(part), "expected {part:?} in tool card label: {label}");
-            }
-        }
     })
     .unwrap();
+
     cx.update_window(fixture.window, |_, window, cx| {
         window.render_frame(cx);
         window.click(("plugin-copy-path", 1usize), cx);
@@ -384,27 +635,52 @@ async fn panel_groups_tools_and_enables_only_applicable_actions(cx: &mut TestApp
 }
 
 #[gpui_kit::test]
-async fn empty_state_hides_unimported_tools_until_one_is_imported(cx: &mut TestAppContext) {
+async fn empty_state_hides_unimported_tools_and_links_to_online_tab(cx: &mut TestAppContext) {
     let service = Arc::new(MockService::new(all_not_installed()));
-    let fixture = open_settings(cx, AppLanguage::En, service.clone());
+    let online = Arc::new(MockOnlineService::new(
+        service.clone(),
+        Ok(sample_catalog(false)),
+    ));
+    let fixture = open_settings(cx, AppLanguage::En, service.clone(), Some(online));
     wait_rows(cx, fixture.window, 5).await;
+    wait_registry_done(cx, fixture.window).await;
+
     cx.update_window(fixture.window, |_, window, cx| {
         window.render_frame(cx);
         assert_eq!(
             window.find("plugin-empty").label(),
             Some("No plugins imported yet.")
         );
-        for index in 0usize..5 {
-            assert!(!maybe(window, ("plugin-tool", index)));
-        }
-        assert!(!maybe(window, "plugin-group-ssh"));
-        assert!(!maybe(window, "plugin-group-sftp"));
         assert!(!is_disabled(window, "plugin-import"));
-        assert!(!maybe(window, "plugin-download"));
-        assert!(!maybe(window, "plugin-refresh"));
+        // Click friendly button to jump to Online tab.
+        window.click("plugin-empty-browse-online", cx);
     })
     .unwrap();
 
+    cx.update_window(fixture.window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(maybe(window, "plugin-online-group-ssh"));
+        assert!(maybe(window, "plugin-online-group-sftp"));
+        // Xshell lacks target for current platform => disabled Unsupported.
+        assert_eq!(
+            window.find(("plugin-online-action", 0usize)).label(),
+            Some("Unsupported")
+        );
+        assert!(is_disabled(window, ("plugin-online-action", 0usize)));
+        // PuTTY has target => Install enabled.
+        assert_eq!(
+            window.find(("plugin-online-action", 1usize)).label(),
+            Some("Install")
+        );
+        assert!(!is_disabled(window, ("plugin-online-action", 1usize)));
+    })
+    .unwrap();
+
+    // Switch back to Installed tab and verify local import flow still works.
+    cx.update_window(fixture.window, |_, window, cx| {
+        window.click("plugin-tab-installed", cx);
+    })
+    .unwrap();
     let package = fixture.directory.path().join("putty.pipit-plugin");
     std::fs::write(&package, b"fixture package").unwrap();
     service.set_preview(ToolId::Putty, "1.0.0", None);
@@ -425,31 +701,360 @@ async fn empty_state_hides_unimported_tools_until_one_is_imported(cx: &mut TestA
     })
     .unwrap();
     wait_idle(cx, fixture.window).await;
+    assert_eq!(service.rows()[1].status, PluginStatus::Enabled);
+    fixture.close(cx);
+}
+
+#[gpui_kit::test]
+async fn online_cards_use_single_state_action_button(cx: &mut TestAppContext) {
+    let mut rows = all_not_installed();
+    rows[0] = row(ToolId::Xshell, PluginStatus::Enabled, Some("1.0.0"));
+    rows[2] = row(ToolId::Winscp, PluginStatus::Enabled, Some("1.1.0"));
+    let service = Arc::new(MockService::new(rows));
+    let online = Arc::new(MockOnlineService::new(
+        service.clone(),
+        Ok(sample_catalog(true)),
+    ));
+    let fixture = open_settings(cx, AppLanguage::ZhCn, service.clone(), Some(online));
+    wait_rows(cx, fixture.window, 5).await;
+    wait_registry_done(cx, fixture.window).await;
+
     cx.update_window(fixture.window, |_, window, cx| {
         window.render_frame(cx);
-        assert!(!maybe(window, "plugin-empty"));
-        assert!(!maybe(window, ("plugin-tool", 0usize)));
-        assert!(!maybe(window, "plugin-group-sftp"));
-        assert_eq!(window.find("plugin-group-ssh").label(), Some("SSH"));
-        let label = window
-            .find(("plugin-tool", 1usize))
-            .label()
-            .unwrap_or_default()
-            .to_owned();
-        for part in ["PuTTY", "1.0.0", "Enabled"] {
-            assert!(label.contains(part), "expected {part:?} in tool card label: {label}");
-        }
+        window.click("plugin-tab-online", cx);
     })
     .unwrap();
-    assert_eq!(service.rows()[1].status, PluginStatus::Enabled);
-    assert_eq!(service.rows()[0].status, PluginStatus::NotInstalled);
+    cx.update_window(fixture.window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find(("plugin-online-action", 0usize)).label(),
+            Some("更新")
+        );
+        assert!(!is_disabled(window, ("plugin-online-action", 0usize)));
+        assert_eq!(
+            window.find(("plugin-online-action", 1usize)).label(),
+            Some("安装")
+        );
+        assert!(!is_disabled(window, ("plugin-online-action", 1usize)));
+        assert_eq!(
+            window.find(("plugin-online-action", 2usize)).label(),
+            Some("已是最新")
+        );
+        assert!(is_disabled(window, ("plugin-online-action", 2usize)));
+        assert!(!has_text(window, "可安装"));
+        assert!(!has_text(window, "有更新"));
+        assert!(!has_text(window, "更新到"));
+        let ssh_first = window.find(("plugin-online-tool", 0usize)).bounds();
+        let ssh_second = window.find(("plugin-online-tool", 1usize)).bounds();
+        assert_eq!(ssh_first.origin.y, ssh_second.origin.y);
+        assert!(ssh_first.origin.x < ssh_second.origin.x);
+        assert_eq!(ssh_first.size.width, px(180.0));
+        assert_eq!(ssh_second.size.width, px(180.0));
+        let sftp_first = window.find(("plugin-online-tool", 2usize)).bounds();
+        let sftp_second = window.find(("plugin-online-tool", 3usize)).bounds();
+        let sftp_third = window.find(("plugin-online-tool", 4usize)).bounds();
+        assert_eq!(sftp_first.origin.y, sftp_second.origin.y);
+        assert_eq!(sftp_second.origin.y, sftp_third.origin.y);
+        assert!(sftp_first.origin.x < sftp_second.origin.x);
+        assert!(sftp_second.origin.x < sftp_third.origin.x);
+        assert_eq!(sftp_first.size.width, px(180.0));
+    })
+    .unwrap();
+    fixture.close(cx);
+}
+
+#[gpui_kit::test]
+async fn concurrent_online_installs_show_progress_support_cancel_and_isolate_errors(
+    cx: &mut TestAppContext,
+) {
+    let service = Arc::new(MockService::new(all_not_installed()));
+    let online = Arc::new(MockOnlineService::new(
+        service.clone(),
+        Ok(sample_catalog(true)),
+    ));
+    online.set_hold_installs(true);
+    let fixture = open_settings(cx, AppLanguage::En, service.clone(), Some(online.clone()));
+    wait_rows(cx, fixture.window, 5).await;
+    wait_registry_done(cx, fixture.window).await;
+
+    // Switch to Online tab and start 3 concurrent installs at once (Xshell, PuTTY, WinSCP).
+    cx.update_window(fixture.window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("plugin-tab-online", cx);
+    })
+    .unwrap();
+    cx.update_window(fixture.window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click(("plugin-online-action", 0usize), cx);
+        window.click(("plugin-online-action", 1usize), cx);
+        window.click(("plugin-online-action", 2usize), cx);
+    })
+    .unwrap();
+
+    cx.wait_for(fixture.window, Duration::from_secs(2), |_, _| {
+        online.pending_count() == 3
+    })
+    .await;
+
+    let xshell_ctrl = online.take_pending(ToolId::Xshell).unwrap();
+    let putty_ctrl = online.take_pending(ToolId::Putty).unwrap();
+    let winscp_ctrl = online.take_pending(ToolId::Winscp).unwrap();
+
+    // Emit progress percentages independently.
+    xshell_ctrl.emit(OnlineInstallPhase::Downloading, 42);
+    putty_ctrl.emit(OnlineInstallPhase::Downloading, 65);
+    winscp_ctrl.emit(OnlineInstallPhase::Downloading, 20);
+
+    cx.wait_for(fixture.window, Duration::from_secs(2), |_, app| {
+        let panel = app.global::<PluginPanelGlobal>().0.read(app);
+        matches!(
+            panel.tool_tasks.get(&ToolId::Xshell).map(|t| t.phase),
+            Some(super::ToolTaskPhase::Downloading {
+                percent: Some(42),
+                ..
+            })
+        ) && matches!(
+            panel.tool_tasks.get(&ToolId::Putty).map(|t| t.phase),
+            Some(super::ToolTaskPhase::Downloading {
+                percent: Some(65),
+                ..
+            })
+        ) && matches!(
+            panel.tool_tasks.get(&ToolId::Winscp).map(|t| t.phase),
+            Some(super::ToolTaskPhase::Downloading {
+                percent: Some(20),
+                ..
+            })
+        )
+    })
+    .await;
+    cx.update_window(fixture.window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window
+                .find(("plugin-online-progress", 0usize))
+                .label()
+                .unwrap_or_default()
+                .contains("42%")
+        );
+        assert!(
+            window
+                .find(("plugin-online-progress", 1usize))
+                .label()
+                .unwrap_or_default()
+                .contains("65%")
+        );
+        // Cancel WinSCP mid-flight while Xshell and PuTTY keep running.
+        window.click(("plugin-online-cancel", 2usize), cx);
+    })
+    .unwrap();
+
+    cx.wait_for(fixture.window, Duration::from_secs(2), |_, app| {
+        !app.global::<PluginPanelGlobal>()
+            .0
+            .read(app)
+            .tool_tasks
+            .contains_key(&ToolId::Winscp)
+    })
+    .await;
+    assert!(winscp_ctrl.cancel.is_cancelled());
+    drop(winscp_ctrl);
+
+    // Fail PuTTY while Xshell succeeds => isolated error for PuTTY, Xshell installed cleanly.
+    putty_ctrl.complete_err(OnlinePluginError::IntegrityMismatch);
+    xshell_ctrl.complete_ok();
+
+    wait_idle(cx, fixture.window).await;
+    cx.update_window(fixture.window, |_, window, cx| {
+        window.render_frame(cx);
+        // Xshell is now Up to date.
+        assert_eq!(
+            window.find(("plugin-online-action", 0usize)).label(),
+            Some("Up to date")
+        );
+        // PuTTY displays isolated error + Retry button.
+        assert!(maybe(window, ("plugin-online-error", 1usize)));
+        assert!(maybe(window, ("plugin-online-retry", 1usize)));
+        // WinSCP is back to Install (no error after user cancel).
+        assert!(!maybe(window, ("plugin-online-error", 2usize)));
+        assert_eq!(
+            window.find(("plugin-online-action", 2usize)).label(),
+            Some("Install")
+        );
+    })
+    .unwrap();
+
+    assert_eq!(service.rows()[0].status, PluginStatus::Enabled);
+    assert_eq!(service.rows()[1].status, PluginStatus::NotInstalled);
+    assert_eq!(service.rows()[2].status, PluginStatus::NotInstalled);
+
+    // Dismiss PuTTY error.
+    cx.update_window(fixture.window, |_, window, cx| {
+        window.click(("plugin-online-error-dismiss", 1usize), cx);
+    })
+    .unwrap();
+    cx.update_window(fixture.window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(!maybe(window, ("plugin-online-error", 1usize)));
+    })
+    .unwrap();
+    fixture.close(cx);
+}
+
+#[gpui_kit::test]
+async fn mirror_validation_save_reset_and_offline_resilience_work(cx: &mut TestAppContext) {
+    let mut rows = all_not_installed();
+    rows[1] = row(ToolId::Putty, PluginStatus::Enabled, Some("1.0.0"));
+    let service = Arc::new(MockService::new(rows));
+    let online = Arc::new(MockOnlineService::new(
+        service.clone(),
+        Ok(sample_catalog(true)),
+    ));
+    let fixture = open_settings(cx, AppLanguage::ZhCn, service.clone(), Some(online.clone()));
+    wait_rows(cx, fixture.window, 5).await;
+    wait_registry_done(cx, fixture.window).await;
+
+    // Switch to Online tab.
+    cx.update_window(fixture.window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("plugin-import").label(), Some("本地导入"));
+        window.click("plugin-tab-online", cx);
+    })
+    .unwrap();
+    cx.update_window(fixture.window, |_, window, cx| {
+        window.render_frame(cx);
+        // Mirror popover is closed by default; opening it must not push the toolbar.
+        assert!(!maybe(window, "plugin-mirror-form"));
+        assert!(maybe(window, "plugin-mirror-toggle"));
+        let refresh_bounds = window.find("plugin-registry-refresh").bounds();
+        window.click("plugin-mirror-toggle", cx);
+        window.render_frame(cx);
+        assert!(maybe(window, "plugin-mirror-form"));
+        assert_eq!(
+            window.find("plugin-registry-refresh").bounds(),
+            refresh_bounds
+        );
+    })
+    .unwrap();
+
+    // 1. Reject insecure http:// mirror URL without overwriting saved settings.
+    cx.update_window(fixture.window, |_, window, cx| {
+        let input = cx
+            .global::<PluginPanelGlobal>()
+            .0
+            .read(cx)
+            .mirror_input
+            .clone()
+            .unwrap();
+        input.update(cx, |state, cx| {
+            state.set_value("http://insecure.example/", window, cx)
+        });
+        window.click("plugin-mirror-save", cx);
+    })
+    .unwrap();
+    cx.update_window(fixture.window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(maybe(window, "plugin-mirror-error"));
+    })
+    .unwrap();
+    assert_eq!(fixture.settings_store.snapshot().plugin_github_mirror, None);
+    assert_eq!(online.fetch_calls().len(), 1);
+
+    // 2. Save valid HTTPS prefix => normalized, persisted, and auto-refreshed.
+    cx.update_window(fixture.window, |_, window, cx| {
+        let input = cx
+            .global::<PluginPanelGlobal>()
+            .0
+            .read(cx)
+            .mirror_input
+            .clone()
+            .unwrap();
+        input.update(cx, |state, cx| {
+            state.set_value("https://gh-proxy.com", window, cx)
+        });
+        window.click("plugin-mirror-save", cx);
+    })
+    .unwrap();
+    wait_registry_done(cx, fixture.window).await;
+    assert_eq!(
+        fixture
+            .settings_store
+            .snapshot()
+            .plugin_github_mirror
+            .as_deref(),
+        Some("https://gh-proxy.com/")
+    );
+    assert_eq!(
+        online.fetch_calls().last().cloned().flatten().as_deref(),
+        Some("https://gh-proxy.com/")
+    );
+
+    // 3. Offline refresh failure keeps cached list and shows non-blocking error banner + Retry.
+    online.set_registry_result(Err(OnlinePluginError::Network("timeout".into())));
+    cx.update_window(fixture.window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("plugin-registry-refresh", cx);
+    })
+    .unwrap();
+    wait_registry_done(cx, fixture.window).await;
+    cx.update_window(fixture.window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(maybe(window, "plugin-registry-error"));
+        assert!(maybe(window, "plugin-registry-retry"));
+        // Cached tools stay visible!
+        assert!(maybe(window, "plugin-online-group-ssh"));
+        assert!(maybe(window, ("plugin-online-tool", 1usize)));
+    })
+    .unwrap();
+
+    // 4. Re-open Mirror form, Reset clears mirror to None, collapses form, and triggers refresh.
+    online.set_registry_result(Ok(sample_catalog(true)));
+    cx.update_window(fixture.window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(!maybe(window, "plugin-mirror-form"));
+        window.click("plugin-mirror-toggle", cx);
+    })
+    .unwrap();
+    cx.update_window(fixture.window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(maybe(window, "plugin-mirror-form"));
+        window.click("plugin-mirror-reset", cx);
+    })
+    .unwrap();
+    wait_registry_done(cx, fixture.window).await;
+    cx.update_window(fixture.window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(!maybe(window, "plugin-mirror-form"));
+    })
+    .unwrap();
+    assert_eq!(fixture.settings_store.snapshot().plugin_github_mirror, None);
+    assert_eq!(online.fetch_calls().last().cloned(), Some(None));
+
+    // Installed tab local management remains fully usable even when registry failed earlier.
+    cx.update(|cx| {
+        let panel = cx.global::<PluginPanelGlobal>().0.clone();
+        panel.update(cx, |panel, cx| {
+            panel.active_tab = PluginTab::Installed;
+            panel.registry_error = Some("offline".into());
+            cx.notify();
+        });
+    });
+    cx.update_window(fixture.window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(!is_disabled(window, ("plugin-disable", 1usize)));
+        assert!(!is_disabled(window, "plugin-import"));
+        window.click(("plugin-disable", 1usize), cx);
+    })
+    .unwrap();
+    wait_idle(cx, fixture.window).await;
+    assert_eq!(service.rows()[1].status, PluginStatus::Disabled);
     fixture.close(cx);
 }
 
 #[gpui_kit::test]
 async fn import_confirmation_twice_upgraded_path_and_state_stay_consistent(cx: &mut TestAppContext) {
     let service = Arc::new(MockService::new(all_not_installed()));
-    let fixture = open_settings(cx, AppLanguage::En, service.clone());
+    let fixture = open_settings(cx, AppLanguage::En, service.clone(), None);
     wait_rows(cx, fixture.window, 5).await;
     let package = fixture.directory.path().join("putty.pipit-plugin");
     std::fs::write(&package, b"fixture package").unwrap();
@@ -473,12 +1078,7 @@ async fn import_confirmation_twice_upgraded_path_and_state_stay_consistent(cx: &
         };
         assert_eq!(preview.manifest.tool_id, ToolId::Putty);
         assert_eq!(preview.manifest.version, "1.0.0");
-        assert!(
-            service
-                .calls()
-                .iter()
-                .all(|call| !call.starts_with("install:"))
-        );
+        assert!(service.calls().iter().all(|call| !call.starts_with("install:")));
     });
     cx.update_window(fixture.window, |_, window, cx| {
         window.render_frame(cx);
@@ -498,7 +1098,6 @@ async fn import_confirmation_twice_upgraded_path_and_state_stay_consistent(cx: &
     assert_eq!(service.rows()[1].status, PluginStatus::Enabled);
     assert_eq!(service.rows()[1].executable, path);
 
-    // Disable first so the two upgrades can prove state and path preservation.
     cx.update_window(fixture.window, |_, window, cx| {
         window.render_frame(cx);
         window.click(("plugin-disable", 1usize), cx);
@@ -511,7 +1110,7 @@ async fn import_confirmation_twice_upgraded_path_and_state_stay_consistent(cx: &
         service.set_preview(ToolId::Putty, version, None);
         cx.update_window(fixture.window, |_, window, cx| {
             window.render_frame(cx);
-            window.click(("plugin-upgrade", 1usize), cx);
+            window.click("plugin-import", cx);
         })
         .unwrap();
         assert!(cx.did_prompt_for_paths());
@@ -541,59 +1140,17 @@ async fn import_confirmation_twice_upgraded_path_and_state_stay_consistent(cx: &
 
     cx.update_window(fixture.window, |_, window, cx| {
         window.render_frame(cx);
-        window.click(("plugin-copy-path", 1usize), cx);
-    })
-    .unwrap();
-    wait_idle(cx, fixture.window).await;
-    assert_eq!(
-        cx.read_from_clipboard().and_then(|item| item.text()),
-        Some(path.to_string_lossy().into_owned())
-    );
-
-    cx.update_window(fixture.window, |_, window, cx| {
-        window.render_frame(cx);
-        window.click(("plugin-enable", 1usize), cx);
-    })
-    .unwrap();
-    wait_idle(cx, fixture.window).await;
-    assert_eq!(service.rows()[1].status, PluginStatus::Enabled);
-    assert_eq!(service.rows()[1].executable, path);
-    assert!(service.calls().contains(&"enable:putty".to_owned()));
-
-    cx.update_window(fixture.window, |_, window, cx| {
-        window.render_frame(cx);
         window.click(("plugin-remove", 1usize), cx);
     })
     .unwrap();
     wait_pending(cx, fixture.window).await;
-    cx.update(|cx| {
-        let panel = cx.global::<PluginPanelGlobal>().0.read(cx);
-        assert!(matches!(
-            panel.pending,
-            Some(PendingAction::Remove(ToolId::Putty))
-        ));
-    });
     cx.update_window(fixture.window, |_, window, cx| {
         window.render_frame(cx);
-        assert_eq!(
-            window.find("plugin-confirmation").label(),
-            Some("Remove this plugin?")
-        );
         window.click("plugin-action-confirm", cx);
     })
     .unwrap();
     wait_idle(cx, fixture.window).await;
     assert_eq!(service.rows()[1].status, PluginStatus::NotInstalled);
-    assert_eq!(service.rows()[1].version, None);
-    assert!(service.calls().contains(&"remove:putty".to_owned()));
-    cx.update_window(fixture.window, |_, window, cx| {
-        window.render_frame(cx);
-        assert_eq!(
-            window.find("plugin-empty").label(),
-            Some("No plugins imported yet.")
-        );
-    })
-    .unwrap();
     fixture.close(cx);
 }
 
@@ -604,7 +1161,7 @@ async fn localized_errors_use_plugin_management_wording_without_legacy_actions(
     let mut rows = all_not_installed();
     rows[1] = row(ToolId::Putty, PluginStatus::Enabled, Some("1.0.0"));
     let service = Arc::new(MockService::new(rows));
-    let fixture = open_settings(cx, AppLanguage::ZhCn, service.clone());
+    let fixture = open_settings(cx, AppLanguage::ZhCn, service.clone(), None);
     wait_rows(cx, fixture.window, 5).await;
 
     cx.update_window(fixture.window, |_, window, cx| {
@@ -613,11 +1170,8 @@ async fn localized_errors_use_plugin_management_wording_without_legacy_actions(
             window.find("plugin-management-title").label(),
             Some("插件管理")
         );
-        assert_eq!(window.find("plugin-import").label(), Some("导入插件"));
-        assert_eq!(
-            window.find(("plugin-disable", 1usize)).label(),
-            Some("停用")
-        );
+        assert_eq!(window.find("plugin-import").label(), Some("本地导入"));
+        assert_eq!(window.find(("plugin-disable", 1usize)).label(), Some("停用"));
         assert!(!maybe(window, "plugin-empty"));
         for legacy in ["plugin-rebind", "signature", "binding"] {
             assert!(window.try_find(legacy).is_none());

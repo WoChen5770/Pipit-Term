@@ -224,7 +224,7 @@ impl AppShell {
             .border_color(palette.border_hairline)
             .child(nav_item(
                 "rail-hosts",
-                Icon::new(IconName::LayoutDashboard),
+                Icon::new(LucideIcon::Server),
                 tr(lang, "Hosts", "主机"),
                 None,
                 hosts_active,

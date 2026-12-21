@@ -1221,6 +1221,14 @@ impl SettingsWindow {
         if initial_section == SettingsSection::Ai {
             win.refresh_ai_audit_silently();
         }
+        if initial_section == SettingsSection::ExternalTools {
+            let panel = external_plugins::ExternalPluginsPanel::get_or_init(
+                win.settings_store.clone(),
+                win.tokio_handle.clone(),
+                cx,
+            );
+            panel.update(cx, |panel, cx| panel.on_panel_opened(cx));
+        }
         win
     }
 
@@ -1286,6 +1294,14 @@ impl SettingsWindow {
         self.setting_scroll.set_offset(point(px(0.0), px(0.0)));
         if section == SettingsSection::Ai {
             self.refresh_ai_audit_silently();
+        }
+        if section == SettingsSection::ExternalTools {
+            let panel = external_plugins::ExternalPluginsPanel::get_or_init(
+                self.settings_store.clone(),
+                self.tokio_handle.clone(),
+                cx,
+            );
+            panel.update(cx, |panel, cx| panel.on_panel_opened(cx));
         }
         cx.notify();
     }

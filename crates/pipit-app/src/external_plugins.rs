@@ -1126,7 +1126,7 @@ impl pipit_core::external_plugin_service::ExternalPluginService for PluginManage
     }
 }
 
-fn service_error(error: PluginError) -> pipit_core::external_plugin_service::PluginError {
+pub(crate) fn service_error(error: PluginError) -> pipit_core::external_plugin_service::PluginError {
     use pipit_core::external_plugin_service::PluginError as Error;
     match error {
         PluginError::InvalidPackage => Error::InvalidPackage,

@@ -750,6 +750,8 @@ pub struct AppSettings {
     pub cloud_sync_scope: crate::cloud::CloudSyncScope,
     pub update_auto_check: bool,
     pub update_prefer_mirror: bool,
+    #[serde(default)]
+    pub plugin_github_mirror: Option<String>,
     // Active resolved terminal palette
     pub palette: TerminalPalette,
 }
@@ -825,6 +827,7 @@ impl Default for AppSettings {
             cloud_sync_scope: crate::cloud::CloudSyncScope::default(),
             update_auto_check: false,
             update_prefer_mirror: false,
+            plugin_github_mirror: None,
             palette: TerminalPalette::default(),
         }
     }
@@ -1004,6 +1007,12 @@ fn sanitize_settings(settings: &mut AppSettings) {
         settings.session_history.recording_max_mib.clamp(64, 65_536);
     settings.cloud_auto_sync.interval_secs =
         settings.cloud_auto_sync.interval_secs.clamp(60, 86_400);
+    settings.plugin_github_mirror = settings
+        .plugin_github_mirror
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned);
 }
 
 impl SettingsStore {
@@ -1594,6 +1603,39 @@ mod tests {
             resolved_language_from_win32_lang_id(0x0411),
             ResolvedLanguage::En
         ); // ja-JP
+    }
+
+    #[test]
+    fn plugin_github_mirror_defaults_none_persists_and_sanitizes() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("plugin_mirror_settings.json");
+
+        // Legacy JSON without field defaults to None.
+        std::fs::write(&path, r#"{"font_size":14.0}"#).unwrap();
+        let store = SettingsStore::open(&path);
+        assert_eq!(store.snapshot().plugin_github_mirror, None);
+
+        // Persist valid mirror URL with surrounding whitespace trimmed.
+        store
+            .update(|s| s.plugin_github_mirror = Some("  https://gh-proxy.com/  ".into()))
+            .unwrap();
+        assert_eq!(
+            SettingsStore::open(&path).snapshot().plugin_github_mirror.as_deref(),
+            Some("https://gh-proxy.com/")
+        );
+
+        // Whitespace-only sanitizes to None.
+        store
+            .update(|s| s.plugin_github_mirror = Some("   ".into()))
+            .unwrap();
+        assert_eq!(SettingsStore::open(&path).snapshot().plugin_github_mirror, None);
+
+        // Reset restores None.
+        store
+            .update(|s| s.plugin_github_mirror = Some("https://mirror.example/registry.json".into()))
+            .unwrap();
+        store.reset_defaults().unwrap();
+        assert_eq!(SettingsStore::open(&path).snapshot().plugin_github_mirror, None);
     }
 
     #[test]

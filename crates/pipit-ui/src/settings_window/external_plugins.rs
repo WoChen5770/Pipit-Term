@@ -1,13 +1,15 @@
-//! Explicitly confirmed installation and lifecycle management for external tool
-//! plugins.
+//! Dual-tab Plugin Management panel with local `.pipit-plugin` import, online
+//! GitHub registry browsing, custom mirror configuration, and unlimited
+//! concurrent verified installations.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use gpui_kit::base::Disableable;
+use gpui_kit::base::{Disableable, Popover};
 use gpui_kit::component::button::ButtonVariants;
-use pipit_ui_controls::Button;
+use gpui_kit::component::input::InputState;
 use gpui_kit::component::{Icon, IconName, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -15,25 +17,37 @@ use pipit_core::external_plugin_service::{
     ExternalPluginService, PluginError, PluginInfo, PluginPreview, PluginStatus,
 };
 use pipit_core::external_tools::{ToolId, ToolProtocol};
+use pipit_core::online_plugin_registry::{
+    OnlineInstallPhase, OnlineInstallProgress, OnlineInstallRequest, OnlinePluginCatalog,
+    OnlinePluginEntry, OnlinePluginError, OnlinePluginService, OnlinePluginTarget,
+    OnlineUpdateStatus, current_platform_target, format_bytes, normalize_mirror_input,
+};
 use pipit_core::{ResolvedLanguage, SettingsStore};
+use pipit_ui_controls::Button;
 use tokio::runtime::Handle;
+use tokio_util::sync::CancellationToken;
 
 use super::icons::SettingsIcon;
+use super::settings_input;
 use crate::actions::ui_mono_font;
 use crate::design_tokens::{SPACE_1, SPACE_2, SPACE_3, SPACE_4};
 use crate::i18n::tr;
 use crate::ui_kit::{
-    StatusChip, inset_group_card, inset_group_divider, setting_group_title, status_chip,
-    truncate_text,
+    ProgressTone, StatusChip, inset_group_card, progress_bar, segmented_option, segmented_shell,
+    setting_group_title, status_chip, surface_card, truncate_text,
 };
 use crate::ui_theme::UiSemanticPalette;
 
 /// Matches `PANE_MAX_WIDTH_PX` in `panes.rs` and the content column width in `mod.rs`.
 const PANE_MAX_WIDTH_PX: f32 = 760.0;
+const PLUGIN_CARD_WIDTH_PX: f32 = 180.0;
 const COPY_FEEDBACK_MS: u64 = 2_000;
 
 struct PluginServiceGlobal(Arc<dyn ExternalPluginService>);
 impl Global for PluginServiceGlobal {}
+
+struct OnlinePluginServiceGlobal(Arc<dyn OnlinePluginService>);
+impl Global for OnlinePluginServiceGlobal {}
 
 struct PluginPanelGlobal(Entity<ExternalPluginsPanel>);
 impl Global for PluginPanelGlobal {}
@@ -46,9 +60,27 @@ pub fn register_external_plugin_service(service: Arc<dyn ExternalPluginService>,
     {
         panel.update(cx, |panel, cx| {
             panel.service = Some(service);
-            panel.refresh(cx);
+            panel.refresh_local(cx);
         });
     }
+}
+
+pub fn register_online_plugin_service(service: Arc<dyn OnlinePluginService>, cx: &mut App) {
+    cx.set_global(OnlinePluginServiceGlobal(service.clone()));
+    if let Some(panel) = cx
+        .try_global::<PluginPanelGlobal>()
+        .map(|global| global.0.clone())
+    {
+        panel.update(cx, |panel, _cx| {
+            panel.online_service = Some(service);
+        });
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PluginTab {
+    Installed,
+    Online,
 }
 
 enum PendingAction {
@@ -56,14 +88,48 @@ enum PendingAction {
     Remove(ToolId),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ToolTaskPhase {
+    Downloading {
+        downloaded: u64,
+        total: Option<u64>,
+        percent: Option<u8>,
+    },
+    Verifying,
+    Installing,
+    LocalMutation,
+}
+
+struct ToolTaskState {
+    phase: ToolTaskPhase,
+    cancel: Option<CancellationToken>,
+}
+
+enum InstallEvent {
+    Progress(OnlineInstallProgress),
+    Finished(Result<Vec<PluginInfo>, OnlinePluginError>),
+}
+
 pub(crate) struct ExternalPluginsPanel {
     settings: Arc<SettingsStore>,
     runtime: Handle,
     service: Option<Arc<dyn ExternalPluginService>>,
+    online_service: Option<Arc<dyn OnlinePluginService>>,
+    active_tab: PluginTab,
     rows: Vec<PluginInfo>,
     pending: Option<PendingAction>,
-    busy: bool,
+    local_import_busy: bool,
+    local_list_loading: bool,
     error: Option<PluginError>,
+    registry_loading: bool,
+    registry_cache: Option<OnlinePluginCatalog>,
+    registry_error: Option<String>,
+    tool_tasks: HashMap<ToolId, ToolTaskState>,
+    tool_errors: HashMap<ToolId, String>,
+    mirror_input: Option<Entity<InputState>>,
+    mirror_editor_open: bool,
+    mirror_error: Option<String>,
+    platform_target: String,
     copied_tool: Option<ToolId>,
     copy_generation: u64,
 }
@@ -76,19 +142,34 @@ impl ExternalPluginsPanel {
         let service = cx
             .try_global::<PluginServiceGlobal>()
             .map(|global| global.0.clone());
+        let online_service = cx
+            .try_global::<OnlinePluginServiceGlobal>()
+            .map(|global| global.0.clone());
         let panel = cx.new(|_| Self {
             settings,
             runtime,
             service,
+            online_service,
+            active_tab: PluginTab::Installed,
             rows: Vec::new(),
             pending: None,
-            busy: false,
+            local_import_busy: false,
+            local_list_loading: false,
             error: None,
+            registry_loading: false,
+            registry_cache: None,
+            registry_error: None,
+            tool_tasks: HashMap::new(),
+            tool_errors: HashMap::new(),
+            mirror_input: None,
+            mirror_editor_open: false,
+            mirror_error: None,
+            platform_target: current_platform_target(),
             copied_tool: None,
             copy_generation: 0,
         });
         cx.set_global(PluginPanelGlobal(panel.clone()));
-        panel.update(cx, |panel, cx| panel.refresh(cx));
+        panel.update(cx, |panel, cx| panel.refresh_local(cx));
     }
 
     pub fn get_or_init(
@@ -100,13 +181,287 @@ impl ExternalPluginsPanel {
         cx.global::<PluginPanelGlobal>().0.clone()
     }
 
-    fn work<T: Send + 'static>(
+    /// Called whenever Plugin Management becomes active (initial open or section switch).
+    /// Silently refreshes the online registry without blocking local management.
+    pub(crate) fn on_panel_opened(&mut self, cx: &mut Context<Self>) {
+        self.mirror_editor_open = false;
+        self.mirror_error = None;
+        if self.online_service.is_some() && !self.registry_loading {
+            self.fetch_registry(cx);
+        }
+    }
+
+    fn ensure_mirror_input(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<InputState> {
+        if let Some(input) = &self.mirror_input {
+            return input.clone();
+        }
+        let current = self
+            .settings
+            .snapshot()
+            .plugin_github_mirror
+            .clone()
+            .unwrap_or_default();
+        let input = cx.new(|cx| {
+            let mut state = InputState::new(window, cx)
+                .placeholder("https://gh-proxy.com/ or https://.../registry.json");
+            if !current.is_empty() {
+                state.set_value(current, window, cx);
+            }
+            state
+        });
+        self.mirror_input = Some(input.clone());
+        input
+    }
+
+    fn refresh_local(&mut self, cx: &mut Context<Self>) {
+        if self.local_list_loading {
+            return;
+        }
+        let Some(service) = self.service.clone() else {
+            return;
+        };
+        self.local_list_loading = true;
+        let task = self.runtime.spawn_blocking(move || service.list());
+        cx.spawn(async move |panel, cx| {
+            let result = task.await;
+            let _ = panel.update(cx, |panel, cx| {
+                panel.local_list_loading = false;
+                if let Ok(rows) = result {
+                    panel.rows = rows;
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn fetch_registry(&mut self, cx: &mut Context<Self>) {
+        if self.registry_loading {
+            return;
+        }
+        let Some(online_service) = self.online_service.clone() else {
+            return;
+        };
+        let mirror = self.settings.snapshot().plugin_github_mirror.clone();
+        let lang = self.settings.snapshot().language.resolve();
+        self.registry_loading = true;
+        self.registry_error = None;
+        let task = self
+            .runtime
+            .spawn(async move { online_service.fetch_registry(mirror).await });
+        cx.spawn(async move |panel, cx| {
+            let result = task
+                .await
+                .unwrap_or_else(|err| Err(OnlinePluginError::Network(err.to_string())));
+            let _ = panel.update(cx, |panel, cx| {
+                panel.registry_loading = false;
+                match result {
+                    Ok(catalog) => {
+                        panel.registry_cache = Some(catalog);
+                        panel.registry_error = None;
+                    }
+                    Err(err) => {
+                        panel.registry_error = Some(online_error_label(&err, lang));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn save_mirror(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let lang = self.settings.snapshot().language.resolve();
+        let raw = self
+            .mirror_input
+            .as_ref()
+            .map(|input| input.read(cx).value().to_string())
+            .unwrap_or_default();
+        match normalize_mirror_input(&raw) {
+            Ok(normalized) => {
+                if let Err(err) = self.settings.update(|settings| {
+                    settings.plugin_github_mirror = normalized.clone();
+                }) {
+                    self.mirror_error = Some(err.to_string());
+                    cx.notify();
+                    return;
+                }
+                self.mirror_error = None;
+                self.mirror_editor_open = false;
+                if let Some(input) = &self.mirror_input {
+                    let display = normalized.unwrap_or_default();
+                    input.update(cx, |state, cx| state.set_value(display, window, cx));
+                }
+                self.fetch_registry(cx);
+            }
+            Err(err) => {
+                self.mirror_error = Some(online_error_label(&err, lang));
+                cx.notify();
+            }
+        }
+    }
+
+    fn reset_mirror(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Err(err) = self.settings.update(|settings| {
+            settings.plugin_github_mirror = None;
+        }) {
+            self.mirror_error = Some(err.to_string());
+            cx.notify();
+            return;
+        }
+        self.mirror_error = None;
+        self.mirror_editor_open = false;
+        if let Some(input) = &self.mirror_input {
+            input.update(cx, |state, cx| state.set_value("", window, cx));
+        }
+        self.fetch_registry(cx);
+    }
+
+    fn start_online_install(
+        &mut self,
+        tool: ToolId,
+        expected_version: String,
+        target: OnlinePluginTarget,
+        cx: &mut Context<Self>,
+    ) {
+        if self.tool_tasks.contains_key(&tool) {
+            return;
+        }
+        let lang = self.settings.snapshot().language.resolve();
+        let Some(online_service) = self.online_service.clone() else {
+            self.tool_errors.insert(
+                tool,
+                tr(
+                    lang,
+                    "Online plugin service is unavailable.",
+                    "在线插件服务不可用。",
+                )
+                .to_owned(),
+            );
+            cx.notify();
+            return;
+        };
+        let local_service = self.service.clone();
+        let mirror = self.settings.snapshot().plugin_github_mirror.clone();
+        let cancel = CancellationToken::new();
+        let total = (target.size > 0).then_some(target.size);
+
+        self.tool_errors.remove(&tool);
+        self.tool_tasks.insert(
+            tool,
+            ToolTaskState {
+                phase: ToolTaskPhase::Downloading {
+                    downloaded: 0,
+                    total,
+                    percent: total.map(|_| 0),
+                },
+                cancel: Some(cancel.clone()),
+            },
+        );
+
+        let (tx, rx) = async_channel::unbounded::<InstallEvent>();
+        let tx_progress = tx.clone();
+        let on_progress = Arc::new(move |progress: OnlineInstallProgress| {
+            let _ = tx_progress.try_send(InstallEvent::Progress(progress));
+        });
+
+        let request = OnlineInstallRequest {
+            tool,
+            expected_version,
+            target,
+            mirror,
+        };
+
+        self.runtime.spawn(async move {
+            let outcome = online_service
+                .install_online(request, on_progress, cancel)
+                .await;
+            let final_event = match outcome {
+                Ok(()) => {
+                    let rows = if let Some(svc) = local_service {
+                        tokio::task::spawn_blocking(move || svc.list())
+                            .await
+                            .unwrap_or_default()
+                    } else {
+                        Vec::new()
+                    };
+                    InstallEvent::Finished(Ok(rows))
+                }
+                Err(err) => InstallEvent::Finished(Err(err)),
+            };
+            let _ = tx.send(final_event).await;
+        });
+
+        cx.spawn(async move |panel, cx| {
+            while let Ok(event) = rx.recv().await {
+                let alive = panel.update(cx, |panel, cx| {
+                    match event {
+                        InstallEvent::Progress(progress) => {
+                            if let Some(task) = panel.tool_tasks.get_mut(&tool) {
+                                task.phase = match progress.phase {
+                                    OnlineInstallPhase::Downloading => ToolTaskPhase::Downloading {
+                                        downloaded: progress.downloaded_bytes,
+                                        total: progress.total_bytes,
+                                        percent: progress.percent,
+                                    },
+                                    OnlineInstallPhase::Verifying => ToolTaskPhase::Verifying,
+                                    OnlineInstallPhase::Installing => ToolTaskPhase::Installing,
+                                };
+                            }
+                        }
+                        InstallEvent::Finished(Ok(rows)) => {
+                            panel.tool_tasks.remove(&tool);
+                            panel.tool_errors.remove(&tool);
+                            if !rows.is_empty() || panel.service.is_none() {
+                                panel.rows = rows;
+                            }
+                        }
+                        InstallEvent::Finished(Err(OnlinePluginError::Cancelled)) => {
+                            panel.tool_tasks.remove(&tool);
+                        }
+                        InstallEvent::Finished(Err(err)) => {
+                            panel.tool_tasks.remove(&tool);
+                            let lang = panel.settings.snapshot().language.resolve();
+                            panel
+                                .tool_errors
+                                .insert(tool, online_error_label(&err, lang));
+                        }
+                    }
+                    cx.notify();
+                });
+                if alive.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn cancel_tool_task(&mut self, tool: ToolId, cx: &mut Context<Self>) {
+        if let Some(token) = self
+            .tool_tasks
+            .get(&tool)
+            .and_then(|task| task.cancel.as_ref())
+        {
+            token.cancel();
+            cx.notify();
+        }
+    }
+
+    fn run_local_import_work<T: Send + 'static>(
         &mut self,
         job: impl FnOnce(Arc<dyn ExternalPluginService>) -> Result<T, PluginError> + Send + 'static,
         done: impl FnOnce(&mut Self, T, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,
     ) {
-        if self.busy {
+        if self.local_import_busy {
             return;
         }
         let Some(service) = self.service.clone() else {
@@ -114,13 +469,13 @@ impl ExternalPluginsPanel {
             cx.notify();
             return;
         };
-        self.busy = true;
+        self.local_import_busy = true;
         self.error = None;
         let task = self.runtime.spawn_blocking(move || job(service));
         cx.spawn(async move |panel, cx| {
             let result = task.await.unwrap_or(Err(PluginError::Io));
             let _ = panel.update(cx, |panel, cx| {
-                panel.busy = false;
+                panel.local_import_busy = false;
                 match result {
                     Ok(value) => done(panel, value, cx),
                     Err(error) => panel.error = Some(error),
@@ -132,18 +487,48 @@ impl ExternalPluginsPanel {
         cx.notify();
     }
 
-    fn refresh(&mut self, cx: &mut Context<Self>) {
-        if self.service.is_some() {
-            self.work(
-                |service| Ok(service.list()),
-                |panel, rows, _| panel.rows = rows,
-                cx,
-            );
+    fn run_tool_local_work<T: Send + 'static>(
+        &mut self,
+        tool: ToolId,
+        job: impl FnOnce(Arc<dyn ExternalPluginService>) -> Result<T, PluginError> + Send + 'static,
+        done: impl FnOnce(&mut Self, T, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        if self.tool_tasks.contains_key(&tool) {
+            return;
         }
+        let Some(service) = self.service.clone() else {
+            self.error = Some(PluginError::Io);
+            cx.notify();
+            return;
+        };
+        self.error = None;
+        self.tool_errors.remove(&tool);
+        self.tool_tasks.insert(
+            tool,
+            ToolTaskState {
+                phase: ToolTaskPhase::LocalMutation,
+                cancel: None,
+            },
+        );
+        let task = self.runtime.spawn_blocking(move || job(service));
+        cx.spawn(async move |panel, cx| {
+            let result = task.await.unwrap_or(Err(PluginError::Io));
+            let _ = panel.update(cx, |panel, cx| {
+                panel.tool_tasks.remove(&tool);
+                match result {
+                    Ok(value) => done(panel, value, cx),
+                    Err(error) => panel.error = Some(error),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
     }
 
     fn load_preview(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        self.work(
+        self.run_local_import_work(
             move |service| service.preview_package(&path),
             |panel, preview, _| {
                 panel.pending = Some(PendingAction::Import(preview));
@@ -153,7 +538,7 @@ impl ExternalPluginsPanel {
     }
 
     fn choose_package(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.busy {
+        if self.local_import_busy {
             return;
         }
         let choice = cx.prompt_for_paths(PathPromptOptions {
@@ -185,27 +570,37 @@ impl ExternalPluginsPanel {
     }
 
     fn confirm(&mut self, cx: &mut Context<Self>) {
-        if self.busy {
-            return;
-        }
         let Some(action) = self.pending.take() else {
             return;
         };
-        self.work(
-            move |service| {
-                match action {
-                    PendingAction::Import(preview) => service.install(&preview)?,
-                    PendingAction::Remove(tool) => service.remove(tool)?,
-                }
-                Ok(service.list())
-            },
-            |panel, rows, _| panel.rows = rows,
-            cx,
-        );
+        match action {
+            PendingAction::Import(preview) => {
+                self.run_local_import_work(
+                    move |service| {
+                        service.install(&preview)?;
+                        Ok(service.list())
+                    },
+                    |panel, rows, _| panel.rows = rows,
+                    cx,
+                );
+            }
+            PendingAction::Remove(tool) => {
+                self.run_tool_local_work(
+                    tool,
+                    move |service| {
+                        service.remove(tool)?;
+                        Ok(service.list())
+                    },
+                    |panel, rows, _| panel.rows = rows,
+                    cx,
+                );
+            }
+        }
     }
 
     fn set_enabled(&mut self, tool: ToolId, enabled: bool, cx: &mut Context<Self>) {
-        self.work(
+        self.run_tool_local_work(
+            tool,
             move |service| {
                 service.set_enabled(tool, enabled)?;
                 Ok(service.list())
@@ -216,7 +611,8 @@ impl ExternalPluginsPanel {
     }
 
     fn use_path(&mut self, tool: ToolId, reveal: bool, cx: &mut Context<Self>) {
-        self.work(
+        self.run_tool_local_work(
+            tool,
             move |service| service.usable_path(tool),
             move |panel, path, cx| {
                 if reveal {
@@ -243,6 +639,21 @@ impl ExternalPluginsPanel {
             },
             cx,
         );
+    }
+
+    fn online_status_for(&self, tool: ToolId) -> Option<OnlineUpdateStatus> {
+        let catalog = self.registry_cache.as_ref()?;
+        let local = self.rows.iter().find(|row| row.tool == tool);
+        Some(catalog.status_for(tool, local, &self.platform_target))
+    }
+
+    fn online_entry_and_target(
+        &self,
+        tool: ToolId,
+    ) -> Option<(OnlinePluginEntry, OnlinePluginTarget)> {
+        let entry = self.registry_cache.as_ref()?.entry(tool)?.clone();
+        let target = entry.target_for(&self.platform_target)?.clone();
+        Some((entry, target))
     }
 
     fn render_detail_row(
@@ -282,6 +693,10 @@ impl ExternalPluginsPanel {
     ) -> Option<AnyElement> {
         let action = self.pending.as_ref()?;
         let is_remove = matches!(action, PendingAction::Remove(_));
+        let confirm_busy = match action {
+            PendingAction::Import(_) => self.local_import_busy,
+            PendingAction::Remove(tool) => self.tool_tasks.contains_key(tool),
+        };
         let (title, button, details) = match action {
             PendingAction::Import(preview) => (
                 tr(lang, "Import or upgrade this plugin?", "导入或升级此插件？"),
@@ -363,9 +778,9 @@ impl ExternalPluginsPanel {
         };
         let confirm_button = Button::new("plugin-action-confirm")
             .small()
-            .loading(self.busy)
+            .loading(confirm_busy)
             .label(button)
-            .disabled(self.busy);
+            .disabled(confirm_busy);
         let confirm_button = if is_remove {
             confirm_button.danger()
         } else {
@@ -408,7 +823,7 @@ impl ExternalPluginsPanel {
                                 .small()
                                 .ghost()
                                 .label(tr(lang, "Cancel", "取消"))
-                                .disabled(self.busy)
+                                .disabled(confirm_busy)
                                 .on_click(cx.listener(|panel, _, _, cx| {
                                     panel.pending = None;
                                     cx.notify();
@@ -420,7 +835,176 @@ impl ExternalPluginsPanel {
         )
     }
 
-    fn render_tool(
+    fn render_tool_progress(
+        &self,
+        tool: ToolId,
+        index: usize,
+        task: &ToolTaskState,
+        cancel_id: &'static str,
+        progress_id: &'static str,
+        lang: ResolvedLanguage,
+        palette: &UiSemanticPalette,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let (fraction, label, can_cancel) = match task.phase {
+            ToolTaskPhase::Downloading {
+                downloaded,
+                total,
+                percent,
+            } => {
+                let pct_text = match percent {
+                    Some(pct) => format!("{pct}%"),
+                    None => format_bytes(downloaded),
+                };
+                let frac = percent.map(|p| p as f32 / 100.0).unwrap_or(0.0);
+                let detail = match total {
+                    Some(t) if t > 0 => format!(
+                        "{} {pct_text} ({} / {})",
+                        tr(lang, "Downloading", "下载中"),
+                        format_bytes(downloaded),
+                        format_bytes(t)
+                    ),
+                    _ => format!("{} {pct_text}", tr(lang, "Downloading", "下载中")),
+                };
+                (frac, detail, task.cancel.is_some())
+            }
+            ToolTaskPhase::Verifying => (
+                1.0,
+                tr(lang, "Verifying…", "正在校验…").to_owned(),
+                task.cancel.is_some(),
+            ),
+            ToolTaskPhase::Installing => (
+                1.0,
+                tr(lang, "Installing…", "正在安装…").to_owned(),
+                false,
+            ),
+            ToolTaskPhase::LocalMutation => return None,
+        };
+        Some(
+            h_flex()
+                .id((progress_id, index))
+                .role(Role::Status)
+                .aria_label(label.clone())
+                .test_support()
+                .w_full()
+                .min_w_0()
+                .items_center()
+                .gap(px(SPACE_2))
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap(px(4.0))
+                        .child(progress_bar(fraction, ProgressTone::Default, palette))
+                        .child(
+                            div()
+                                .text_size(palette.font_micro())
+                                .font_family(ui_mono_font())
+                                .text_color(palette.text_secondary)
+                                .child(label),
+                        ),
+                )
+                .when(can_cancel, |row| {
+                    row.child(
+                        Button::new((cancel_id, index))
+                            .small()
+                            .ghost()
+                            .label(tr(lang, "Cancel", "取消"))
+                            .on_click(cx.listener(move |panel, _, _, cx| {
+                                panel.cancel_tool_task(tool, cx);
+                            })),
+                    )
+                })
+                .into_any_element(),
+        )
+    }
+
+    fn render_tool_error(
+        &self,
+        tool: ToolId,
+        index: usize,
+        error_text: &str,
+        error_id: &'static str,
+        retry_id: &'static str,
+        dismiss_id: &'static str,
+        lang: ResolvedLanguage,
+        palette: &UiSemanticPalette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let retry_payload = self.online_entry_and_target(tool);
+        v_flex()
+            .id((error_id, index))
+            .role(Role::Status)
+            .aria_label(error_text.to_owned())
+            .test_support()
+            .w_full()
+            .min_w_0()
+            .gap(px(SPACE_1))
+            .px(px(SPACE_2))
+            .py(px(6.0))
+            .rounded(palette.radius_control())
+            .bg(palette.danger_bg)
+            .border_1()
+            .border_color(palette.danger_dot.opacity(0.32))
+            .text_color(palette.danger_fg)
+            .child(
+                h_flex()
+                    .w_full()
+                    .min_w_0()
+                    .items_start()
+                    .gap(px(SPACE_2))
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .pt(px(1.0))
+                            .child(Icon::new(IconName::TriangleAlert).xsmall()),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(palette.font_caption())
+                            .child(error_text.to_owned()),
+                    ),
+            )
+            .child(
+                h_flex()
+                    .w_full()
+                    .justify_end()
+                    .gap(px(SPACE_1))
+                    .when_some(retry_payload, |row, (entry, target)| {
+                        let version = entry.version.clone();
+                        row.child(
+                            Button::new((retry_id, index))
+                                .small()
+                                .outline()
+                                .label(tr(lang, "Retry", "重试"))
+                                .disabled(self.tool_tasks.contains_key(&tool))
+                                .on_click(cx.listener(move |panel, _, _, cx| {
+                                    panel.start_online_install(
+                                        tool,
+                                        version.clone(),
+                                        target.clone(),
+                                        cx,
+                                    );
+                                })),
+                        )
+                    })
+                    .child(
+                        Button::new((dismiss_id, index))
+                            .small()
+                            .ghost()
+                            .label(tr(lang, "Dismiss", "关闭"))
+                            .on_click(cx.listener(move |panel, _, _, cx| {
+                                panel.tool_errors.remove(&tool);
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    fn render_installed_tool(
         &self,
         info: &PluginInfo,
         lang: ResolvedLanguage,
@@ -433,8 +1017,9 @@ impl ExternalPluginsPanel {
             .position(|entry| *entry == tool)
             .unwrap_or(0);
         let status = info.status;
+        let active_task = self.tool_tasks.get(&tool);
+        let tool_busy = active_task.is_some();
         let can_copy_or_reveal = matches!(status, PluginStatus::Enabled | PluginStatus::Disabled);
-        let can_replace = matches!(status, PluginStatus::Enabled | PluginStatus::Disabled);
         let can_disable = matches!(status, PluginStatus::Enabled | PluginStatus::InUse);
         let can_enable = status == PluginStatus::Disabled;
         let can_remove = status != PluginStatus::InUse;
@@ -446,7 +1031,67 @@ impl ExternalPluginsPanel {
             PluginStatus::InUse => StatusChip::Warn,
             PluginStatus::Missing => StatusChip::Error,
         };
-        v_flex()
+        let online_status = self.online_status_for(tool);
+        let online_payload = self.online_entry_and_target(tool);
+        let progress_el = active_task.and_then(|task| {
+            self.render_tool_progress(
+                tool,
+                index,
+                task,
+                "plugin-cancel",
+                "plugin-progress",
+                lang,
+                palette,
+                cx,
+            )
+        });
+        let inline_error = self.tool_errors.get(&tool).map(|err| {
+            self.render_tool_error(
+                tool,
+                index,
+                err,
+                "plugin-tool-error",
+                "plugin-tool-retry",
+                "plugin-tool-error-dismiss",
+                lang,
+                palette,
+                cx,
+            )
+        });
+
+        let online_action_button = match (&online_status, online_payload) {
+            (Some(OnlineUpdateStatus::UpdateAvailable { .. }), Some((entry, target)))
+                if status != PluginStatus::InUse =>
+            {
+                let ver = entry.version.clone();
+                Some(
+                    Button::new(("plugin-online-update", index))
+                        .small()
+                        .primary()
+                        .label(tr(lang, "Upgrade", "升级"))
+                        .disabled(tool_busy)
+                        .on_click(cx.listener(move |panel, _, _, cx| {
+                            panel.start_online_install(tool, ver.clone(), target.clone(), cx);
+                        })),
+                )
+            }
+            (Some(OnlineUpdateStatus::MissingNeedsReinstall { .. }), Some((entry, target))) => {
+                let ver = entry.version.clone();
+                Some(
+                    Button::new(("plugin-online-reinstall", index))
+                        .small()
+                        .primary()
+                        .label(tr(lang, "Reinstall", "重新安装"))
+                        .disabled(tool_busy)
+                        .on_click(cx.listener(move |panel, _, _, cx| {
+                            panel.start_online_install(tool, ver.clone(), target.clone(), cx);
+                        })),
+                )
+            }
+            _ => None,
+        };
+
+        surface_card(palette)
             .id(("plugin-tool", index))
             .role(Role::Group)
             .aria_label(format!(
@@ -455,21 +1100,19 @@ impl ExternalPluginsPanel {
                 status_label(status, lang)
             ))
             .test_support()
-            .w_full()
-            .min_w_0()
+            .flex_shrink_0()
+            .w(px(PLUGIN_CARD_WIDTH_PX))
+            .justify_between()
             .gap(px(SPACE_2))
-            .px(palette.style.inset_row_px())
-            .py(palette.style.inset_row_py())
+            .p(px(SPACE_2))
             .child(
-                h_flex()
+                v_flex()
                     .w_full()
                     .min_w_0()
-                    .items_center()
-                    .justify_between()
                     .gap(px(SPACE_2))
                     .child(
                         h_flex()
-                            .flex_1()
+                            .w_full()
                             .min_w_0()
                             .items_center()
                             .gap(px(SPACE_2))
@@ -480,9 +1123,20 @@ impl ExternalPluginsPanel {
                                     .text_color(palette.text_primary),
                             )
                             .child(
+                                status_chip(status_chip_label(status, lang), status_tone, palette)
+                                    .flex_shrink_0(),
+                            ),
+                    )
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .min_w_0()
+                            .items_center()
+                            .gap(px(SPACE_1))
+                            .child(
                                 div()
                                     .flex_shrink_0()
-                                    .px(px(6.0))
+                                    .px(px(5.0))
                                     .py(px(1.5))
                                     .rounded(palette.radius_badge())
                                     .bg(palette.bg_4)
@@ -492,112 +1146,91 @@ impl ExternalPluginsPanel {
                                     .text_size(palette.font_micro())
                                     .text_color(palette.text_secondary)
                                     .child(version.to_owned()),
+                            )
+                            .child(
+                                h_flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .items_center()
+                                    .px(px(6.0))
+                                    .py(px(4.0))
+                                    .rounded(palette.radius_control())
+                                    .bg(palette.bg_2)
+                                    .border_1()
+                                    .border_color(palette.border_hairline)
+                                    .child(
+                                        truncate_text(display_path(&info.executable))
+                                            .font_family(ui_mono_font())
+                                            .text_size(palette.font_micro())
+                                            .text_color(palette.text_muted),
+                                    ),
                             ),
                     )
-                    .child(status_chip(status_label(status, lang), status_tone, palette)),
-            )
-            .child(
-                h_flex()
-                    .w_full()
-                    .min_w_0()
-                    .items_center()
-                    .px(px(10.0))
-                    .py(px(6.0))
-                    .rounded(palette.radius_control())
-                    .bg(palette.bg_2)
-                    .border_1()
-                    .border_color(palette.border_hairline)
-                    .child(
-                        truncate_text(display_path(&info.executable))
-                            .font_family(ui_mono_font())
-                            .text_size(palette.font_caption())
-                            .text_color(palette.text_muted),
-                    ),
+                    .when_some(progress_el, |col, el| col.child(el))
+                    .when_some(inline_error, |col, el| col.child(el)),
             )
             .child(
                 h_flex()
                     .w_full()
                     .flex_wrap()
                     .items_center()
-                    .justify_between()
-                    .gap(px(SPACE_2))
+                    .gap(px(SPACE_1))
+                    .when_some(online_action_button, |row, btn| row.child(btn))
                     .child(
-                        h_flex()
-                            .flex_wrap()
-                            .gap(px(SPACE_2))
-                            .child(
-                                Button::new(("plugin-copy-path", index))
-                                    .small()
-                                    .outline()
-                                    .icon(if is_copied {
-                                        Icon::new(IconName::Check).xsmall()
-                                    } else {
-                                        Icon::new(IconName::Copy).xsmall()
-                                    })
-                                    .label(if is_copied {
-                                        tr(lang, "Copied", "已复制")
-                                    } else {
-                                        tr(lang, "Copy Path", "复制路径")
-                                    })
-                                    .disabled(self.busy || !can_copy_or_reveal)
-                                    .on_click(cx.listener(move |panel, _, _, cx| {
-                                        panel.use_path(tool, false, cx)
-                                    })),
-                            )
-                            .child(
-                                Button::new(("plugin-reveal", index))
-                                    .small()
-                                    .outline()
-                                    .label(tr(lang, "Reveal File", "定位文件"))
-                                    .disabled(self.busy || !can_copy_or_reveal)
-                                    .on_click(cx.listener(move |panel, _, _, cx| {
-                                        panel.use_path(tool, true, cx)
-                                    })),
-                            )
-                            .when(can_enable, |view| {
-                                view.child(
-                                    Button::new(("plugin-enable", index))
-                                        .small()
-                                        .outline()
-                                        .label(tr(lang, "Enable", "启用"))
-                                        .disabled(self.busy)
-                                        .on_click(cx.listener(move |panel, _, _, cx| {
-                                            panel.set_enabled(tool, true, cx)
-                                        })),
-                                )
+                        Button::new(("plugin-copy-path", index))
+                            .small()
+                            .outline()
+                            .label(if is_copied {
+                                tr(lang, "Copied", "已复制")
+                            } else {
+                                tr(lang, "Copy Path", "复制路径")
                             })
-                            .when(can_disable, |view| {
-                                view.child(
-                                    Button::new(("plugin-disable", index))
-                                        .small()
-                                        .outline()
-                                        .label(tr(lang, "Disable", "停用"))
-                                        .disabled(self.busy)
-                                        .on_click(cx.listener(move |panel, _, _, cx| {
-                                            panel.set_enabled(tool, false, cx)
-                                        })),
-                                )
-                            })
-                            .when(can_replace, |view| {
-                                view.child(
-                                    Button::new(("plugin-upgrade", index))
-                                        .small()
-                                        .outline()
-                                        .label(tr(lang, "Upgrade", "升级"))
-                                        .disabled(self.busy)
-                                        .on_click(cx.listener(|panel, _, window, cx| {
-                                            panel.choose_package(window, cx)
-                                        })),
-                                )
-                            }),
+                            .disabled(tool_busy || !can_copy_or_reveal)
+                            .on_click(cx.listener(move |panel, _, _, cx| {
+                                panel.use_path(tool, false, cx)
+                            })),
                     )
+                    .child(
+                        Button::new(("plugin-reveal", index))
+                            .small()
+                            .outline()
+                            .label(tr(lang, "Reveal File", "定位文件"))
+                            .disabled(tool_busy || !can_copy_or_reveal)
+                            .on_click(cx.listener(move |panel, _, _, cx| {
+                                panel.use_path(tool, true, cx)
+                            })),
+                    )
+                    .when(can_enable, |view| {
+                        view.child(
+                            Button::new(("plugin-enable", index))
+                                .small()
+                                .outline()
+                                .label(tr(lang, "Enable", "启用"))
+                                .disabled(tool_busy)
+                                .on_click(cx.listener(move |panel, _, _, cx| {
+                                    panel.set_enabled(tool, true, cx)
+                                })),
+                        )
+                    })
+                    .when(can_disable, |view| {
+                        view.child(
+                            Button::new(("plugin-disable", index))
+                                .small()
+                                .outline()
+                                .label(tr(lang, "Disable", "停用"))
+                                .disabled(tool_busy)
+                                .on_click(cx.listener(move |panel, _, _, cx| {
+                                    panel.set_enabled(tool, false, cx)
+                                })),
+                        )
+                    })
                     .when(can_remove, |view| {
                         view.child(
                             Button::new(("plugin-remove", index))
                                 .small()
                                 .danger()
                                 .label(tr(lang, "Remove", "移除"))
-                                .disabled(self.busy)
+                                .disabled(tool_busy)
                                 .on_click(cx.listener(move |panel, _, _, cx| {
                                     panel.pending = Some(PendingAction::Remove(tool));
                                     cx.notify();
@@ -607,150 +1240,15 @@ impl ExternalPluginsPanel {
             )
             .into_any_element()
     }
-}
 
-fn display_path(path: &Path) -> String {
-    let raw = path.to_string_lossy();
-    raw.strip_prefix(r"\\?\").unwrap_or(&raw).to_owned()
-}
+    fn render_installed_tab(
+        &self,
+        lang: ResolvedLanguage,
+        palette: &UiSemanticPalette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let mut view = v_flex().w_full().min_w_0().gap(palette.style.section_gap());
 
-fn protocol_label(protocol: ToolProtocol) -> &'static str {
-    match protocol {
-        ToolProtocol::Ssh => "SSH",
-        ToolProtocol::Sftp => "SFTP",
-    }
-}
-
-fn status_label(status: PluginStatus, lang: ResolvedLanguage) -> &'static str {
-    match status {
-        PluginStatus::NotInstalled => tr(lang, "Not installed", "未安装"),
-        PluginStatus::Enabled => tr(lang, "Enabled", "已启用"),
-        PluginStatus::Disabled => tr(lang, "Disabled", "已停用"),
-        PluginStatus::Missing => tr(lang, "Files missing — reimport", "文件缺失，请重新导入"),
-        PluginStatus::InUse => tr(
-            lang,
-            "In use — close sessions to retry",
-            "使用中，关闭会话后重试",
-        ),
-    }
-}
-
-fn error_label(error: PluginError, lang: ResolvedLanguage) -> String {
-    if !lang.is_zh() {
-        return error.to_string();
-    }
-    match error {
-        PluginError::InvalidPackage => "插件包结构无效或已损坏，请重新下载后重试。",
-        PluginError::SizeLimit => "插件包超过支持的大小限制。",
-        PluginError::UnsafePath => {
-            "插件包含有不安全路径或文件类型，或目标目录存在其他文件，已拒绝导入。"
-        }
-        PluginError::PermissionDenied => {
-            "无法写入插件目录，请检查目录权限或改用可写位置。"
-        }
-        PluginError::Disabled => "该插件已停用，请在插件管理中启用。",
-        PluginError::Busy => "插件使用中，请关闭相关会话后重试。",
-        PluginError::Missing => "插件文件或状态缺失，请重新导入。",
-        PluginError::Recovery => {
-            "插件更新未完成，已保留原有文件，请关闭占用程序后重试。"
-        }
-        PluginError::Io => "无法读取或替换插件文件，请检查文件访问权限后重试。",
-    }
-    .to_owned()
-}
-
-impl Render for ExternalPluginsPanel {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let lang = self.settings.snapshot().language.resolve();
-        let palette = UiSemanticPalette::current(cx);
-        let mut view = v_flex()
-            .id("external-tool-adapters")
-            .w_full()
-            .max_w(px(PANE_MAX_WIDTH_PX))
-            .min_w_0()
-            .gap(palette.style.section_gap())
-            .text_color(palette.text_primary)
-            .child(
-                v_flex()
-                    .w_full()
-                    .min_w_0()
-                    .gap(px(SPACE_1))
-                    .pb(px(SPACE_1))
-                    .child(
-                        div()
-                            .id("plugin-management-title")
-                            .role(Role::Heading)
-                            .aria_label(tr(lang, "Plugin Management", "插件管理"))
-                            .text_size(palette.font_page_title())
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(palette.text_primary)
-                            .test_support()
-                            .child(tr(lang, "Plugin Management", "插件管理")),
-                    )
-                    .child(
-                        div()
-                            .w_full()
-                            .min_w_0()
-                            .text_size(palette.font_item())
-                            .text_color(palette.text_muted)
-                            .child(tr(
-                                lang,
-                                "Import .pipit-plugin packages from GitHub or local files and manage each tool's enabled state. Every call requires an unlocked workspace and confirmation.",
-                                "从 GitHub 或本地文件导入 .pipit-plugin 包，管理各工具的启用状态。每次调用都需要解锁工作台并确认目标。",
-                            )),
-                    ),
-            )
-            .child(
-                h_flex()
-                    .w_full()
-                    .flex_wrap()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(SPACE_3))
-                    .child(
-                        Button::new("plugin-import")
-                            .small()
-                            .primary()
-                            .icon(Icon::new(IconName::Plus).xsmall())
-                            .loading(self.busy)
-                            .label(tr(lang, "Import plugin", "导入插件"))
-                            .disabled(self.busy || self.service.is_none())
-                            .on_click(cx.listener(|panel, _, window, cx| {
-                                panel.choose_package(window, cx)
-                            })),
-                    ),
-            )
-            .child(
-                h_flex()
-                    .w_full()
-                    .min_w_0()
-                    .items_start()
-                    .gap(px(SPACE_2))
-                    .p(px(SPACE_3))
-                    .rounded(palette.radius_control())
-                    .bg(palette.info_bg)
-                    .border_1()
-                    .border_color(palette.info_fg.opacity(0.24))
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .pt(px(1.0))
-                            .text_color(palette.info_fg)
-                            .child(Icon::new(IconName::Info).xsmall()),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_size(palette.font_caption())
-                            .text_color(palette.info_fg)
-                            .child(tr(
-                                lang,
-                                "Keep each client type in your bastion and replace only its program path with the executable path shown on the plugin card.",
-                                "在堡垒机中保留对应的客户端类型，仅将其程序路径替换为下方插件卡片显示的可执行文件路径。",
-                            )),
-                    ),
-            );
         if let Some(error) = self.error {
             let label = error_label(error, lang);
             view = view.child(
@@ -784,9 +1282,7 @@ impl Render for ExternalPluginsPanel {
                     .test_support(),
             );
         }
-        if let Some(confirmation) = self.render_confirmation(lang, &palette, cx) {
-            view = view.child(confirmation);
-        }
+
         let installed: Vec<PluginInfo> = ToolId::ALL
             .into_iter()
             .filter_map(|tool| {
@@ -796,9 +1292,10 @@ impl Render for ExternalPluginsPanel {
                     .cloned()
             })
             .collect();
+
         if installed.is_empty() {
             view = view.child(
-                inset_group_card(&palette).child(
+                inset_group_card(palette).child(
                     v_flex()
                         .id("plugin-empty")
                         .role(Role::Status)
@@ -836,9 +1333,19 @@ impl Render for ExternalPluginsPanel {
                                 .text_color(palette.text_muted)
                                 .child(tr(
                                     lang,
-                                    "Use Import plugin to add an adapter. Imported plugins appear here.",
-                                    "点击「导入插件」添加适配器，导入后会显示在这里。",
+                                    "Browse the Online tab to install adapters with one click, or import a local package.",
+                                    "前往「在线列表」一键安装适配器，或点击右上角「本地导入」。",
                                 )),
+                        )
+                        .child(
+                            Button::new("plugin-empty-browse-online")
+                                .small()
+                                .primary()
+                                .label(tr(lang, "Browse Online List", "浏览在线列表"))
+                                .on_click(cx.listener(|panel, _, _, cx| {
+                                    panel.active_tab = PluginTab::Online;
+                                    cx.notify();
+                                })),
                         ),
                 ),
             );
@@ -852,19 +1359,21 @@ impl Render for ExternalPluginsPanel {
                     continue;
                 }
                 let label = protocol_label(protocol);
-                let mut group_card = inset_group_card(&palette);
-                for (row_idx, info) in tools.into_iter().enumerate() {
-                    if row_idx > 0 {
-                        group_card = group_card.child(inset_group_divider(&palette));
-                    }
-                    group_card = group_card.child(self.render_tool(info, lang, &palette, cx));
+                let mut cards = h_flex()
+                    .w_full()
+                    .min_w_0()
+                    .flex_wrap()
+                    .items_stretch()
+                    .gap(px(SPACE_2));
+                for info in tools {
+                    cards = cards.child(self.render_installed_tool(info, lang, palette, cx));
                 }
                 view = view.child(
                     v_flex()
                         .w_full()
                         .min_w_0()
                         .child(
-                            setting_group_title(label, &palette)
+                            setting_group_title(label, palette)
                                 .id(match protocol {
                                     ToolProtocol::Ssh => "plugin-group-ssh",
                                     ToolProtocol::Sftp => "plugin-group-sftp",
@@ -873,12 +1382,768 @@ impl Render for ExternalPluginsPanel {
                                 .aria_label(label)
                                 .test_support(),
                         )
-                        .child(group_card),
+                        .child(cards),
                 );
             }
         }
-        let _ = window;
-        view
+        view.into_any_element()
+    }
+
+    fn render_online_tool(
+        &self,
+        tool: ToolId,
+        lang: ResolvedLanguage,
+        palette: &UiSemanticPalette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let index = ToolId::ALL
+            .iter()
+            .position(|entry| *entry == tool)
+            .unwrap_or(0);
+        let entry = self
+            .registry_cache
+            .as_ref()
+            .and_then(|catalog| catalog.entry(tool));
+        let target = entry.and_then(|item| item.target_for(&self.platform_target));
+        let name = entry
+            .map(|item| item.name.pick(lang))
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| tool.display_name());
+        let summary = entry
+            .map(|item| item.summary.pick(lang))
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| default_tool_summary(tool, lang));
+        let version_text = entry.map(|item| format!("v{}", item.version));
+        let size_text = target.map(|t| format_bytes(t.size));
+        let status = self
+            .online_status_for(tool)
+            .unwrap_or(OnlineUpdateStatus::NotPublished);
+        let active_task = self.tool_tasks.get(&tool);
+        let tool_busy = active_task.is_some();
+
+        let status_text = online_status_label(&status, lang);
+
+        let progress_el = active_task.and_then(|task| {
+            self.render_tool_progress(
+                tool,
+                index,
+                task,
+                "plugin-online-cancel",
+                "plugin-online-progress",
+                lang,
+                palette,
+                cx,
+            )
+        });
+        let inline_error = self.tool_errors.get(&tool).map(|err| {
+            self.render_tool_error(
+                tool,
+                index,
+                err,
+                "plugin-online-error",
+                "plugin-online-retry",
+                "plugin-online-error-dismiss",
+                lang,
+                palette,
+                cx,
+            )
+        });
+
+        let action_btn = if tool_busy {
+            None
+        } else {
+            let local_in_use = self
+                .rows
+                .iter()
+                .any(|row| row.tool == tool && row.status == PluginStatus::InUse);
+            let btn = match (&status, entry, target) {
+                (OnlineUpdateStatus::NotInstalled, Some(item), Some(tgt)) => {
+                    let ver = item.version.clone();
+                    let tgt = tgt.clone();
+                    Button::new(("plugin-online-action", index))
+                        .small()
+                        .primary()
+                        .label(tr(lang, "Install", "安装"))
+                        .on_click(cx.listener(move |panel, _, _, cx| {
+                            panel.start_online_install(tool, ver.clone(), tgt.clone(), cx);
+                        }))
+                }
+                (OnlineUpdateStatus::UpdateAvailable { .. }, Some(item), Some(tgt)) => {
+                    let ver = item.version.clone();
+                    let tgt = tgt.clone();
+                    Button::new(("plugin-online-action", index))
+                        .small()
+                        .primary()
+                        .label(tr(lang, "Update", "更新"))
+                        .disabled(local_in_use)
+                        .on_click(cx.listener(move |panel, _, _, cx| {
+                            panel.start_online_install(tool, ver.clone(), tgt.clone(), cx);
+                        }))
+                }
+                (OnlineUpdateStatus::MissingNeedsReinstall { .. }, Some(item), Some(tgt)) => {
+                    let ver = item.version.clone();
+                    let tgt = tgt.clone();
+                    Button::new(("plugin-online-action", index))
+                        .small()
+                        .primary()
+                        .label(tr(lang, "Reinstall", "重新安装"))
+                        .on_click(cx.listener(move |panel, _, _, cx| {
+                            panel.start_online_install(tool, ver.clone(), tgt.clone(), cx);
+                        }))
+                }
+                (OnlineUpdateStatus::UpToDate, _, _) => {
+                    Button::new(("plugin-online-action", index))
+                        .small()
+                        .outline()
+                        .label(tr(lang, "Up to date", "已是最新"))
+                        .disabled(true)
+                }
+                (OnlineUpdateStatus::NotPublished, _, _) => {
+                    Button::new(("plugin-online-action", index))
+                        .small()
+                        .outline()
+                        .label(tr(lang, "Not published", "尚未发布"))
+                        .disabled(true)
+                }
+                _ => Button::new(("plugin-online-action", index))
+                    .small()
+                    .outline()
+                    .label(tr(lang, "Unsupported", "暂不支持"))
+                    .disabled(true),
+            };
+            Some(btn.w_full())
+        };
+
+        let has_meta = version_text.is_some() || size_text.is_some();
+        surface_card(palette)
+            .id(("plugin-online-tool", index))
+            .role(Role::Group)
+            .aria_label(format!("{name} · {status_text}"))
+            .test_support()
+            .flex_shrink_0()
+            .w(px(PLUGIN_CARD_WIDTH_PX))
+            .justify_between()
+            .gap(px(SPACE_2))
+            .p(px(SPACE_2))
+            .child(
+                v_flex()
+                    .w_full()
+                    .min_w_0()
+                    .gap(px(SPACE_2))
+                    .child(
+                        truncate_text(name.to_owned())
+                            .text_size(palette.font_body())
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(palette.text_primary),
+                    )
+                    .when(has_meta, |col| {
+                        col.child(
+                            h_flex()
+                                .w_full()
+                                .min_w_0()
+                                .items_center()
+                                .gap(px(SPACE_2))
+                                .when_some(version_text, |row, ver| {
+                                    row.child(
+                                        div()
+                                            .flex_shrink_0()
+                                            .px(px(5.0))
+                                            .py(px(1.5))
+                                            .rounded(palette.radius_badge())
+                                            .bg(palette.bg_4)
+                                            .border_1()
+                                            .border_color(palette.border_hairline)
+                                            .font_family(ui_mono_font())
+                                            .text_size(palette.font_micro())
+                                            .text_color(palette.text_secondary)
+                                            .child(ver),
+                                    )
+                                })
+                                .when_some(size_text, |row, sz| {
+                                    row.child(
+                                        div()
+                                            .flex_shrink_0()
+                                            .text_size(palette.font_micro())
+                                            .font_family(ui_mono_font())
+                                            .text_color(palette.text_muted)
+                                            .child(sz),
+                                    )
+                                }),
+                        )
+                    })
+                    .child(
+                        div()
+                            .w_full()
+                            .min_w_0()
+                            .line_clamp(2)
+                            .text_size(palette.font_caption())
+                            .line_height(palette.style.line_height(16.0))
+                            .text_color(palette.text_muted)
+                            .child(summary.to_owned()),
+                    )
+                    .when_some(progress_el, |col, el| col.child(el))
+                    .when_some(inline_error, |col, el| col.child(el)),
+            )
+            .when_some(action_btn, |col, btn| col.child(btn))
+            .into_any_element()
+    }
+
+    fn render_mirror_form(
+        &self,
+        lang: ResolvedLanguage,
+        palette: &UiSemanticPalette,
+        mirror_input: &Entity<InputState>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        v_flex()
+            .id("plugin-mirror-form")
+            .role(Role::Group)
+            .test_support()
+            .w(px(420.0))
+            .max_w_full()
+            .gap(px(SPACE_3))
+            .p(px(SPACE_3))
+            .rounded(palette.radius_control())
+            .bg(palette.popover)
+            .border_1()
+            .border_color(palette.border_strong)
+            .shadow_lg()
+            .occlude()
+            .child(
+                h_flex()
+                    .w_full()
+                    .min_w_0()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(SPACE_2))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(palette.font_item())
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(palette.text_primary)
+                            .child(tr(
+                                lang,
+                                "GitHub Mirror / Custom Registry",
+                                "GitHub 加速源 / 自定义源",
+                            )),
+                    )
+                    .child(
+                        Button::new("plugin-mirror-close")
+                            .small()
+                            .ghost()
+                            .label(tr(lang, "Close", "关闭"))
+                            .on_click(cx.listener(|panel, _, _, cx| {
+                                panel.mirror_editor_open = false;
+                                panel.mirror_error = None;
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .child(settings_input(mirror_input, palette).max_w_full())
+            .child(
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .text_size(palette.font_micro())
+                    .text_color(palette.text_muted)
+                    .child(tr(
+                        lang,
+                        "Leave empty for official GitHub. Enter an HTTPS prefix (e.g. https://gh-proxy.com/) to accelerate downloads, or a full .json URL for a custom registry.",
+                        "留空使用官方 GitHub；填写 HTTPS 加速前缀（如 https://gh-proxy.com/）可同时加速索引与下载，或填写完整 .json 地址作为自定义索引源。",
+                    )),
+            )
+            .when_some(self.mirror_error.clone(), |col, err| {
+                col.child(
+                    h_flex()
+                        .id("plugin-mirror-error")
+                        .role(Role::Status)
+                        .aria_label(err.clone())
+                        .test_support()
+                        .w_full()
+                        .min_w_0()
+                        .items_center()
+                        .gap(px(SPACE_2))
+                        .px(px(SPACE_2))
+                        .py(px(6.0))
+                        .rounded(palette.radius_control())
+                        .bg(palette.danger_bg)
+                        .border_1()
+                        .border_color(palette.danger_dot.opacity(0.32))
+                        .text_color(palette.danger_fg)
+                        .child(Icon::new(IconName::TriangleAlert).xsmall())
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_size(palette.font_caption())
+                                .child(err),
+                        ),
+                )
+            })
+            .child(
+                h_flex()
+                    .w_full()
+                    .justify_end()
+                    .gap(px(SPACE_2))
+                    .child(
+                        Button::new("plugin-mirror-reset")
+                            .small()
+                            .outline()
+                            .label(tr(lang, "Reset", "重置"))
+                            .on_click(cx.listener(|panel, _, window, cx| {
+                                panel.reset_mirror(window, cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("plugin-mirror-save")
+                            .small()
+                            .primary()
+                            .label(tr(lang, "Save", "保存"))
+                            .on_click(cx.listener(|panel, _, window, cx| {
+                                panel.save_mirror(window, cx);
+                            })),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    fn render_online_tab(
+        &mut self,
+        lang: ResolvedLanguage,
+        palette: &UiSemanticPalette,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let current_mirror = self.settings.snapshot().plugin_github_mirror.clone();
+        let has_mirror = current_mirror.is_some();
+        let source_summary = match &current_mirror {
+            Some(url) => format!("{}{url}", tr(lang, "Source: ", "当前源：")),
+            None => tr(lang, "Source: Official GitHub", "当前源：官方 GitHub").to_owned(),
+        };
+        let mirror_btn_label = if has_mirror {
+            tr(lang, "Mirror (Active)", "加速源（已配置）")
+        } else {
+            tr(lang, "Mirror", "加速源")
+        };
+        let mut view = v_flex().w_full().min_w_0().gap(palette.style.section_gap());
+
+        // Compact online toolbar: current source summary + Mirror popover + Refresh.
+        let mirror_toggle = Button::new("plugin-mirror-toggle")
+            .small()
+            .outline()
+            .aria_expanded(self.mirror_editor_open)
+            .label(mirror_btn_label);
+        let mut mirror_popover = Popover::new("plugin-mirror-popover")
+            .anchor(Anchor::TopRight)
+            .offset(px(6.0))
+            .open(self.mirror_editor_open)
+            .trigger(mirror_toggle)
+            .on_open_change(cx.listener(|panel, open: &bool, _, cx| {
+                panel.mirror_editor_open = *open;
+                if !*open {
+                    panel.mirror_error = None;
+                }
+                cx.notify();
+            }));
+        if self.mirror_editor_open {
+            let mirror_input = self.ensure_mirror_input(window, cx);
+            let form = self.render_mirror_form(lang, palette, &mirror_input, cx);
+            mirror_popover = mirror_popover.content(move |_, _, _| form);
+        }
+
+        view = view.child(
+            h_flex()
+                .w_full()
+                .min_w_0()
+                .flex_wrap()
+                .items_center()
+                .justify_between()
+                .gap(px(SPACE_2))
+                .child(
+                    truncate_text(source_summary)
+                        .flex_1()
+                        .min_w(px(160.0))
+                        .text_size(palette.font_caption())
+                        .text_color(palette.text_muted),
+                )
+                .child(
+                    h_flex()
+                        .flex_shrink_0()
+                        .items_center()
+                        .gap(px(SPACE_2))
+                        .child(mirror_popover)
+                        .child(
+                            Button::new("plugin-registry-refresh")
+                                .small()
+                                .outline()
+                                .loading(self.registry_loading)
+                                .disabled(self.registry_loading || self.online_service.is_none())
+                                .label(tr(lang, "Refresh", "刷新"))
+                                .on_click(cx.listener(|panel, _, _, cx| {
+                                    panel.fetch_registry(cx);
+                                })),
+                        ),
+                ),
+        );
+
+        // Non-blocking registry error banner (keeps cached catalog visible below).
+        if let Some(err) = self.registry_error.clone() {
+            view = view.child(
+                h_flex()
+                    .id("plugin-registry-error")
+                    .role(Role::Status)
+                    .aria_label(err.clone())
+                    .test_support()
+                    .w_full()
+                    .min_w_0()
+                    .items_center()
+                    .gap(px(SPACE_2))
+                    .p(px(SPACE_3))
+                    .rounded(palette.radius_control())
+                    .bg(palette.warning_bg)
+                    .border_1()
+                    .border_color(palette.warning_fg.opacity(0.28))
+                    .text_color(palette.warning_fg)
+                    .child(Icon::new(IconName::TriangleAlert).xsmall())
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(palette.font_caption())
+                            .child(err),
+                    )
+                    .child(
+                        Button::new("plugin-registry-retry")
+                            .small()
+                            .outline()
+                            .label(tr(lang, "Retry", "重试"))
+                            .disabled(self.registry_loading)
+                            .on_click(cx.listener(|panel, _, _, cx| {
+                                panel.fetch_registry(cx);
+                            })),
+                    ),
+            );
+        }
+
+        if self.registry_loading && self.registry_cache.is_none() {
+            view = view.child(
+                inset_group_card(palette).child(
+                    h_flex()
+                        .id("plugin-online-loading")
+                        .role(Role::Status)
+                        .aria_label(tr(lang, "Loading online plugin list…", "正在加载在线插件列表…"))
+                        .test_support()
+                        .w_full()
+                        .justify_center()
+                        .py(px(SPACE_4 * 2.0))
+                        .text_size(palette.font_caption())
+                        .text_color(palette.text_muted)
+                        .child(tr(lang, "Loading online plugin list…", "正在加载在线插件列表…")),
+                ),
+            );
+        } else if self.registry_cache.is_some() {
+            for protocol in [ToolProtocol::Ssh, ToolProtocol::Sftp] {
+                let tools: Vec<ToolId> = ToolId::ALL
+                    .into_iter()
+                    .filter(|tool| tool.protocol() == protocol)
+                    .collect();
+                let label = protocol_label(protocol);
+                let mut cards = h_flex()
+                    .w_full()
+                    .min_w_0()
+                    .flex_wrap()
+                    .items_stretch()
+                    .gap(px(SPACE_2));
+                for tool in tools {
+                    cards = cards.child(self.render_online_tool(tool, lang, palette, cx));
+                }
+                view = view.child(
+                    v_flex()
+                        .w_full()
+                        .min_w_0()
+                        .child(
+                            setting_group_title(label, palette)
+                                .id(match protocol {
+                                    ToolProtocol::Ssh => "plugin-online-group-ssh",
+                                    ToolProtocol::Sftp => "plugin-online-group-sftp",
+                                })
+                                .role(Role::Heading)
+                                .aria_label(label)
+                                .test_support(),
+                        )
+                        .child(cards),
+                );
+            }
+        } else if self.online_service.is_none() {
+            view = view.child(
+                inset_group_card(palette).child(
+                    div()
+                        .w_full()
+                        .py(px(SPACE_4 * 2.0))
+                        .text_center()
+                        .text_size(palette.font_caption())
+                        .text_color(palette.text_muted)
+                        .child(tr(
+                            lang,
+                            "Online plugin registry is not configured in this build.",
+                            "当前构建未配置在线插件服务。",
+                        )),
+                ),
+            );
+        }
+
+        view.into_any_element()
+    }
+}
+
+fn display_path(path: &Path) -> String {
+    let raw = path.to_string_lossy();
+    raw.strip_prefix(r"\\?\").unwrap_or(&raw).to_owned()
+}
+
+fn protocol_label(protocol: ToolProtocol) -> &'static str {
+    match protocol {
+        ToolProtocol::Ssh => "SSH",
+        ToolProtocol::Sftp => "SFTP",
+    }
+}
+
+fn default_tool_summary(tool: ToolId, lang: ResolvedLanguage) -> &'static str {
+    match tool {
+        ToolId::Xshell => tr(
+            lang,
+            "Forward bastion Xshell SSH launches to Pipit Term.",
+            "接管堡垒机 Xshell SSH 启动参数并交由 Pipit Term 打开。",
+        ),
+        ToolId::Putty => tr(
+            lang,
+            "Forward bastion PuTTY SSH launches to Pipit Term.",
+            "接管堡垒机 PuTTY SSH 启动参数并交由 Pipit Term 打开。",
+        ),
+        ToolId::Winscp => tr(
+            lang,
+            "Forward bastion WinSCP SFTP launches to Pipit Term.",
+            "接管堡垒机 WinSCP SFTP 启动参数并交由 Pipit Term 打开。",
+        ),
+        ToolId::Filezilla => tr(
+            lang,
+            "Forward bastion FileZilla SFTP launches to Pipit Term.",
+            "接管堡垒机 FileZilla SFTP 启动参数并交由 Pipit Term 打开。",
+        ),
+        ToolId::Xftp => tr(
+            lang,
+            "Forward bastion Xftp SFTP launches to Pipit Term.",
+            "接管堡垒机 Xftp SFTP 启动参数并交由 Pipit Term 打开。",
+        ),
+    }
+}
+
+fn status_label(status: PluginStatus, lang: ResolvedLanguage) -> &'static str {
+    match status {
+        PluginStatus::NotInstalled => tr(lang, "Not installed", "未安装"),
+        PluginStatus::Enabled => tr(lang, "Enabled", "已启用"),
+        PluginStatus::Disabled => tr(lang, "Disabled", "已停用"),
+        PluginStatus::Missing => tr(lang, "Files missing — reimport", "文件缺失，请重新导入"),
+        PluginStatus::InUse => tr(
+            lang,
+            "In use — close sessions to retry",
+            "使用中，关闭会话后重试",
+        ),
+    }
+}
+
+fn status_chip_label(status: PluginStatus, lang: ResolvedLanguage) -> &'static str {
+    match status {
+        PluginStatus::NotInstalled => tr(lang, "Not installed", "未安装"),
+        PluginStatus::Enabled => tr(lang, "Enabled", "已启用"),
+        PluginStatus::Disabled => tr(lang, "Disabled", "已停用"),
+        PluginStatus::Missing => tr(lang, "Missing", "文件缺失"),
+        PluginStatus::InUse => tr(lang, "In use", "使用中"),
+    }
+}
+
+fn online_status_label(status: &OnlineUpdateStatus, lang: ResolvedLanguage) -> &'static str {
+    match status {
+        OnlineUpdateStatus::NotInstalled => tr(lang, "Available", "可安装"),
+        OnlineUpdateStatus::UpdateAvailable { .. } => tr(lang, "Update available", "有更新"),
+        OnlineUpdateStatus::UpToDate => tr(lang, "Up to date", "已是最新"),
+        OnlineUpdateStatus::MissingNeedsReinstall { .. } => tr(lang, "Files missing", "文件缺失"),
+        OnlineUpdateStatus::NotPublished => tr(lang, "Not published", "尚未发布"),
+        OnlineUpdateStatus::UnsupportedPlatform => tr(lang, "Unsupported", "暂不支持"),
+    }
+}
+
+fn error_label(error: PluginError, lang: ResolvedLanguage) -> String {
+    if !lang.is_zh() {
+        return error.to_string();
+    }
+    match error {
+        PluginError::InvalidPackage => "插件包结构无效或已损坏，请重新下载后重试。",
+        PluginError::SizeLimit => "插件包超过支持的大小限制。",
+        PluginError::UnsafePath => {
+            "插件包含有不安全路径或文件类型，或目标目录存在其他文件，已拒绝导入。"
+        }
+        PluginError::PermissionDenied => {
+            "无法写入插件目录，请检查目录权限或改用可写位置。"
+        }
+        PluginError::Disabled => "该插件已停用，请在插件管理中启用。",
+        PluginError::Busy => "插件使用中，请关闭相关会话后重试。",
+        PluginError::Missing => "插件文件或状态缺失，请重新导入。",
+        PluginError::Recovery => {
+            "插件更新未完成，已保留原有文件，请关闭占用程序后重试。"
+        }
+        PluginError::Io => "无法读取或替换插件文件，请检查文件访问权限后重试。",
+    }
+    .to_owned()
+}
+
+fn online_error_label(error: &OnlinePluginError, lang: ResolvedLanguage) -> String {
+    if !lang.is_zh() {
+        return error.to_string();
+    }
+    match error {
+        OnlinePluginError::InvalidMirror(reason) => {
+            format!("加速源地址无效，仅支持无内嵌凭据的 HTTPS 地址（{reason}）。")
+        }
+        OnlinePluginError::Network(_) => "无法连接到在线插件源，请检查网络或加速源设置后重试。".to_owned(),
+        OnlinePluginError::HttpStatus(404) => "在线插件索引暂不可用（HTTP 404）。".to_owned(),
+        OnlinePluginError::HttpStatus(code) => format!("在线插件源返回错误（HTTP {code}）。"),
+        OnlinePluginError::InvalidRegistry(_) => "在线插件索引格式无效或超出大小限制。".to_owned(),
+        OnlinePluginError::SizeLimit => "插件包超出允许的最大体积（64 MiB）。".to_owned(),
+        OnlinePluginError::IntegrityMismatch => {
+            "插件校验失败（SHA-256 或文件大小不匹配），已丢弃临时文件。".to_owned()
+        }
+        OnlinePluginError::ToolMismatch => {
+            "下载的插件包与目标工具不匹配，已拒绝安装。".to_owned()
+        }
+        OnlinePluginError::UnsupportedPlatform => "当前平台暂未提供该插件安装包。".to_owned(),
+        OnlinePluginError::Cancelled => "已取消下载。".to_owned(),
+        OnlinePluginError::Install(err) => error_label(*err, lang),
+    }
+}
+
+impl Render for ExternalPluginsPanel {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let lang = self.settings.snapshot().language.resolve();
+        let palette = UiSemanticPalette::current(cx);
+        let installed_count = ToolId::ALL
+            .into_iter()
+            .filter(|tool| {
+                self.rows
+                    .iter()
+                    .any(|row| row.tool == *tool && row.status != PluginStatus::NotInstalled)
+            })
+            .count();
+
+        let installed_tab_label = if lang.is_zh() {
+            format!("已安装 ({installed_count})")
+        } else {
+            format!("Installed ({installed_count})")
+        };
+        let online_tab_label = tr(lang, "Online", "在线列表");
+
+        let mut view = v_flex()
+            .id("external-tool-adapters")
+            .w_full()
+            .max_w(px(PANE_MAX_WIDTH_PX))
+            .min_w_0()
+            .gap(palette.style.section_gap())
+            .text_color(palette.text_primary)
+            .child(
+                h_flex()
+                    .w_full()
+                    .min_w_0()
+                    .flex_wrap()
+                    .items_start()
+                    .justify_between()
+                    .gap(px(SPACE_3))
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w(px(220.0))
+                            .gap(px(SPACE_1))
+                            .child(
+                                div()
+                                    .id("plugin-management-title")
+                                    .role(Role::Heading)
+                                    .aria_label(tr(lang, "Plugin Management", "插件管理"))
+                                    .text_size(palette.font_page_title())
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(palette.text_primary)
+                                    .test_support()
+                                    .child(tr(lang, "Plugin Management", "插件管理")),
+                            )
+                            .child(
+                                div()
+                                    .w_full()
+                                    .min_w_0()
+                                    .text_size(palette.font_item())
+                                    .text_color(palette.text_muted)
+                                    .child(tr(
+                                        lang,
+                                        "Install or update tool adapters from the online registry or import a local .pipit-plugin package.",
+                                        "从在线列表一键安装或更新工具适配器，或通过本地 .pipit-plugin 包导入。",
+                                    )),
+                            ),
+                    )
+                    .child(
+                        Button::new("plugin-import")
+                            .small()
+                            .outline()
+                            .icon(Icon::new(IconName::Plus).xsmall())
+                            .loading(self.local_import_busy)
+                            .label(tr(lang, "Import local", "本地导入"))
+                            .disabled(self.local_import_busy || self.service.is_none())
+                            .on_click(cx.listener(|panel, _, window, cx| {
+                                panel.choose_package(window, cx)
+                            })),
+                    ),
+            )
+            .child(
+                h_flex().w_full().child(
+                    segmented_shell(&palette)
+                        .child(
+                            segmented_option(
+                                "plugin-tab-installed",
+                                installed_tab_label,
+                                self.active_tab == PluginTab::Installed,
+                                &palette,
+                            )
+                            .test_support()
+                            .on_click(cx.listener(|panel, _, _, cx| {
+                                panel.active_tab = PluginTab::Installed;
+                                panel.mirror_editor_open = false;
+                                panel.mirror_error = None;
+                                cx.notify();
+                            })),
+                        )
+                        .child(
+                            segmented_option(
+                                "plugin-tab-online",
+                                online_tab_label,
+                                self.active_tab == PluginTab::Online,
+                                &palette,
+                            )
+                            .test_support()
+                            .on_click(cx.listener(|panel, _, _, cx| {
+                                panel.active_tab = PluginTab::Online;
+                                cx.notify();
+                            })),
+                        ),
+                ),
+            );
+
+        if let Some(confirmation) = self.render_confirmation(lang, &palette, cx) {
+            view = view.child(confirmation);
+        }
+
+        let body = match self.active_tab {
+            PluginTab::Installed => self.render_installed_tab(lang, &palette, cx),
+            PluginTab::Online => self.render_online_tab(lang, &palette, window, cx),
+        };
+        view.child(body)
     }
 }
 

@@ -23,12 +23,12 @@ use crate::actions::ui_mono_font;
 use crate::design_tokens::{
     COMPACT_HOST_ROW_HEIGHT_PX, CONTROL_HEIGHT_SMALL_PX, HOST_CARD_FOOTER_HEIGHT_PX,
     HOST_CARD_GAP_PX, HOST_CARD_HEIGHT_PX, HOST_CARD_ICON_PX, HOST_CARD_MIN_WIDTH_PX,
-    HOST_ENDPOINT_PX, HOST_GALLERY_NARROW_PX,
-    HOST_GROUP_HEADER_HEIGHT_PX, HOST_LIST_ACTIONS_WIDTH_PX, HOST_LIST_CHECK_TRACK_PX,
-    HOST_LIST_HEADER_HEIGHT_PX, HOST_LIST_ICON_PX, HOST_LIST_IDENTITY_MIN_PX, HOST_LIST_INDENT_PX,
-    HOST_LIST_NARROW_IDENTITY_PX, HOST_LIST_PADDING_PX, HOST_METRIC_COLUMN_WIDTHS_PX,
-    HOST_TITLE_PX, SPACE_1, SPACE_2, SPACE_3, SPACE_4, SPACE_5, SPACE_6, SPACE_8,
-    environment_colors,
+    HOST_ENDPOINT_PX, HOST_GALLERY_NARROW_PX, HOST_GROUP_HEADER_HEIGHT_PX,
+    HOST_LIST_ACTIONS_WIDTH_PX, HOST_LIST_CHECK_TRACK_PX, HOST_LIST_HEADER_HEIGHT_PX,
+    HOST_LIST_ICON_PX, HOST_LIST_IDENTITY_MIN_PX, HOST_LIST_INDENT_PX,
+    HOST_LIST_NARROW_IDENTITY_PX, HOST_LIST_PADDING_PX, HOST_LIST_ROW_HEIGHT_PX,
+    HOST_METRIC_COLUMN_WIDTHS_PX, HOST_TITLE_PX, SPACE_1, SPACE_2, SPACE_3, SPACE_4, SPACE_5,
+    SPACE_6, SPACE_8, environment_colors,
 };
 use crate::i18n::tr;
 use crate::motion;
@@ -70,6 +70,19 @@ pub(super) struct HostDrag {
 }
 
 impl HostSort {
+    pub(super) fn column(self) -> Option<HostSortColumn> {
+        self.column
+    }
+
+    pub(super) fn descending(self) -> bool {
+        self.descending
+    }
+
+    pub(super) fn set(&mut self, column: Option<HostSortColumn>, descending: bool) {
+        self.column = column;
+        self.descending = column.is_some() && descending;
+    }
+
     fn toggle(&mut self, column: HostSortColumn) {
         if self.column == Some(column) {
             if self.descending {
@@ -226,15 +239,30 @@ impl AppShell {
         let narrow = available < px(HOST_GALLERY_NARROW_PX);
         let padding = palette.style.page_pad(narrow);
         let width = (f32::from(available) - 2.0 * padding).max(1.0);
-        let hosts = self.home_gallery_hosts(filter, status, cx);
-        let selection_actions = unlocked
-            .then(|| self.render_inventory_selection_actions(&hosts, cx))
-            .flatten();
-        let search_width = if narrow {
-            width
+        let scope_hosts = self.home_gallery_hosts_base(filter, status, cx);
+        let live_only = self.inventory_filters.live_only;
+        let pulse_live_count = scope_hosts
+            .iter()
+            .filter(|host| self.live_host_session(host.meta.id).is_some())
+            .count();
+        let reachable_rtts: Vec<u64> = scope_hosts
+            .iter()
+            .filter_map(|host| self.host_rtt_ms(host))
+            .collect();
+        let avg_rtt_ms = (!reachable_rtts.is_empty())
+            .then(|| reachable_rtts.iter().sum::<u64>() / reachable_rtts.len() as u64);
+        let hosts = if live_only {
+            scope_hosts
+                .iter()
+                .filter(|host| self.live_host_session(host.meta.id).is_some())
+                .cloned()
+                .collect()
         } else {
-            (width - 800.0).clamp(200.0, 320.0)
+            scope_hosts.clone()
         };
+        let selection_dock = unlocked
+            .then(|| self.render_inventory_selection_dock(&hosts, width, cx))
+            .flatten();
         let (tree, projection) = self.home_inventory_projection(filter, &hosts, cx);
         let title = match filter {
             HomeGroupFilter::Group(id) if unlocked => tree
@@ -245,10 +273,11 @@ impl AppShell {
             HomeGroupFilter::Recent if unlocked => {
                 tr(lang, "Recent Connections", "最近连接").into()
             }
+            _ if unlocked && live_only => tr(lang, "Active Sessions", "活跃会话").into(),
             _ if unlocked => tr(lang, "All Hosts", "全部主机").into(),
             _ => tr(lang, "Hosts", "主机").into(),
         };
-        let mut breadcrumbs = h_flex().min_w_0().gap(px(SPACE_1));
+        let mut breadcrumbs = h_flex().min_w_0().items_center().gap(px(SPACE_1));
         if let InventoryScope::Group(id) = projection.scope
             && unlocked
             && projection.scope_exists
@@ -259,9 +288,10 @@ impl AppShell {
                     .xsmall()
                     .label(tr(lang, "All Hosts", "全部主机"))
                     .tab_stop(true)
-                    .on_click(
-                        cx.listener(|this, _, _, cx| this.set_home_group(HomeGroupFilter::All, cx)),
-                    ),
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.inventory_filters.live_only = false;
+                        this.set_home_group(HomeGroupFilter::All, cx);
+                    })),
             );
             if let Some(path) = tree.paths.get(&id) {
                 for ancestor in path.iter().copied().take(path.len().saturating_sub(1)) {
@@ -270,7 +300,7 @@ impl AppShell {
                         .child(
                             Icon::new(IconName::ChevronRight)
                                 .size(px(12.0))
-                                .text_color(palette.text_secondary),
+                                .text_color(palette.text_faint),
                         )
                         .child(
                             Button::new(SharedString::from(format!("home-breadcrumb-{ancestor}")))
@@ -280,22 +310,134 @@ impl AppShell {
                                 .tooltip(label.clone())
                                 .label(label)
                                 .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.inventory_filters.live_only = false;
                                     this.set_home_group(HomeGroupFilter::Group(ancestor), cx);
                                 })),
                         );
                 }
             }
+            breadcrumbs = breadcrumbs
+                .child(
+                    Icon::new(IconName::ChevronRight)
+                        .size(px(12.0))
+                        .text_color(palette.text_faint),
+                )
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(palette.font_caption())
+                        .text_color(palette.text_secondary)
+                        .child(title.clone()),
+                );
         }
+        let show_fleet_pulse = unlocked && (pulse_live_count > 0 || avg_rtt_ms.is_some());
+        let fleet_pulse = show_fleet_pulse.then(|| {
+            let live_label = match lang {
+                ResolvedLanguage::En => format!("{pulse_live_count} live"),
+                ResolvedLanguage::ZhCn => format!("{pulse_live_count} 活跃会话"),
+            };
+            h_flex()
+                .id("home-fleet-pulse")
+                .flex_shrink_0()
+                .items_center()
+                .gap(px(SPACE_2))
+                .pl(px(SPACE_3))
+                .border_l_1()
+                .border_color(palette.border_hairline)
+                .when(pulse_live_count > 0, |strip| {
+                    strip.child(
+                        Button::new("home-pulse-live")
+                            .preserve_layout()
+                            .ghost()
+                            .xsmall()
+                            .h(px(24.0))
+                            .px(px(9.0))
+                            .rounded(palette.radius_pill())
+                            .bg(palette.success_bg)
+                            .border_1()
+                            .border_color(if live_only {
+                                palette.success_dot
+                            } else {
+                                palette.success_dot.opacity(0.28)
+                            })
+                            .text_color(palette.success_fg)
+                            .font_weight(FontWeight::MEDIUM)
+                            .tooltip(if live_only {
+                                tr(lang, "Show all hosts in scope", "恢复显示全部主机")
+                            } else {
+                                tr(lang, "Filter to active sessions", "仅显示活跃会话")
+                            })
+                            .child(
+                                h_flex()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .text_size(palette.font_micro())
+                                    .child(
+                                        div()
+                                            .size(px(6.0))
+                                            .rounded_full()
+                                            .bg(palette.success_dot),
+                                    )
+                                    .child(live_label),
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.inventory_filters.live_only =
+                                    !this.inventory_filters.live_only;
+                                this.home_selected_hosts.clear();
+                                this.home_focused_host = None;
+                                cx.notify();
+                            })),
+                    )
+                })
+                .when(!narrow && avg_rtt_ms.is_some(), |strip| {
+                    let avg = avg_rtt_ms.unwrap_or(0);
+                    let reachable_count = reachable_rtts.len();
+                    let total_count = scope_hosts.len();
+                    strip.child(
+                        h_flex()
+                            .items_center()
+                            .gap(px(SPACE_2))
+                            .text_size(palette.font_micro())
+                            .text_color(palette.text_muted)
+                            .child(
+                                h_flex()
+                                    .gap(px(3.0))
+                                    .child(
+                                        div()
+                                            .font_family(ui_mono_font())
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(palette.text_secondary)
+                                            .child(format!("{reachable_count}/{total_count}")),
+                                    )
+                                    .child(tr(lang, "reachable", "可达")),
+                            )
+                            .child(
+                                h_flex()
+                                    .gap(px(3.0))
+                                    .child(tr(lang, "avg", "平均"))
+                                    .child(
+                                        div()
+                                            .font_family(ui_mono_font())
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(palette.text_secondary)
+                                            .child(format!("{avg} ms")),
+                                    ),
+                            ),
+                    )
+                })
+                .test_support()
+        });
         let header = v_flex()
             .w_full()
             .min_w_0()
             .flex_shrink_0()
             .px(px(padding))
-            .pt(px(SPACE_6))
-            .pb(px(SPACE_5))
+            .pt(px(SPACE_5))
+            .pb(px(SPACE_3))
             .when(
                 matches!(filter, HomeGroupFilter::Group(_)) && unlocked,
-                |header| header.child(breadcrumbs.mb(px(SPACE_2))),
+                |header| header.child(breadcrumbs.mb(px(SPACE_1))),
             )
             .child(
                 h_flex()
@@ -304,41 +446,45 @@ impl AppShell {
                     .flex_wrap()
                     .items_center()
                     .justify_between()
-                    .gap(px(SPACE_2))
+                    .gap(px(SPACE_3))
                     .child(
                         h_flex()
                             .min_w_0()
-                            .gap(px(SPACE_3))
+                            .flex_wrap()
+                            .gap(px(SPACE_2 + 2.0))
                             .items_center()
-                            .child(
-                                crate::ui_kit::workspace_page_title(title, &palette),
-                            )
+                            .child(crate::ui_kit::workspace_page_title(title, &palette))
                             .when(unlocked, |row| {
                                 row.child(
                                     div()
                                         .id("home-title-count")
                                         .flex_shrink_0()
                                         .px(px(SPACE_2))
-                                        .py(px(2.0))
+                                        .py(px(1.5))
                                         .rounded(palette.radius_badge())
-                                        .bg(palette.bg_4)
+                                        .bg(palette.card)
+                                        .border_1()
+                                        .border_color(palette.border_hairline)
                                         .font_family(ui_mono_font())
                                         .text_color(palette.text_secondary)
-                                        .text_size(palette.font_item())
+                                        .text_size(palette.font_caption())
                                         .role(Role::Label)
                                         .aria_label(projection.matched_indices.len().to_string())
                                         .child(projection.matched_indices.len().to_string())
                                         .test_support(),
                                 )
-                            }),
+                            })
+                            .children(fleet_pulse),
                     )
                     .when(unlocked, |row| {
                         row.child(
                             h_flex().flex_shrink_0().gap(px(SPACE_2)).child(
                                 Button::new("home-new-host")
+                                    .preserve_layout()
                                     .primary()
                                     .small()
                                     .h(palette.style.omnibox_h())
+                                    .px(px(13.0))
                                     .rounded(palette.radius_control())
                                     .icon(IconName::Plus)
                                     .label(tr(lang, "New Host", "新建主机"))
@@ -354,11 +500,17 @@ impl AppShell {
             .home_connect_protocol(cx)
             .map(|target| target.protocol_label());
         let omnibox_h = palette.style.omnibox_h();
+        let search_focused = protocol.is_some()
+            || self
+                .host_filter_input
+                .read(cx)
+                .focus_handle(cx)
+                .is_focused(window);
         let search = h_flex()
             .id("home-search-field")
-            .min_w_0()
-            .flex_shrink_0()
-            .w(px(search_width))
+            .min_w(px(if narrow { 0.0 } else { 200.0 }))
+            .when(narrow, |el| el.w_full().flex_shrink_0())
+            .when(!narrow, |el| el.flex_1().max_w(px(420.0)))
             .h(omnibox_h)
             .px(px(SPACE_3))
             .gap(px(SPACE_2))
@@ -366,23 +518,24 @@ impl AppShell {
             .rounded(palette.radius_control())
             .bg(palette.input_bg)
             .border_1()
-            .border_color(
-                if protocol.is_some()
-                    || self
-                        .host_filter_input
-                        .read(cx)
-                        .focus_handle(cx)
-                        .is_focused(window)
-                {
-                    palette.accent_line
-                } else {
-                    palette.border_subtle
-                },
-            )
+            .border_color(if search_focused {
+                palette.accent_line
+            } else {
+                palette.border_subtle
+            })
+            .when(search_focused, |el| {
+                el.shadow(vec![
+                    BoxShadow::new(px(0.0), px(0.0), palette.accent_soft).spread_radius(px(2.5)),
+                ])
+            })
             .child(
                 Icon::new(IconName::Search)
                     .size(px(15.0))
-                    .text_color(palette.text_secondary),
+                    .text_color(if search_focused {
+                        palette.accent_ink(palette.input_bg)
+                    } else {
+                        palette.text_muted
+                    }),
             )
             .child(
                 div().flex_1().min_w_0().child(
@@ -397,14 +550,14 @@ impl AppShell {
                     h_flex()
                         .id("home-omnibox-connect")
                         .flex_shrink_0()
-                        .h(omnibox_h - px(8.0))
+                        .h(omnibox_h - px(10.0))
                         .px(px(SPACE_2))
                         .gap(px(SPACE_1))
                         .items_center()
                         .rounded(palette.radius_control_inner())
                         .bg(palette.accent)
                         .text_color(palette.accent_fg)
-                        .text_size(palette.font_item())
+                        .text_size(palette.font_micro())
                         .font_weight(FontWeight::SEMIBOLD)
                         .cursor_pointer()
                         .focusable()
@@ -440,12 +593,15 @@ impl AppShell {
         let toggle_groups =
             (!group_ids.is_empty() && filter != HomeGroupFilter::Recent).then(|| {
                 Button::new("home-toggle-groups")
-                    .ghost()
+                    .preserve_layout()
+                    .outline()
                     .small()
                     .tab_stop(true)
                     .h(omnibox_h)
                     .w(omnibox_h)
                     .p_0()
+                    .bg(palette.card)
+                    .border_color(palette.border_subtle)
                     .rounded(palette.radius_control())
                     .icon(
                         Icon::new(if expand {
@@ -453,7 +609,7 @@ impl AppShell {
                         } else {
                             LucideIcon::ChevronsDownUp
                         })
-                        .size(px(16.0)),
+                        .size(px(15.0)),
                     )
                     .accessibility_label(fold_label)
                     .tooltip(fold_label)
@@ -476,6 +632,7 @@ impl AppShell {
         let segments = segmented_shell(&palette)
             .h(omnibox_h)
             .bg(palette.segmented_bg)
+            .p(px(3.0))
             .children(
                 [
                     (
@@ -493,20 +650,44 @@ impl AppShell {
                 ]
                 .into_iter()
                 .map(|(id, label, icon, value)| {
+                    let active = mode == value;
                     Button::new(id)
+                        .preserve_layout()
                         .ghost()
                         .small()
-                        .h(omnibox_h - px(6.0))
-                        .w(px(30.0))
-                        .p_0()
+                        .h(omnibox_h - px(8.0))
+                        .when(narrow, |btn| btn.w(px(30.0)).p_0())
+                        .when(!narrow, |btn| btn.px(px(10.0)))
                         .rounded(palette.radius_control_inner())
                         .tab_stop(true)
-                        .icon(Icon::new(icon).size(px(15.0)))
                         .accessibility_label(label)
                         .tooltip(label)
-                        .when(mode == value, |button| {
-                            button.bg(palette.card).text_color(segment_active_ink)
+                        .when(active, |button| {
+                            button
+                                .bg(palette.card)
+                                .border_1()
+                                .border_color(palette.border_hairline)
+                                .text_color(palette.text_primary)
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .shadow_xs()
                         })
+                        .child(
+                            h_flex()
+                                .items_center()
+                                .gap(px(5.0))
+                                .child(
+                                    Icon::new(icon)
+                                        .size(px(14.0))
+                                        .text_color(if active {
+                                            segment_active_ink
+                                        } else {
+                                            palette.text_muted
+                                        }),
+                                )
+                                .when(!narrow, |row| {
+                                    row.child(div().text_size(palette.font_caption()).child(label))
+                                }),
+                        )
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if this
                                 .settings_store
@@ -534,9 +715,7 @@ impl AppShell {
             .items_center()
             .gap(px(SPACE_2))
             .px(px(padding))
-            .pb(px(SPACE_4))
-            .when_some(selection_actions, |toolbar, actions| toolbar.child(actions))
-            .when(unlocked, |toolbar| toolbar.child(div().flex_1().min_w_0()))
+            .pb(px(SPACE_3))
             .child(search)
             .when(unlocked, |toolbar| {
                 toolbar
@@ -544,6 +723,7 @@ impl AppShell {
                     .when(has_filters, |toolbar| {
                         toolbar.child(
                             Button::new("home-toolbar-clear-filters")
+                                .preserve_layout()
                                 .ghost()
                                 .small()
                                 .h(omnibox_h)
@@ -562,8 +742,10 @@ impl AppShell {
                                 })),
                         )
                     })
+                    .when(!narrow, |toolbar| toolbar.child(div().flex_1().min_w_0()))
                     .child(
                         h_flex()
+                            .flex_shrink_0()
                             .gap(px(SPACE_2))
                             .items_center()
                             .children(toggle_groups)
@@ -647,12 +829,28 @@ impl AppShell {
                             .restrict_scroll_to_axis()
                             .track_scroll(&self.home_gallery_scroll)
                             .px(px(padding))
-                            .pb(px(SPACE_8))
+                            .pb(px(if selection_dock.is_some() {
+                                88.0
+                            } else {
+                                SPACE_8
+                            }))
                             .top(px(4.0 * (1.0 - surface.opacity)))
                             .opacity(surface.opacity)
                             .child(current)
                             .test_support(),
-                    ),
+                    )
+                    .when_some(selection_dock, |container, dock| {
+                        container.child(
+                            h_flex()
+                                .absolute()
+                                .bottom(px(18.0))
+                                .left_0()
+                                .right_0()
+                                .px(px(SPACE_3))
+                                .justify_center()
+                                .child(dock),
+                        )
+                    }),
             )
     }
 
@@ -790,7 +988,7 @@ impl AppShell {
         cx.notify();
     }
 
-    pub(super) fn home_gallery_hosts(
+    pub(super) fn home_gallery_hosts_base(
         &self,
         filter: HomeGroupFilter,
         status: VaultStatus,
@@ -840,6 +1038,19 @@ impl AppShell {
             }
         } else {
             self.apply_host_manual_order(&mut hosts);
+        }
+        hosts
+    }
+
+    pub(super) fn home_gallery_hosts(
+        &self,
+        filter: HomeGroupFilter,
+        status: VaultStatus,
+        cx: &App,
+    ) -> Vec<HostProfile> {
+        let mut hosts = self.home_gallery_hosts_base(filter, status, cx);
+        if self.inventory_filters.live_only {
+            hosts.retain(|host| self.live_host_session(host.meta.id).is_some());
         }
         hosts
     }
@@ -1590,21 +1801,60 @@ impl AppShell {
                 Some(HostOs::Alpine.name()),
                 0x328DBC,
             ),
+            Some(HostOs::Fedora) => (
+                IconName::SquareTerminal,
+                Some(HostOs::Fedora.name()),
+                0x3C6EB4,
+            ),
+            Some(HostOs::Arch) => (
+                IconName::SquareTerminal,
+                Some(HostOs::Arch.name()),
+                0x1793D1,
+            ),
+            Some(system @ (HostOs::Rocky | HostOs::Alma)) => {
+                (IconName::SquareTerminal, Some(system.name()), 0x10B981)
+            }
+            Some(HostOs::OpenSuse) => (
+                IconName::SquareTerminal,
+                Some(HostOs::OpenSuse.name()),
+                0x73BA25,
+            ),
+            Some(HostOs::Proxmox) => (
+                IconName::SquareTerminal,
+                Some(HostOs::Proxmox.name()),
+                0xE57000,
+            ),
+            Some(system @ (HostOs::OpenWrt | HostOs::ImmortalWrt)) => {
+                (IconName::Network, Some(system.name()), 0x28B87A)
+            }
+            Some(
+                system @ (HostOs::Synology
+                | HostOs::TrueNas
+                | HostOs::Unraid
+                | HostOs::FnOs
+                | HostOs::OpenMediaVault),
+            ) => (IconName::SquareTerminal, Some(system.name()), 0x4A8CE8),
+            Some(HostOs::FreeBsd) => (
+                IconName::SquareTerminal,
+                Some(HostOs::FreeBsd.name()),
+                0xAB2B28,
+            ),
             Some(system) if system != HostOs::Server => (
                 IconName::SquareTerminal,
                 Some(system.name()),
                 0x728D50,
             ),
-            _ => {
-                let icon = match host.protocol {
-                    ProtocolConfig::Rdp(_) | ProtocolConfig::Vnc(_) => IconName::LayoutDashboard,
-                    ProtocolConfig::Serial(_) => IconName::Network,
-                    ProtocolConfig::Ssh(_) | ProtocolConfig::Mosh(_) => IconName::SquareTerminal,
-                    ProtocolConfig::Telnet(_) => IconName::Globe,
-                    ProtocolConfig::Adb(_) => IconName::LayoutDashboard,
-                };
-                (icon, None, 0x728097)
-            }
+            _ => match host.protocol {
+                ProtocolConfig::Rdp(_) | ProtocolConfig::Vnc(_) => {
+                    (IconName::LayoutDashboard, None, 0x7B61FF)
+                }
+                ProtocolConfig::Serial(_) => (IconName::Network, None, 0xE8A63C),
+                ProtocolConfig::Ssh(_) | ProtocolConfig::Mosh(_) => {
+                    (IconName::SquareTerminal, None, 0x5B9CF5)
+                }
+                ProtocolConfig::Telnet(_) => (IconName::Globe, None, 0x64748B),
+                ProtocolConfig::Adb(_) => (IconName::LayoutDashboard, None, 0x3DDC84),
+            },
         };
         let color = rgb(host
             .appearance
@@ -1678,16 +1928,24 @@ impl AppShell {
         };
         let id = SharedString::from(format!("host-connect-{}", host.meta.id));
         let palette = UiSemanticPalette::current(cx);
-        let connect_ink = palette.accent_ink(palette.card.blend(palette.accent_soft));
+        let (bg, ink) = if is_live {
+            (palette.success_bg, palette.success_fg)
+        } else {
+            (
+                palette.accent_soft,
+                palette.accent_ink(palette.card.blend(palette.accent_soft)),
+            )
+        };
         let button = Button::new(id)
             .ghost()
             .rounded(palette.radius_control())
-            .bg(palette.accent_soft)
-            .text_color(connect_ink);
+            .bg(bg)
+            .text_color(ink);
         button
             .xsmall()
-            .h(px(30.0))
-            .when(compact, |button| button.w(px(30.0)))
+            .h(px(28.0))
+            .when(compact, |button| button.w(px(28.0)))
+            .when(!compact, |button| button.px(px(10.0)))
             .icon(IconName::Play)
             .tab_stop(true)
             .accessibility_label(label)
@@ -1849,6 +2107,7 @@ impl AppShell {
                     .rounded_b(palette.radius_card())
                     .border_l_1()
                     .border_r_1()
+                    .border_b_1()
                     .border_color(palette.border_hairline)
                     .overflow_hidden()
             });
@@ -2324,12 +2583,12 @@ impl AppShell {
         );
         h_flex()
             .id("home-list-header")
-            .bg(palette.canvas.blend(palette.card.opacity(0.3)))
+            .bg(palette.canvas.blend(palette.card.opacity(0.45)))
             .rounded_t(palette.radius_card())
             .border_1()
             .border_color(palette.border_hairline)
             .h(px(HOST_LIST_HEADER_HEIGHT_PX))
-            .text_size(palette.font_caption())
+            .text_size(palette.font_micro())
             .font_weight(FontWeight::MEDIUM)
             .text_color(palette.text_muted)
             .child(
@@ -2416,11 +2675,11 @@ impl AppShell {
     ) -> AnyElement {
         let palette = UiSemanticPalette::current(cx);
         let lang = self.lang();
-        let (icon, system_label, _) = self.host_icon_meta(host);
-        let raw_icon_color =
-            super::host_color::resolved_host_color(host.appearance.color, palette.accent);
+        let (icon, system_label, brand_color) = self.host_icon_meta(host);
+        let custom_color = host.appearance.color.map(|c| Hsla::from(rgb(c.to_u32())));
+        let raw_icon_color: Rgba = brand_color;
         let icon_color =
-            contrast_safe_icon_color(raw_icon_color.into(), &[palette.card], palette.text_primary);
+            contrast_safe_icon_color(raw_icon_color, &[palette.card], palette.text_primary);
         let id = host.meta.id;
         let key = id.to_string();
         let hostname = network_hostname(&host.protocol)
@@ -2456,8 +2715,8 @@ impl AppShell {
             endpoint.clone()
         };
         let selected = self.host_is_selected(host);
+        let is_live = self.live_host_session(id).is_some();
         let metrics = self.host_telemetry(host);
-        let edge = super::host_color::resolved_host_color(host.appearance.color, palette.accent);
         let copy_accent = palette.accent_ink(palette.card);
         let copy_address = |label: Stateful<Div>, hostname: &str, cx: &mut Context<Self>| {
             let action = tr(lang, "Copy Address", "复制地址");
@@ -2515,9 +2774,9 @@ impl AppShell {
             div()
                 .id(SharedString::from(format!("host-copy-name-{key}")))
                 .min_w_0()
-                .when(!compact, |title| title.flex_1())
+                .when(!compact, |title| title.max_w_full())
                 .truncate()
-                .text_size(palette.font_px(HOST_TITLE_PX))
+                .text_size(palette.font_px(if compact { 13.0 } else { HOST_TITLE_PX }))
                 .font_weight(FontWeight::SEMIBOLD)
                 .line_height(palette.style.line_height(18.0))
                 .text_color(palette.text_primary)
@@ -2533,13 +2792,13 @@ impl AppShell {
             .id(SharedString::from(format!("host-protocol-{key}")))
             .flex_shrink_0()
             .gap(px(4.0))
-            .when(!compact, |badge| badge.ml_auto())
             .child(
                 protocol_badge(host.protocol.protocol_label(), &palette)
-                    .bg(edge)
-                    .text_color(crate::ui_theme::on_fill(edge))
-                    .text_size(palette.font_micro())
-                    .line_height(palette.style.line_height(14.0)),
+                    .bg(transparent_black())
+                    .px(px(6.0))
+                    .py(px(1.5))
+                    .text_size(palette.font_px(10.0))
+                    .line_height(palette.style.line_height(13.0)),
             )
             .when_some(adb_mode, |badge, mode| {
                 badge.child(
@@ -2554,43 +2813,75 @@ impl AppShell {
                 )
             })
             .test_support();
+        let extra_tags = host.tags.len().saturating_sub(1);
         let tag = host.tags.first().map(|tag| {
             let help = host.tags.join(", ");
             h_flex()
-                .id(SharedString::from(format!("host-tag-{key}-0")))
+                .flex_shrink_0()
                 .min_w_0()
-                .max_w(px(72.0))
-                .gap(px(3.0))
-                .rounded(palette.radius_badge())
-                .px(px(SPACE_1))
-                .bg(palette.canvas)
-                .text_size(palette.font_micro())
-                .line_height(palette.style.line_height(13.0))
-                .text_color(palette.text_muted)
-                .child(div().size(px(4.0)).flex_shrink_0().rounded_full().bg(edge))
-                .child(div().min_w_0().truncate().child(tag.clone()))
-                .tooltip(move |window, cx| Tooltip::new(help.clone()).build(window, cx))
-                .test_support()
+                .items_center()
+                .gap(px(4.0))
+                .child(
+                    h_flex()
+                        .id(SharedString::from(format!("host-tag-{key}-0")))
+                        .min_w_0()
+                        .max_w(px(if compact { 72.0 } else { 88.0 }))
+                        .h(px(if compact { 18.0 } else { 20.0 }))
+                        .items_center()
+                        .gap(px(4.0))
+                        .text_size(palette.font_px(10.5))
+                        .line_height(palette.style.line_height(13.0))
+                        .text_color(palette.text_muted)
+                        .child(div().min_w_0().truncate().child(tag.clone()))
+                        .tooltip(move |window, cx| Tooltip::new(help.clone()).build(window, cx))
+                        .test_support(),
+                )
+                .when(!compact && extra_tags > 0, |chip| {
+                    let more_help = host.tags.join(", ");
+                    chip.child(
+                        div()
+                            .id(SharedString::from(format!("host-tag-more-{key}")))
+                            .flex_shrink_0()
+                            .px(px(2.0))
+                            .h(px(20.0))
+                            .flex()
+                            .items_center()
+                            .text_size(palette.font_px(10.0))
+                            .font_family(ui_mono_font())
+                            .text_color(palette.text_faint)
+                            .tooltip(move |window, cx| {
+                                Tooltip::new(more_help.clone()).build(window, cx)
+                            })
+                            .child(format!("+{extra_tags}")),
+                    )
+                })
         });
-        let details = h_flex()
-            .min_w_0()
-            .gap(px(6.0))
-            .overflow_hidden()
-            .children(title)
-            .when(
-                !compact || !has_name || layout.name_width - indent >= 158.0,
-                |line| line.child(protocol),
-            );
-        let (details, address_tag) = if compact {
+        let (details, footer_tag, card_protocol) = if compact {
+            let show_protocol = !has_name || layout.name_width - indent >= 158.0;
+            let show_tag = !has_name || layout.name_width - indent >= 224.0;
             (
-                details.when(
-                    !has_name || layout.name_width - indent >= 224.0,
-                    |line| line.children(tag),
-                ),
+                h_flex()
+                    .min_w_0()
+                    .items_center()
+                    .gap(px(6.0))
+                    .overflow_hidden()
+                    .children(title)
+                    .when(show_protocol, |line| line.child(protocol))
+                    .when(show_tag, |line| line.children(tag)),
+                None,
                 None,
             )
         } else {
-            (details, tag)
+            (
+                h_flex()
+                    .min_w_0()
+                    .items_center()
+                    .gap(px(6.0))
+                    .overflow_hidden()
+                    .children(title),
+                tag,
+                Some(protocol),
+            )
         };
         let address_hint = endpoint.clone();
         let address = div()
@@ -2601,7 +2892,7 @@ impl AppShell {
             .font_family(ui_mono_font())
             .text_size(palette.font_px(HOST_ENDPOINT_PX))
             .line_height(palette.style.line_height(18.0))
-            .text_color(palette.text_secondary)
+            .text_color(palette.text_muted)
             .when_some(hostname, |address, hostname| {
                 copy_address(address, hostname, cx)
             })
@@ -2613,13 +2904,13 @@ impl AppShell {
             .test_support();
         let address_line = h_flex()
             .id(SharedString::from(format!("host-address-line-{key}")))
+            .items_center()
             .when(compact, |line| line.w(px(layout.address)).flex_shrink_0())
             .when(!compact, |line| {
-                line.w_full().justify_between().gap(px(6.0))
+                line.w_full().gap(px(6.0)).children(card_protocol)
             })
             .min_w_0()
             .child(address)
-            .when_some(address_tag, |line, tag| line.child(tag))
             .test_support();
         let system_mark = if let Some(image) = self.host_os(host).and_then(host_os_image) {
             img(image)
@@ -2657,14 +2948,14 @@ impl AppShell {
                     .child(system_mark)
                     .test_support(),
             )
-            .when(self.live_host_session(id).is_some(), |tile| {
+            .when(is_live, |tile| {
                 tile.child(
                     div()
                         .id(SharedString::from(format!("host-active-session-{key}")))
                         .absolute()
-                        .right(px(-1.0))
-                        .bottom(px(-1.0))
-                        .size(px(8.0))
+                        .right(px(-2.0))
+                        .bottom(px(-2.0))
+                        .size(px(if compact { 9.0 } else { 10.0 }))
                         .rounded_full()
                         .bg(palette.success_dot)
                         .border_2()
@@ -2710,13 +3001,15 @@ impl AppShell {
                 .relative()
                 .w_full()
                 .min_w_0()
-                .h(px(38.0))
-                .gap(px(SPACE_2))
+                .h(px(HOST_CARD_ICON_PX))
+                .items_center()
+                .gap(px(12.0))
                 .child(tile)
                 .child(
                     v_flex()
                         .flex_1()
                         .min_w_0()
+                        .gap(px(3.0))
                         .child(details.w_full().pr(px(22.0)))
                         .child(address_line),
                 )
@@ -2817,7 +3110,69 @@ impl AppShell {
                     ])
             })
             .when(!selected, |row| {
-                row.hover(move |style| style.bg(palette.card_hover))
+                row.hover(move |style| {
+                    let style = style.bg(palette.card_hover);
+                    if compact {
+                        style
+                    } else if let Some(color) = custom_color {
+                        style.border_color(color.opacity(0.42))
+                    } else {
+                        style.border_color(palette.border_strong)
+                    }
+                })
+            })
+            .when_some(custom_color, |row, color| {
+                if compact {
+                    row.child(
+                        div()
+                            .id(SharedString::from(format!("host-row-wash-{key}")))
+                            .absolute()
+                            .left_0()
+                            .top_0()
+                            .bottom_0()
+                            .w(relative(0.30))
+                            .bg(linear_gradient(
+                                90.0,
+                                linear_color_stop(
+                                    color.opacity(if palette.is_dark { 0.11 } else { 0.08 }),
+                                    0.0,
+                                ),
+                                linear_color_stop(color.opacity(0.0), 1.0),
+                            )),
+                    )
+                } else {
+                    row.child(
+                        div()
+                            .id(SharedString::from(format!("host-card-bloom-{key}")))
+                            .absolute()
+                            .left_0()
+                            .top_0()
+                            .w(px(220.0))
+                            .h(px(110.0))
+                            .bg(linear_gradient(
+                                135.0,
+                                linear_color_stop(
+                                    color.opacity(if palette.is_dark { 0.14 } else { 0.09 }),
+                                    0.0,
+                                ),
+                                linear_color_stop(color.opacity(0.0), 0.56),
+                            )),
+                    )
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("host-card-rim-{key}")))
+                            .absolute()
+                            .left_0()
+                            .top_0()
+                            .w(relative(0.72))
+                            .h(px(1.5))
+                            .bg(linear_gradient(
+                                90.0,
+                                linear_color_stop(color.opacity(0.85), 0.0),
+                                linear_color_stop(color.opacity(0.0), 1.0),
+                            )),
+                    )
+                }
             })
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 if event.is_keyboard()
@@ -2859,13 +3214,16 @@ impl AppShell {
                 }))
             });
         if compact {
+            let row_h = palette
+                .style
+                .row_height(HOST_LIST_ROW_HEIGHT_PX, COMPACT_HOST_ROW_HEIGHT_PX);
             let band =
                 self.host_list_band(layout, self.render_host_metric_cells(host, &metrics, cx));
             return root
                 .flex()
                 .items_center()
                 .w_full()
-                .h(px(COMPACT_HOST_ROW_HEIGHT_PX))
+                .h(row_h)
                 .when(!last_in_list, |row| {
                     row.child(
                         div()
@@ -2874,7 +3232,7 @@ impl AppShell {
                             .left(px(layout.padding + HOST_LIST_CHECK_TRACK_PX))
                             .right(px(layout.padding))
                             .h(px(1.0))
-                            .bg(palette.border_hairline.opacity(0.5)),
+                            .bg(palette.border_hairline.opacity(0.6)),
                     )
                 })
                 .when(depth > 0, |row| {
@@ -2898,28 +3256,58 @@ impl AppShell {
                 .test_support()
                 .into_any_element();
         }
+        let card_pad = palette.style.card_pad();
+        let card_shadow =
+            Hsla::from(rgb(0x000000)).opacity(if palette.is_dark { 0.26 } else { 0.045 });
+        let footer_bg = palette
+            .bg_2
+            .opacity(if palette.is_dark { 0.55 } else { 0.65 });
         root.w(px(width))
             .min_h(px(HOST_CARD_HEIGHT_PX))
             .opacity(opacity)
             .rounded(palette.radius_card())
+            .shadow(vec![
+                BoxShadow::new(px(0.0), px(4.0), card_shadow).blur_radius(px(14.0)),
+            ])
             .child(
                 v_flex()
                     .w_full()
                     .min_w_0()
                     .min_h(px(HOST_CARD_HEIGHT_PX - 2.0))
-                    .px(palette.style.card_pad())
-                    .pt(px(8.0))
-                    .child(identity)
-                    .child(self.render_host_card_metrics(host, &metrics, cx))
+                    .justify_between()
+                    .child(
+                        v_flex()
+                            .w_full()
+                            .min_w_0()
+                            .flex_1()
+                            .px(card_pad)
+                            .pt(px(14.0))
+                            .pb(px(11.0))
+                            .gap(px(12.0))
+                            .child(identity)
+                            .child(self.render_host_card_metrics(host, &metrics, cx)),
+                    )
                     .child(
                         h_flex()
                             .id(SharedString::from(format!("host-card-footer-{key}")))
                             .w_full()
                             .min_w_0()
                             .h(px(HOST_CARD_FOOTER_HEIGHT_PX))
+                            .px(card_pad)
+                            .bg(footer_bg)
+                            .border_t_1()
+                            .border_color(palette.border_hairline)
                             .items_center()
                             .justify_between()
-                            .child(self.render_card_latency(host, &metrics, cx))
+                            .gap(px(SPACE_2))
+                            .child(
+                                h_flex()
+                                    .min_w_0()
+                                    .items_center()
+                                    .gap(px(SPACE_2))
+                                    .child(self.render_card_latency(host, &metrics, cx))
+                                    .children(footer_tag),
+                            )
                             .child(actions)
                             .test_support(),
                     ),

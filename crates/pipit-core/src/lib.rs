@@ -10,6 +10,7 @@ pub mod deep_link;
 pub mod error;
 pub mod external_plugin_service;
 pub mod external_tools;
+pub mod online_plugin_registry;
 pub use deep_link::{ExternalConnection, LinkProtocol, parse_external_connection};
 pub mod importers;
 pub mod notes;

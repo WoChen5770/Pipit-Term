@@ -29,6 +29,7 @@ use main_window::MainWindow;
 #[cfg(any(windows, target_os = "macos"))]
 use pipit_app::external_handoff::{self, ServiceConfig, StartOutcome, WorkbenchControl};
 use pipit_app::external_plugins::PluginManager;
+use pipit_app::online_plugins::ReqwestOnlinePluginService;
 
 fn main() {
     let mut raw_args = std::env::args_os();
@@ -143,7 +144,17 @@ fn main() {
     app.run(move |cx| {
         gpui_kit::init(cx);
         pipit_ui::register_terminal_fonts(cx);
-        pipit_ui::register_external_plugin_service(plugins, cx);
+        let local_plugins = Arc::clone(&plugins)
+            as Arc<dyn pipit_core::external_plugin_service::ExternalPluginService>;
+        pipit_ui::register_external_plugin_service(local_plugins, cx);
+        match ReqwestOnlinePluginService::new(plugins) {
+            Ok(online_plugins) => {
+                pipit_ui::register_online_plugin_service(Arc::new(online_plugins), cx);
+            }
+            Err(error) => {
+                tracing::warn!(%error, "Could not initialize online plugin registry service");
+            }
+        }
 
         let initial_settings = settings_store.snapshot();
         let initial_lang = initial_settings.language.resolve();

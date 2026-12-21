@@ -67,7 +67,17 @@ impl AppShell {
         let row_h = palette.style.sidebar_row_h();
         let row_h_px = f32::from(row_h);
         let compact_icon = palette.style.row_height(24.0, 24.0);
-        let selected_ink = palette.accent_ink(palette.sidebar.blend(palette.accent_soft));
+        let library_bg = palette.sidebar.blend(palette.canvas.opacity(0.42));
+        let selected_ink = palette.accent_ink(library_bg.blend(palette.accent_soft));
+        let live_only = self.inventory_filters.live_only;
+        let live_count = if unlocked {
+            hosts
+                .iter()
+                .filter(|host| self.live_host_session(host.meta.id).is_some())
+                .count()
+        } else {
+            0
+        };
         let source = |id: SharedString,
                       filter,
                       label: String,
@@ -75,7 +85,7 @@ impl AppShell {
                       count: Option<usize>,
                       indent,
                       cx: &mut Context<Self>| {
-            let selected = self.home_group_filter == filter;
+            let selected = !live_only && self.home_group_filter == filter;
             let help = match filter {
                 HomeGroupFilter::Group(id) => {
                     group_path_labels(paths.get(&id), &groups).join(" / ")
@@ -98,6 +108,12 @@ impl AppShell {
                 .h(row_h)
                 .p_0()
                 .rounded(palette.radius_control())
+                .border_1()
+                .border_color(if selected && filter == HomeGroupFilter::All {
+                    palette.accent_line.opacity(0.45)
+                } else {
+                    transparent_black()
+                })
                 .when(selected && filter == HomeGroupFilter::All, |button| {
                     button.bg(palette.accent_soft)
                 })
@@ -105,6 +121,7 @@ impl AppShell {
                     for id in &expand_ids {
                         this.home_nav_collapsed_groups.remove(id);
                     }
+                    this.inventory_filters.live_only = false;
                     this.set_home_group(filter, cx);
                 }))
                 .child(
@@ -137,7 +154,7 @@ impl AppShell {
                                     .id(count_id)
                                     .flex_shrink_0()
                                     .font_family(ui_mono_font())
-                                    .text_size(palette.font_caption())
+                                    .text_size(palette.font_micro())
                                     .text_color(if selected {
                                         selected_ink
                                     } else {
@@ -205,28 +222,34 @@ impl AppShell {
             .flex_shrink_0()
             .overflow_x_hidden()
             .overflow_y_scroll()
-            .bg(palette.sidebar)
+            .bg(library_bg)
             .border_r_1()
             .border_color(palette.border_hairline)
-            .px(px(SPACE_3))
+            .px(px(SPACE_2 + 2.0))
             .py(px(SPACE_4))
-            .gap(px(SPACE_1))
+            .gap(px(2.0))
             .child(
                 h_flex()
                     .w_full()
                     .min_w_0()
                     .items_center()
                     .justify_between()
-                    .mb(px(SPACE_3))
+                    .px(px(SPACE_2))
+                    .mb(px(SPACE_2))
                     .child(
-                        crate::ui_kit::workspace_page_title(tr(lang, "Library", "资源库"), &palette)
-                            .px(px(SPACE_2)),
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(palette.font_caption())
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(palette.text_muted)
+                            .child(tr(lang, "LIBRARY", "资源库")),
                     )
                     .when(unlocked, |header| {
                         header.child(
                             h_flex()
                                 .flex_shrink_0()
-                                .gap(px(SPACE_1))
+                                .gap(px(2.0))
                                 .when(!group_ids.is_empty(), |controls| {
                                     let label = if all_collapsed {
                                         tr(lang, "Expand all groups", "展开全部分组")
@@ -235,11 +258,12 @@ impl AppShell {
                                     };
                                     controls.child(
                                         Button::new("home-expand-collapse-groups")
+                                            .preserve_layout()
                                             .ghost()
                                             .xsmall()
                                             .size(compact_icon)
                                             .p_0()
-                                            .rounded(palette.radius_control())
+                                            .rounded(palette.radius_control_inner())
                                             .icon(if all_collapsed {
                                                 LucideIcon::ChevronsUpDown
                                             } else {
@@ -261,11 +285,12 @@ impl AppShell {
                                 })
                                 .child(
                                     Button::new("home-new-group")
+                                        .preserve_layout()
                                         .ghost()
                                         .xsmall()
                                         .size(compact_icon)
                                         .p_0()
-                                        .rounded(palette.radius_control())
+                                        .rounded(palette.radius_control_inner())
                                         .icon(IconName::Plus)
                                         .accessibility_label(tr(lang, "New Group", "新建分组"))
                                         .tooltip(tr(lang, "New Group", "新建分组"))
@@ -283,7 +308,7 @@ impl AppShell {
                 tr(lang, "All Hosts", "全部主机").into(),
                 icon(
                     LucideIcon::Server,
-                    if self.home_group_filter == HomeGroupFilter::All {
+                    if !live_only && self.home_group_filter == HomeGroupFilter::All {
                         selected_ink
                     } else {
                         palette.text_secondary
@@ -293,12 +318,108 @@ impl AppShell {
                 0.0,
                 cx,
             ))
+            .when(unlocked && live_count > 0, |sidebar| {
+                let label = tr(lang, "Active Sessions", "活跃会话");
+                sidebar.child(
+                    Button::new("home-src-live")
+                        .preserve_layout()
+                        .ghost()
+                        .small()
+                        .tab_stop(true)
+                        .accessibility_label(label)
+                        .tooltip(label)
+                        .w_full()
+                        .h(row_h)
+                        .p_0()
+                        .rounded(palette.radius_control())
+                        .border_1()
+                        .border_color(if live_only {
+                            palette.success_dot.opacity(0.40)
+                        } else {
+                            transparent_black()
+                        })
+                        .when(live_only, |button| button.bg(palette.success_bg))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.inventory_filters.live_only = !this.inventory_filters.live_only;
+                            this.set_home_group(HomeGroupFilter::All, cx);
+                        }))
+                        .child(
+                            h_flex()
+                                .relative()
+                                .size_full()
+                                .min_w_0()
+                                .px(px(SPACE_2))
+                                .gap(px(SPACE_2))
+                                .text_size(palette.font_item())
+                                .text_color(if live_only {
+                                    palette.success_fg
+                                } else {
+                                    palette.text_secondary
+                                })
+                                .when(live_only, |row| {
+                                    row.font_weight(FontWeight::SEMIBOLD)
+                                })
+                                .child(
+                                    h_flex()
+                                        .w(px(SPACE_4))
+                                        .flex_shrink_0()
+                                        .items_center()
+                                        .justify_center()
+                                        .child(
+                                            div()
+                                                .size(px(7.0))
+                                                .rounded_full()
+                                                .bg(palette.success_dot),
+                                        ),
+                                )
+                                .child(div().flex_1().min_w_0().truncate().child(label))
+                                .child(
+                                    div()
+                                        .id("home-src-live-count")
+                                        .flex_shrink_0()
+                                        .px(px(6.0))
+                                        .py(px(1.0))
+                                        .rounded(palette.radius_pill())
+                                        .bg(palette.success_bg)
+                                        .font_family(ui_mono_font())
+                                        .text_size(palette.font_micro())
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(palette.success_fg)
+                                        .child(live_count.to_string())
+                                        .test_support(),
+                                ),
+                        ),
+                )
+            })
+            .when(unlocked && !groups.is_empty(), |sidebar| {
+                sidebar.child(
+                    h_flex()
+                        .id("home-nav-groups-header")
+                        .w_full()
+                        .items_center()
+                        .justify_between()
+                        .px(px(SPACE_2))
+                        .pt(px(SPACE_3))
+                        .pb(px(SPACE_1))
+                        .text_size(palette.font_micro())
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(palette.text_faint)
+                        .child(tr(lang, "GROUPS", "分组目录"))
+                        .child(
+                            div()
+                                .font_family(ui_mono_font())
+                                .child(groups.len().to_string()),
+                        )
+                        .test_support(),
+                )
+            })
             .when(unlocked, |sidebar| {
                 sidebar.child(
                     v_flex()
                         .id("home-nav-groups")
                         .w_full()
                         .min_w_0()
+                        .gap(px(1.0))
                         .children(
                             ordered_groups
                                 .into_iter()
@@ -323,14 +444,19 @@ impl AppShell {
                                     let collapsed = self.home_nav_collapsed_groups.contains(&id);
                                     let last = last_sibling.get(&tree.parent_ids[&id]) == Some(&id);
                                     let count = counts.get(&id).copied().unwrap_or_default();
-                                    let selected_group =
-                                        self.home_group_filter == HomeGroupFilter::Group(id);
-                                    let color = if selected_group {
-                                        selected_ink
-                                    } else {
-                                        environment_colors(&group.name, palette.is_dark)
-                                            .map_or(palette.text_muted, |colors| colors.foreground)
-                                    };
+                                    let selected_group = !live_only
+                                        && self.home_group_filter == HomeGroupFilter::Group(id);
+                                    let color = environment_colors(&group.name, palette.is_dark)
+                                        .map_or_else(
+                                            || {
+                                                if selected_group {
+                                                    selected_ink
+                                                } else {
+                                                    palette.text_muted
+                                                }
+                                            },
+                                            |colors| colors.foreground,
+                                        );
                                     let toggle_label = format!(
                                         "{} {}",
                                         if collapsed {
@@ -348,6 +474,12 @@ impl AppShell {
                                         .min_w_0()
                                         .items_center()
                                         .rounded(palette.radius_control())
+                                        .border_1()
+                                        .border_color(if selected_group {
+                                            palette.accent_line.opacity(0.45)
+                                        } else {
+                                            transparent_black()
+                                        })
                                         .when(selected_group, |row| {
                                             row.bg(palette.accent_soft)
                                         })
@@ -445,11 +577,12 @@ impl AppShell {
                                             Button::new(SharedString::from(format!(
                                                 "home-nav-toggle-{id}"
                                             )))
+                                            .preserve_layout()
                                             .ghost()
                                             .xsmall()
                                             .size(compact_icon)
                                             .p_0()
-                                            .rounded(palette.radius_control())
+                                            .rounded(palette.radius_control_inner())
                                             .icon(if collapsed {
                                                 IconName::ChevronRight
                                             } else {
@@ -487,6 +620,59 @@ impl AppShell {
                                             )),
                                         )
                                         .test_support()
+                                }),
+                        )
+                        .test_support(),
+                )
+            })
+            .when(unlocked, |sidebar| {
+                sidebar.child(div().flex_1().min_h(px(SPACE_2))).child(
+                    h_flex()
+                        .id("home-nav-footer")
+                        .w_full()
+                        .flex_shrink_0()
+                        .items_center()
+                        .justify_between()
+                        .pt(px(SPACE_2 + 2.0))
+                        .mt(px(SPACE_1))
+                        .px(px(SPACE_2))
+                        .border_t_1()
+                        .border_color(palette.border_hairline)
+                        .text_size(palette.font_micro())
+                        .text_color(palette.text_faint)
+                        .child(
+                            h_flex()
+                                .items_center()
+                                .gap(px(6.0))
+                                .child(
+                                    div()
+                                        .size(px(5.0))
+                                        .rounded_full()
+                                        .bg(if live_count > 0 {
+                                            palette.success_dot
+                                        } else {
+                                            palette.border_strong
+                                        }),
+                                )
+                                .child(match lang {
+                                    pipit_core::ResolvedLanguage::En => {
+                                        format!("{} hosts", hosts.len())
+                                    }
+                                    pipit_core::ResolvedLanguage::ZhCn => {
+                                        format!("{} 台主机", hosts.len())
+                                    }
+                                }),
+                        )
+                        .child(
+                            div()
+                                .font_family(ui_mono_font())
+                                .child(match lang {
+                                    pipit_core::ResolvedLanguage::En => {
+                                        format!("{} groups", groups.len())
+                                    }
+                                    pipit_core::ResolvedLanguage::ZhCn => {
+                                        format!("{} 组", groups.len())
+                                    }
                                 }),
                         )
                         .test_support(),

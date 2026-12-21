@@ -4,6 +4,11 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 use crate::external_tools::{PluginManifest, ToolId};
+pub use crate::online_plugin_registry::{
+    OnlineInstallPhase, OnlineInstallProgress, OnlineInstallRequest, OnlinePluginCatalog,
+    OnlinePluginEntry, OnlinePluginError, OnlinePluginService, OnlinePluginTarget,
+    OnlineProgressCallback, OnlineServiceFuture, OnlineUpdateStatus,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PluginStatus {

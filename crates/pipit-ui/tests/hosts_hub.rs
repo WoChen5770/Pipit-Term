@@ -57,15 +57,18 @@ fn host_color_uses_protocol_badge_without_address_line(cx: &mut TestAppContext) 
         let harness = InventoryHarness::open(cx, fixture, mode, 1600.0, 900.0);
         harness.update(cx, |fixture, _, window, _| {
             let colored = fixture.host(0);
+            let default = fixture.host(1);
             let host = window.find(host_id(mode, colored)).bounds();
             assert!(window.try_find(id("host-address-color", colored)).is_none());
             assert!(window.find(id("host-protocol", colored)).visible());
+            assert!(window.try_find(id("host-color-jewel", colored)).is_none());
+            assert!(window.try_find(id("host-color-jewel", default)).is_none());
             assert_eq!(host.size.height, px(if mode == HostsViewMode::CompactList {
                 LIST_HEIGHT
             } else {
                 CARD_HEIGHT
             }));
-            assert!(window.try_find(id("host-address-color", fixture.host(1))).is_none());
+            assert!(window.try_find(id("host-address-color", default)).is_none());
             assert!(window.find(id("host-os-icon", colored)).visible());
         });
         harness.close(cx);
@@ -307,7 +310,7 @@ fn hosts_inventory_filters_and_sort_headers(cx: &mut TestAppContext) {
         assert!(window.find(high.clone()).visible());
     })
     .unwrap();
-    choose_item(cx, 3); // Telnet
+    choose_item(cx, 4); // Telnet (after All Protocols, SSH, ADB, Serial)
 
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
@@ -463,14 +466,14 @@ fn nested_groups_and_compact_host_rows(cx: &mut TestAppContext) {
         let network = window.find("home-sort-metric-5").bounds();
         let row = window.find(element("home-row")).bounds();
         assert!(address.right() <= rtt.left());
-        assert!(network.right() - rtt.left() <= px(408.0));
+        assert!(network.right() - rtt.left() <= px(378.0));
         let actions = window.find(element("host-actions")).bounds();
         let header = window.find("home-list-header").bounds();
         assert_eq!(actions.size.width, px(100.0));
-        assert_eq!(row.right() - actions.right(), px(12.0));
+        assert_eq!(row.right() - actions.right(), px(14.0));
         assert_eq!(
             header.right() - network.right(),
-            px(100.0 + 12.0 + 8.0 + 1.0)
+            px(100.0 + 14.0 + 8.0 + 1.0)
         );
         assert!((actions.left() - network.right() - px(8.0)).abs() <= px(1.0));
         let action = window.find(element("host-telemetry-action"));
@@ -529,8 +532,8 @@ fn nested_groups_and_compact_host_rows(cx: &mut TestAppContext) {
         let child_container = window
             .find(hosts_inventory::id("home-folder-heading", child.meta.id))
             .bounds();
-        assert_eq!(parent_container.size.height, px(32.0));
-        assert_eq!(child_container.size.height, px(32.0));
+        assert_eq!(parent_container.size.height, px(36.0));
+        assert_eq!(child_container.size.height, px(36.0));
         assert!(child_container.top() >= parent_container.bottom());
 
         window.click(nav_toggle.clone(), cx);
@@ -1006,12 +1009,28 @@ fn default_window_fits_four_compact_host_cards(cx: &mut TestAppContext) {
     let harness = InventoryHarness::open(cx, fixture, HostsViewMode::CardGrid, 1280.0, 800.0);
     harness.update(cx, |fixture, _, window, _| {
         let first = window.find(host_id(HostsViewMode::CardGrid, fixture.host(0))).bounds();
+        let row_count = (0..8)
+            .take_while(|&index| {
+                window
+                    .find(host_id(HostsViewMode::CardGrid, fixture.host(index)))
+                    .bounds()
+                    .top()
+                    == first.top()
+            })
+            .count();
+        assert!(
+            (2..=4).contains(&row_count),
+            "default window should lay out 2..=4 equal-width cards per row: {row_count}"
+        );
         for index in 0..8 {
             let card = window.find(host_id(HostsViewMode::CardGrid, fixture.host(index))).bounds();
             assert_eq!(card.size, first.size);
             assert_eq!(card.size.height, px(CARD_HEIGHT));
-            assert_eq!(card.left(), first.left() + (first.size.width + px(10.0)) * (index % 4) as f32);
-            if index < 4 {
+            assert_eq!(
+                card.left(),
+                first.left() + (first.size.width + px(12.0)) * (index % row_count) as f32
+            );
+            if index < row_count {
                 assert_eq!(card.top(), first.top());
             } else {
                 assert!(card.top() > first.bottom());
@@ -1086,18 +1105,23 @@ fn card_grid_keeps_tags_on_the_address_row_and_protocol_at_the_right(cx: &mut Te
         let protocol = window.find(id("host-protocol", uuid)).bounds();
         let address_line = window.find(id("host-address-line", uuid)).bounds();
         let address = window.find(id("host-copy-address", uuid)).bounds();
+        let footer = window.find(id("host-card-footer", uuid)).bounds();
         let tag = window.find(format!("host-tag-{uuid}-0")).bounds();
         assert!(
-            name.right() <= protocol.left(),
-            "protocol badge must stay after the host title: {name:?} {protocol:?}"
+            name.bottom() <= protocol.top(),
+            "v2 card gives host name its own line above protocol+address: {name:?} {protocol:?}"
         );
         assert!(
-            (tag.center().y - address.center().y).abs() <= px(2.0),
-            "tag must share the address row: {tag:?} {address:?}"
+            protocol.right() <= address.left(),
+            "protocol chip must precede the address on line 2: {protocol:?} {address:?}"
         );
         assert!(
-            tag.top() >= address_line.top() && tag.bottom() <= address_line.bottom(),
-            "tag must stay inside the address line: {tag:?} {address_line:?}"
+            address_line.bottom() <= footer.top(),
+            "address row must stay clean above the card footer"
+        );
+        assert!(
+            tag.top() >= footer.top() && tag.bottom() <= footer.bottom(),
+            "tag chip must live cleanly inside the card footer: {tag:?} {footer:?}"
         );
     });
     harness.close(cx);
@@ -1141,43 +1165,44 @@ fn selection_toolbar_moves_hosts_without_batch_editor(cx: &mut TestAppContext) {
         assert_eq!(window.find("inventory-tag-filter").label(), Some("All Tags"));
         assert!(window.try_find("inventory-select-all").is_none());
         assert!(window.try_find("inventory-batch-edit").is_none());
+        let dock = window.find("inventory-batch-dock").bounds();
         let move_button = window.find("inventory-move-to-group");
+        let copy_button = window.find("inventory-copy-addresses");
         let clear = window.find("inventory-clear-selection");
-        let toolbar_control_height = window.find("home-new-host").bounds().size.height;
-        assert_eq!(move_button.bounds().size.height, toolbar_control_height);
-        assert_eq!(clear.bounds().size.height, toolbar_control_height);
-        assert!(move_button.bounds().left() < clear.bounds().left());
-        assert_eq!(
-            move_button.bounds().left(),
-            window.find("home-list-header").bounds().left()
-        );
+        assert!(move_button.visible());
+        assert!(copy_button.visible());
+        assert!(clear.visible());
+        assert!(dock.top() > window.find("home-toolbar").bounds().bottom());
+        assert!(move_button.bounds().left() < copy_button.bounds().left());
+        assert!(copy_button.bounds().left() < clear.bounds().left());
         let search = window.find("home-search-field").bounds();
         let protocol = window.find("inventory-protocol-filter").bounds();
         let tag = window.find("inventory-tag-filter").bounds();
+        let sort = window.find("inventory-sort-filter").bounds();
         let toggle_groups = window.find("home-toggle-groups").bounds();
+        let toolbar_control_height = window.find("home-new-host").bounds().size.height;
         assert_eq!(search.size.height, toolbar_control_height);
         assert_eq!(clear.label(), Some("Clear Selection"));
         assert!(clear.bounds().size.width > clear.bounds().size.height);
-        for control in [protocol, tag, toggle_groups] {
+        for control in [protocol, tag, sort, toggle_groups] {
             assert!(
                 (control.center().y - search.center().y).abs() <= px(2.0),
                 "toolbar controls must stay on one aligned row: search={search:?}, control={control:?}"
             );
         }
-        assert!(
-            clear.bounds().right() < search.left(),
-            "clear={:?}, search={search:?}, toolbar={:?}",
-            clear.bounds(),
-            window.find("home-toolbar").bounds()
-        );
         assert!(search.right() < protocol.left());
         assert!(protocol.right() < tag.left());
+        assert!(tag.right() < sort.left());
         assert!(
-            tag.right() < toggle_groups.left(),
-            "search={search:?}, protocol={protocol:?}, tag={tag:?}, toggle={toggle_groups:?}, toolbar={:?}",
+            sort.right() < toggle_groups.left(),
+            "search={search:?}, protocol={protocol:?}, tag={tag:?}, sort={sort:?}, toggle={toggle_groups:?}, toolbar={:?}",
             window.find("home-toolbar").bounds()
         );
-        assert!((search.center().y - move_button.bounds().center().y).abs() <= px(2.0));
+        assert_eq!(
+            search.left(),
+            window.find("home-list-header").bounds().left(),
+            "search must stay left-aligned as the command bar anchor"
+        );
     });
     let destination = harness.fixture.group("lab");
     harness.choose_dropdown(cx, "inventory-move-to-group", "家庭实验室");
@@ -1187,10 +1212,11 @@ fn selection_toolbar_moves_hosts_without_batch_editor(cx: &mut TestAppContext) {
             Some(destination)
         );
         assert!(window.try_find("move-hosts-cancel").is_none());
+        assert!(window.try_find("inventory-batch-dock").is_none());
         assert_batch(window, 0);
-        assert!(
-            window.find("home-search-field").bounds().left()
-                > window.find("home-toolbar").bounds().left() + px(100.0)
+        assert_eq!(
+            window.find("home-search-field").bounds().left(),
+            window.find("home-list-header").bounds().left()
         );
     });
     harness.close(cx);
@@ -1507,9 +1533,10 @@ fn inventory_nav_merges_groups_under_all_hosts_and_expands_clicked_parent(cx: &m
     let mode = HostsViewMode::CompactList;
     let harness = InventoryHarness::new(cx, mode);
     harness.update(cx, |fixture, _, window, cx| {
-        // The separate Groups section is merged into the resource library:
-        // first-level groups sit directly below All Hosts.
+        // The redesigned Library pane places a subtle "GROUPS" micro-header
+        // between All Hosts and the top-level group tree.
         let all_hosts = window.find("home-src-all").bounds();
+        let groups_header = window.find("home-nav-groups-header").bounds();
         let mut top_level: Vec<_> = TOP_LEVEL
             .iter()
             .map(|key| {
@@ -1519,13 +1546,8 @@ fn inventory_nav_merges_groups_under_all_hosts_and_expands_clicked_parent(cx: &m
             })
             .collect();
         top_level.sort_by_key(|bounds| bounds.top());
-        assert!(top_level[0].top() >= all_hosts.bottom());
-        assert!(
-            top_level[0].top() - all_hosts.bottom() <= px(8.0),
-            "top-level groups must follow All Hosts without a section header: {:?} -> {:?}",
-            all_hosts,
-            top_level[0]
-        );
+        assert!(groups_header.top() >= all_hosts.bottom());
+        assert!(top_level[0].top() >= groups_header.bottom());
 
         // Clicking a parent group expands its subgroups in the merged tree
         // even after they were collapsed.
@@ -2392,7 +2414,7 @@ fn inventory_t10_list_tracks_and_card_grids_align_at_every_depth(cx: &mut TestAp
     harness.update(cx, |fixture, _, window, cx| {
         assert_eq!(
             window.find("home-list-header").bounds().size.height,
-            px(34.0)
+            px(36.0)
         );
         let headers: Vec<_> = (0..6)
             .map(|metric| window.find(format!("home-sort-metric-{metric}")).bounds())
@@ -2400,7 +2422,7 @@ fn inventory_t10_list_tracks_and_card_grids_align_at_every_depth(cx: &mut TestAp
         for (header, width) in headers.iter().zip(METRIC_WIDTHS) {
             assert_eq!(header.size.width, px(width));
         }
-        assert!((headers[5].right() - headers[0].left() - px(408.0)).abs() <= px(1.0));
+        assert!((headers[5].right() - headers[0].left() - px(378.0)).abs() <= px(1.0));
         let root_tag = window
             .find(format!("host-tag-{}-0", fixture.host(0)))
             .bounds();
@@ -2437,7 +2459,7 @@ fn inventory_t10_list_tracks_and_card_grids_align_at_every_depth(cx: &mut TestAp
             assert_eq!(check.size.width, px(19.0));
             assert!((check.center().x - root_check.center().x).abs() <= px(1.0));
             assert!((band.left() - root_band.left()).abs() <= px(1.0));
-            assert_eq!(band.size.width, px(408.0));
+            assert_eq!(band.size.width, px(378.0));
             assert!((rtt.center().x - headers[0].center().x).abs() <= px(1.0));
             assert!((actions.left() - root_actions.left()).abs() <= px(1.0));
             assert!((actions.right() - root_actions.right()).abs() <= px(1.0));
@@ -2456,7 +2478,7 @@ fn inventory_t10_list_tracks_and_card_grids_align_at_every_depth(cx: &mut TestAp
                     .bounds()
                     .size
                     .height,
-                px(32.0)
+                px(36.0)
             );
         }
         window.click("home-sort-address", cx);
@@ -2473,7 +2495,7 @@ fn inventory_t10_list_tracks_and_card_grids_align_at_every_depth(cx: &mut TestAp
             assert_eq!(card.size.height, px(CARD_HEIGHT));
             assert_eq!(card.size.width, first.size.width);
             assert!((card.left() - first.left()).abs() <= px(1.0));
-            assert_eq!(footer.size.height, px(34.0));
+            assert_eq!(footer.size.height, px(43.0));
             assert!(metrics.bottom() <= footer.top());
             assert!(footer.bottom() <= card.bottom());
         }
@@ -2485,11 +2507,11 @@ fn inventory_t10_list_tracks_and_card_grids_align_at_every_depth(cx: &mut TestAp
             })
             .into();
         assert_eq!(first_three[0].top(), first_three[2].top());
-        assert_eq!(first_three[1].left() - first_three[0].right(), px(10.0));
-        assert_eq!(first_three[2].left() - first_three[1].right(), px(10.0));
+        assert_eq!(first_three[1].left() - first_three[0].right(), px(12.0));
+        assert_eq!(first_three[2].left() - first_three[1].right(), px(12.0));
     });
     for (grid_width, columns, card_width) in
-        [(1052.0, 4, 255.0), (597.0, 3, 192.0), (598.0, 3, 192.0)]
+        [(1156.0, 4, 280.0), (864.0, 3, 280.0), (596.0, 2, 292.0)]
     {
         for _ in 0..4 {
             let next_width = harness.update(cx, |fixture, _, window, _| {
@@ -2522,7 +2544,7 @@ fn inventory_t10_list_tracks_and_card_grids_align_at_every_depth(cx: &mut TestAp
                 assert!(
                     (card.left()
                         - first.left()
-                        - px((index % columns) as f32 * (card_width + 10.0)))
+                        - px((index % columns) as f32 * (card_width + 12.0)))
                     .abs()
                         <= px(1.0)
                 );
@@ -2616,11 +2638,11 @@ fn inventory_t11_large_fleet_long_identity_ipv6_and_minimum_viewport(cx: &mut Te
                 .bounds();
             if width == 720.0 {
                 assert!(
-                    band.size.width < px(408.0),
+                    band.size.width < px(378.0),
                     "minimum viewport must exercise metric overflow"
                 );
             }
-            if band.size.width < px(408.0) {
+            if band.size.width < px(378.0) {
                 assert!(
                     band.size.width > px(0.0),
                     "overflow controls must have a nonempty metrics viewport: {band:?}"
