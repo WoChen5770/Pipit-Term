@@ -61,6 +61,30 @@ fn titlebar_command_jobs_button_opens_the_inspector(cx: &mut TestAppContext) {
             window.find("tab-pinned-home").bounds().size,
             size(px(30.0), px(30.0))
         );
+        let mcp = window.find("titlebar-command-jobs");
+        assert_eq!(mcp.label(), Some("MCP Tasks"));
+        assert_eq!(mcp.description(), Some("MCP Tasks"));
+        let assistant = window.find("titlebar-ai-assistant");
+        assert!(
+            assistant.visible(),
+            "the AI assistant button must be visible on the hosts home"
+        );
+        assert!(
+            assistant.bounds().left() >= mcp.bounds().right(),
+            "the AI assistant button must sit to the right of MCP Tasks: mcp={:?}, assistant={:?}",
+            mcp.bounds(),
+            assistant.bounds()
+        );
+        window.click("titlebar-ai-assistant", cx);
+        window.render_frame(cx);
+        assert!(
+            window.find("ai-transcript").visible(),
+            "the AI assistant must open from the hosts home without a terminal"
+        );
+        assert!(window.try_find("right-rail-assistant").is_none());
+        window.click("titlebar-ai-assistant", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("ai-transcript").is_none());
         assert!(window.try_find("mcp-panel-open-settings").is_none());
         window.click("titlebar-command-jobs", cx);
         window.render_frame(cx);
@@ -76,6 +100,14 @@ fn titlebar_command_jobs_button_opens_the_inspector(cx: &mut TestAppContext) {
             shell.spawn_local_pty_tab(None, window, cx);
         });
         window.render_frame(cx);
+        assert!(window.find("titlebar-ai-assistant").visible());
+        assert!(window.try_find("right-rail-assistant").is_none());
+        window.click("titlebar-ai-assistant", cx);
+        window.render_frame(cx);
+        assert!(window.find("ai-transcript").visible());
+        window.click("titlebar-ai-assistant", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("ai-transcript").is_none());
         window.click("titlebar-command-jobs", cx);
         window.render_frame(cx);
         assert!(

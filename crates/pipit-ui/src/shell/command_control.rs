@@ -3279,8 +3279,8 @@ impl AppShell {
                     self.toast_message = Some(
                         tr(
                             self.lang(),
-                            "Command started. View it in Approvals & Jobs.",
-                            "命令已启动，可在右侧「审批与后台任务」查看。",
+                            "Command started. View it in MCP Tasks.",
+                            "命令已启动，可在右上角「MCP 任务」查看。",
                         )
                         .into(),
                     );

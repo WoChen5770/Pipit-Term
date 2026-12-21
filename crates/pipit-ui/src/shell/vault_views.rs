@@ -102,8 +102,8 @@ impl PaletteCommand {
         ),
         (
             Self::ToggleCommandJobsDrawer,
-            "Toggle MCP Approvals & Tasks Drawer",
-            "开关 MCP 审批与后台任务抽屉",
+            "Toggle MCP Tasks Drawer",
+            "开关 MCP 任务抽屉",
             "",
         ),
         (

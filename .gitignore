@@ -30,3 +30,11 @@ __pycache__/
 *.sqlite
 *.sqlite3
 
+# Local agent / OpenSpec tooling
+/.agent/
+/.agents/
+/openspec/
+
+# Nested plugin build artifacts
+/plugins/*/target/
+

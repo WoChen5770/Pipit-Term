@@ -1595,6 +1595,20 @@ mod tests {
                 "the command jobs button must not be pushed past the window edge: {:?}",
                 command_jobs.bounds()
             );
+            let assistant = window.find("titlebar-ai-assistant");
+            assert!(
+                assistant.visible(),
+                "the AI assistant button must stay inside the window with crowded tabs"
+            );
+            assert!(
+                assistant.bounds().left() >= command_jobs.bounds().right(),
+                "the AI assistant button must sit to the right of the command jobs button"
+            );
+            assert!(
+                assistant.bounds().right() <= viewport.width,
+                "the AI assistant button must not be pushed past the window edge: {:?}",
+                assistant.bounds()
+            );
             // Windows draws its caption buttons in the title bar. macOS leaves
             // them to the system and Linux to server-side decorations, so the
             // controls element is only a zero-sized placeholder there.

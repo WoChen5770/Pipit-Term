@@ -3,6 +3,11 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod main_window;
+#[cfg(windows)]
+mod system_tray;
+
+#[cfg(windows)]
+gpui_kit::actions!(pipit_app, [CloseWindow]);
 
 use std::sync::Arc;
 
@@ -184,6 +189,16 @@ fn main() {
         cx.on_action(|_: &Quit, cx| {
             cx.quit();
         });
+        #[cfg(windows)]
+        cx.on_action(|_: &CloseWindow, cx| {
+            if let Some(handle) = cx.active_window()
+                && let Err(error) = handle
+                    .update(cx, |_, window, _| system_tray::request_close_window(window))
+                    .and_then(|result| result)
+            {
+                tracing::warn!(%error, "Could not request closing the active window");
+            }
+        });
 
         #[cfg(target_os = "macos")]
         cx.bind_keys([
@@ -232,6 +247,9 @@ fn main() {
             KeyBinding::new("ctrl-=", ZoomIn, None),
             KeyBinding::new("ctrl--", ZoomOut, None),
             KeyBinding::new("ctrl-0", ZoomReset, None),
+            #[cfg(windows)]
+            KeyBinding::new("alt-f4", CloseWindow, None),
+            #[cfg(not(windows))]
             KeyBinding::new("alt-f4", Quit, None),
         ]);
 

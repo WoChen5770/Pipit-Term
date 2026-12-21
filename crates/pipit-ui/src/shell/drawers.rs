@@ -79,7 +79,7 @@ impl RightRailTool {
             Self::Sessions => tr(lang, "Sessions and Connection Logs", "会话与连接日志"),
             Self::Workspaces => tr(lang, "Workspace Templates", "工作区模板"),
             Self::Assistant => tr(lang, "AI Assistant", "AI 助手"),
-            Self::CommandJobs => tr(lang, "MCP Approvals & Tasks", "MCP 审批与后台任务"),
+            Self::CommandJobs => tr(lang, "MCP Tasks", "MCP 任务"),
             Self::Containers => tr(lang, "Containers and Compose", "容器与 Compose"),
             Self::Processes => tr(lang, "Processes and Ports", "进程与端口"),
             Self::Notes => tr(lang, "Notes", "笔记"),
@@ -1080,16 +1080,11 @@ impl AppShell {
                 .and_then(|sid| self.session_drawers.get(&sid))
                 .is_some_and(|st| st.tunnel_manager.running_count() > 0)
                 .then_some(palette.success_dot),
-            RightRailTool::Assistant => self.ai_panel.is_busy().then_some(palette.info_dot),
             _ => None,
         }
     }
 
-    /// Far-right `38px` Apple Utility Icon Rail unifying session inspectors and Vault assets.
-    pub(crate) fn render_right_utility_rail(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let palette = UiSemanticPalette::current(cx);
-        let lang = self.lang();
-
+    pub(super) fn right_rail_session_tools(&self) -> Vec<RightRailTool> {
         let mut session_tools: Vec<RightRailTool> = Vec::new();
         match self.active_view {
             ActiveWorkspaceView::Session(sid) => {
@@ -1123,8 +1118,14 @@ impl AppShell {
                 session_tools.push(candidate);
             }
         }
+        session_tools
+    }
 
-        let workspace_tools: Vec<RightRailTool> = vec![RightRailTool::Assistant];
+    /// Far-right `38px` Apple Utility Icon Rail unifying session inspectors.
+    pub(crate) fn render_right_utility_rail(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = UiSemanticPalette::current(cx);
+        let lang = self.lang();
+        let session_tools = self.right_rail_session_tools();
 
         let rail_btn = |tool: RightRailTool, cx: &mut Context<Self>| {
             let selected = self.is_right_tool_selected(tool);
@@ -1202,16 +1203,7 @@ impl AppShell {
                 })
         };
 
-        let divider = || {
-            div()
-                .flex_shrink_0()
-                .w(px(18.0))
-                .h(px(1.0))
-                .my(px(SPACE_1))
-                .bg(palette.border_hairline)
-        };
-
-        let mut rail = v_flex()
+        v_flex()
             .w(px(RIGHT_UTILITY_RAIL_WIDTH_PX))
             .h_full()
             .min_h_0()
@@ -1223,15 +1215,8 @@ impl AppShell {
             .border_color(palette.border_hairline)
             .py(px(SPACE_2))
             .gap(px(SPACE_1))
-            .items_center();
-
-        if !session_tools.is_empty() {
-            rail = rail
-                .children(session_tools.into_iter().map(|t| rail_btn(t, cx)))
-                .child(divider());
-        }
-
-        rail.children(workspace_tools.into_iter().map(|t| rail_btn(t, cx)))
+            .items_center()
+            .children(session_tools.into_iter().map(|t| rail_btn(t, cx)))
             .test_support()
     }
 

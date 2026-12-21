@@ -692,6 +692,7 @@ pub struct AppSettings {
     pub show_terminal_status_bar: bool,
     pub ui_density: UiDensity,
     pub confirm_close_active_session: bool,
+    pub minimize_to_tray_on_close: bool,
     // Appearance & Themes
     pub appearance_mode: AppearanceMode,
     #[serde(default)]
@@ -777,6 +778,7 @@ impl Default for AppSettings {
             show_terminal_status_bar: true,
             ui_density: UiDensity::Comfortable,
             confirm_close_active_session: false,
+            minimize_to_tray_on_close: false,
             appearance_mode: AppearanceMode::Dark,
             corner_style: CornerStyle::Rounded,
             ui_font_family: String::new(),
@@ -1172,6 +1174,41 @@ mod tests {
 
     use super::*;
     use tempfile::tempdir;
+
+    #[test]
+    fn close_to_tray_preference_migrates_persists_and_resets() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        std::fs::write(&path, r#"{"font_size":16.5}"#).unwrap();
+        let store = SettingsStore::open(&path);
+        assert!(!store.snapshot().minimize_to_tray_on_close);
+        let mut events = store.subscribe();
+        store
+            .update(|settings| settings.minimize_to_tray_on_close = true)
+            .unwrap();
+        let SettingsEvent::Updated(updated) = events.try_recv().unwrap();
+        assert!(updated.minimize_to_tray_on_close);
+        let reloaded = SettingsStore::open(&path);
+        assert!(reloaded.snapshot().minimize_to_tray_on_close);
+        assert_eq!(reloaded.snapshot().font_size, 16.5);
+        reloaded
+            .update(|settings| settings.minimize_to_tray_on_close = false)
+            .unwrap();
+        assert!(
+            !SettingsStore::open(&path)
+                .snapshot()
+                .minimize_to_tray_on_close
+        );
+        reloaded
+            .update(|settings| settings.minimize_to_tray_on_close = true)
+            .unwrap();
+        reloaded.reset_defaults().unwrap();
+        assert!(
+            !SettingsStore::open(&path)
+                .snapshot()
+                .minimize_to_tray_on_close
+        );
+    }
 
     #[test]
     fn typography_old_settings_and_invalid_values_remain_usable_after_reload() {

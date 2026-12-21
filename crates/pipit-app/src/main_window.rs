@@ -1,5 +1,7 @@
 use std::sync::Arc;
 
+#[cfg(windows)]
+use crate::system_tray::{SystemTray, TrayAction, hide_window, restore_window};
 use gpui_kit::component::TitleBar;
 use gpui_kit::{
     AnyWindowHandle, App, AppContext, Bounds, Entity, Global, Result, WeakEntity, WindowBounds,
@@ -18,6 +20,10 @@ pub(crate) struct MainWindow {
     themes: Arc<RwLock<ThemeRegistry>>,
     runtime: Handle,
     window: Option<(AnyWindowHandle, WeakEntity<AppShell>)>,
+    #[cfg(windows)]
+    tray: Option<SystemTray>,
+    #[cfg(windows)]
+    hidden_to_tray: bool,
 }
 
 impl Global for MainWindow {}
@@ -38,8 +44,115 @@ impl MainWindow {
             themes,
             runtime,
             window: None,
+            #[cfg(windows)]
+            tray: None,
+            #[cfg(windows)]
+            hidden_to_tray: false,
         });
         cx.on_window_closed(Self::window_closed).detach();
+        #[cfg(windows)]
+        Self::init_tray(cx);
+    }
+
+    #[cfg(windows)]
+    fn init_tray(cx: &mut App) {
+        let settings = Arc::clone(&cx.global::<Self>().settings);
+        let mut settings_events = settings.subscribe();
+        let (sender, mut events) = tokio::sync::mpsc::unbounded_channel();
+        match SystemTray::new(settings, sender) {
+            Ok(tray) => cx.global_mut::<Self>().tray = Some(tray),
+            Err(error) => {
+                tracing::warn!(%error, "Could not initialize the Windows system tray");
+                return;
+            }
+        }
+        Self::sync_tray(cx);
+        cx.on_app_quit(|cx| {
+            if cx.has_global::<Self>() {
+                cx.global_mut::<Self>().tray.take();
+            }
+            async {}
+        })
+        .detach();
+        cx.spawn(async move |cx| {
+            while let Some(action) = events.recv().await {
+                cx.update(|cx| match action {
+                    TrayAction::Restore => {
+                        if let Err(error) = Self::activate(cx) {
+                            tracing::warn!(%error, "Could not restore the main window from the system tray");
+                        }
+                    }
+                    TrayAction::Quit => cx.quit(),
+                });
+            }
+        })
+        .detach();
+        cx.spawn(async move |cx| {
+            loop {
+                match settings_events.recv().await {
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                    _ => {
+                        cx.update(Self::sync_tray);
+                    }
+                }
+            }
+        })
+        .detach();
+    }
+
+    #[cfg(windows)]
+    fn sync_tray(cx: &mut App) {
+        let main = cx.global::<Self>();
+        let enabled = main.settings.snapshot().minimize_to_tray_on_close;
+        let hidden = main.hidden_to_tray;
+        let handle = main.window.as_ref().map(|(handle, _)| *handle);
+        if !enabled
+            && hidden
+            && let Some(handle) = handle
+        {
+            if let Err(error) = handle
+                .update(cx, |_, window, _| restore_window(window))
+                .and_then(|result| result)
+            {
+                tracing::warn!(%error, "Could not show the main window when disabling the system tray");
+                return;
+            }
+            cx.global_mut::<Self>().hidden_to_tray = false;
+        }
+        if let Some(tray) = &cx.global::<Self>().tray {
+            if enabled {
+                if let Err(error) = tray.show() {
+                    tracing::warn!(%error, "Could not show the system tray icon");
+                }
+            } else {
+                tray.remove();
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    fn should_close(window: &mut gpui_kit::Window, cx: &mut App) -> bool {
+        let main = cx.global::<Self>();
+        if !main.settings.snapshot().minimize_to_tray_on_close {
+            return true;
+        }
+        let Some(tray) = &main.tray else {
+            return true;
+        };
+        if let Err(error) = tray.show() {
+            tracing::warn!(%error, "Could not minimize to the system tray; closing the window");
+            return true;
+        }
+        match hide_window(window) {
+            Ok(()) => {
+                cx.global_mut::<Self>().hidden_to_tray = true;
+                false
+            }
+            Err(error) => {
+                tracing::warn!(%error, "Could not hide the main window; closing the window");
+                true
+            }
+        }
     }
 
     pub(crate) fn open(cx: &mut App) -> Result<(AnyWindowHandle, Entity<AppShell>)> {
@@ -65,6 +178,8 @@ impl MainWindow {
         }
 
         let (handle, shell) = gpui_kit::open_window(options, cx, |window, cx| {
+            #[cfg(windows)]
+            window.on_window_should_close(cx, Self::should_close);
             cx.new(|cx| AppShell::new(registry, vault, settings, themes, runtime, window, cx))
         })?;
         cx.global_mut::<Self>().window = Some((handle, shell.downgrade()));
@@ -92,23 +207,51 @@ impl MainWindow {
 
     pub(crate) fn open_url(url: &str, cx: &mut App) -> Result<()> {
         let (handle, shell) = Self::open(cx)?;
-        handle.update(cx, |_, window, cx| {
-            shell.update(cx, |shell, cx| shell.queue_external_link(url, window, cx))
-        })
+        handle.update(cx, |_, window, cx| -> Result<()> {
+            #[cfg(windows)]
+            restore_window(window)?;
+            shell.update(cx, |shell, cx| shell.queue_external_link(url, window, cx));
+            Ok(())
+        })??;
+        #[cfg(windows)]
+        {
+            cx.global_mut::<Self>().hidden_to_tray = false;
+        }
+        Ok(())
     }
 
     #[cfg(any(windows, target_os = "macos"))]
     pub(crate) fn activate(cx: &mut App) -> Result<()> {
         let (handle, _) = Self::open(cx)?;
-        handle.update(cx, |_, window, _| window.activate_window())
+        handle.update(cx, |_, window, _| -> Result<()> {
+            #[cfg(windows)]
+            restore_window(window)?;
+            window.activate_window();
+            Ok(())
+        })??;
+        #[cfg(windows)]
+        {
+            cx.global_mut::<Self>().hidden_to_tray = false;
+        }
+        Ok(())
     }
 
     #[cfg(any(windows, target_os = "macos"))]
     pub(crate) fn open_tool(request: pipit_plugin_ipc::HandoffRequest, cx: &mut App) -> Result<()> {
         let (handle, shell) = Self::open(cx)?;
-        handle.update(cx, |_, window, cx| {
-            shell.update(cx, |shell, cx| shell.queue_external_tool(request, window, cx))
-        })
+        handle.update(cx, |_, window, cx| -> Result<()> {
+            #[cfg(windows)]
+            restore_window(window)?;
+            shell.update(cx, |shell, cx| {
+                shell.queue_external_tool(request, window, cx)
+            });
+            Ok(())
+        })??;
+        #[cfg(windows)]
+        {
+            cx.global_mut::<Self>().hidden_to_tray = false;
+        }
+        Ok(())
     }
 
     fn window_closed(cx: &mut App, id: WindowId) {
@@ -119,6 +262,10 @@ impl MainWindow {
         if handle.window_id() == id {
             let shell = shell.upgrade();
             main.window = None;
+            #[cfg(windows)]
+            {
+                main.hidden_to_tray = false;
+            }
             if let Some(shell) = shell {
                 shell.update(cx, |shell, _| shell.close_workspace_sessions());
             }

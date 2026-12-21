@@ -2641,15 +2641,7 @@ impl AppShell {
                 );
             });
             self.ai_panel.prompt.update(cx, |s, cx| {
-                s.set_placeholder(
-                    tr(
-                        next_lang,
-                        "Ask AI about this terminal…",
-                        "询问当前终端相关问题…",
-                    ),
-                    window,
-                    cx,
-                );
+                s.set_placeholder(tr(next_lang, "Ask AI anything…", "向 AI 提问…"), window, cx);
             });
             self.files.refresh_placeholder(next_lang, window, cx);
             for drawer in self.session_drawers.values() {
@@ -4718,11 +4710,16 @@ impl Render for AppShell {
                 ActiveWorkspaceView::Session(id) => self.is_left_sftp_visible(id),
                 ActiveWorkspaceView::HostsHome | ActiveWorkspaceView::Settings => false,
             };
-        let show_session_rail =
-            !workspace_locked && !protected_session && self.contextual_session().is_some();
+        let show_session_rail = !workspace_locked
+            && !protected_session
+            && self.contextual_session().is_some()
+            && !self.right_rail_session_tools().is_empty();
         let show_command_jobs_inspector =
             self.active_right_tool == Some(RightRailTool::CommandJobs);
+        let show_assistant_inspector =
+            !workspace_locked && self.active_right_tool == Some(RightRailTool::Assistant);
         let show_global_inspector = show_command_jobs_inspector
+            || show_assistant_inspector
             || (home_inventory_visible
                 && self
                     .active_right_tool

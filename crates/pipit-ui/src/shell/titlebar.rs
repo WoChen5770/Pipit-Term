@@ -138,6 +138,9 @@ impl AppShell {
         } else {
             None
         };
+        let assistant_active = self.is_right_tool_selected(RightRailTool::Assistant);
+        let assistant_busy = self.ai_panel.is_busy();
+        let assistant_available = !self.workspace_ui_locked();
         #[cfg(target_os = "macos")]
         let chrome_state = WindowChromeState::current(window, p.is_dark);
         #[cfg(target_os = "macos")]
@@ -201,59 +204,127 @@ impl AppShell {
                     .child(self.render_horizontal_tabs(narrow, window, cx)),
             )
             .child(
-                div()
-                    .relative()
+                h_flex()
                     .flex_shrink_0()
+                    .items_center()
+                    .gap(px(4.0))
                     .mr(px(8.0))
                     .child(
-                        chrome_button("titlebar-command-jobs", p)
-                            .occlude()
-                            .icon(LucideIcon::ListTodo)
-                            .border_1()
-                            .border_color(if command_jobs_active {
-                                p.border_subtle
-                            } else {
-                                Hsla::transparent_black()
-                            })
-                            .when(command_jobs_active, |button| {
-                                button.bg(p.active_pill).text_color(p.active_pill_fg)
-                            })
-                            .accessibility_label(RightRailTool::CommandJobs.tooltip(lang))
-                            .tooltip(RightRailTool::CommandJobs.tooltip(lang))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                let closing =
-                                    this.is_right_tool_selected(RightRailTool::CommandJobs);
-                                this.toggle_right_tool(Some(RightRailTool::CommandJobs), cx);
-                                if closing {
-                                    this.restore_workspace_focus(window, cx);
-                                }
-                            })),
-                    )
-                    .when_some(command_jobs_badge, |el, (dot_color, pulse)| {
-                        let pulse_bright = !pulse || reduced || self.mcp_host_pulse_on;
-                        let dot_opacity = if pulse && !pulse_bright { 0.28 } else { 1.0 };
-                        el.child(
-                            div()
-                                .id("titlebar-command-jobs-dot")
-                                .absolute()
-                                .top(px(2.0))
-                                .right(px(2.0))
-                                .size(px(10.0))
-                                .rounded_full()
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .when(pulse && pulse_bright, |dot| dot.bg(dot_color.opacity(0.22)))
-                                .child(
+                        div()
+                            .relative()
+                            .flex_shrink_0()
+                            .child(
+                                chrome_button("titlebar-command-jobs", p)
+                                    .occlude()
+                                    .icon(LucideIcon::ListTodo)
+                                    .border_1()
+                                    .border_color(if command_jobs_active {
+                                        p.border_subtle
+                                    } else {
+                                        Hsla::transparent_black()
+                                    })
+                                    .when(command_jobs_active, |button| {
+                                        button.bg(p.active_pill).text_color(p.active_pill_fg)
+                                    })
+                                    .accessibility_label(RightRailTool::CommandJobs.tooltip(lang))
+                                    .tooltip(RightRailTool::CommandJobs.tooltip(lang))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        let closing =
+                                            this.is_right_tool_selected(RightRailTool::CommandJobs);
+                                        this.toggle_right_tool(
+                                            Some(RightRailTool::CommandJobs),
+                                            cx,
+                                        );
+                                        if closing {
+                                            this.restore_workspace_focus(window, cx);
+                                        }
+                                    })),
+                            )
+                            .when_some(command_jobs_badge, |el, (dot_color, pulse)| {
+                                let pulse_bright = !pulse || reduced || self.mcp_host_pulse_on;
+                                let dot_opacity = if pulse && !pulse_bright { 0.28 } else { 1.0 };
+                                el.child(
                                     div()
-                                        .size(px(8.0))
+                                        .id("titlebar-command-jobs-dot")
+                                        .absolute()
+                                        .top(px(2.0))
+                                        .right(px(2.0))
+                                        .size(px(10.0))
                                         .rounded_full()
-                                        .bg(dot_color)
-                                        .border_1()
-                                        .border_color(p.title_bar)
-                                        .opacity(dot_opacity),
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .when(pulse && pulse_bright, |dot| {
+                                            dot.bg(dot_color.opacity(0.22))
+                                        })
+                                        .child(
+                                            div()
+                                                .size(px(8.0))
+                                                .rounded_full()
+                                                .bg(dot_color)
+                                                .border_1()
+                                                .border_color(p.title_bar)
+                                                .opacity(dot_opacity),
+                                        )
+                                        .test_support(),
                                 )
-                                .test_support(),
+                            }),
+                    )
+                    .when(assistant_available, |row| {
+                        row.child(
+                            div()
+                                .relative()
+                                .flex_shrink_0()
+                                .child(
+                                    chrome_button("titlebar-ai-assistant", p)
+                                        .occlude()
+                                        .icon(LucideIcon::Sparkles)
+                                        .border_1()
+                                        .border_color(if assistant_active {
+                                            p.border_subtle
+                                        } else {
+                                            Hsla::transparent_black()
+                                        })
+                                        .when(assistant_active, |button| {
+                                            button.bg(p.active_pill).text_color(p.active_pill_fg)
+                                        })
+                                        .accessibility_label(RightRailTool::Assistant.tooltip(lang))
+                                        .tooltip(RightRailTool::Assistant.tooltip(lang))
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            let closing = this
+                                                .is_right_tool_selected(RightRailTool::Assistant);
+                                            this.toggle_right_tool(
+                                                Some(RightRailTool::Assistant),
+                                                cx,
+                                            );
+                                            if closing {
+                                                this.restore_workspace_focus(window, cx);
+                                            }
+                                        })),
+                                )
+                                .when(assistant_busy, |el| {
+                                    el.child(
+                                        div()
+                                            .id("titlebar-ai-assistant-dot")
+                                            .absolute()
+                                            .top(px(2.0))
+                                            .right(px(2.0))
+                                            .size(px(10.0))
+                                            .rounded_full()
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .child(
+                                                div()
+                                                    .size(px(8.0))
+                                                    .rounded_full()
+                                                    .bg(p.info_dot)
+                                                    .border_1()
+                                                    .border_color(p.title_bar),
+                                            )
+                                            .test_support(),
+                                    )
+                                }),
                         )
                     }),
             )

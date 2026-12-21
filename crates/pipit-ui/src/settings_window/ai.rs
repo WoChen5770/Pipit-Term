@@ -1810,8 +1810,8 @@ impl SettingsWindow {
                                     .text_color(palette.warning_fg)
                                     .child(tr(
                                         lang,
-                                        "No active AI model configured in AI Assistant settings; calls will safely fall back to the Right Rail manual approval queue.",
-                                        "尚未在「AI 助手」中配置可用模型；当前请求将自动回退到右侧工具栏人工审批队列。",
+                                        "No active AI model configured in AI Assistant settings; calls will safely fall back to the manual approval queue in MCP Tasks.",
+                                        "尚未在「AI 助手」中配置可用模型；当前请求将自动回退到右上角「MCP 任务」人工审批队列。",
                                     )),
                             )
                         },

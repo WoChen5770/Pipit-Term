@@ -181,7 +181,7 @@ mod tests {
                         .presentation()
                         .placeholder()
                         .as_str(),
-                    "询问当前终端相关问题…"
+                    "向 AI 提问…"
                 );
             });
         })

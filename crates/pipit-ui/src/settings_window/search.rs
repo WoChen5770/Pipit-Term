@@ -43,6 +43,7 @@ settings! {
     SidebarMode => General, "Sidebar Mode", "侧边栏模式", "图标导轨 仅图标 隐藏 icon rail hidden expanded",
     ShowTerminalStatusStrip => General, "Show Terminal Status Bar", "显示终端底部状态栏", "status strip 状态细条 status bar",
     ConfirmBeforeClosingActiveSession => General, "Confirm Before Closing Active Session", "关闭活跃会话前确认", "close tab prompt",
+    MinimizeToTrayOnClose => General, "Minimize to System Tray on Close", "关闭窗口时最小化到系统托盘", "windows close window background minimize tray 托盘 最小化 后台 关闭窗口",
     DefaultLocalShell => General, "Default Local Shell", "默认本地 Shell", "local terminal 本地终端 zsh bash fish pwsh",
 
     // Appearance
@@ -165,6 +166,7 @@ pub(super) fn matching_settings_for(
         .iter()
         .copied()
         .filter(|item| cfg!(target_os = "macos") || *item != SettingItem::MacOSOptionKeyAsMeta)
+        .filter(|item| cfg!(windows) || *item != SettingItem::MinimizeToTrayOnClose)
         .filter(|item| {
             let Some(s) = settings else {
                 return true;
@@ -306,6 +308,76 @@ mod tests {
             SettingsSection::About
         );
         assert!(matching_settings("missing pref").is_empty());
+        if cfg!(windows) {
+            assert_eq!(
+                matching_settings("托盘"),
+                [SettingItem::MinimizeToTrayOnClose]
+            );
+            assert_eq!(
+                matching_settings("system tray"),
+                [SettingItem::MinimizeToTrayOnClose]
+            );
+        } else {
+            assert!(matching_settings("托盘").is_empty());
+            assert!(matching_settings("system tray").is_empty());
+        }
+    }
+
+    #[gpui_kit::test]
+    fn general_close_to_tray_control_is_platform_specific_and_persists(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(SettingsStore::open(dir.path().join("settings.json")));
+        store
+            .update(|settings| settings.reduce_motion = true)
+            .unwrap();
+        let vault = Arc::new(VaultService::open(&dir.path().join("vault.db")).unwrap());
+        let (handle, _) = cx.update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                cx.new(|cx| {
+                    SettingsWindow::new(
+                        SettingsSection::General,
+                        store.clone(),
+                        vault,
+                        Arc::new(RwLock::new(ThemeRegistry::new())),
+                        runtime.handle().clone(),
+                        window,
+                        cx,
+                    )
+                })
+            })
+            .unwrap()
+        });
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(!store.snapshot().minimize_to_tray_on_close);
+            if cfg!(windows) {
+                window.click("gen-minimize-to-tray", cx);
+                window.render_frame(cx);
+                assert!(
+                    SettingsStore::open(store.path())
+                        .snapshot()
+                        .minimize_to_tray_on_close
+                );
+                window.click("gen-minimize-to-tray", cx);
+                assert!(
+                    !SettingsStore::open(store.path())
+                        .snapshot()
+                        .minimize_to_tray_on_close
+                );
+            } else {
+                assert!(
+                    window
+                        .try_find(SettingItem::MinimizeToTrayOnClose.id())
+                        .is_none()
+                );
+            }
+        })
+        .unwrap();
     }
 
     #[gpui_kit::test]

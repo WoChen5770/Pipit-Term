@@ -282,6 +282,10 @@ http_headers = { Authorization = "Bearer <你的-pipit-token>" }
 > [!TIP]
 > Pipit Term 会自动注册 `pipit://`、`ssh://` 与 `telnet://` 协议深链接，可直接从浏览器、文档或告警工单中一键唤起会话。
 
+### Windows 系统托盘
+
+在「系统配置 → 通用」开启「关闭窗口时最小化到系统托盘」后，点击主窗口关闭按钮或按 **Alt+F4** 会隐藏窗口，保持会话和文件传输在后台运行。该选项默认关闭，修改后立即生效。点击托盘图标可恢复工作台，右键菜单提供「显示主窗口」和「退出 Pipit Term」。关闭此选项会恢复已隐藏的主窗口并移除托盘图标。
+
 ### Android ADB 连接
 
 安装 [Android SDK Platform-Tools](https://developer.android.com/tools/releases/platform-tools)，然后选择「新建主机 → ADB」。USB 连接使用完整设备序列号，需要开启 USB 调试并在设备上确认授权。无线连接填写 Android「无线调试」页显示的主机和**连接端口**；Android 11+ 首次连接可展开「配对设备」，填写单独的配对端口和六位配对码。保存主机不要求设备在线。

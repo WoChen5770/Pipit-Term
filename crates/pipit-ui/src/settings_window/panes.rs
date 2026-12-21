@@ -667,7 +667,29 @@ impl SettingsWindow {
                                             });
                                         })),
                                 ),
-                            ),
+                            )
+                            .when(cfg!(windows), |card| {
+                                card.child(inset_group_divider(&palette)).child(
+                                    self.searchable_inset_row(
+                                        SettingItem::MinimizeToTrayOnClose,
+                                        tr(
+                                            lang,
+                                            "Keep sessions running in the background. Restore the window or quit from the tray menu. Takes effect immediately.",
+                                            "关闭主窗口后在后台保持会话运行，可通过托盘恢复窗口或退出程序。修改后立即生效。",
+                                        ),
+                                        &palette,
+                                        false,
+                                        small_switch("gen-minimize-to-tray")
+                                            .checked(s.minimize_to_tray_on_close)
+                                            .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                                                let enabled = *checked;
+                                                this.mutate_settings(cx, |settings| {
+                                                    settings.minimize_to_tray_on_close = enabled;
+                                                });
+                                            })),
+                                    ),
+                                )
+                            }),
                     ),
             )
             // Group 2: Local Terminal (Dropdown selector, Default first)
@@ -4333,7 +4355,15 @@ impl SettingsWindow {
             ),
             (
                 shortcut_label("⌘Q", "Alt+F4"),
-                tr(lang, "Quit Pipit Term", "退出 Pipit Term"),
+                if cfg!(windows) {
+                    tr(
+                        lang,
+                        "Close Window (or Minimize to Tray)",
+                        "关闭窗口（或最小化到托盘）",
+                    )
+                } else {
+                    tr(lang, "Quit Pipit Term", "退出 Pipit Term")
+                },
             ),
         ];
 

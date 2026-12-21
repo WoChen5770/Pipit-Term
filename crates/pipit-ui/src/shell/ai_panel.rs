@@ -121,11 +121,7 @@ impl AssistantState {
         cx: &mut Context<AppShell>,
     ) -> Self {
         let prompt = cx.new(|cx| {
-            InputState::new(window, cx).placeholder(tr(
-                lang,
-                "Ask AI about this terminal…",
-                "询问当前终端相关问题…",
-            ))
+            InputState::new(window, cx).placeholder(tr(lang, "Ask AI anything…", "向 AI 提问…"))
         });
         let prompt_sub = cx.subscribe_in(
             &prompt,
@@ -266,11 +262,7 @@ impl AppShell {
         };
         self.ai_panel.prompt.update(cx, |state, cx| {
             state.set_placeholder(
-                tr(
-                    self.lang(),
-                    "Ask AI about this terminal…",
-                    "询问当前终端相关问题…",
-                ),
+                tr(self.lang(), "Ask AI anything…", "向 AI 提问…"),
                 window,
                 cx,
             );
@@ -358,11 +350,7 @@ impl AppShell {
         let cancel = CancellationToken::new();
         next.request = Some((id, cancel.clone()));
         self.ai_panel.prompt.update(cx, |state, cx| {
-            state.set_placeholder(
-                tr(lang, "Ask AI about this terminal…", "询问当前终端相关问题…"),
-                window,
-                cx,
-            );
+            state.set_placeholder(tr(lang, "Ask AI anything…", "向 AI 提问…"), window, cx);
             state.set_value("", window, cx);
         });
         let tx = self.async_tx.clone();
@@ -736,7 +724,8 @@ impl AppShell {
             .overflow_x_hidden()
             .gap(px(SPACE_3))
             .px(px(SPACE_2))
-            .py(px(SPACE_2));
+            .py(px(SPACE_2))
+            .test_support();
 
         if let Some(chat) = conversation {
             if !has_messages {
@@ -1353,7 +1342,7 @@ fn render_empty_state(lang: pipit_core::ResolvedLanguage, palette: &UiSemanticPa
                 .text_size(palette.font_item())
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(palette.text_primary)
-                .child(tr(lang, "Ask about this terminal", "询问当前终端或排查问题")),
+                .child(tr(lang, "Ask AI anything", "向 AI 提问或排查问题")),
         )
         .child(
             div()
@@ -1504,7 +1493,7 @@ mod tests {
     use std::sync::Arc;
 
     use gpui_kit::base::test_support::texts;
-    use gpui_kit::test::TestQueryExt;
+    use gpui_kit::test::{TestQueryExt, TestWindowExt};
     use gpui_kit::{
         Background, Context, ElementId, IntoElement, ParentElement, Render, Styled, TestAppContext,
         VisualTestContext, Window, div,
@@ -1669,6 +1658,67 @@ mod tests {
             assert!(
                 labels.iter().any(|label| label == expected),
                 "expected {expected:?}, got {labels:?}"
+            );
+        });
+    }
+
+    #[gpui_kit::test]
+    fn assistant_accepts_questions_without_a_linked_terminal(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let directory = tempfile::tempdir().unwrap();
+        let vault =
+            Arc::new(pipit_vault::VaultService::open(&directory.path().join("vault.db")).unwrap());
+        vault.initialize("assistant fixture").unwrap();
+        let settings = Arc::new(pipit_core::SettingsStore::open(
+            directory.path().join("settings.json"),
+        ));
+        settings
+            .update(|settings| {
+                settings.reduce_motion = true;
+                settings.language = pipit_core::AppLanguage::En;
+            })
+            .unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let (shell, cx) = cx.add_window_view(|window, cx| {
+            AppShell::new(
+                Arc::new(pipit_core::SessionRegistry::new()),
+                vault,
+                settings,
+                Arc::new(RwLock::new(crate::ThemeRegistry::new())),
+                runtime.handle().clone(),
+                window,
+                cx,
+            )
+        });
+        cx.update(|window, cx| {
+            shell.update(cx, |shell, cx| {
+                shell.toggle_right_tool(Some(RightRailTool::Assistant), cx);
+                shell.ai_panel.prompt.update(cx, |prompt, cx| {
+                    prompt.set_value("How do I list listening ports?", window, cx);
+                });
+                shell.send_ai_prompt(window, cx);
+            });
+            window.draw(cx).clear(cx);
+            assert!(
+                window.find("ai-transcript").visible(),
+                "the AI assistant must open on the hosts home without a terminal"
+            );
+            assert_eq!(
+                window.find("ai-linked-terminal").label(),
+                Some("No terminal")
+            );
+            assert_eq!(
+                shell
+                    .read(cx)
+                    .ai_panel
+                    .conversations
+                    .get(&None)
+                    .and_then(|chat| chat.error.as_deref()),
+                Some("Choose an AI provider and model in Settings."),
+                "a question without a linked terminal must reach the AI provider check"
             );
         });
     }

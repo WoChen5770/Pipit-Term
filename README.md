@@ -282,6 +282,10 @@ Grab the latest release for your platform from [GitHub Releases](https://github.
 > [!TIP]
 > Pipit Term registers deep-link handlers for `pipit://`, `ssh://`, and `telnet://` URLs so you can launch sessions directly from browsers, docs, or incident runbooks.
 
+### Windows System Tray
+
+Enable **Preferences → General → Minimize to System Tray on Close** to keep sessions and transfers running after closing the main window, including with **Alt+F4**. The option is off by default and takes effect immediately. Click the tray icon to restore the workspace, or right-click it for **Show Main Window** and **Quit Pipit Term**. Disabling the option restores a hidden main window and removes the tray icon.
+
 ### Android ADB Connections
 
 Install [Android SDK Platform-Tools](https://developer.android.com/tools/releases/platform-tools), then choose **New Host → ADB**. USB connections use the complete device serial; enable USB debugging and accept authorization on the device. Wireless connections use the host and **connection port** displayed in Android's Wireless debugging settings. For first-time Android 11+ pairing, expand **Pair device** and enter its separate pairing port and six-digit code. Saving a host does not require the device to be online.
