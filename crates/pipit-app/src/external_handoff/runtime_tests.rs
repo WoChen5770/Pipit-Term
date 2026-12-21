@@ -246,7 +246,7 @@ async fn another_thread_observes_the_primary_instance_lock() {
 }
 
 #[tokio::test]
-async fn disconnected_session_keeps_its_plugin_lease_until_ui_releases_it() {
+async fn confirmed_caller_can_exit_without_cancelling_or_releasing_the_ui_session() {
     struct Lease(Arc<AtomicUsize>);
     impl Drop for Lease {
         fn drop(&mut self) {
@@ -273,10 +273,11 @@ async fn disconnected_session_keeps_its_plugin_lease_until_ui_releases_it() {
     let ui = inbox.recv().await.unwrap();
     assert!(ui.reply.mark_confirmed());
     drop(pipe);
-    tokio::time::timeout(Duration::from_secs(2), ui.reply.cancelled())
-        .await
-        .unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(!ui.reply.is_cancelled());
+    assert!(ui.reply.snapshot().result.is_none());
     assert_eq!(released.load(Ordering::SeqCst), 0);
+    assert!(ui.reply.finish(ToolResultCode::Completed, Some(Uuid::new_v4())));
     drop(ui);
     tokio::task::yield_now().await;
     assert_eq!(released.load(Ordering::SeqCst), 1);

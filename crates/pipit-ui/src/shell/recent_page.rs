@@ -176,7 +176,7 @@ mod tests {
                 assert_eq!(
                     shell
                         .ai_panel
-                        .prompt
+                        .active_prompt()
                         .read(cx)
                         .presentation()
                         .placeholder()

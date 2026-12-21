@@ -8,32 +8,33 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use gpui_kit::component::button::ButtonVariants;
-use pipit_ui_controls::Button;
+use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::dock::{DockPlacement, PanelHandle, PanelId};
 use gpui_kit::component::{Icon, IconName, Sizable, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use pipit_core::external_tools::{
     ExternalToolRequest, TemporaryCredential, ToolProtocol, ToolResultCode,
 };
 use pipit_core::{
-    AuthMethod, CoreResult, FileSessionControl, ResolvedLanguage, SessionDestination, SessionEvent,
-    SessionId, SessionMetadata, SessionState, SshHostConfig, TerminalSize,
+    AuthMethod, CoreResult, FileSessionControl, HostProfile, ProtocolConfig, ResolvedLanguage,
+    SessionDestination, SessionEvent, SessionId, SessionMetadata, SessionState, SshHostConfig,
+    TerminalSize, VaultRecordMeta,
 };
 use pipit_plugin_ipc::{HandoffRequest, ToolReply, now_ms};
 use pipit_transport::{
     SftpService, SshAttempt, SshConnectionHandle, SshStage, SshTransport, inline_jump,
 };
+use pipit_ui_controls::Button;
 use uuid::Uuid;
 
 use super::drawers::SessionDrawerState;
 use super::ssh_sessions::PromptSource;
 use super::{ActiveModal, ActiveWorkspaceView, AppShell, SessionTab, ShellAsyncMessage};
 use crate::actions::ui_mono_font;
-use crate::design_tokens::{MODAL_WIDTH_MD_PX, SPACE_2, SPACE_3};
+use crate::design_tokens::{MODAL_WIDTH_MD_PX, SPACE_1, SPACE_2, SPACE_3};
 use crate::i18n::tr;
-use crate::ui_kit::{
-    inset_group_card, inset_group_divider, modal_header_title, modal_shell, protocol_badge,
-};
+use crate::ui_kit::{inset_group_card, modal_header_title, modal_shell, protocol_badge};
 use crate::ui_theme::UiSemanticPalette;
 use crate::{SessionPanel, SessionPanelEvent};
 
@@ -59,21 +60,15 @@ fn localized_tool_result(lang: ResolvedLanguage, code: ToolResultCode) -> &'stat
             "The tool plugin is disabled or unavailable. Enable or reimport it in Plugin Management.",
             "外部工具插件已停用或不可用，请在插件管理中启用或重新导入。",
         ),
-        ToolResultCode::InvalidRequest => tr(
-            lang,
-            "The tool request is invalid.",
-            "外部工具请求无效。",
-        ),
+        ToolResultCode::InvalidRequest => {
+            tr(lang, "The tool request is invalid.", "外部工具请求无效。")
+        }
         ToolResultCode::DeliveryFailed => tr(
             lang,
             "The tool request could not be delivered securely.",
             "外部工具请求未能安全传递。",
         ),
-        ToolResultCode::Expired => tr(
-            lang,
-            "The tool request expired.",
-            "外部工具请求已过期。",
-        ),
+        ToolResultCode::Expired => tr(lang, "The tool request expired.", "外部工具请求已过期。"),
         ToolResultCode::QueueFull => tr(
             lang,
             "The workspace request queue is full.",
@@ -118,12 +113,66 @@ struct ActiveTool {
     reply: ToolReply,
     connected: bool,
     file: Option<Arc<ExternalFileControl>>,
+    keep_on_caller_exit: bool,
 }
 
 #[derive(Default)]
 pub(super) struct ExternalToolsState {
     pending: VecDeque<HandoffRequest>,
     active: HashMap<SessionId, ActiveTool>,
+    save_prompt_for: Option<Uuid>,
+    save_prompt_checked: bool,
+    password_visible_for: Option<Uuid>,
+    save_password_checked: bool,
+}
+
+impl ExternalToolsState {
+    pub(super) fn set_save_prompt(&mut self, request_id: Uuid, checked: bool) {
+        self.save_prompt_for = Some(request_id);
+        self.save_prompt_checked = checked;
+        if !checked {
+            self.save_password_checked = false;
+        }
+    }
+
+    fn save_prompt_for(&self, request_id: Uuid) -> Option<bool> {
+        (self.save_prompt_for == Some(request_id)).then_some(self.save_prompt_checked)
+    }
+
+    pub(super) fn set_save_password(&mut self, request_id: Uuid, checked: bool) {
+        self.save_password_checked = checked;
+        if checked {
+            self.save_prompt_for = Some(request_id);
+            self.save_prompt_checked = true;
+        }
+    }
+
+    pub(super) fn save_password_for(&self, request_id: Uuid) -> bool {
+        self.save_prompt_for == Some(request_id) && self.save_password_checked
+    }
+
+    pub(super) fn toggle_password_visibility(&mut self, request_id: Uuid) {
+        self.password_visible_for = if self.password_visible_for == Some(request_id) {
+            None
+        } else {
+            Some(request_id)
+        };
+    }
+
+    pub(super) fn password_visible_for(&self, request_id: Uuid) -> bool {
+        self.password_visible_for == Some(request_id)
+    }
+
+    fn clear_save_prompt(&mut self, request_id: Uuid) {
+        if self.save_prompt_for == Some(request_id) {
+            self.save_prompt_for = None;
+            self.save_prompt_checked = false;
+            self.save_password_checked = false;
+        }
+        if self.password_visible_for == Some(request_id) {
+            self.password_visible_for = None;
+        }
+    }
 }
 
 impl Drop for ExternalToolsState {
@@ -181,7 +230,7 @@ impl ExternalFileControl {
             .unwrap_or_else(|error| error.into_inner())
             .clone();
         let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
-        if state.closed || reply.as_ref().is_none_or(ToolReply::is_cancelled) {
+        if state.closed || reply.as_ref().is_none_or(ToolReply::is_abandoned) {
             self.attempt.cancel();
             self.runtime.spawn(async move {
                 let _use_lease = reply;
@@ -285,11 +334,7 @@ impl AppShell {
                     reply.cancel(ToolResultCode::Expired);
                     continue;
                 }
-                let wait = if state.confirmed {
-                    Duration::from_secs(60)
-                } else {
-                    Duration::from_millis((reply.expires_at_ms() - now_ms()).max(1) as u64)
-                };
+                let wait = Duration::from_millis((reply.expires_at_ms() - now_ms()).max(1) as u64);
                 tokio::select! {
                     changed = changes.changed() => { if changed.is_err() { break; } },
                     _ = tokio::time::sleep(wait) => {},
@@ -346,7 +391,18 @@ impl AppShell {
         }
     }
 
+    #[cfg(test)]
     fn confirm_external_tool(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
+        self.confirm_external_tool_with_save(id, None, window, cx);
+    }
+
+    fn confirm_external_tool_with_save(
+        &mut self,
+        id: Uuid,
+        save_to_hosts: Option<bool>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if !self.workspace_ui_unlocked() {
             if self.vault.status() == pipit_core::VaultStatus::Uninitialized {
                 self.open_vault_modal(window, cx);
@@ -367,6 +423,14 @@ impl AppShell {
         else {
             return;
         };
+        let save_to_hosts = (save_to_hosts.unwrap_or_else(|| {
+            self.external_tools
+                .save_prompt_for(request.request_id)
+                .unwrap_or(false)
+        })) && request.protocol == ToolProtocol::Ssh;
+        let save_password =
+            save_to_hosts && self.external_tools.save_password_for(request.request_id);
+        self.external_tools.clear_save_prompt(request.request_id);
         if request.validate(now_ms()).is_err() || !reply.mark_confirmed() {
             reply.finish(ToolResultCode::Expired, None);
             self.active_modal = None;
@@ -379,18 +443,43 @@ impl AppShell {
         let mut config = SshHostConfig::new(&request.hostname, request.port, &request.username);
         config.keepalive_secs = 0;
         config.auto_reconnect = false;
-        if let Some(TemporaryCredential::Password(password)) = request.credential.take() {
-            config.auth = AuthMethod::Password { password };
+        let saved_auth = match request.credential.take() {
+            Some(TemporaryCredential::Password(password)) => {
+                let saved = save_password.then(|| AuthMethod::Password {
+                    password: password.clone(),
+                });
+                config.auth = AuthMethod::Password { password };
+                saved
+            }
+            None => None,
+        };
+        let saved_profile = if save_to_hosts {
+            self.save_external_tool_host(&request, saved_auth.as_ref())
+        } else {
+            None
+        };
+        if save_to_hosts && saved_profile.is_none() {
+            reply.finish(ToolResultCode::Rejected, None);
+            cx.notify();
+            return;
         }
+        let saved_profile_id = saved_profile.as_ref().map(|host| host.meta.id);
+        let keep_on_caller_exit = saved_profile.is_some();
         let title = format!(
             "{} · {}",
             request.tool_id.display_name(),
             pipit_core::connection_address(&request.username, &request.hostname, request.port)
         );
         let session = match request.protocol {
-            ToolProtocol::Ssh => {
-                self.launch_external_ssh_session(title, config, reply.clone(), window, cx)
-            }
+            ToolProtocol::Ssh => self.launch_external_ssh_session(
+                title,
+                config,
+                reply.clone(),
+                saved_profile_id,
+                !keep_on_caller_exit,
+                window,
+                cx,
+            ),
             ToolProtocol::Sftp => {
                 self.launch_external_sftp(title, config, reply.clone(), window, cx)
             }
@@ -403,11 +492,44 @@ impl AppShell {
                     reply,
                     connected: false,
                     file: None,
+                    keep_on_caller_exit,
                 });
         } else {
             reply.finish(ToolResultCode::ConnectionFailed, None);
         }
         cx.notify();
+    }
+
+    fn save_external_tool_host(
+        &mut self,
+        request: &ExternalToolRequest,
+        auth: Option<&AuthMethod>,
+    ) -> Option<HostProfile> {
+        let address =
+            pipit_core::connection_address(&request.username, &request.hostname, request.port);
+        let mut config = SshHostConfig::new(&request.hostname, request.port, &request.username);
+        config.auth = auth.cloned().unwrap_or(AuthMethod::Prompt);
+        let name = if request.display_name.trim().is_empty() {
+            address
+        } else {
+            request.display_name.clone()
+        };
+        let profile = HostProfile {
+            meta: VaultRecordMeta::new(uuid::Uuid::nil()),
+            name,
+            group_id: None,
+            tags: Vec::new(),
+            protocol: ProtocolConfig::Ssh(config),
+            appearance: Default::default(),
+            notes: None,
+        };
+        match self.vault.save_host(profile) {
+            Ok(profile) => Some(profile),
+            Err(error) => {
+                self.toast_message = Some(error.to_string());
+                None
+            }
+        }
     }
 
     pub(super) fn is_external_sftp_attempt(&self, session: SessionId, attempt: Uuid) -> bool {
@@ -455,6 +577,7 @@ impl AppShell {
                 reply,
                 connected: false,
                 file: Some(control.clone()),
+                keep_on_caller_exit: false,
             },
         );
         let browser = super::sftp_browser::SftpBrowser::new(session, self.lang(), window, cx);
@@ -487,13 +610,13 @@ impl AppShell {
                 SftpService::from_ssh(&connection).await.map(Arc::new).map_err(|_| ToolResultCode::ConnectionFailed)
             };
             tokio::pin!(operation);
-            if task_reply.is_cancelled() {
+            if task_reply.is_abandoned() {
                 cancellation.cancel();
                 Err(ToolResultCode::CallerDisconnected)
             } else {
                 tokio::select! {
                     biased;
-                    _ = task_reply.cancelled() => { cancellation.cancel(); Err(ToolResultCode::CallerDisconnected) },
+                    _ = task_reply.abandoned() => { cancellation.cancel(); Err(ToolResultCode::CallerDisconnected) },
                     result = &mut operation => result,
                 }
             }
@@ -525,6 +648,8 @@ impl AppShell {
                     }
                     shell.active_session = Some(*id);
                     shell.active_view = ActiveWorkspaceView::Session(*id);
+                    let lang = shell.lang();
+                    shell.ai_panel.follow_session(*id, lang, window, cx);
                     shell.show_remote_files_workspace(*id, cx);
                     shell.sync_pane_focus_states(cx);
                 }
@@ -550,9 +675,9 @@ impl AppShell {
         self.dock_area = dock;
         self.active_session = Some(id);
         self.active_view = ActiveWorkspaceView::Session(id);
-        self.notes.library = false;
-        self.snippets.library = false;
-        self.active_right_tool = None;
+        let lang = self.lang();
+        self.ai_panel.follow_session(id, lang, window, cx);
+        self.collapse_right_tool();
         self.show_remote_files_workspace(id, cx);
         window.focus(&focus, cx);
         cx.notify();
@@ -576,10 +701,12 @@ impl AppShell {
                     .active
                     .iter()
                     .find(|(_, active)| active.reply.request_id() == id)
-                    .map(|(id, _)| *id);
+                    .map(|(id, active)| (*id, active.keep_on_caller_exit));
                 if let Some(session) = session {
-                    self.dismiss_external_auth_modal(session, window, cx);
-                    self.force_close_session_tab(session, window, cx);
+                    if !session.1 {
+                        self.dismiss_external_auth_modal(session.0, window, cx);
+                        self.force_close_session_tab(session.0, window, cx);
+                    }
                 }
             }
             ExternalToolEvent::SftpReady(session, attempt, result) => {
@@ -764,26 +891,49 @@ impl AppShell {
             ToolProtocol::Ssh => "SSH",
             ToolProtocol::Sftp => "SFTP",
         };
-        let detail_row = |label: &str, value: AnyElement| {
-            h_flex()
-                .w_full()
+        let can_save_host = request.protocol == ToolProtocol::Ssh;
+        let save_to_hosts = can_save_host
+            && self
+                .external_tools
+                .save_prompt_for(request.request_id)
+                .unwrap_or(false);
+        let save_password =
+            can_save_host && self.external_tools.save_password_for(request.request_id);
+        let password_visible = self.external_tools.password_visible_for(request.request_id);
+        let password = request.credential.as_ref().map(TemporaryCredential::expose);
+        let host_name = if request.display_name.trim().is_empty() {
+            tr(lang, "Unspecified", "未指定").to_owned()
+        } else {
+            request.display_name.clone()
+        };
+        let field = |label: &str, value: AnyElement| {
+            v_flex()
+                .flex_1()
                 .min_w_0()
-                .items_center()
-                .justify_between()
-                .gap(px(SPACE_3))
-                .px(px(SPACE_3))
-                .py(px(SPACE_2))
+                .gap(px(SPACE_1))
                 .child(
                     div()
-                        .flex_shrink_0()
                         .text_size(palette.font_caption())
                         .text_color(palette.text_muted)
                         .child(label.to_owned()),
                 )
-                .child(value)
+                .child(
+                    h_flex()
+                        .w_full()
+                        .min_w_0()
+                        .items_center()
+                        .px(px(SPACE_2))
+                        .py(px(SPACE_1))
+                        .rounded(palette.radius_control())
+                        .bg(palette.bg_4)
+                        .border_1()
+                        .border_color(palette.border_subtle)
+                        .child(value),
+                )
         };
         let mono_value = |text: String| {
             div()
+                .flex_1()
                 .min_w_0()
                 .overflow_hidden()
                 .whitespace_nowrap()
@@ -796,6 +946,7 @@ impl AppShell {
         };
         let text_value = |text: String| {
             div()
+                .flex_1()
                 .min_w_0()
                 .overflow_hidden()
                 .whitespace_nowrap()
@@ -804,6 +955,53 @@ impl AppShell {
                 .text_color(palette.text_primary)
                 .child(text)
                 .into_any_element()
+        };
+        let password_value = if let Some(password) = password {
+            let masked = "********";
+            h_flex()
+                .flex_1()
+                .min_w_0()
+                .items_center()
+                .gap(px(SPACE_1))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .truncate()
+                        .font_family(ui_mono_font())
+                        .text_size(palette.font_item())
+                        .text_color(palette.text_primary)
+                        .child(if password_visible {
+                            password.to_owned()
+                        } else {
+                            masked.to_owned()
+                        }),
+                )
+                .child(
+                    Button::new("external-tool-password-visibility")
+                        .ghost()
+                        .xsmall()
+                        .flex_shrink_0()
+                        .icon(if password_visible {
+                            IconName::EyeOff
+                        } else {
+                            IconName::Eye
+                        })
+                        .tooltip(if password_visible {
+                            tr(lang, "Hide password", "隐藏密码")
+                        } else {
+                            tr(lang, "Show password", "显示密码")
+                        })
+                        .on_click(cx.listener(move |shell, _, _, cx| {
+                            shell.external_tools.toggle_password_visibility(id);
+                            cx.notify();
+                        })),
+                )
+                .into_any_element()
+        } else {
+            text_value(tr(lang, "No password supplied", "未提供密码").to_owned())
         };
         let header = h_flex()
             .w_full()
@@ -817,7 +1015,11 @@ impl AppShell {
                     .text_color(palette.text_secondary),
             )
             .child(modal_header_title(
-                tr(lang, "Connect from an external tool?", "从外部工具发起连接？"),
+                tr(
+                    lang,
+                    "Connect from an external tool?",
+                    "从外部工具发起连接？",
+                ),
                 &palette,
             ));
         let body = v_flex()
@@ -831,37 +1033,108 @@ impl AppShell {
                     .text_color(palette.text_muted)
                     .child(tr(
                         lang,
-                        "Verify this gateway and identity. This one-time session will not be saved or automatically reconnected.",
-                        "请核对网关和身份。此一次性会话不会保存，也不会自动重连。",
+                        "Verify this gateway and identity.",
+                        "请核对网关和身份",
                     )),
             )
             .child(
-                inset_group_card(&palette)
-                    .child(detail_row(
-                        tr(lang, "Tool", "工具"),
-                        text_value(request.tool_id.display_name().to_owned()),
-                    ))
-                    .child(inset_group_divider(&palette))
-                    .child(detail_row(
-                        tr(lang, "Protocol", "协议"),
-                        protocol_badge(protocol_label, &palette).into_any_element(),
-                    ))
-                    .child(inset_group_divider(&palette))
-                    .child(detail_row(
-                        tr(lang, "Gateway", "网关"),
-                        mono_value(request.hostname.clone()),
-                    ))
-                    .child(inset_group_divider(&palette))
-                    .child(detail_row(
-                        tr(lang, "Port", "端口"),
-                        mono_value(request.port.to_string()),
-                    ))
-                    .child(inset_group_divider(&palette))
-                    .child(detail_row(
-                        tr(lang, "User", "用户"),
-                        mono_value(username.to_owned()),
-                    )),
-            );
+                inset_group_card(&palette).child(
+                    v_flex()
+                        .w_full()
+                        .min_w_0()
+                        .gap(px(SPACE_3))
+                        .px(px(SPACE_3))
+                        .py(px(SPACE_3))
+                        .child(
+                            h_flex()
+                                .w_full()
+                                .min_w_0()
+                                .items_start()
+                                .gap(px(SPACE_3))
+                                .child(field(
+                                    tr(lang, "Host Name", "主机名称"),
+                                    text_value(host_name),
+                                ))
+                                .child(field(
+                                    tr(lang, "Tool", "工具"),
+                                    text_value(request.tool_id.display_name().to_owned()),
+                                )),
+                        )
+                        .child(
+                            h_flex()
+                                .w_full()
+                                .min_w_0()
+                                .items_start()
+                                .gap(px(SPACE_3))
+                                .child(field(
+                                    tr(lang, "Protocol", "协议"),
+                                    protocol_badge(protocol_label, &palette).into_any_element(),
+                                ))
+                                .child(field(
+                                    tr(lang, "Port", "端口"),
+                                    mono_value(request.port.to_string()),
+                                )),
+                        )
+                        .child(
+                            h_flex()
+                                .w_full()
+                                .min_w_0()
+                                .items_start()
+                                .gap(px(SPACE_3))
+                                .child(field(
+                                    tr(lang, "Gateway", "网关"),
+                                    mono_value(request.hostname.clone()),
+                                ))
+                                .child(field(
+                                    tr(lang, "User", "用户"),
+                                    mono_value(username.to_owned()),
+                                )),
+                        )
+                        .child(field(tr(lang, "Password", "密码"), password_value)),
+                ),
+            )
+            .when(can_save_host, |body| {
+                body.child(
+                    Checkbox::new("external-tool-save-host")
+                        .small()
+                        .label(tr(lang, "Save to Hosts", "保存到主机列表"))
+                        .checked(save_to_hosts)
+                        .on_change(cx.listener(move |shell, checked: &bool, _, cx| {
+                            shell.external_tools.set_save_prompt(id, *checked);
+                            cx.notify();
+                        })),
+                )
+            })
+            .when(can_save_host && save_to_hosts, |body| {
+                body.child(
+                    v_flex()
+                        .w_full()
+                        .min_w_0()
+                        .gap(px(SPACE_1))
+                        .child(
+                            Checkbox::new("external-tool-save-password")
+                                .small()
+                                .label(tr(lang, "Save Password", "保存密码"))
+                                .checked(save_password)
+                                .on_change(cx.listener(move |shell, checked: &bool, _, cx| {
+                                    shell.external_tools.set_save_password(id, *checked);
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            div()
+                                .w_full()
+                                .text_size(palette.font_caption())
+                                .line_height(palette.style.line_height(17.0))
+                                .text_color(palette.text_muted)
+                                .child(tr(
+                                    lang,
+                                    "External connection passwords may be temporary.",
+                                    "外部连接的主机密码可能是动态的",
+                                )),
+                        ),
+                )
+            });
         let footer = h_flex()
             .w_full()
             .justify_end()
@@ -877,12 +1150,14 @@ impl AppShell {
                 Button::new("external-tool-connect")
                     .small()
                     .primary()
-                    .label(tr(lang, "Connect", "连接"))
-                    .on_click(
-                        cx.listener(move |shell, _, window, cx| {
-                            shell.confirm_external_tool(id, window, cx)
-                        }),
-                    ),
+                    .label(if save_to_hosts {
+                        tr(lang, "Save & Connect", "保存并连接")
+                    } else {
+                        tr(lang, "Connect", "连接")
+                    })
+                    .on_click(cx.listener(move |shell, _, window, cx| {
+                        shell.confirm_external_tool_with_save(id, None, window, cx)
+                    })),
             );
         modal_shell(
             "external-tool-scroll",

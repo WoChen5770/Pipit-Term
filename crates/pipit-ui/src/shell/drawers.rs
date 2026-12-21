@@ -317,6 +317,18 @@ impl AppShell {
             || (tool == RightRailTool::Snippets && self.snippets.library)
     }
 
+    pub(crate) fn collapse_right_tool(&mut self) {
+        if self.workspace_ui_locked() {
+            return;
+        }
+        self.active_right_tool = None;
+        self.notes.library = false;
+        self.snippets.library = false;
+        self.right_drawer_open = false;
+        self.remote_views.reset_ops_view();
+        self.pause_all_monitors();
+    }
+
     pub(crate) fn toggle_right_tool(
         &mut self,
         tool: Option<RightRailTool>,

@@ -4,7 +4,6 @@ use std::time::Duration;
 use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::base::Placement;
 use gpui_kit::component::button::ButtonVariants;
-use pipit_ui_controls::Button;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, Sizable, h_flex, v_flex};
 use gpui_kit::*;
@@ -16,6 +15,7 @@ use pipit_terminal::TerminalSession;
 use pipit_transport::{
     SshAttempt, SshFailure, SshFailureKind, SshProgress, SshShell, SshStage, SshTransport,
 };
+use pipit_ui_controls::Button;
 use uuid::Uuid;
 
 use super::{ActiveModal, AppShell, ShellAsyncMessage, host_editor::HostEditor};
@@ -208,19 +208,54 @@ impl AppShell {
 
     #[cfg(any(windows, target_os = "macos"))]
     pub(super) fn launch_external_ssh_session(
-        &mut self, title: String, config: SshHostConfig, reply: pipit_plugin_ipc::ToolReply,
-        window: &mut Window, cx: &mut Context<Self>,
+        &mut self,
+        title: String,
+        config: SshHostConfig,
+        reply: pipit_plugin_ipc::ToolReply,
+        profile: Option<Uuid>,
+        ephemeral: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
     ) -> Option<SessionId> {
-        if reply.is_cancelled() || !self.workspace_ui_unlocked() { return None; }
+        if reply.is_cancelled() || !self.workspace_ui_unlocked() {
+            return None;
+        }
         let size = TerminalSize::default();
         let shell = Arc::new(SshShell::new(size));
-        let destination = SessionDestination {host_profile_id:None,
-            address:connection_address(&config.username, &config.hostname, config.port), temporary_ssh:true};
-        let id = self.mount_terminal_with_lifetime(title, None, Some(destination), shell.clone(),
-            SessionState::Connecting, true, size, None, window, cx)?;
-        self.ssh_sessions.insert(id, LiveSshSession {shell, fallback:None, profile:None, current:None,
-            attached:None, progress:None, route:Vec::new(), failure:None, auto_reconnect:false,
-            backoff:0, scheduled:None, connected_before:false});
+        let destination = SessionDestination {
+            host_profile_id: profile,
+            address: connection_address(&config.username, &config.hostname, config.port),
+            temporary_ssh: profile.is_none(),
+        };
+        let id = self.mount_terminal_with_lifetime(
+            title,
+            None,
+            Some(destination),
+            shell.clone(),
+            SessionState::Connecting,
+            ephemeral,
+            size,
+            None,
+            window,
+            cx,
+        )?;
+        self.ssh_sessions.insert(
+            id,
+            LiveSshSession {
+                shell,
+                fallback: None,
+                profile,
+                current: None,
+                attached: None,
+                progress: None,
+                route: Vec::new(),
+                failure: None,
+                auto_reconnect: false,
+                backoff: 0,
+                scheduled: None,
+                connected_before: false,
+            },
+        );
         self.start_live_ssh_with_reply(id, config, true, Some(reply), cx);
         Some(id)
     }
@@ -290,13 +325,18 @@ impl AppShell {
     }
 
     fn is_current_ssh_attempt(&self, session: SessionId, attempt: Uuid) -> bool {
-        let current = self.ssh_sessions
+        let current = self
+            .ssh_sessions
             .get(&session)
             .and_then(|live| live.current.as_ref())
             .is_some_and(|current| current.id() == attempt);
-        if current { return true; }
+        if current {
+            return true;
+        }
         #[cfg(any(windows, target_os = "macos"))]
-        { return self.is_external_sftp_attempt(session, attempt); }
+        {
+            return self.is_external_sftp_attempt(session, attempt);
+        }
         #[cfg(not(any(windows, target_os = "macos")))]
         false
     }
@@ -312,8 +352,12 @@ impl AppShell {
     }
 
     fn start_live_ssh_with_reply(
-        &mut self, session: SessionId, config: SshHostConfig, interactive: bool,
-        external_reply: Option<pipit_plugin_ipc::ToolReply>, cx: &mut Context<Self>,
+        &mut self,
+        session: SessionId,
+        config: SshHostConfig,
+        interactive: bool,
+        external_reply: Option<pipit_plugin_ipc::ToolReply>,
+        cx: &mut Context<Self>,
     ) {
         let plan = self.resolve_ssh_route(config);
         let Some(live) = self.ssh_sessions.get_mut(&session) else {
@@ -382,8 +426,17 @@ impl AppShell {
                 interactive,
             },
         );
-        if self.registry.get(session).is_some_and(|handle| handle.metadata().ephemeral) {
-            opts.shell_integration = false;
+        // External-tool sessions are ephemeral only for credentials, saving, history and
+        // reconnect. The terminal itself is a regular Pipit SSH session, so keep shell
+        // integration enabled and fall back to an interactive shell if the server rejects
+        // the integration exec request.
+        let external_session = external_reply.is_some();
+        let ephemeral = self
+            .registry
+            .get(session)
+            .is_some_and(|handle| handle.metadata().ephemeral);
+        if ephemeral || external_session {
+            opts.shell_integration = true;
         }
         let runtime = self.tokio_handle.clone();
         self.tokio_handle.spawn(async move {
@@ -391,21 +444,28 @@ impl AppShell {
                 let operation = SshTransport::connect_on_route(opts, route, &attempt, &runtime);
                 tokio::pin!(operation);
                 if let Some(reply) = external_reply {
-                    if reply.is_cancelled() { attempt.cancel(); None } else {
+                    if reply.is_cancelled() {
+                        attempt.cancel();
+                        None
+                    } else {
                         tokio::select! {
                             biased;
-                            _ = reply.cancelled() => { attempt.cancel(); None },
+                            _ = reply.abandoned() => { attempt.cancel(); None },
                             result = &mut operation => Some(result),
                         }
                     }
-                } else { Some(operation.await) }
+                } else {
+                    Some(operation.await)
+                }
             };
             if let Some(result) = result {
-            let _ = tx
-                .send(ShellAsyncMessage::SshLive(SshEvent::Finished(
-                    session, id, result.map(Arc::new),
-                )))
-                .await;
+                let _ = tx
+                    .send(ShellAsyncMessage::SshLive(SshEvent::Finished(
+                        session,
+                        id,
+                        result.map(Arc::new),
+                    )))
+                    .await;
             }
         });
         cx.notify();
@@ -431,7 +491,11 @@ impl AppShell {
 
     fn ssh_retry_config(&self, session: SessionId) -> Result<SshHostConfig, CoreError> {
         let lang = self.lang();
-        if self.registry.get(session).is_some_and(|handle| handle.metadata().ephemeral) {
+        if self
+            .registry
+            .get(session)
+            .is_some_and(|handle| handle.metadata().ephemeral)
+        {
             return Err(CoreError::Transport(
                 tr(
                     lang,
@@ -783,11 +847,10 @@ impl AppShell {
         live.attached = Some(attempt);
         live.connected_before = true;
         live.backoff = 0;
-        let ephemeral = self.registry.get(session).is_some_and(|handle| handle.metadata().ephemeral);
         if let Some(drawer) = self.session_drawers.get_mut(&session) {
             drawer.ssh_conn = Some(connection.clone());
             if !had_connected {
-                drawer.sftp_visible = self.settings.auto_open_sftp_on_ssh && !ephemeral;
+                drawer.sftp_visible = self.settings.auto_open_sftp_on_ssh;
             }
         }
         let _ = self.registry.set_state(session, SessionState::Running);
@@ -899,7 +962,11 @@ impl AppShell {
             },
         );
         let (banner_bg, banner_fg, status_icon) = if live.failure.is_some() {
-            (palette.danger_bg, palette.danger_fg, LucideIcon::CircleAlert)
+            (
+                palette.danger_bg,
+                palette.danger_fg,
+                LucideIcon::CircleAlert,
+            )
         } else if busy {
             (palette.info_bg, palette.info_fg, LucideIcon::LoaderCircle)
         } else {
@@ -972,9 +1039,8 @@ impl AppShell {
                 .label(tr(lang, "Copy Diagnostics", "复制诊断"))
                 .on_click(cx.listener(move |shell, _, _, cx| {
                     cx.write_to_clipboard(ClipboardItem::new_string(diagnostic.clone()));
-                    shell.toast_message = Some(
-                        tr(lang, "Diagnostics copied", "已复制诊断信息").into(),
-                    );
+                    shell.toast_message =
+                        Some(tr(lang, "Diagnostics copied", "已复制诊断信息").into());
                     cx.notify();
                 })),
         );
@@ -994,11 +1060,7 @@ impl AppShell {
                         .min_w_0()
                         .items_center()
                         .gap(px(SPACE_2))
-                        .child(
-                            Icon::new(status_icon)
-                                .xsmall()
-                                .text_color(banner_fg),
-                        )
+                        .child(Icon::new(status_icon).xsmall().text_color(banner_fg))
                         .child(
                             truncate_text(address)
                                 .id(SharedString::from(format!("ssh-status-address-{id}")))

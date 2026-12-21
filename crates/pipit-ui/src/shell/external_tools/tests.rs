@@ -18,8 +18,9 @@ use pipit_core::external_tools::{
     ExternalToolRequest, TemporaryCredential, ToolId, ToolResultCode,
 };
 use pipit_core::{
-    AppLanguage, AuthMethod, CoreResult, SessionEvent, SessionId, SessionKind, SessionMetadata,
-    SessionRegistry, SessionState, SettingsStore, SshHostConfig, TerminalSize, VaultStatus,
+    AppLanguage, AuthMethod, CoreResult, HostProfile, ProtocolConfig, SessionEvent, SessionId,
+    SessionKind, SessionMetadata, SessionRegistry, SessionState, SettingsStore, SshHostConfig,
+    TerminalSize, VaultRecordMeta, VaultStatus,
 };
 use pipit_plugin_ipc::{HandoffRequest, ToolReply, now_ms};
 use pipit_terminal::TerminalSession;
@@ -194,6 +195,7 @@ fn synthetic_file(
                     reply: reply.clone(),
                     connected: state == SessionState::Running,
                     file: Some(control.clone()),
+                    keep_on_caller_exit: false,
                 },
             );
         });
@@ -432,6 +434,8 @@ fn confirmed_then_cancelled_ssh_request_never_starts_a_dial(cx: &mut TestAppCont
                         "Fixture SSH".into(),
                         config,
                         reply.clone(),
+                        None,
+                        true,
                         window,
                         cx
                     )
@@ -775,6 +779,193 @@ fn ephemeral_ssh_identity_is_excluded_from_history_recordings_vault_and_restore(
 }
 
 #[gpui_kit::test]
+fn saving_an_external_ssh_host_stores_the_password_in_the_vault(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx, VaultMode::Unlocked);
+    let listener = tripwire();
+    let (request, reply) = handoff(ToolId::Xshell, listener.local_addr().unwrap().port());
+    cx.update_window(fixture.window, |_, window, cx| {
+        fixture.shell.update(cx, |shell, cx| {
+            shell.queue_external_tool(request, window, cx);
+            shell.present_external_tool(window, cx);
+        });
+        window.render_frame(cx);
+        window.click("external-tool-save-host", cx);
+        window.render_frame(cx);
+        fixture.shell.read_with(cx, |shell, _| {
+            assert_eq!(
+                shell.external_tools.save_prompt_for(reply.request_id()),
+                Some(true)
+            );
+        });
+        assert_eq!(
+            window.find("external-tool-connect").label(),
+            Some("Save & Connect")
+        );
+        window.click("external-tool-save-password", cx);
+        window.render_frame(cx);
+        fixture.shell.read_with(cx, |shell, _| {
+            assert!(shell.external_tools.save_password_for(reply.request_id()));
+        });
+        window.click("external-tool-connect", cx);
+        fixture.shell.update(cx, |_shell, _| {
+            assert!(reply.snapshot().confirmed);
+            let hosts = fixture.vault.list_hosts().unwrap();
+            assert_eq!(hosts.len(), 1);
+            let host = &hosts[0];
+            assert_eq!(host.name, "Fixture connection");
+            let ProtocolConfig::Ssh(config) = &host.protocol else {
+                panic!("the saved host must be SSH");
+            };
+            assert_eq!(config.username, TEMPORARY_USER);
+            let AuthMethod::Password { password } = &config.auth else {
+                panic!("the saved host should keep the connection password");
+            };
+            assert_eq!(password.expose(), TEMPORARY_PASSWORD);
+            assert_eq!(config.keepalive_secs, 30);
+            let metadata = fixture.registry.list().into_iter().next().unwrap();
+            assert!(!metadata.ephemeral);
+            assert_eq!(
+                metadata.destination.as_ref().unwrap().host_profile_id,
+                Some(host.meta.id)
+            );
+        });
+    })
+    .unwrap();
+    assert_files_exclude(fixture.directory.path(), &[TEMPORARY_PASSWORD]);
+    fixture.close(cx);
+}
+
+#[gpui_kit::test]
+fn saving_an_external_ssh_host_without_password_keeps_prompt_auth(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx, VaultMode::Unlocked);
+    let listener = tripwire();
+    let (request, reply) = handoff(ToolId::Xshell, listener.local_addr().unwrap().port());
+    cx.update_window(fixture.window, |_, window, cx| {
+        fixture.shell.update(cx, |shell, cx| {
+            shell.queue_external_tool(request, window, cx);
+            shell.present_external_tool(window, cx);
+        });
+        window.render_frame(cx);
+        window.click("external-tool-save-host", cx);
+        window.render_frame(cx);
+        window.click("external-tool-connect", cx);
+        fixture.shell.update(cx, |_shell, _| {
+            assert!(reply.snapshot().confirmed);
+            let hosts = fixture.vault.list_hosts().unwrap();
+            assert_eq!(hosts.len(), 1);
+            let host = &hosts[0];
+            let ProtocolConfig::Ssh(config) = &host.protocol else {
+                panic!("the saved host must be SSH");
+            };
+            assert!(
+                matches!(config.auth, AuthMethod::Prompt),
+                "the saved host must not persist the one-time password by default"
+            );
+            let metadata = fixture.registry.list().into_iter().next().unwrap();
+            assert!(!metadata.ephemeral);
+            assert_eq!(
+                metadata.destination.as_ref().unwrap().host_profile_id,
+                Some(host.meta.id)
+            );
+        });
+    })
+    .unwrap();
+    assert_files_exclude(fixture.directory.path(), &[TEMPORARY_PASSWORD]);
+    fixture.close(cx);
+}
+
+#[gpui_kit::test]
+fn saving_an_external_ssh_host_keeps_existing_hosts_independent(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx, VaultMode::Unlocked);
+    let listener = tripwire();
+    let port = listener.local_addr().unwrap().port();
+    let mut existing_ssh = SshHostConfig::new("127.0.0.1", port, TEMPORARY_USER);
+    existing_ssh.auth = AuthMethod::Prompt;
+    let existing = fixture
+        .vault
+        .save_host(HostProfile {
+            meta: VaultRecordMeta::new(Uuid::nil()),
+            name: "Existing host".into(),
+            group_id: None,
+            tags: Vec::new(),
+            protocol: ProtocolConfig::Ssh(existing_ssh),
+            appearance: Default::default(),
+            notes: None,
+        })
+        .unwrap();
+    let (request, reply) = handoff(ToolId::Xshell, port);
+    cx.update_window(fixture.window, |_, window, cx| {
+        fixture.shell.update(cx, |shell, cx| {
+            shell.queue_external_tool(request, window, cx);
+            shell
+                .external_tools
+                .set_save_prompt(reply.request_id(), true);
+            shell
+                .external_tools
+                .set_save_password(reply.request_id(), true);
+            shell.confirm_external_tool_with_save(reply.request_id(), Some(true), window, cx);
+        });
+    })
+    .unwrap();
+    let hosts = fixture.vault.list_hosts().unwrap();
+    assert_eq!(hosts.len(), 2);
+    let saved_existing = hosts
+        .iter()
+        .find(|host| host.meta.id == existing.meta.id)
+        .expect("the existing host must remain");
+    let ProtocolConfig::Ssh(existing_config) = &saved_existing.protocol else {
+        panic!("the existing host must remain SSH");
+    };
+    assert!(matches!(existing_config.auth, AuthMethod::Prompt));
+    let new_host = hosts
+        .iter()
+        .find(|host| host.meta.id != existing.meta.id)
+        .expect("saving should create a separate host entry");
+    assert_eq!(new_host.name, "Fixture connection");
+    let ProtocolConfig::Ssh(config) = &new_host.protocol else {
+        panic!("the saved host must be SSH");
+    };
+    let AuthMethod::Password { password } = &config.auth else {
+        panic!("the new host should keep the connection password");
+    };
+    assert_eq!(password.expose(), TEMPORARY_PASSWORD);
+    assert_files_exclude(fixture.directory.path(), &[TEMPORARY_PASSWORD]);
+    fixture.close(cx);
+}
+
+#[gpui_kit::test]
+fn closing_a_saved_ssh_adapter_keeps_the_terminal_session(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx, VaultMode::Unlocked);
+    let listener = tripwire();
+    let (request, reply) = handoff(ToolId::Xshell, listener.local_addr().unwrap().port());
+    cx.update_window(fixture.window, |_, window, cx| {
+        fixture.shell.update(cx, |shell, cx| {
+            shell.queue_external_tool(request, window, cx);
+            shell
+                .external_tools
+                .set_save_prompt(reply.request_id(), true);
+            shell.confirm_external_tool_with_save(reply.request_id(), Some(true), window, cx);
+            let session = fixture
+                .registry
+                .list()
+                .into_iter()
+                .find(|metadata| metadata.kind == SessionKind::Terminal)
+                .unwrap()
+                .id;
+            reply.cancel(ToolResultCode::CallerDisconnected);
+            shell.handle_external_tool_event(
+                ExternalToolEvent::Cancelled(reply.request_id()),
+                window,
+                cx,
+            );
+            assert!(fixture.registry.get(session).is_some());
+        });
+    })
+    .unwrap();
+    fixture.close(cx);
+}
+
+#[gpui_kit::test]
 fn ephemeral_sessions_cannot_be_saved_reconnected_duplicated_or_split(cx: &mut TestAppContext) {
     use gpui_kit::base::Placement;
 
@@ -862,6 +1053,7 @@ fn abnormal_ssh_exit_returns_a_failure_only_to_its_caller(cx: &mut TestAppContex
                     reply: failed.clone(),
                     connected: true,
                     file: None,
+                    keep_on_caller_exit: false,
                 },
             );
             shell.external_tools.active.insert(
@@ -870,6 +1062,7 @@ fn abnormal_ssh_exit_returns_a_failure_only_to_its_caller(cx: &mut TestAppContex
                     reply: normal.clone(),
                     connected: true,
                     file: None,
+                    keep_on_caller_exit: false,
                 },
             );
             shell.handle_external_tool_session_event(
@@ -941,6 +1134,7 @@ fn workbench_state_drop_finishes_each_pending_and_active_request_as_failed() {
             reply: active_reply.clone(),
             connected: true,
             file: None,
+            keep_on_caller_exit: false,
         },
     );
     drop(state);

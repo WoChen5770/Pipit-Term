@@ -232,6 +232,7 @@ where
     }
     let mut changes = reply.subscribe();
     let mut unexpected = [0u8; 1];
+    let mut caller_gone = false;
     loop {
         let state = reply.snapshot();
         if let Some(result) = state.result {
@@ -247,9 +248,9 @@ where
         tokio::select! {
             _ = changes.changed() => {},
             _ = tokio::time::sleep(until_expiry), if !state.confirmed => reply.cancel(ToolResultCode::Expired),
-            _ = stream.read(&mut unexpected) => {
+            _ = stream.read(&mut unexpected), if !caller_gone && !state.confirmed => {
+                caller_gone = true;
                 reply.cancel(ToolResultCode::CallerDisconnected);
-                return Err(HandoffError::Unavailable);
             },
             _ = stopped.changed() => { reply.cancel(ToolResultCode::WorkspaceExited); },
         }

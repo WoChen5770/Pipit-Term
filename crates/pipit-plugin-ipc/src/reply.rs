@@ -105,6 +105,17 @@ impl ToolReply {
         state.cancelled || (!state.confirmed && now_ms() >= self.0.expires_at_ms)
     }
 
+    /// True only while the caller has not consented to a session. Once the user
+    /// confirms, losing the launcher must not cancel the established session.
+    pub fn is_abandoned(&self) -> bool {
+        let state = self
+            .0
+            .snapshot
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        !state.confirmed && now_ms() >= self.0.expires_at_ms
+    }
+
     pub fn finish(&self, code: ToolResultCode, session_id: Option<Uuid>) -> bool {
         let mut state = self
             .0
@@ -138,6 +149,25 @@ impl ToolReply {
         let mut changes = self.subscribe();
         loop {
             if changes.borrow().cancelled {
+                return;
+            }
+            if changes.changed().await.is_err() {
+                return;
+            }
+        }
+    }
+
+    /// Resolves only when the caller abandons the request before consent.
+    /// After confirmation this future stays pending so the session survives a
+    /// closed adapter window or a terminated launcher process.
+    pub async fn abandoned(&self) {
+        let mut changes = self.subscribe();
+        loop {
+            let state = changes.borrow_and_update().clone();
+            if state.confirmed {
+                std::future::pending::<()>().await;
+            }
+            if now_ms() >= self.0.expires_at_ms {
                 return;
             }
             if changes.changed().await.is_err() {

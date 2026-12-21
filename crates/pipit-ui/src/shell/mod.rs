@@ -317,6 +317,7 @@ pub(crate) enum ShellAsyncMessage {
         result: Result<Vec<file_workspace::LocalEntry>, String>,
     },
     AiReply(ai_panel::ReplyFrame),
+    AiTitle(ai_panel::TitleFrame),
     VaultPasswordChecked {
         attempt: VaultUnlockAttempt,
         entry: VaultPasswordEntry,
@@ -1271,11 +1272,11 @@ impl AppShell {
                                 shell.pause_saved_ssh_attempts(cx);
                                 shell.pause_adb_attempts("Workspace locked");
                                 shell.command_control_lock();
-                                shell.ai_panel.clear_private_context();
+                                let lang = shell.lang();
+                                shell.ai_panel.clear_private_context(lang, window, cx);
                                 shell.command_bar = input_tools::CommandBar::new(window, cx);
                                 let notes_open = shell.notes.library;
                                 let snippets_open = shell.snippets.library;
-                                let lang = shell.lang();
                                 shell.notes = notes::Notes::new(lang, window, cx);
                                 shell.snippets = snippets::Snippets::new(lang, window, cx);
                                 shell.notes.library = notes_open;
@@ -2028,6 +2029,7 @@ impl AppShell {
             });
             existing
         } else {
+            self.collapse_right_tool();
             let settings_store = Arc::clone(&self.settings_store);
             let vault = Arc::clone(&self.vault);
             let themes = Arc::clone(&self.themes);
@@ -2640,9 +2642,7 @@ impl AppShell {
                     cx,
                 );
             });
-            self.ai_panel.prompt.update(cx, |s, cx| {
-                s.set_placeholder(tr(next_lang, "Ask AI anything…", "向 AI 提问…"), window, cx);
-            });
+            self.ai_panel.refresh_placeholders(next_lang, window, cx);
             self.files.refresh_placeholder(next_lang, window, cx);
             for drawer in self.session_drawers.values() {
                 drawer.browser.refresh_placeholder(next_lang, window, cx);
@@ -2965,6 +2965,7 @@ impl AppShell {
             }
             ShellAsyncMessage::SshLive(event) => self.handle_ssh_event(event, window, cx),
             ShellAsyncMessage::AiReply(frame) => self.receive_ai_frame(frame, cx),
+            ShellAsyncMessage::AiTitle(frame) => self.receive_ai_title(frame, cx),
             ShellAsyncMessage::TelnetConnected {
                 title,
                 group,
@@ -3256,6 +3257,7 @@ impl AppShell {
                     if !this.panels.contains_key(sid) {
                         return;
                     }
+                    let entering_session = this.contextual_session() != Some(*sid);
                     if this.active_session != Some(*sid) {
                         this.tmux_focus(*sid);
                     }
@@ -3269,6 +3271,10 @@ impl AppShell {
                             this.files.close();
                         }
                         this.active_view = ActiveWorkspaceView::Session(*sid);
+                    }
+                    if entering_session {
+                        let lang = this.lang();
+                        this.ai_panel.follow_session(*sid, lang, window, cx);
                     }
                     this.active_context_menu = None;
                     this.ensure_active_drawer_ready(cx);
@@ -3409,6 +3415,7 @@ impl AppShell {
             self.session_tabs[tab_ix].active_session = id;
             self.dock_area = target_dock;
         } else {
+            self.collapse_right_tool();
             let tab_dock = self.create_dock_area(window, cx);
             tab_dock.update(cx, |dock, cx| {
                 dock.add_panel_view(handle, DockPlacement::Center, None, window, cx);
@@ -3426,6 +3433,8 @@ impl AppShell {
         window.focus(&panel_focus, cx);
         self.ensure_active_drawer_ready(cx);
         self.sync_pane_focus_states(cx);
+        let lang = self.lang();
+        self.ai_panel.follow_session(id, lang, window, cx);
         cx.notify();
         Some(id)
     }
@@ -3482,6 +3491,7 @@ impl AppShell {
                     if !this.panels.contains_key(sid) {
                         return;
                     }
+                    let entering_session = this.contextual_session() != Some(*sid);
                     if let Some(tab_ix) = this.tab_index_for_session(*sid) {
                         this.session_tabs[tab_ix].active_session = *sid;
                         this.dock_area = this.session_tabs[tab_ix].dock_area.clone();
@@ -3492,6 +3502,10 @@ impl AppShell {
                             this.files.close();
                         }
                         this.active_view = ActiveWorkspaceView::Session(*sid);
+                    }
+                    if entering_session {
+                        let lang = this.lang();
+                        this.ai_panel.follow_session(*sid, lang, window, cx);
                     }
                     this.active_context_menu = None;
                     this.ensure_active_drawer_ready(cx);
@@ -3523,6 +3537,7 @@ impl AppShell {
 
         let panel_focus = panel.focus_handle(cx);
         let handle = Arc::new(PanelHandle::new(panel));
+        self.collapse_right_tool();
         let tab_dock = self.create_dock_area(window, cx);
         tab_dock.update(cx, |dock, cx| {
             dock.add_panel_view(handle, DockPlacement::Center, None, window, cx);
@@ -3537,6 +3552,8 @@ impl AppShell {
         self.dock_area = tab_dock;
         window.focus(&panel_focus, cx);
         self.sync_pane_focus_states(cx);
+        let lang = self.lang();
+        self.ai_panel.follow_session(id, lang, window, cx);
         cx.notify();
         Some(id)
     }
@@ -4271,6 +4288,7 @@ impl AppShell {
             self.focus_vault_unlock_entry(window, cx);
             return;
         }
+        let entering_session = self.contextual_session() != Some(id);
         if let Some(panel) = self.panels.get(&id).cloned() {
             self.files.close();
             if self.active_session != Some(id) {
@@ -4289,6 +4307,10 @@ impl AppShell {
             self.active_session = Some(id);
             self.leave_workspace_password_entry(window, cx);
             self.active_view = ActiveWorkspaceView::Session(id);
+            if entering_session {
+                let lang = self.lang();
+                self.ai_panel.follow_session(id, lang, window, cx);
+            }
             if !self.session_supports_sftp(self.sftp_drawer_session(id))
                 && matches!(
                     self.active_right_tool,
@@ -4962,7 +4984,7 @@ impl Render for AppShell {
                 self.render_left_sftp_panel(cx),
             ));
         }
-        if (show_session_rail || show_global_inspector) && right.should_render() {
+        if right.should_render() {
             if let Some(tool) = self.last_right_tool {
                 body = body.child(drawer_layer(
                     inspector_width,
@@ -5032,12 +5054,24 @@ impl Render for AppShell {
                         );
                     }
                 }
+                if this.ai_composer_is_resizing() {
+                    if event.pressed_button != Some(MouseButton::Left) {
+                        this.finish_ai_composer_resize(cx);
+                    } else {
+                        this.update_ai_composer_resize(
+                            f32::from(event.position.y),
+                            f32::from(window.viewport_size().height),
+                            cx,
+                        );
+                    }
+                }
             }))
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
                     this.finish_sftp_resize(cx);
                     this.finish_right_inspector_resize(cx);
+                    this.finish_ai_composer_resize(cx);
                 }),
             )
             .on_action(cx.listener(Self::on_new_tab))
@@ -5230,19 +5264,28 @@ impl Render for AppShell {
             ));
         }
 
-        if self.sftp_resizing.is_some() || self.right_inspector_resizing.is_some() {
+        if self.sftp_resizing.is_some()
+            || self.right_inspector_resizing.is_some()
+            || self.ai_composer_is_resizing()
+        {
+            let mut overlay = div()
+                .id("panel-resize-overlay")
+                .absolute()
+                .inset_0()
+                .occlude();
+            if self.ai_composer_is_resizing() {
+                overlay = overlay.cursor_row_resize();
+            } else {
+                overlay = overlay.cursor_col_resize();
+            }
             root = root.child(
-                div()
-                    .id("panel-resize-overlay")
-                    .absolute()
-                    .inset_0()
-                    .cursor_col_resize()
-                    .occlude()
+                overlay
                     .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
                         cx.stop_propagation();
                         if event.pressed_button != Some(MouseButton::Left) {
                             this.finish_sftp_resize(cx);
                             this.finish_right_inspector_resize(cx);
+                            this.finish_ai_composer_resize(cx);
                         } else {
                             let x = f32::from(event.position.x);
                             let vw = f32::from(window.viewport_size().width);
@@ -5252,6 +5295,13 @@ impl Render for AppShell {
                             if this.right_inspector_resizing.is_some() {
                                 this.update_right_inspector_resize(x, vw, cx);
                             }
+                            if this.ai_composer_is_resizing() {
+                                this.update_ai_composer_resize(
+                                    f32::from(event.position.y),
+                                    f32::from(window.viewport_size().height),
+                                    cx,
+                                );
+                            }
                         }
                     }))
                     .on_mouse_up(
@@ -5260,6 +5310,7 @@ impl Render for AppShell {
                             cx.stop_propagation();
                             this.finish_sftp_resize(cx);
                             this.finish_right_inspector_resize(cx);
+                            this.finish_ai_composer_resize(cx);
                         }),
                     ),
             );

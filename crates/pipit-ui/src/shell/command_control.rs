@@ -6,7 +6,6 @@ use std::time::{Duration, Instant};
 use chrono::{Local, TimeZone};
 use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::component::button::ButtonVariants;
-use pipit_ui_controls::Button;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -35,6 +34,7 @@ use pipit_transport::{
     MonitorRingBuffer, RemoteEditPolicy, SftpService, SshConnectionHandle, TransferCopy,
     TransferError,
 };
+use pipit_ui_controls::Button;
 use pipit_vault::VaultService;
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -4586,63 +4586,60 @@ impl AppShell {
             !show_approval_section && !show_host_activity_section && !show_history_section;
         let has_active_or_pending = pending_count > 0 || self.command_control.has_running_jobs();
 
-        let section_header =
-            |title: &'static str, count: Option<usize>, hint: Option<&'static str>| {
-                h_flex()
-                    .w_full()
-                    .min_w_0()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(6.0))
-                    .px(px(2.0))
-                    .child(
-                        h_flex()
-                            .items_center()
-                            .gap(px(6.0))
-                            .child(
-                                div()
-                                    .text_size(palette.font_micro())
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(palette.text_secondary)
-                                    .child(title),
-                            )
-                            .when_some(count, |row, n| {
-                                let count_ink =
-                                    palette.accent_ink(palette.card.blend(palette.accent_soft));
-                                row.child(
-                                    div()
-                                        .px(px(5.0))
-                                        .py(px(1.0))
-                                        .rounded(palette.radius_badge())
-                                        .bg(if n > 0 {
-                                            palette.accent_soft
-                                        } else {
-                                            palette.bg_4
-                                        })
-                                        .font_family(crate::actions::ui_mono_font())
-                                        .text_size(palette.font_micro())
-                                        .text_color(if n > 0 {
-                                            count_ink
-                                        } else {
-                                            palette.text_muted
-                                        })
-                                        .child(n.to_string()),
-                                )
-                            }),
-                    )
-                    .when_some(hint, |row, h| {
-                        row.child(
+        let section_header = |title: &'static str,
+                              count: Option<usize>,
+                              hint: Option<&'static str>| {
+            h_flex()
+                .w_full()
+                .min_w_0()
+                .items_center()
+                .justify_between()
+                .gap(px(6.0))
+                .px(px(2.0))
+                .child(
+                    h_flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .child(
                             div()
-                                .min_w_0()
-                                .overflow_hidden()
-                                .whitespace_nowrap()
-                                .truncate()
                                 .text_size(palette.font_micro())
-                                .text_color(palette.text_muted)
-                                .child(h),
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(palette.text_secondary)
+                                .child(title),
                         )
-                    })
-            };
+                        .when_some(count, |row, n| {
+                            let count_ink =
+                                palette.accent_ink(palette.card.blend(palette.accent_soft));
+                            row.child(
+                                div()
+                                    .px(px(5.0))
+                                    .py(px(1.0))
+                                    .rounded(palette.radius_badge())
+                                    .bg(if n > 0 {
+                                        palette.accent_soft
+                                    } else {
+                                        palette.bg_4
+                                    })
+                                    .font_family(crate::actions::ui_mono_font())
+                                    .text_size(palette.font_micro())
+                                    .text_color(if n > 0 { count_ink } else { palette.text_muted })
+                                    .child(n.to_string()),
+                            )
+                        }),
+                )
+                .when_some(hint, |row, h| {
+                    row.child(
+                        div()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .truncate()
+                            .text_size(palette.font_micro())
+                            .text_color(palette.text_muted)
+                            .child(h),
+                    )
+                })
+        };
 
         v_flex()
             .size_full()
@@ -6030,8 +6027,11 @@ async fn run_command_in_terminal(
 
     let deadline = tokio::time::Instant::now() + timeout;
     let started = Instant::now();
-    let mut saw_output = false;
-    let mut last_wakeup = Instant::now();
+    // The engine does not emit `TerminalEvent::Wakeup` for bytes fed directly through
+    // `feed_bytes`, so the prompt-return fallback cannot depend on wakeups. Poll the
+    // recent text and require it to stay unchanged for a quiet window instead.
+    let mut last_seen_text = before_text.clone();
+    let mut last_text_change = Instant::now();
     let mut tick = tokio::time::interval(Duration::from_millis(120));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
@@ -6060,15 +6060,9 @@ async fn run_command_in_terminal(
                         let raw = extract_new_terminal_output(&before_text, &engine.recent_text(400), &clean);
                         return Ok(capped_command_output(raw, exit_code, max_bytes));
                     }
-                    Ok(TerminalEvent::Wakeup) => {
-                        saw_output = true;
-                        last_wakeup = Instant::now();
-                    }
+                    Ok(TerminalEvent::Wakeup) => {}
                     Ok(_) => {}
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
-                        saw_output = true;
-                        last_wakeup = Instant::now();
-                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => {
                         let raw = extract_new_terminal_output(&before_text, &engine.recent_text(400), &clean);
                         return Ok(capped_command_output(raw, None, max_bytes));
@@ -6076,11 +6070,15 @@ async fn run_command_in_terminal(
                 }
             }
             _ = tick.tick() => {
-                if !had_osc133 && saw_output && started.elapsed() >= Duration::from_millis(200) {
+                if !had_osc133 && started.elapsed() >= Duration::from_millis(200) {
                     let after_text = engine.recent_text(400);
+                    if after_text != last_seen_text {
+                        last_seen_text = after_text.clone();
+                        last_text_change = Instant::now();
+                    }
                     if after_text != before_text {
                         let prompt_back = looks_like_prompt_returned(before_prompt.as_deref(), &after_text);
-                        if prompt_back && last_wakeup.elapsed() >= Duration::from_millis(250) {
+                        if prompt_back && last_text_change.elapsed() >= Duration::from_millis(250) {
                             let raw = extract_new_terminal_output(&before_text, &after_text, &clean);
                             return Ok(capped_command_output(raw, None, max_bytes));
                         }
@@ -6185,6 +6183,14 @@ mod inline_exec_tests {
         assert!(!looks_like_prompt_returned(
             Some("root@k8s-master:~#"),
             "root@k8s-master:~# sleep 5"
+        ));
+        assert!(looks_like_prompt_returned(
+            Some("[ypg@host-192-168-50-154 ~]$"),
+            "[ypg@host-192-168-50-154 ~]$ uname -a\nLinux host 3.10.0\n[ypg@host-192-168-50-154 ~]$"
+        ));
+        assert!(!looks_like_prompt_returned(
+            Some("[ypg@host-192-168-50-154 ~]$"),
+            "[ypg@host-192-168-50-154 ~]$ echo done\ndone\nstill running"
         ));
     }
 
