@@ -342,6 +342,14 @@ fn open_peer(process_id: u32, expected: &LoginIdentity) -> Result<PeerProcess, H
 mod tests {
     use super::*;
 
+    fn isolated_endpoint() -> (tempfile::TempDir, Endpoint) {
+        let directory = tempfile::tempdir().unwrap();
+        let app = directory.path().join("pipit-term.exe");
+        fs::write(&app, b"fixture").unwrap();
+        let endpoint = Endpoint::new(&app).unwrap();
+        (directory, endpoint)
+    }
+
     #[tokio::test]
     async fn protected_pipe_checks_real_process_identity_and_wrong_path() {
         let app = std::env::current_exe().unwrap();
@@ -405,7 +413,7 @@ mod tests {
 
     #[test]
     fn cold_launch_mutex_serializes_callers_and_releases_for_the_next_launch() {
-        let endpoint = Endpoint::new(&std::env::current_exe().unwrap()).unwrap();
+        let (_directory, endpoint) = isolated_endpoint();
         let first = endpoint.acquire_launch(Duration::ZERO).unwrap();
         let contender = endpoint.clone();
         let blocked = std::thread::spawn(move || {
@@ -434,7 +442,7 @@ mod tests {
             .enable_all()
             .build()
             .unwrap();
-        let endpoint = Endpoint::new(&std::env::current_exe().unwrap()).unwrap();
+        let (_directory, endpoint) = isolated_endpoint();
         runtime.block_on(async {
             let launch = endpoint.acquire_launch(Duration::ZERO).unwrap();
             let worker = tokio::spawn(async {

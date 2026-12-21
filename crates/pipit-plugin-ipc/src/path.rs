@@ -50,6 +50,15 @@ pub fn ensure_plain_path(path: &Path) -> Result<(), HandoffError> {
 mod tests {
     use super::*;
 
+    fn path_with_segments(base: &Path, segments: &[&str]) -> PathBuf {
+        let mut raw = base.as_os_str().to_os_string();
+        for segment in segments {
+            raw.push(std::path::MAIN_SEPARATOR_STR);
+            raw.push(segment);
+        }
+        PathBuf::from(raw)
+    }
+
     #[test]
     fn plain_paths_reject_ads_and_parent_traversal_before_file_access() {
         let root = tempfile::tempdir().unwrap();
@@ -59,16 +68,17 @@ mod tests {
         fs::write(&executable, b"fixture").unwrap();
         assert!(ensure_plain_path(&directory.join("pipit-putty.exe:hidden")).is_err());
         assert!(
-            ensure_plain_path(&directory.join("..").join("putty").join("pipit-putty.exe")).is_err()
+            ensure_plain_path(&path_with_segments(
+                &directory,
+                &["..", "putty", "pipit-putty.exe"]
+            ))
+            .is_err()
         );
         assert!(
-            ensure_plain_path(
-                &directory
-                    .join("missing")
-                    .join("..")
-                    .join("putty")
-                    .join("pipit-putty.exe")
-            )
+            ensure_plain_path(&path_with_segments(
+                &directory,
+                &["missing", "..", "putty", "pipit-putty.exe"]
+            ))
             .is_err()
         );
     }
