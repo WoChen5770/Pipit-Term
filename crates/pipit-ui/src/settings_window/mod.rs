@@ -130,9 +130,9 @@ pub enum SettingsNavGroup {
 impl SettingsNavGroup {
     pub fn title(self, lang: ResolvedLanguage) -> &'static str {
         match self {
-            Self::GeneralAppearance => tr(lang, "General & Appearance", "通用与外观"),
-            Self::TerminalExperience => tr(lang, "Terminal Experience", "终端体验"),
-            Self::ConnectionData => tr(lang, "Connection & Data", "连接与数据"),
+            Self::GeneralAppearance => tr(lang, "App", "应用"),
+            Self::TerminalExperience => tr(lang, "Terminal", "终端"),
+            Self::ConnectionData => tr(lang, "Connections & Data", "连接与数据"),
             Self::AiPlugins => tr(lang, "AI & Plugins", "智能与插件"),
             Self::System => tr(lang, "System", "系统"),
         }
@@ -192,16 +192,16 @@ impl SettingsSection {
 
     pub fn title(self, lang: ResolvedLanguage) -> &'static str {
         match self {
-            Self::General => tr(lang, "General", "通用"),
+            Self::General => tr(lang, "General", "常规"),
             Self::Appearance => tr(lang, "Appearance", "外观"),
-            Self::Terminal => tr(lang, "Terminal", "终端"),
+            Self::Terminal => tr(lang, "Fonts & Display", "字体与显示"),
             Self::Highlighting => tr(lang, "Keyword Highlighting", "关键词高亮"),
-            Self::Interaction => tr(lang, "Interaction", "交互"),
-            Self::SshNetwork => tr(lang, "SSH, SFTP & Monitoring", "SSH、SFTP 与监控"),
+            Self::Interaction => tr(lang, "Input & Interaction", "输入与交互"),
+            Self::SshNetwork => tr(lang, "SSH & Monitoring", "SSH 与监控"),
             Self::ExternalTools => tr(lang, "Plugin Management", "插件管理"),
-            Self::VaultSecurity => tr(lang, "Workspace & Security", "工作台与安全"),
-            Self::Cloud => tr(lang, "Data & Cloud Sync", "数据与云同步"),
-            Self::SessionHistory => tr(lang, "Session History & Recording", "会话历史与录制"),
+            Self::VaultSecurity => tr(lang, "Workspace Security", "工作台安全"),
+            Self::Cloud => tr(lang, "Cloud Sync", "云同步"),
+            Self::SessionHistory => tr(lang, "History & Recording", "历史与录制"),
             Self::Ai => tr(lang, "AI Assistant", "AI 助手"),
             Self::Mcp => tr(lang, "MCP Service", "MCP 服务"),
             Self::Keybindings => tr(lang, "Keybindings", "快捷键"),
@@ -254,7 +254,7 @@ impl SettingsSection {
     pub fn search_keywords(self) -> &'static str {
         match self {
             Self::General => {
-                "general layout language 语言 中文 english sidebar icon rail hidden 侧边栏 status bar 状态栏 shell local terminal 本地终端 confirm close 常规"
+                "general layout language 语言 中文 english sidebar icon rail hidden 侧边栏 status bar 状态栏 shell local terminal 本地终端 confirm close 通用"
             }
             Self::Appearance => {
                 "appearance theme dark light system 外观 主题 深色 浅色 配色 color scheme cloud linen graphite abyss accent 强调色 ui font family size 界面字体 字号 缩放 corner radius sharp subtle rounded 直角 微圆角 圆角 边角 density compact comfortable 密度 紧凑 舒适 reduce motion animation 减弱动态效果 动画"
@@ -269,17 +269,17 @@ impl SettingsSection {
                 "interaction copy on select middle click right click paste multiline guard delay 交互 复制 中键 右键 粘贴 多行保护 延迟 option meta osc52 clipboard 剪贴板 url command blocks osc 133 suggestions ghost history image 命令块 候选 幽灵提示 图片"
             }
             Self::SshNetwork => {
-                "ssh network keepalive reconnect sftp auto open auto upload editor remote monitor docker podman cpu memory disk processes ports gpu npu poll interval 网络 心跳 重连 编辑器 远程监控 采样 轮询 频率"
+                "ssh network keepalive reconnect sftp auto open auto upload editor remote monitor docker podman cpu memory disk processes ports gpu npu poll interval 网络 心跳 重连 编辑器 远程监控 采样 轮询 频率 SSH, SFTP & Monitoring SSH、SFTP 与监控"
             }
             Self::ExternalTools => "plugin management plugins xshell putty winscp filezilla xftp bastion offline import upgrade enable disable remove path github 插件 管理 外部工具 导入 升级 启用 停用 删除 路径",
             Self::VaultSecurity => {
-                "vault security workspace lock auto lock timeout sleep wake biometric touch id windows hello master password known hosts fingerprint revoke 保险库 安全 工作台锁定 自动锁定 休眠 生物识别 主密码 指纹 主机密钥"
+                "vault security workspace lock auto lock timeout sleep wake biometric touch id windows hello master password known hosts fingerprint revoke 保险库 工作台与安全 工作台锁定 自动锁定 休眠 生物识别 主密码 指纹 主机密钥"
             }
             Self::Cloud => {
-                "cloud sync data webdav gist s3 r2 minio gitlab gitea forgejo gogs google drive auto sync interval push restore scope hosts credentials snippets notes 云同步 多云 自动同步 定时同步 同步到远端 恢复 同步内容"
+                "data cloud sync webdav gist s3 r2 minio gitlab gitea forgejo gogs google drive auto sync interval push restore scope hosts credentials snippets notes 数据与云同步 多云 自动同步 定时同步 同步到远端 恢复 同步内容"
             }
             Self::SessionHistory => {
-                "session history command recording cast retention capacity 会话历史 命令历史 录制 录像 留存 容量"
+                "session history recording command cast retention capacity 会话历史与录制 命令历史 录制 录像 留存 容量"
             }
             Self::Ai => {
                 "ai assistant provider openai anthropic gemini deepseek ollama model api key proxy context approval redact audit 助手 审批 模型 脱敏 审计"
