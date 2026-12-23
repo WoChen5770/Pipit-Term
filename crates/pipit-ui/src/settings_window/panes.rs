@@ -11,12 +11,11 @@ use gpui_kit::component::{Disableable, Icon, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use pipit_core::{
-    AppLanguage, AppSettings, AppearanceMode, BellMode, CornerStyle, HighlightRule,
+    AppLanguage, AppSettings, AppearanceMode, BellMode, CornerStyle,
     MiddleClickAction, OptionAsMeta, ResolvedLanguage, RgbColor, RightClickAction, SecretText,
     SidebarMode, TerminalCursorStyle, UiDensity, VaultStatus,
 };
-use pipit_terminal::{HighlightMatcher, readable_highlight_fg};
-use uuid::Uuid;
+use pipit_terminal::readable_highlight_fg;
 
 use super::icons::SettingsIcon;
 use super::search::SettingItem;
@@ -1576,6 +1575,7 @@ impl SettingsWindow {
             for rule in &hl.rules {
                 let rid = rule.id;
                 let enabled = rule.enabled;
+                let rule_to_edit = rule.clone();
                 let swatch_color = rule
                     .fg
                     .or(rule.bg)
@@ -1650,6 +1650,22 @@ impl SettingsWindow {
                                         )),
                                 )
                                 .child(
+                                    Button::new(SharedString::from(format!("hl-edit-{rid}")))
+                                        .ghost()
+                                        .xsmall()
+                                        .icon(LucideIcon::Pencil)
+                                        .accessibility_label(tr(lang, "Edit rule", "编辑规则"))
+                                        .on_click(cx.listener(
+                                            move |this, _, window, cx| {
+                                                this.open_highlight_rule_editor(
+                                                    Some(rule_to_edit.clone()),
+                                                    window,
+                                                    cx,
+                                                );
+                                            },
+                                        )),
+                                )
+                                .child(
                                     Button::new(SharedString::from(format!("hl-del-{rid}")))
                                         .ghost()
                                         .xsmall()
@@ -1687,10 +1703,7 @@ impl SettingsWindow {
                             "添加规则",
                         ))
                         .on_click(cx.listener(|this, _, window, cx| {
-                            this.hl_editor_open = true;
-                            this.hl_error = None;
-                            window.focus(&this.hl_name_input.focus_handle(cx), cx);
-                            cx.notify();
+                            this.open_highlight_rule_editor(None, window, cx);
                         })),
                 )
                 .child(
@@ -1778,12 +1791,19 @@ impl SettingsWindow {
         let muted = palette.text_muted;
         let hl = &self.settings.highlighting;
         let lang = self.lang();
-        let can_add = !self.hl_name_input.read(cx).value().trim().is_empty()
+        let can_save = !self.hl_name_input.read(cx).value().trim().is_empty()
             && !self.hl_pattern_input.read(cx).value().trim().is_empty();
+        let editing = self.hl_editing_rule_id.is_some();
         let preview_background = self.settings.palette.background;
+        let selected_background = if self.hl_bg_enabled {
+            RgbColor::parse_hex(self.hl_bg_input.read(cx).value().trim())
+                .unwrap_or(preview_background)
+        } else {
+            preview_background
+        };
         let selected_fg = RgbColor::parse_hex(self.hl_fg_input.read(cx).value().trim())
             .unwrap_or_else(|| RgbColor::from_hex(0x60A5FA));
-        let fg_preview = rgb_hex(readable_highlight_fg(selected_fg, preview_background));
+        let fg_preview = rgb_hex(readable_highlight_fg(selected_fg, selected_background));
 
         const MAX_HL_SAMPLE_BYTES: usize = 4096;
         const MAX_HL_REGEX_SIZE: usize = 2 * 1024 * 1024;
@@ -1816,6 +1836,7 @@ impl SettingsWindow {
             hl.rules
                 .iter()
                 .filter(|r| r.enabled)
+                .filter(|r| Some(r.id) != self.hl_editing_rule_id)
                 .filter(|r| {
                     regex::RegexBuilder::new(&r.pattern)
                         .size_limit(MAX_HL_REGEX_SIZE)
@@ -1834,7 +1855,7 @@ impl SettingsWindow {
             Vec::new()
         };
 
-        let color_presets: [(&str, u32); 7] = [
+        let color_presets: [(&str, u32); 8] = [
             ("#F87171", 0xF87171),
             ("#FBBF24", 0xFBBF24),
             ("#4ADE80", 0x4ADE80),
@@ -1842,6 +1863,7 @@ impl SettingsWindow {
             ("#60A5FA", 0x60A5FA),
             ("#C084FC", 0xC084FC),
             ("#F472B6", 0xF472B6),
+            ("#91B800", 0x91B800),
         ];
         let current_hex = self.hl_fg_input.read(cx).value().trim().to_uppercase();
         let preview_hsla: Hsla = fg_preview.into();
@@ -1887,11 +1909,19 @@ impl SettingsWindow {
                             .min_w_0()
                             .gap(px(1.0))
                             .child(modal_header_title(
-                                tr(
-                                    lang,
-                                    "Add Highlight Rule & Regex Tester",
-                                    "添加高亮规则与正则测试",
-                                ),
+                                if editing {
+                                    tr(
+                                        lang,
+                                        "Edit Highlight Rule & Regex Tester",
+                                        "编辑高亮规则与正则测试",
+                                    )
+                                } else {
+                                    tr(
+                                        lang,
+                                        "Add Highlight Rule & Regex Tester",
+                                        "添加高亮规则与正则测试",
+                                    )
+                                },
                                 &palette,
                             ))
                             .child(
@@ -1913,9 +1943,7 @@ impl SettingsWindow {
                     .icon(SettingsIcon::Close.icon())
                     .accessibility_label(tr(lang, "Close", "关闭"))
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.hl_editor_open = false;
-                        this.hl_error = None;
-                        cx.notify();
+                        this.close_highlight_rule_editor(cx);
                     })),
             );
 
@@ -1999,6 +2027,81 @@ impl SettingsWindow {
                     ),
             )
             .child(
+                h_flex()
+                    .w_full()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(14.0))
+                    .child(
+                        h_flex()
+                            .items_center()
+                            .gap(px(6.0))
+                            .child(
+                                small_switch("hl-bg-toggle")
+                                    .checked(self.hl_bg_enabled)
+                                    .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                                        this.hl_bg_enabled = *checked;
+                                        this.hl_error = None;
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                div()
+                                    .text_size(palette.font_caption())
+                                    .text_color(palette.text_secondary)
+                                    .child(tr(lang, "Background", "背景色")),
+                            )
+                            .when(self.hl_bg_enabled, |row| {
+                                row.child(
+                                    div()
+                                        .w(px(92.0))
+                                        .child(
+                                            settings_input(&self.hl_bg_input, &palette)
+                                                .font_family(ui_mono_font()),
+                                        ),
+                                )
+                            }),
+                    )
+                    .child(
+                        h_flex()
+                            .items_center()
+                            .gap(px(6.0))
+                            .child(
+                                small_switch("hl-bold-toggle")
+                                    .checked(self.hl_bold)
+                                    .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                                        this.hl_bold = *checked;
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                div()
+                                    .text_size(palette.font_caption())
+                                    .text_color(palette.text_secondary)
+                                    .child(tr(lang, "Bold", "粗体")),
+                            ),
+                    )
+                    .child(
+                        h_flex()
+                            .items_center()
+                            .gap(px(6.0))
+                            .child(
+                                small_switch("hl-underline-toggle")
+                                    .checked(self.hl_underline)
+                                    .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                                        this.hl_underline = *checked;
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                div()
+                                    .text_size(palette.font_caption())
+                                    .text_color(palette.text_secondary)
+                                    .child(tr(lang, "Underline", "下划线")),
+                            ),
+                    ),
+            )
+            .child(
                 v_flex()
                     .w_full()
                     .min_w_0()
@@ -2078,7 +2181,7 @@ impl SettingsWindow {
                                     .px(px(10.0))
                                     .py(px(4.0))
                                     .rounded(palette.radius_badge())
-                                    .bg(rgb_hex(preview_background))
+                                    .bg(rgb_hex(selected_background))
                                     .border_1()
                                     .border_color(preview_hsla.opacity(0.45))
                                     .child(div().size(px(8.0)).rounded_full().bg(fg_preview))
@@ -2185,7 +2288,11 @@ impl SettingsWindow {
                                                     } else {
                                                         draft_name.as_str()
                                                     },
-                                                    tr(lang, "New", "新建")
+                                                    if editing {
+                                                        tr(lang, "Editing", "编辑中")
+                                                    } else {
+                                                        tr(lang, "New", "新建")
+                                                    }
                                                 )),
                                         ),
                                 )
@@ -2238,85 +2345,20 @@ impl SettingsWindow {
                     .ghost()
                     .label(tr(lang, "Cancel", "取消"))
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.hl_editor_open = false;
-                        this.hl_error = None;
-                        cx.notify();
+                        this.close_highlight_rule_editor(cx);
                     })),
             )
             .child(
-                Button::new("hl-add-btn")
+                Button::new("hl-save-btn")
                     .small()
                     .primary()
-                    .disabled(!can_add)
-                    .label(tr(lang, "Add Rule", "添加规则"))
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        let lang = this.lang();
-                        let name = this.hl_name_input.read(cx).value().trim().to_string();
-                        let pattern = this.hl_pattern_input.read(cx).value().trim().to_string();
-                        let fg_hex = this.hl_fg_input.read(cx).value().trim().to_string();
-
-                        if name.is_empty() || pattern.is_empty() {
-                            this.hl_error = Some(
-                                tr(
-                                    lang,
-                                    "Rule name and regex pattern are required.",
-                                    "规则名称与正则表达式不能为空。",
-                                )
-                                .to_string(),
-                            );
-                            cx.notify();
-                            return;
-                        }
-                        let parsed_fg = if fg_hex.is_empty() {
-                            Some(RgbColor::from_hex(0x60A5FA))
-                        } else {
-                            match RgbColor::parse_hex(&fg_hex) {
-                                Some(c) => Some(c),
-                                None => {
-                                    this.hl_error = Some(
-                                        tr(
-                                            lang,
-                                            "Invalid hex color (expected e.g. #F87171).",
-                                            "颜色格式无效（请输入如 #F87171 的十六进制颜色）。",
-                                        )
-                                        .to_string(),
-                                    );
-                                    cx.notify();
-                                    return;
-                                }
-                            }
-                        };
-                        let candidate = HighlightRule {
-                            id: Uuid::new_v4(),
-                            name,
-                            pattern,
-                            fg: parsed_fg,
-                            bg: None,
-                            bold: true,
-                            underline: false,
-                            enabled: true,
-                        };
-                        if let Err(err) = HighlightMatcher::compile(vec![candidate.clone()]) {
-                            this.hl_error = Some(format!(
-                                "{}: {err}",
-                                tr(lang, "Invalid regex", "无效正则表达式")
-                            ));
-                            cx.notify();
-                            return;
-                        }
-                        this.hl_error = None;
-                        this.push_highlight_rule(candidate, cx);
-                        this.hl_name_input
-                            .update(cx, |st, cx| st.set_value(String::new(), window, cx));
-                        this.hl_pattern_input
-                            .update(cx, |st, cx| st.set_value(String::new(), window, cx));
-                        this.hl_editor_open = false;
-                        this.show_toast(
-                            BannerTone::Success,
-                            tr(lang, "Rule added", "已添加规则"),
-                            cx,
-                        );
-                    })),
+                    .disabled(!can_save)
+                    .label(if editing {
+                        tr(lang, "Save Changes", "保存修改")
+                    } else {
+                        tr(lang, "Add Rule", "添加规则")
+                    })
+                    .on_click(cx.listener(|this, _, _, cx| this.submit_highlight_rule(cx))),
             )
             .into_any_element();
 

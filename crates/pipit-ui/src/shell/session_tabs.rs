@@ -215,10 +215,18 @@ fn top_tab_background(palette: &UiSemanticPalette, active: bool) -> Hsla {
     color
 }
 
-fn session_tab_ip_underline_width(ip_width: Pixels, progress: f32) -> Pixels {
-    let expanded = (ip_width * 0.6).min(px(64.0));
-    let resting = (expanded * 0.5).min(px(18.0));
-    resting + (expanded - resting) * progress
+fn top_tab_color_wash(color: Hsla, palette: &UiSemanticPalette, active: bool) -> Background {
+    let opacity = match (palette.is_dark, active) {
+        (true, true) => 0.24,
+        (false, true) => 0.15,
+        (true, false) => 0.12,
+        (false, false) => 0.08,
+    };
+    linear_gradient(
+        0.0,
+        linear_color_stop(color.opacity(opacity), 0.0),
+        linear_color_stop(color.opacity(0.0), 1.0),
+    )
 }
 
 #[derive(Clone, Copy)]
@@ -419,6 +427,7 @@ impl AppShell {
                 .filter(|rename| rename.session_id == sid);
             let keyboard_badge = (badge_index < 9 && !narrow && rename.is_none())
                 .then(|| format!("{}{}", shortcut_label("⌘", "Alt+"), badge_index + 1));
+            let has_keyboard_badge = keyboard_badge.is_some();
             let ip_layout = ip_label.is_some() && rename.is_none();
             let ip_title_layout = ip_label.filter(|_| rename.is_none()).map(|ip| {
                 let ip_width = measure_tab_text(
@@ -437,7 +446,7 @@ impl AppShell {
                         window,
                         cx,
                     ) / 100.0;
-                    let width = session_tab_ip_underline_width(ip_width, progress);
+                    let width = ip_width;
                     let left = (title_width - width) * 0.5;
                     (color.opacity(0.52 + 0.4 * progress), left, width)
                 });
@@ -527,6 +536,16 @@ impl AppShell {
                             this.begin_tab_rename(sid, window, cx);
                         }
                     }))
+                    .when_some(tab_color, |row, color| {
+                        row.child(
+                            div()
+                                .id(SharedString::from(format!("top-tab-wash-{sid}")))
+                                .absolute()
+                                .inset_0()
+                                .bg(top_tab_color_wash(color, &p, active))
+                                .test_support(),
+                        )
+                    })
                     .when(rename.is_none(), |row| {
                         row.child(
                             div()
@@ -623,9 +642,47 @@ impl AppShell {
                         )
                     })
                     .when_some(keyboard_badge, |row, label| {
-                        row.child(kbd_cap(label, false, &p))
+                        row.child(
+                            div()
+                                .relative()
+                                .flex_shrink_0()
+                                .child(
+                                    kbd_cap(label, false, &p)
+                                        .id(SharedString::from(format!(
+                                            "top-tab-shortcut-{sid}"
+                                        )))
+                                        .group_hover(hover_group.clone(), |style| style.invisible()),
+                                )
+                                .child(
+                                    div()
+                                        .absolute()
+                                        .inset_0()
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .invisible()
+                                        .group_hover(hover_group.clone(), |style| style.visible())
+                                        .child(
+                                            Button::new(SharedString::from(format!(
+                                                "top-tab-close-{sid}"
+                                            )))
+                                            .ghost()
+                                            .xsmall()
+                                            .size(px(24.0))
+                                            .p_0()
+                                            .rounded(p.radius_badge())
+                                            .tab_stop(false)
+                                            .icon(Icon::new(IconName::Close).size(px(12.0)))
+                                            .accessibility_label(tr(lang, "Close Tab", "关闭标签页"))
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                cx.stop_propagation();
+                                                this.close_workspace_tab(sid, window, cx);
+                                            })),
+                                        ),
+                                ),
+                        )
                     })
-                    .when(rename.is_none(), |row| {
+                    .when(rename.is_none() && !has_keyboard_badge, |row| {
                         row.child(
                             h_flex()
                                 .flex_shrink_0()
@@ -743,6 +800,14 @@ impl AppShell {
                 }
                 cx.notify();
             }))
+            .child(
+                div()
+                    .id("top-tab-wash-settings")
+                    .absolute()
+                    .inset_0()
+                    .bg(top_tab_color_wash(p.accent, &p, active))
+                    .test_support(),
+            )
             .child(
                 Icon::new(IconName::Settings)
                     .xsmall()
@@ -1755,6 +1820,11 @@ mod tests {
             let title_id = SharedString::from(format!("top-tab-title-{id}"));
             let title = window.find(title_id.clone());
             assert_eq!(tab.label(), Some(full_title.as_str()));
+            assert!(
+                window
+                    .find(SharedString::from(format!("top-tab-wash-{id}")))
+                    .visible()
+            );
             let old_full_label_id = SharedString::from(format!("top-tab-title-full-{id}"));
             assert!(
                 window
@@ -1781,9 +1851,7 @@ mod tests {
                 gpui_kit::FontWeight::MEDIUM,
                 address,
             );
-            let expected_inactive_underline =
-                super::session_tab_ip_underline_width(expected_ip_width, 0.0);
-            assert!((underline.size.width - expected_inactive_underline).abs() <= px(1.0));
+            assert!((underline.size.width - expected_ip_width).abs() <= px(1.0));
             assert!((underline.center().x - title.bounds().center().x).abs() <= px(1.0));
             assert_eq!(underline.top() - title.bounds().bottom(), px(0.0));
             assert_eq!(underline.size.height, px(2.0));
@@ -2020,22 +2088,8 @@ mod tests {
         .unwrap();
     }
 
-    #[::core::prelude::v1::test]
-    fn ip_underline_scales_with_text_and_caps_long_addresses() {
-        use super::session_tab_ip_underline_width as width;
-        for (text, resting, expanded) in [
-            (0.0, 0.0, 0.0),
-            (20.0, 6.0, 12.0),
-            (70.0, 18.0, 42.0),
-            (150.0, 18.0, 64.0),
-        ] {
-            assert!((width(px(text), 0.0) - px(resting)).abs() < px(0.01));
-            assert!((width(px(text), 1.0) - px(expanded)).abs() < px(0.01));
-        }
-    }
-
     #[gpui_kit::test]
-    fn ip_tab_underline_expands_from_center_on_foreground(cx: &mut TestAppContext) {
+    fn ip_tab_underline_matches_ip_width_on_foreground(cx: &mut TestAppContext) {
         cx.update(gpui_kit::init);
         let directory = tempfile::tempdir().unwrap();
         let settings = Arc::new(SettingsStore::open(directory.path().join("settings.json")));
@@ -2114,45 +2168,33 @@ mod tests {
                 let palette = crate::ui_theme::UiSemanticPalette::current(cx);
                 let font_family = cx.theme().font_family.clone();
                 let font_size = palette.font_item();
-                let inactive_a = super::session_tab_ip_underline_width(
-                    super::measure_tab_text(
-                        window,
-                        &font_family,
-                        font_size,
-                        gpui_kit::FontWeight::MEDIUM,
-                        address_a,
-                    ),
-                    0.0,
+                let inactive_a = super::measure_tab_text(
+                    window,
+                    &font_family,
+                    font_size,
+                    gpui_kit::FontWeight::MEDIUM,
+                    address_a,
                 );
-                let active_a = super::session_tab_ip_underline_width(
-                    super::measure_tab_text(
-                        window,
-                        &font_family,
-                        font_size,
-                        gpui_kit::FontWeight::SEMIBOLD,
-                        address_a,
-                    ),
-                    1.0,
+                let active_a = super::measure_tab_text(
+                    window,
+                    &font_family,
+                    font_size,
+                    gpui_kit::FontWeight::SEMIBOLD,
+                    address_a,
                 );
-                let inactive_b = super::session_tab_ip_underline_width(
-                    super::measure_tab_text(
-                        window,
-                        &font_family,
-                        font_size,
-                        gpui_kit::FontWeight::MEDIUM,
-                        address_b,
-                    ),
-                    0.0,
+                let inactive_b = super::measure_tab_text(
+                    window,
+                    &font_family,
+                    font_size,
+                    gpui_kit::FontWeight::MEDIUM,
+                    address_b,
                 );
-                let active_b = super::session_tab_ip_underline_width(
-                    super::measure_tab_text(
-                        window,
-                        &font_family,
-                        font_size,
-                        gpui_kit::FontWeight::SEMIBOLD,
-                        address_b,
-                    ),
-                    1.0,
+                let active_b = super::measure_tab_text(
+                    window,
+                    &font_family,
+                    font_size,
+                    gpui_kit::FontWeight::SEMIBOLD,
+                    address_b,
                 );
 
                 let underline_a = window.find(underline_a_id.clone()).bounds();
@@ -2174,8 +2216,8 @@ mod tests {
 
                 let start_b = window.find(underline_b_id.clone()).bounds();
                 assert!(
-                    (start_b.size.width - inactive_b).abs() <= px(1.0),
-                    "tab B underline should start expanding from its resting width: {start_b:?}"
+                    (start_b.size.width - active_b).abs() <= px(1.0),
+                    "tab B underline should immediately match the active IP width: {start_b:?}"
                 );
                 (inactive_b, active_b, inactive_a, active_a)
             })
@@ -2188,12 +2230,10 @@ mod tests {
             let mid_b = window.find(underline_b_id.clone()).bounds();
             let title_b = window.find(title_b_id.clone()).bounds();
             assert!(
-                mid_b.size.width > inactive_b_width + px(1.0)
-                    && mid_b.size.width < active_b_width - px(1.0),
-                "tab B underline should widen smoothly mid-animation: mid={:?} inactive={:?} active={:?}",
+                (mid_b.size.width - active_b_width).abs() <= px(1.0),
+                "tab B underline should keep matching the IP width: underline={:?} IP={:?}",
                 mid_b.size.width,
-                inactive_b_width,
-                active_b_width
+                active_b_width,
             );
             assert!((mid_b.center().x - title_b.center().x).abs() <= px(1.0));
         })

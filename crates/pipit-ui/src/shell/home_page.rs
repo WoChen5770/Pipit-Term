@@ -3127,18 +3127,20 @@ impl AppShell {
                         div()
                             .id(SharedString::from(format!("host-row-wash-{key}")))
                             .absolute()
-                            .left_0()
-                            .top_0()
-                            .bottom_0()
-                            .w(relative(0.30))
+                            .left(px(7.0))
+                            .top(px(5.0))
+                            .bottom(px(5.0))
+                            .w(relative(0.46))
+                            .rounded(palette.radius_control())
                             .bg(linear_gradient(
                                 90.0,
                                 linear_color_stop(
-                                    color.opacity(if palette.is_dark { 0.11 } else { 0.08 }),
+                                    color.opacity(if palette.is_dark { 0.18 } else { 0.12 }),
                                     0.0,
                                 ),
                                 linear_color_stop(color.opacity(0.0), 1.0),
-                            )),
+                            ))
+                            .test_support(),
                     )
                 } else {
                     row.child(
@@ -3156,7 +3158,8 @@ impl AppShell {
                                     0.0,
                                 ),
                                 linear_color_stop(color.opacity(0.0), 0.56),
-                            )),
+                            ))
+                            .test_support(),
                     )
                     .child(
                         div()

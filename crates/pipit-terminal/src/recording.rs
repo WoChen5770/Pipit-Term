@@ -49,6 +49,7 @@ impl SessionRecorder {
         title: Option<String>,
     ) -> std::io::Result<Self> {
         if let Some(parent) = path.parent() {
+            #[cfg(unix)]
             let existed = parent.exists();
             std::fs::create_dir_all(parent)?;
             #[cfg(unix)]

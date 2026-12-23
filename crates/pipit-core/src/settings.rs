@@ -451,11 +451,74 @@ impl Default for WebDavSyncMetadata {
 }
 
 /// Global terminal keyword highlighting configuration.
+const CURRENT_HIGHLIGHT_RULES_VERSION: u32 = 5;
+
+fn legacy_highlight_rules_version() -> u32 {
+    0
+}
+
+fn previous_highlight_rules_v2() -> Vec<HighlightRule> {
+    let mut rules = HighlightRuleSet::default_logs_and_ops().rules;
+    let colors = [
+        RgbColor::from_hex(0xB56D77),
+        RgbColor::from_hex(0xD1B47D),
+        RgbColor::from_hex(0x95A992),
+        RgbColor::from_hex(0xC6C0B6),
+        RgbColor::from_hex(0xCF825C),
+        RgbColor::from_hex(0xA27E93),
+        RgbColor::from_hex(0x8B9CAF),
+        RgbColor::from_hex(0xB89B78),
+    ];
+    for (rule, color) in rules.iter_mut().zip(colors) {
+        rule.fg = Some(color);
+    }
+    rules
+}
+
+fn previous_highlight_rules_v3() -> Vec<HighlightRule> {
+    let mut rules = HighlightRuleSet::default_logs_and_ops().rules;
+    let colors = [
+        RgbColor::from_hex(0xC00057),
+        RgbColor::from_hex(0xD97706),
+        RgbColor::from_hex(0x008A5B),
+        RgbColor::from_hex(0xD7DEE8),
+        RgbColor::from_hex(0x1D66D5),
+        RgbColor::from_hex(0x8C45C8),
+        RgbColor::from_hex(0xE6472E),
+        RgbColor::from_hex(0x007C91),
+    ];
+    for (rule, color) in rules.iter_mut().zip(colors) {
+        rule.fg = Some(color);
+    }
+    rules
+}
+
+fn previous_highlight_rules_v4() -> Vec<HighlightRule> {
+    let mut rules = HighlightRuleSet::default_logs_and_ops().rules;
+    rules[3].fg = Some(RgbColor::from_hex(0xB400A8));
+    rules
+}
+
+fn matches_highlight_defaults(rules: &[HighlightRule], previous: Vec<HighlightRule>) -> bool {
+    rules.len() == previous.len()
+        && rules.iter().zip(previous).all(|(actual, expected)| {
+            actual.name == expected.name
+                && actual.pattern == expected.pattern
+                && actual.fg == expected.fg
+                && actual.bg == expected.bg
+                && actual.bold == expected.bold
+                && actual.underline == expected.underline
+                && actual.enabled == expected.enabled
+        })
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct HighlightingSettings {
     pub enabled: bool,
     pub rules: Vec<HighlightRule>,
+    #[serde(default = "legacy_highlight_rules_version")]
+    pub rules_version: u32,
 }
 
 impl Default for HighlightingSettings {
@@ -463,6 +526,7 @@ impl Default for HighlightingSettings {
         Self {
             enabled: true,
             rules: HighlightRuleSet::default_logs_and_ops().rules,
+            rules_version: CURRENT_HIGHLIGHT_RULES_VERSION,
         }
     }
 }
@@ -943,7 +1007,31 @@ fn default_ui_font_size() -> f32 {
     AppSettings::DEFAULT_UI_FONT_SIZE
 }
 
-fn sanitize_settings(settings: &mut AppSettings) {
+fn sanitize_settings(settings: &mut AppSettings) -> bool {
+    let highlight_rules_migrated =
+        settings.highlighting.rules_version < CURRENT_HIGHLIGHT_RULES_VERSION;
+    if highlight_rules_migrated {
+        let should_replace_rules = match settings.highlighting.rules_version {
+            0 | 1 => true,
+            2 => matches_highlight_defaults(
+                &settings.highlighting.rules,
+                previous_highlight_rules_v2(),
+            ),
+            3 => matches_highlight_defaults(
+                &settings.highlighting.rules,
+                previous_highlight_rules_v3(),
+            ),
+            4 => matches_highlight_defaults(
+                &settings.highlighting.rules,
+                previous_highlight_rules_v4(),
+            ),
+            _ => false,
+        };
+        if should_replace_rules {
+            settings.highlighting.rules = HighlightRuleSet::default_logs_and_ops().rules;
+        }
+        settings.highlighting.rules_version = CURRENT_HIGHLIGHT_RULES_VERSION;
+    }
     settings.schema_version = SETTINGS_SCHEMA_VERSION;
     let mut seen_host_ids = std::collections::HashSet::new();
     settings
@@ -1013,6 +1101,7 @@ fn sanitize_settings(settings: &mut AppSettings) {
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .map(str::to_owned);
+    highlight_rules_migrated
 }
 
 impl SettingsStore {
@@ -1023,6 +1112,7 @@ impl SettingsStore {
     pub fn open(path: impl Into<PathBuf>) -> Self {
         const MAX_SETTINGS_BYTES: u64 = 4 * 1024 * 1024;
         let path = path.into();
+        let mut highlight_rules_migrated = false;
         let loaded = match std::fs::metadata(&path) {
             Ok(meta) if meta.len() > MAX_SETTINGS_BYTES => {
                 let mut bak = path.clone().into_os_string();
@@ -1033,7 +1123,7 @@ impl SettingsStore {
             Ok(_) => match std::fs::read_to_string(&path) {
                 Ok(raw) => match serde_json::from_str::<AppSettings>(&raw) {
                     Ok(mut parsed) => {
-                        sanitize_settings(&mut parsed);
+                        highlight_rules_migrated = sanitize_settings(&mut parsed);
                         parsed
                     }
                     Err(_) => {
@@ -1049,12 +1139,18 @@ impl SettingsStore {
         };
 
         let (events_tx, _) = broadcast::channel(64);
-        Self {
+        let store = Self {
             path,
             state: RwLock::new(Arc::new(loaded)),
             persist_lock: Mutex::new(()),
             events_tx,
+        };
+        if highlight_rules_migrated {
+            // Persist the migration marker immediately so later launches do not
+            // replace rules the user adds after upgrading.
+            let _ = store.save_now();
         }
+        store
     }
 
     /// Open the default user settings file (`default_settings_path()`).
@@ -1086,7 +1182,7 @@ impl SettingsStore {
         let mut cloned = (*self.snapshot()).clone();
         f(&mut cloned);
         cloned.hosts_telemetry = HostsTelemetrySettings::default();
-        sanitize_settings(&mut cloned);
+        let _ = sanitize_settings(&mut cloned);
         let next = Arc::new(cloned);
 
         self.write_atomic(&next)?;
@@ -1446,6 +1542,269 @@ mod tests {
         // Ensure no password field is serialized into settings.json.
         let raw = std::fs::read_to_string(&path).unwrap();
         assert!(!raw.contains("password"));
+    }
+
+    #[test]
+    fn legacy_highlight_rules_are_replaced_and_later_edits_survive_reload() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let mut legacy_rules = HighlightRuleSet::default_logs_and_ops().rules;
+        legacy_rules.truncate(4);
+        legacy_rules.push(HighlightRule {
+            id: uuid::Uuid::new_v4(),
+            name: "User Custom Rule".to_string(),
+            pattern: "CUSTOM_TOKEN".to_string(),
+            fg: Some(RgbColor::from_hex(0x123456)),
+            bg: None,
+            bold: true,
+            underline: false,
+            enabled: true,
+        });
+
+        let mut legacy_json = serde_json::to_value(AppSettings::default()).unwrap();
+        legacy_json["font_size"] = serde_json::json!(18.5);
+        legacy_json["highlighting"]["enabled"] = serde_json::json!(false);
+        legacy_json["highlighting"]["rules"] = serde_json::to_value(legacy_rules).unwrap();
+        legacy_json["highlighting"]["rules_version"] = serde_json::json!(1);
+        std::fs::write(&path, serde_json::to_vec_pretty(&legacy_json).unwrap()).unwrap();
+
+        let store = SettingsStore::open(&path);
+        let migrated = store.snapshot();
+        assert_eq!(migrated.font_size, 18.5);
+        assert!(!migrated.highlighting.enabled);
+        assert_eq!(
+            migrated.highlighting.rules_version,
+            CURRENT_HIGHLIGHT_RULES_VERSION
+        );
+        let expanded_len = HighlightRuleSet::default_logs_and_ops().rules.len();
+        assert_eq!(migrated.highlighting.rules.len(), expanded_len);
+        assert!(
+            migrated
+                .highlighting
+                .rules
+                .iter()
+                .all(|rule| rule.name != "User Custom Rule")
+        );
+
+        let persisted: AppSettings =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(
+            persisted.highlighting.rules_version,
+            CURRENT_HIGHLIGHT_RULES_VERSION
+        );
+        assert_eq!(persisted.highlighting.rules.len(), expanded_len);
+
+        let post_migration_rule = HighlightRule {
+            id: uuid::Uuid::new_v4(),
+            name: "Post Upgrade Custom Rule".to_string(),
+            pattern: "AFTER_UPGRADE".to_string(),
+            fg: Some(RgbColor::from_hex(0x654321)),
+            bg: None,
+            bold: true,
+            underline: false,
+            enabled: true,
+        };
+        store
+            .update(|settings| {
+                settings
+                    .highlighting
+                    .rules
+                    .push(post_migration_rule.clone());
+            })
+            .unwrap();
+        let reloaded = SettingsStore::open(&path);
+        assert_eq!(
+            reloaded.snapshot().highlighting.rules.len(),
+            expanded_len + 1
+        );
+        assert_eq!(
+            reloaded.snapshot().highlighting.rules.last(),
+            Some(&post_migration_rule)
+        );
+    }
+
+    #[test]
+    fn unversioned_highlight_settings_are_migrated_to_the_current_preset() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let mut settings = serde_json::to_value(AppSettings::default()).unwrap();
+        settings["highlighting"]["rules"] = serde_json::json!([]);
+        settings["highlighting"]
+            .as_object_mut()
+            .unwrap()
+            .remove("rules_version");
+        std::fs::write(&path, serde_json::to_vec_pretty(&settings).unwrap()).unwrap();
+
+        let loaded = SettingsStore::open(&path);
+        assert_eq!(
+            loaded.snapshot().highlighting.rules_version,
+            CURRENT_HIGHLIGHT_RULES_VERSION
+        );
+        assert_eq!(
+            loaded.snapshot().highlighting.rules.len(),
+            HighlightRuleSet::default_logs_and_ops().rules.len()
+        );
+    }
+
+    #[test]
+    fn previous_builtin_palette_updates_without_replacing_user_modified_rules() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let previous_rules = previous_highlight_rules_v2();
+
+        let mut previous_defaults = serde_json::to_value(AppSettings::default()).unwrap();
+        previous_defaults["highlighting"]["rules_version"] = serde_json::json!(2);
+        previous_defaults["highlighting"]["rules"] =
+            serde_json::to_value(previous_rules.clone()).unwrap();
+        std::fs::write(
+            &path,
+            serde_json::to_vec_pretty(&previous_defaults).unwrap(),
+        )
+        .unwrap();
+
+        let migrated = SettingsStore::open(&path);
+        assert_eq!(
+            migrated.snapshot().highlighting.rules_version,
+            CURRENT_HIGHLIGHT_RULES_VERSION
+        );
+        assert_eq!(
+            migrated.snapshot().highlighting.rules[0].fg,
+            Some(RgbColor::from_hex(0xC00057))
+        );
+
+        let custom_path = dir.path().join("custom-settings.json");
+        let mut customized = serde_json::to_value(AppSettings::default()).unwrap();
+        customized["highlighting"]["rules_version"] = serde_json::json!(2);
+        let mut custom_rules = previous_rules;
+        custom_rules[0].fg = Some(RgbColor::from_hex(0x123456));
+        custom_rules.push(HighlightRule {
+            id: uuid::Uuid::new_v4(),
+            name: "User Custom Rule".to_string(),
+            pattern: "CUSTOM_TOKEN".to_string(),
+            fg: Some(RgbColor::from_hex(0x654321)),
+            bg: None,
+            bold: true,
+            underline: false,
+            enabled: true,
+        });
+        customized["highlighting"]["rules"] = serde_json::to_value(&custom_rules).unwrap();
+        std::fs::write(
+            &custom_path,
+            serde_json::to_vec_pretty(&customized).unwrap(),
+        )
+        .unwrap();
+
+        let custom_store = SettingsStore::open(&custom_path);
+        assert_eq!(
+            custom_store.snapshot().highlighting.rules_version,
+            CURRENT_HIGHLIGHT_RULES_VERSION
+        );
+        assert_eq!(custom_store.snapshot().highlighting.rules, custom_rules);
+    }
+
+    #[test]
+    fn previous_log_level_palette_updates_without_replacing_customized_rules() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("settings-v3.json");
+        let previous_rules = previous_highlight_rules_v3();
+
+        let mut previous_defaults = serde_json::to_value(AppSettings::default()).unwrap();
+        previous_defaults["highlighting"]["rules_version"] = serde_json::json!(3);
+        previous_defaults["highlighting"]["rules"] =
+            serde_json::to_value(previous_rules.clone()).unwrap();
+        std::fs::write(
+            &path,
+            serde_json::to_vec_pretty(&previous_defaults).unwrap(),
+        )
+        .unwrap();
+
+        let migrated = SettingsStore::open(&path);
+        assert_eq!(
+            migrated.snapshot().highlighting.rules_version,
+            CURRENT_HIGHLIGHT_RULES_VERSION
+        );
+        assert_eq!(
+            migrated.snapshot().highlighting.rules[3].fg,
+            Some(RgbColor::from_hex(0x91B800))
+        );
+
+        let custom_path = dir.path().join("custom-settings-v3.json");
+        let mut customized = serde_json::to_value(AppSettings::default()).unwrap();
+        customized["highlighting"]["rules_version"] = serde_json::json!(3);
+        let mut custom_rules = previous_rules;
+        custom_rules[3].fg = Some(RgbColor::from_hex(0xC6C0B6));
+        custom_rules[3].enabled = false;
+        custom_rules.push(HighlightRule {
+            id: uuid::Uuid::new_v4(),
+            name: "User Custom Rule".to_string(),
+            pattern: "CUSTOM_TOKEN".to_string(),
+            fg: Some(RgbColor::from_hex(0x654321)),
+            bg: None,
+            bold: true,
+            underline: false,
+            enabled: true,
+        });
+        customized["highlighting"]["rules"] = serde_json::to_value(&custom_rules).unwrap();
+        std::fs::write(
+            &custom_path,
+            serde_json::to_vec_pretty(&customized).unwrap(),
+        )
+        .unwrap();
+
+        let custom_store = SettingsStore::open(&custom_path);
+        assert_eq!(
+            custom_store.snapshot().highlighting.rules_version,
+            CURRENT_HIGHLIGHT_RULES_VERSION
+        );
+        assert_eq!(custom_store.snapshot().highlighting.rules, custom_rules);
+    }
+
+    #[test]
+    fn selected_log_level_color_migrates_only_untouched_v4_defaults() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("settings-v4.json");
+        let previous_rules = previous_highlight_rules_v4();
+        let mut settings = AppSettings::default();
+        settings.highlighting.rules_version = 4;
+        settings.highlighting.rules = previous_rules.clone();
+        std::fs::write(&path, serde_json::to_vec_pretty(&settings).unwrap()).unwrap();
+
+        let store = SettingsStore::open(&path);
+        assert_eq!(
+            store.snapshot().highlighting.rules[3].fg,
+            Some(RgbColor::from_hex(0x91B800))
+        );
+        assert_eq!(
+            store.snapshot().highlighting.rules_version,
+            CURRENT_HIGHLIGHT_RULES_VERSION
+        );
+        let migrated = store.snapshot().highlighting.rules.clone();
+        assert_eq!(SettingsStore::open(&path).snapshot().highlighting.rules, migrated);
+
+        // Every editable field (and list order) counts as a customization.
+        for field in 0..9 {
+            let mut custom_rules = previous_rules.clone();
+            match field {
+                0 => custom_rules[3].name = "My log levels".into(),
+                1 => custom_rules[3].pattern = "NOTICE".into(),
+                2 => custom_rules[3].fg = Some(RgbColor::from_hex(0x123456)),
+                3 => custom_rules[3].bg = Some(RgbColor::from_hex(0x101820)),
+                4 => custom_rules[3].bold = true,
+                5 => custom_rules[3].underline = true,
+                6 => custom_rules[3].enabled = false,
+                7 => custom_rules.swap(0, 3),
+                _ => custom_rules.clear(),
+            }
+            settings.highlighting.rules = custom_rules.clone();
+            std::fs::write(&path, serde_json::to_vec_pretty(&settings).unwrap()).unwrap();
+            let customized = SettingsStore::open(&path);
+            assert_eq!(customized.snapshot().highlighting.rules, custom_rules);
+            assert_eq!(
+                customized.snapshot().highlighting.rules_version,
+                CURRENT_HIGHLIGHT_RULES_VERSION
+            );
+            assert_eq!(SettingsStore::open(&path).snapshot().highlighting.rules, custom_rules);
+        }
     }
 
     #[test]

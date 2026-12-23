@@ -157,9 +157,52 @@ mod tests {
     use crate::engine::TerminalEngine;
     use crate::snapshot::{GridPoint, SelectionKind, SelectionRange};
 
+    fn render_with_rules(
+        input: &str,
+        rules: Vec<HighlightRule>,
+    ) -> (
+        Vec<crate::snapshot::RenderCell>,
+        Vec<crate::snapshot::RenderCell>,
+    ) {
+        let cols = u16::try_from(input.chars().count().saturating_add(8)).unwrap();
+        let engine =
+            TerminalEngine::new(TerminalSize::new(cols, 1), 100, TerminalPalette::default());
+        engine.feed_bytes(input.as_bytes());
+        let mut snapshot = engine.snapshot(true);
+        let before = snapshot.cells[0].clone();
+        HighlightMatcher::compile(rules)
+            .unwrap()
+            .apply_to_row(&mut snapshot.cells[0]);
+        (before, snapshot.cells[0].clone())
+    }
+
+    fn rule_by_name<'a>(preset: &'a HighlightRuleSet, name: &str) -> &'a HighlightRule {
+        preset.rules.iter().find(|rule| rule.name == name).unwrap()
+    }
+
+    fn range_changed(input: &str, needle: &str, occurrence: usize, rule: &HighlightRule) -> bool {
+        let Some((start, _)) = input.match_indices(needle).nth(occurrence) else {
+            return false;
+        };
+        let (before, after) = render_with_rules(input, vec![rule.clone()]);
+        before[start..start + needle.len()]
+            .iter()
+            .zip(&after[start..start + needle.len()])
+            .all(|(before, after)| before != after)
+    }
+
+    fn assert_rule_highlights(input: &str, needle: &str, occurrence: usize, rule: &HighlightRule) {
+        assert!(
+            range_changed(input, needle, occurrence, rule),
+            "rule '{}' should highlight occurrence {occurrence} of '{needle}' in '{input}'",
+            rule.name
+        );
+    }
+
     #[test]
     fn highlight_matcher_overlays_snapshot_without_altering_copy_text() {
         let preset = HighlightRuleSet::default_logs_and_ops();
+        let error_fg = preset.rules[0].fg.unwrap();
         let matcher = HighlightMatcher::compile(preset.rules).unwrap();
 
         let engine =
@@ -167,11 +210,15 @@ mod tests {
         engine.feed_bytes(b"2026-12-06 ERROR failed connecting to 10.0.1.5");
 
         let mut snap = engine.snapshot(true);
+        let original_bg = snap.cells[0][11].bg;
         matcher.apply_to_row(&mut snap.cells[0]);
 
-        // "ERROR" starts at col 11 -> red fg + dark red bg + bold
-        assert_eq!(snap.cells[0][11].fg, RgbColor::from_hex(0xFCA5A5));
-        assert_eq!(snap.cells[0][11].bg, RgbColor::from_hex(0x450A0A));
+        // "ERROR" starts at col 11 -> refined burgundy foreground, without a fill.
+        assert_eq!(
+            snap.cells[0][11].fg,
+            readable_highlight_fg(error_fg, original_bg)
+        );
+        assert_eq!(snap.cells[0][11].bg, original_bg);
         assert!(snap.cells[0][11].flags.bold);
 
         // Plain-text selection from engine remains completely unaltered
@@ -184,6 +231,164 @@ mod tests {
             engine.selected_text().as_deref(),
             Some("2026-12-06 ERROR failed connecting to 10.0.1.5")
         );
+    }
+
+    #[test]
+    fn built_in_rules_cover_operational_signals_and_addresses() {
+        let preset = HighlightRuleSet::default_logs_and_ops();
+        assert_eq!(preset.rules.len(), 8);
+        let cases = [
+            ("Error / Fatal", "eRrOr", "eRrOr", 0),
+            ("Warning", "wArNiNg", "wArNiNg", 0),
+            ("Success / OK", "pAsSeD", "pAsSeD", 0),
+            ("Log Level", "iNfO", "iNfO", 0),
+            ("Network Failure", "Connection tiMeD oUt", "tiMeD oUt", 0),
+            (
+                "Authentication / Permission",
+                "Permission DeNiEd",
+                "Permission DeNiEd",
+                0,
+            ),
+            ("HTTP Error Status", "HTTP/1.1 404 and bare 404", "404", 0),
+            ("HTTP Error Status", "status=503 and bare 503", "503", 0),
+            ("Network Address / URL", "10.0.1.5", "10.0.1.5", 0),
+            (
+                "Network Address / URL",
+                "peer 2001:db8::8a2e:370:7334",
+                "2001:db8::8a2e:370:7334",
+                0,
+            ),
+            ("Network Address / URL", "loopback ::1", "::1", 0),
+            (
+                "Network Address / URL",
+                "host db-1.example.com ready",
+                "db-1.example.com",
+                0,
+            ),
+            (
+                "Network Address / URL",
+                "https://api.example.com:8443/v1/status?ok=true",
+                "https://api.example.com:8443/v1/status?ok=true",
+                0,
+            ),
+        ];
+
+        for (name, input, needle, occurrence) in cases {
+            assert_rule_highlights(input, needle, occurrence, rule_by_name(&preset, name));
+        }
+        assert!(!range_changed(
+            "HTTP returned bare 404",
+            "404",
+            0,
+            rule_by_name(&preset, "HTTP Error Status")
+        ));
+        assert!(!range_changed(
+            "unrelated value 503",
+            "503",
+            0,
+            rule_by_name(&preset, "HTTP Error Status")
+        ));
+    }
+
+    #[test]
+    fn network_identifiers_share_one_refined_rule_and_palette() {
+        let preset = HighlightRuleSet::default_logs_and_ops();
+        let rule = rule_by_name(&preset, "Network Address / URL");
+        assert_rule_highlights("10.0.1.5", "10.0.1.5", 0, rule);
+        assert_rule_highlights("::1", "::1", 0, rule);
+        assert_rule_highlights("db-1.example.com", "db-1.example.com", 0, rule);
+        assert_rule_highlights(
+            "https://api.example.com/v1",
+            "https://api.example.com/v1",
+            0,
+            rule,
+        );
+    }
+
+    #[test]
+    fn built_in_palette_uses_eight_distinct_foregrounds_without_background_fills() {
+        let preset = HighlightRuleSet::default_logs_and_ops();
+        assert_eq!(preset.rules.len(), 8);
+        let colors: Vec<_> = preset
+            .rules
+            .iter()
+            .map(|rule| {
+                assert_eq!(
+                    rule.bg, None,
+                    "{} should use a restrained foreground style",
+                    rule.name
+                );
+                rule.fg.unwrap()
+            })
+            .collect();
+        let mut unique = colors.clone();
+        unique.sort_by_key(|color| (color.r, color.g, color.b));
+        unique.dedup();
+        assert_eq!(unique.len(), 8);
+
+        for background in [RgbColor::from_hex(0x111827), RgbColor::from_hex(0xF7F4EE)] {
+            let adapted: Vec<_> = preset
+                .rules
+                .iter()
+                .map(|rule| readable_highlight_fg(rule.fg.unwrap(), background))
+                .collect();
+            for left in 0..adapted.len() {
+                for right in 0..left {
+                    let distance = [
+                        (i32::from(adapted[left].r) - i32::from(adapted[right].r)).pow(2),
+                        (i32::from(adapted[left].g) - i32::from(adapted[right].g)).pow(2),
+                        (i32::from(adapted[left].b) - i32::from(adapted[right].b)).pow(2),
+                    ]
+                    .into_iter()
+                    .sum::<i32>();
+                    assert!(
+                        distance >= 50 * 50,
+                        "{} and {} become too similar on background {:?}",
+                        preset.rules[left].name,
+                        preset.rules[right].name,
+                        background
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn all_builtin_foregrounds_are_readable_on_light_and_dark_backgrounds() {
+        let light = RgbColor::from_hex(0xFFFFFF);
+        let dark = RgbColor::from_hex(0x111827);
+        for rule in HighlightRuleSet::default_logs_and_ops().rules {
+            let Some(fg) = rule.fg else { continue };
+            for bg in [Some(light), Some(dark), rule.bg].into_iter().flatten() {
+                let readable = readable_highlight_fg(fg, bg);
+                assert!(
+                    contrast_ratio(readable, bg) >= MIN_HIGHLIGHT_CONTRAST,
+                    "{}",
+                    rule.name
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn expanded_highlighting_keeps_copied_text_unchanged() {
+        let input = "iNfO: connection timed out; status=503; https://api.example.com/v1";
+        let preset = HighlightRuleSet::default_logs_and_ops();
+        let matcher = HighlightMatcher::compile(preset.rules).unwrap();
+        let engine =
+            TerminalEngine::new(TerminalSize::new(100, 1), 100, TerminalPalette::default());
+        engine.feed_bytes(input.as_bytes());
+        let mut snapshot = engine.snapshot(true);
+        matcher.apply_to_row(&mut snapshot.cells[0]);
+        engine.set_selection(Some(SelectionRange {
+            start: GridPoint { line: 0, col: 0 },
+            end: GridPoint {
+                line: 0,
+                col: input.len(),
+            },
+            kind: SelectionKind::Character,
+        }));
+        assert_eq!(engine.selected_text().as_deref(), Some(input));
     }
 
     #[test]

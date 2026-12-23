@@ -1,5 +1,6 @@
 mod ai;
 mod cloud;
+mod highlighting;
 mod icons;
 mod panes;
 mod remote_monitoring;
@@ -25,7 +26,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use parking_lot::RwLock;
 use pipit_core::{
-    AppLanguage, AppSettings, AppearanceMode, HighlightRule, ResolvedLanguage, SettingsEvent,
+    AppLanguage, AppSettings, AppearanceMode, ResolvedLanguage, SettingsEvent,
     SettingsStore, RgbColor, VaultEvent,
 };
 use pipit_vault::{VaultService, VaultUnlockAttempt};
@@ -650,9 +651,14 @@ pub struct SettingsWindow {
     typography: typography::TypographyControls,
     // Highlighting form inputs & modal state
     pub(crate) hl_editor_open: bool,
+    pub(crate) hl_editing_rule_id: Option<uuid::Uuid>,
     pub(crate) hl_name_input: Entity<InputState>,
     pub(crate) hl_pattern_input: Entity<InputState>,
     pub(crate) hl_fg_input: Entity<InputState>,
+    pub(crate) hl_bg_input: Entity<InputState>,
+    pub(crate) hl_bg_enabled: bool,
+    pub(crate) hl_bold: bool,
+    pub(crate) hl_underline: bool,
     pub(crate) hl_sample_input: Entity<InputState>,
     pub(crate) hl_error: Option<String>,
     // Vault & Security form inputs & drawer state
@@ -827,6 +833,11 @@ impl SettingsWindow {
                 .placeholder("#F87171")
                 .default_value("#F87171")
         });
+        let hl_bg_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("#101820")
+                .default_value("#101820")
+        });
         let hl_sample_input = cx.new(|cx| {
             InputState::new(window, cx)
                 .default_value("2026-12-06 ERROR upstream 10.0.1.42 WARN retry -> SUCCESS")
@@ -975,7 +986,7 @@ impl SettingsWindow {
                 }
             }));
         }
-        for inp in [&hl_name_input, &hl_pattern_input, &hl_fg_input] {
+        for inp in [&hl_name_input, &hl_pattern_input, &hl_fg_input, &hl_bg_input] {
             subscriptions.push(
                 cx.subscribe(inp, |this: &mut Self, _, ev: &InputEvent, cx| {
                     if matches!(ev, InputEvent::Change) {
@@ -1191,9 +1202,14 @@ impl SettingsWindow {
             available_ui_fonts,
             typography,
             hl_editor_open: false,
+            hl_editing_rule_id: None,
             hl_name_input,
             hl_pattern_input,
             hl_fg_input,
+            hl_bg_input,
+            hl_bg_enabled: false,
+            hl_bold: true,
+            hl_underline: false,
             hl_sample_input,
             hl_error: None,
             pw_change_open: false,
@@ -1472,9 +1488,7 @@ impl SettingsWindow {
             return true;
         }
         if self.hl_editor_open {
-            self.hl_editor_open = false;
-            self.hl_error = None;
-            cx.notify();
+            self.close_highlight_rule_editor(cx);
             return true;
         }
         if self.pw_change_open {
@@ -1714,8 +1728,7 @@ impl SettingsWindow {
         self.refresh_shell_picker(window, cx);
         self.refresh_ui_font_picker(window, cx);
         self.reapply_theme_now(window, cx);
-        self.hl_editor_open = false;
-        self.hl_error = None;
+        self.close_highlight_rule_editor(cx);
         self.pw_change_open = false;
         self.pw_change_disable_unlock = false;
         self.mcp_host_dropdown_open = false;
@@ -1833,12 +1846,6 @@ impl SettingsWindow {
         self.accent_picker
             .update(cx, |picker, cx| picker.set_value(picker_color, window, cx));
         cx.refresh_windows();
-    }
-
-    pub(crate) fn push_highlight_rule(&mut self, rule: HighlightRule, cx: &mut Context<Self>) {
-        self.mutate_settings(cx, |s| {
-            s.highlighting.rules.push(rule);
-        });
     }
 
     pub(crate) fn render_status_banner(

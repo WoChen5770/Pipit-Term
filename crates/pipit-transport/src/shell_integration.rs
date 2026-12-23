@@ -4,10 +4,20 @@ use crate::LocalPtyConfig;
 
 const BASH_HOOKS: &str = r#"
 if [[ ${PIPIT_SHELL_LOGIN-} == -l ]]; then
+    # This shell uses --rcfile and is technically non-login. Report the
+    # requested login semantics while loading startup files so /etc/bashrc
+    # does not source /etc/profile.d a second time.
+    shopt() {
+        if [[ "$#" -eq 2 && "$1" == -q && "$2" == login_shell ]]; then
+            return 0
+        fi
+        builtin shopt "$@"
+    }
     [[ ! -r /etc/profile ]] || source /etc/profile
     for __pipit_profile in "$HOME/.bash_profile" "$HOME/.bash_login" "$HOME/.profile"; do
         if [[ -r $__pipit_profile ]]; then source "$__pipit_profile"; break; fi
     done
+    unset -f shopt
     unset __pipit_profile
 elif [[ -r $HOME/.bashrc ]]; then
     source "$HOME/.bashrc"
@@ -197,12 +207,37 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn ssh_command_under_bash_preserves_login_semantics_and_shell_markers() {
+        if !Path::new("/bin/bash").is_file() {
+            return;
+        }
+        let profile = tempfile::tempdir().unwrap();
+        std::fs::write(
+            profile.path().join(".bash_profile"),
+            "if shopt -q login_shell; then printf 'PIPIT_LOGIN_PROFILE_ONCE\\n'; else printf 'PIPIT_LOGIN_PROFILE_NONLOGIN\\n'; fi\n",
+        )
+        .unwrap();
+        let transcript = check_markers_in_home(
+            LocalPtyConfig::command("/bin/bash", vec!["-c".into(), ssh_shell_command()])
+                .with_env("SHELL", "/bin/bash"),
+            profile.path(),
+        )
+        .await;
+        assert_eq!(transcript.matches("PIPIT_LOGIN_PROFILE_ONCE").count(), 1);
+        assert!(!transcript.contains("PIPIT_LOGIN_PROFILE_NONLOGIN"));
+    }
+
     async fn check_markers(config: LocalPtyConfig) {
         let profile = tempfile::tempdir().unwrap();
+        check_markers_in_home(config, profile.path()).await;
+    }
+
+    async fn check_markers_in_home(config: LocalPtyConfig, home: &Path) -> String {
         let shell = crate::LocalPtyTransport::spawn(
             config
-                .with_env("HOME", profile.path().to_string_lossy())
-                .with_env("ZDOTDIR", profile.path().to_string_lossy()),
+                .with_env("HOME", home.to_string_lossy())
+                .with_env("ZDOTDIR", home.to_string_lossy()),
         )
         .unwrap();
         let mut output = shell.take_output_rx().unwrap();
@@ -222,6 +257,7 @@ mod tests {
                     .windows(b"\x1b]133;A\x07".len())
                     .any(|window| window == b"\x1b]133;A\x07")
             );
+            let initial = String::from_utf8_lossy(&transcript).into_owned();
             transcript.clear();
             shell.write(b"false\r").unwrap();
             while let Some(TransportOutput::Data(data)) = output.recv().await {
@@ -233,6 +269,7 @@ mod tests {
                     break;
                 }
             }
+            initial
         })
         .await;
         shell.close().unwrap();
@@ -247,5 +284,6 @@ mod tests {
                 .windows(b"\x1b]133;C\x07".len())
                 .any(|window| window == b"\x1b]133;C\x07")
         );
+        result.expect("shell integration output timed out")
     }
 }

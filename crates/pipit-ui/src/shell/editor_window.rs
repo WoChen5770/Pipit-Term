@@ -655,6 +655,7 @@ impl EditorWindow {
         }
     }
 
+    #[cfg(target_os = "macos")]
     fn close_from_titlebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.should_close_window(window, cx) {
             self.close_window_now(window, cx);
@@ -1132,7 +1133,7 @@ impl EditorWindow {
         }
     }
 
-    fn render_title_bar(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn render_title_bar(&self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let palette = UiSemanticPalette::current(cx);
         let lang = self.lang();
         #[cfg(target_os = "macos")]
@@ -1145,7 +1146,7 @@ impl EditorWindow {
         let bar = TitleBar::new().bg(palette.canvas).border_b_0();
         #[cfg(target_os = "macos")]
         let chrome_state = crate::mac_window_controls::WindowChromeState::current(
-            window,
+            _window,
             palette.is_dark,
         );
         #[cfg(target_os = "macos")]
@@ -1155,7 +1156,7 @@ impl EditorWindow {
             crate::mac_window_controls::render(
                 lang,
                 chrome_state,
-                window,
+                _window,
                 cx,
                 on_close,
             )

@@ -63,6 +63,20 @@ fn host_color_uses_protocol_badge_without_address_line(cx: &mut TestAppContext) 
             assert!(window.find(id("host-protocol", colored)).visible());
             assert!(window.try_find(id("host-color-jewel", colored)).is_none());
             assert!(window.try_find(id("host-color-jewel", default)).is_none());
+            let (colored_tint, absent_tint) = if mode == HostsViewMode::CompactList {
+                ("host-row-wash", "host-card-bloom")
+            } else {
+                ("host-card-bloom", "host-row-wash")
+            };
+            assert!(window.find(id(colored_tint, colored)).visible());
+            if mode == HostsViewMode::CompactList {
+                let tint = window.find(id(colored_tint, colored)).bounds();
+                assert!(tint.origin.x > host.origin.x);
+                assert!(tint.origin.y > host.origin.y);
+                assert!(tint.bottom() < host.bottom());
+            }
+            assert!(window.try_find(id(absent_tint, colored)).is_none());
+            assert!(window.try_find(id(colored_tint, default)).is_none());
             assert_eq!(host.size.height, px(if mode == HostsViewMode::CompactList {
                 LIST_HEIGHT
             } else {

@@ -34,7 +34,9 @@ fn install_root() -> PathBuf {
 }
 
 fn path_for(tool: ToolId) -> PathBuf {
-    install_root().join(tool.as_str()).join(tool.executable_name())
+    install_root()
+        .join(tool.as_str())
+        .join(tool.executable_name())
 }
 
 fn row(tool: ToolId, status: PluginStatus, version: Option<&str>) -> PluginInfo {
@@ -499,6 +501,78 @@ fn has_text(window: &gpui_kit::Window, needle: &str) -> bool {
         .any(|snapshot| snapshot.text().contains(needle))
 }
 
+fn open_tool_menu(window: &mut gpui_kit::Window, index: usize, cx: &mut gpui_kit::App) {
+    window.render_frame(cx);
+    window.click(("plugin-more", index), cx);
+    window.render_frame(cx);
+}
+
+fn assert_compact_card_layout(window: &gpui_kit::Window, index: usize, online: bool) {
+    let (card_id, icon_id, status_id, summary_id, footer_id) = if online {
+        (
+            "plugin-online-tool",
+            "plugin-online-icon",
+            "plugin-online-status",
+            "plugin-online-summary",
+            "plugin-online-footer",
+        )
+    } else {
+        (
+            "plugin-tool",
+            "plugin-icon",
+            "plugin-status",
+            "plugin-summary",
+            "plugin-footer",
+        )
+    };
+    let card = window.find((card_id, index)).bounds();
+    let icon = window.find((icon_id, index)).bounds();
+    let status = window.find((status_id, index)).bounds();
+    let summary = window.find((summary_id, index)).bounds();
+    let footer = window.find((footer_id, index)).bounds();
+    assert_eq!(card.size.height, px(144.0), "{card_id} {index}: {card:?}");
+    for (label, bounds) in [
+        ("icon", icon),
+        ("status", status),
+        ("summary", summary),
+        ("footer", footer),
+    ] {
+        assert!(bounds.size.width > px(0.0), "{label} {index}: {bounds:?}");
+        assert!(bounds.size.height > px(0.0), "{label} {index}: {bounds:?}");
+        assert!(
+            bounds.origin.x >= card.origin.x,
+            "{label} {index}: {bounds:?}"
+        );
+        assert!(
+            bounds.origin.y >= card.origin.y,
+            "{label} {index}: {bounds:?}"
+        );
+        assert!(
+            bounds.right() <= card.right() + px(1.0),
+            "{label} {index}: {bounds:?}"
+        );
+        assert!(
+            bounds.bottom() <= card.bottom() + px(1.0),
+            "{label} {index}: {bounds:?}"
+        );
+    }
+    assert!(
+        icon.right() <= status.origin.x,
+        "header overlap: {icon:?}, {status:?}"
+    );
+    assert!(icon.bottom() <= summary.origin.y + px(1.0));
+    assert!(status.bottom() <= summary.origin.y + px(1.0));
+    assert!(summary.bottom() <= footer.origin.y + px(1.0));
+    if online {
+        let action = window.find(("plugin-online-action", index)).bounds();
+        assert!(action.origin.x >= footer.origin.x);
+        assert!(action.origin.y >= footer.origin.y);
+        assert!(action.right() <= footer.right() + px(1.0));
+        assert!(action.bottom() <= footer.bottom() + px(1.0));
+        assert!(action.size.width < footer.size.width - px(80.0));
+    }
+}
+
 async fn wait_rows(cx: &mut TestAppContext, window: AnyWindowHandle, count: usize) {
     cx.wait_for(window, Duration::from_secs(2), |_, app| {
         app.global::<PluginPanelGlobal>().0.read(app).rows.len() == count
@@ -517,7 +591,8 @@ async fn wait_idle(cx: &mut TestAppContext, window: AnyWindowHandle) {
 async fn wait_registry_done(cx: &mut TestAppContext, window: AnyWindowHandle) {
     cx.wait_for(window, Duration::from_secs(2), |_, app| {
         let panel = app.global::<PluginPanelGlobal>().0.read(app);
-        !panel.registry_loading && (panel.registry_cache.is_some() || panel.registry_error.is_some())
+        !panel.registry_loading
+            && (panel.registry_cache.is_some() || panel.registry_error.is_some())
     })
     .await;
 }
@@ -560,7 +635,10 @@ async fn panel_groups_tools_and_enables_only_applicable_actions(cx: &mut TestApp
 
     cx.update_window(fixture.window, |_, window, cx| {
         window.render_frame(cx);
-        assert_eq!(window.find("plugin-management-title").label(), Some("Plugin Management"));
+        assert_eq!(
+            window.find("plugin-management-title").label(),
+            Some("Plugin Management")
+        );
         assert_eq!(window.find("plugin-import").label(), Some("Import local"));
         assert_eq!(window.find("plugin-group-ssh").label(), Some("SSH"));
         assert_eq!(window.find("plugin-group-sftp").label(), Some("SFTP"));
@@ -570,8 +648,17 @@ async fn panel_groups_tools_and_enables_only_applicable_actions(cx: &mut TestApp
         let putty_card = window.find(("plugin-tool", 1usize)).bounds();
         assert_eq!(xshell_card.origin.y, putty_card.origin.y);
         assert!(xshell_card.origin.x < putty_card.origin.x);
-        assert_eq!(xshell_card.size.width, px(180.0));
-        assert_eq!(putty_card.size.width, px(180.0));
+        assert!(xshell_card.size.width >= px(340.0));
+        assert!(xshell_card.size.width <= px(380.0));
+        assert_eq!(putty_card.size.width, xshell_card.size.width);
+        assert!(xshell_card.right() <= putty_card.origin.x);
+        for index in 0..4 {
+            assert_compact_card_layout(window, index, false);
+            for action in ["plugin-copy-path", "plugin-reveal", "plugin-remove"] {
+                assert!(!maybe(window, (action, index)));
+            }
+            assert!(maybe(window, ("plugin-more", index)));
+        }
 
         // Installed cards only show an upgrade button when a newer version exists.
         assert_eq!(
@@ -584,35 +671,78 @@ async fn panel_groups_tools_and_enables_only_applicable_actions(cx: &mut TestApp
             Some("Reinstall")
         );
 
-        // Enabled: copy, reveal, disable, remove; upgrade is shown separately.
+        // Upgrade takes the primary slot; secondary actions live in the menu.
+        assert!(!maybe(window, ("plugin-disable", 0usize)));
+        assert_eq!(
+            window.find(("plugin-enable", 1usize)).label(),
+            Some("Enable")
+        );
+        assert!(!maybe(window, ("plugin-disable", 1usize)));
+        assert_eq!(
+            window.find(("plugin-disable", 3usize)).label(),
+            Some("Disable")
+        );
+        assert!(!maybe(window, ("plugin-online-update", 3usize)));
+        assert!(!maybe(window, ("plugin-tool", 4usize)));
+
+        open_tool_menu(window, 0, cx);
         assert!(!is_disabled(window, ("plugin-copy-path", 0usize)));
         assert!(!is_disabled(window, ("plugin-reveal", 0usize)));
-        assert_eq!(window.find(("plugin-disable", 0usize)).label(), Some("Disable"));
+        assert_eq!(
+            window.find(("plugin-disable", 0usize)).label(),
+            Some("Disable")
+        );
         assert!(!maybe(window, ("plugin-enable", 0usize)));
         assert!(!maybe(window, ("plugin-upgrade", 0usize)));
-        assert_eq!(window.find(("plugin-remove", 0usize)).label(), Some("Remove"));
+        assert_eq!(
+            window.find(("plugin-remove", 0usize)).label(),
+            Some("Remove")
+        );
 
-        // Disabled: copy and reveal remain available, enable replaces disable.
+        // Switching cards closes the previous menu without altering card bounds.
+        open_tool_menu(window, 1, cx);
+        assert!(!maybe(window, ("plugin-copy-path", 0usize)));
+        assert!(!maybe(window, ("plugin-disable", 0usize)));
+        assert_eq!(window.find(("plugin-tool", 0usize)).bounds(), xshell_card);
+        assert_eq!(window.find(("plugin-tool", 1usize)).bounds(), putty_card);
+
+        // Disabled: copy and reveal remain available, enable stays primary.
         assert!(!is_disabled(window, ("plugin-copy-path", 1usize)));
         assert!(!is_disabled(window, ("plugin-reveal", 1usize)));
-        assert_eq!(window.find(("plugin-enable", 1usize)).label(), Some("Enable"));
+        assert_eq!(
+            window.find(("plugin-enable", 1usize)).label(),
+            Some("Enable")
+        );
         assert!(!maybe(window, ("plugin-disable", 1usize)));
         assert!(!maybe(window, ("plugin-upgrade", 1usize)));
-        assert_eq!(window.find(("plugin-remove", 1usize)).label(), Some("Remove"));
+        assert_eq!(
+            window.find(("plugin-remove", 1usize)).label(),
+            Some("Remove")
+        );
 
-        // Missing: copy, reveal and replace are disabled; remove remains.
+        open_tool_menu(window, 2, cx);
+        assert!(!maybe(window, ("plugin-copy-path", 1usize)));
+        // Missing: copy and reveal are disabled; remove remains.
         assert!(is_disabled(window, ("plugin-copy-path", 2usize)));
         assert!(is_disabled(window, ("plugin-reveal", 2usize)));
         assert!(!maybe(window, ("plugin-upgrade", 2usize)));
-        assert_eq!(window.find(("plugin-remove", 2usize)).label(), Some("Remove"));
+        assert_eq!(
+            window.find(("plugin-remove", 2usize)).label(),
+            Some("Remove")
+        );
 
-        // In use: copy, reveal, upgrade and remove are blocked; disable remains.
+        open_tool_menu(window, 3, cx);
+        assert!(!maybe(window, ("plugin-remove", 2usize)));
+        // In use: copy, reveal, upgrade and remove are blocked; disable stays primary.
         assert!(is_disabled(window, ("plugin-copy-path", 3usize)));
         assert!(is_disabled(window, ("plugin-reveal", 3usize)));
         assert!(!maybe(window, ("plugin-upgrade", 3usize)));
         assert!(!maybe(window, ("plugin-remove", 3usize)));
         assert!(!maybe(window, ("plugin-online-update", 3usize)));
-        assert_eq!(window.find(("plugin-disable", 3usize)).label(), Some("Disable"));
+        assert_eq!(
+            window.find(("plugin-disable", 3usize)).label(),
+            Some("Disable")
+        );
 
         // Not imported: no card is rendered on Installed tab.
         assert!(!maybe(window, ("plugin-tool", 4usize)));
@@ -620,8 +750,11 @@ async fn panel_groups_tools_and_enables_only_applicable_actions(cx: &mut TestApp
     .unwrap();
 
     cx.update_window(fixture.window, |_, window, cx| {
-        window.render_frame(cx);
+        open_tool_menu(window, 1, cx);
         window.click(("plugin-copy-path", 1usize), cx);
+        window.render_frame(cx);
+        assert!(!maybe(window, ("plugin-copy-path", 1usize)));
+        assert!(!maybe(window, ("plugin-remove", 1usize)));
     })
     .unwrap();
     wait_idle(cx, fixture.window).await;
@@ -631,6 +764,111 @@ async fn panel_groups_tools_and_enables_only_applicable_actions(cx: &mut TestApp
             .as_deref(),
         Some(path_for(ToolId::Putty).to_string_lossy().as_ref())
     );
+    fixture.close(cx);
+}
+
+#[gpui_kit::test]
+async fn plugin_action_menu_dismisses_without_moving_cards(cx: &mut TestAppContext) {
+    let mut rows = all_not_installed();
+    rows[0] = row(ToolId::Xshell, PluginStatus::Enabled, Some("1.0.0"));
+    rows[1] = row(ToolId::Putty, PluginStatus::Enabled, Some("1.0.0"));
+    let service = Arc::new(MockService::new(rows));
+    let fixture = open_settings(cx, AppLanguage::En, service.clone(), None);
+    wait_rows(cx, fixture.window, 5).await;
+
+    cx.update_window(fixture.window, |_, window, cx| {
+        window.render_frame(cx);
+        let card_bounds = window.find(("plugin-tool", 0usize)).bounds();
+        open_tool_menu(window, 0, cx);
+        assert!(maybe(window, ("plugin-copy-path", 0usize)));
+        assert_eq!(window.find(("plugin-tool", 0usize)).bounds(), card_bounds);
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(!maybe(window, ("plugin-copy-path", 0usize)));
+        assert!(!maybe(window, ("plugin-remove", 0usize)));
+
+        open_tool_menu(window, 0, cx);
+        window.click("plugin-management-title", cx);
+        window.render_frame(cx);
+        assert!(!maybe(window, ("plugin-copy-path", 0usize)));
+        assert_eq!(window.find(("plugin-tool", 0usize)).bounds(), card_bounds);
+
+        open_tool_menu(window, 0, cx);
+        window.click(("plugin-more", 0usize), cx);
+        window.render_frame(cx);
+        assert!(!maybe(window, ("plugin-remove", 0usize)));
+
+        open_tool_menu(window, 0, cx);
+        open_tool_menu(window, 1, cx);
+        assert!(!maybe(window, ("plugin-copy-path", 0usize)));
+        assert!(maybe(window, ("plugin-copy-path", 1usize)));
+        window.click(("plugin-remove", 1usize), cx);
+        window.render_frame(cx);
+        assert!(!maybe(window, ("plugin-copy-path", 1usize)));
+        assert!(maybe(window, "plugin-confirmation"));
+        window.click("plugin-action-cancel", cx);
+    })
+    .unwrap();
+    assert!(
+        service
+            .calls()
+            .iter()
+            .all(|call| !call.starts_with("remove:"))
+    );
+    fixture.close(cx);
+}
+
+#[gpui_kit::test]
+async fn narrow_plugin_cards_stack_without_clipping_or_overlapping(cx: &mut TestAppContext) {
+    let rows = ToolId::ALL
+        .into_iter()
+        .map(|tool| row(tool, PluginStatus::Enabled, Some("1.0.0")))
+        .collect();
+    let service = Arc::new(MockService::new(rows));
+    let online = Arc::new(MockOnlineService::new(
+        service.clone(),
+        Ok(sample_catalog(true)),
+    ));
+    let fixture = open_settings(cx, AppLanguage::En, service, Some(online));
+    wait_rows(cx, fixture.window, 5).await;
+    wait_registry_done(cx, fixture.window).await;
+    cx.simulate_window_resize(fixture.window, size(px(720.0), px(1280.0)));
+
+    cx.update_window(fixture.window, |_, window, cx| {
+        window.render_frame(cx);
+        for index in 0..5 {
+            assert_compact_card_layout(window, index, false);
+            let bounds = window.find(("plugin-tool", index)).bounds();
+            assert!(bounds.origin.x >= px(0.0));
+            assert!(bounds.right() <= window.viewport_size().width);
+        }
+        for (first, second) in [(0usize, 1usize), (2, 3), (3, 4)] {
+            let first = window.find(("plugin-tool", first)).bounds();
+            let second = window.find(("plugin-tool", second)).bounds();
+            assert_eq!(first.origin.x, second.origin.x);
+            assert_eq!(first.size.width, second.size.width);
+            assert!(first.bottom() <= second.origin.y);
+        }
+        window.click("plugin-tab-online", cx);
+    })
+    .unwrap();
+    cx.update_window(fixture.window, |_, window, cx| {
+        window.render_frame(cx);
+        for index in 0..5 {
+            assert_compact_card_layout(window, index, true);
+            let bounds = window.find(("plugin-online-tool", index)).bounds();
+            assert!(bounds.origin.x >= px(0.0));
+            assert!(bounds.right() <= window.viewport_size().width);
+        }
+        for (first, second) in [(0usize, 1usize), (2, 3), (3, 4)] {
+            let first = window.find(("plugin-online-tool", first)).bounds();
+            let second = window.find(("plugin-online-tool", second)).bounds();
+            assert_eq!(first.origin.x, second.origin.x);
+            assert_eq!(first.size.width, second.size.width);
+            assert!(first.bottom() <= second.origin.y);
+        }
+    })
+    .unwrap();
     fixture.close(cx);
 }
 
@@ -741,23 +979,35 @@ async fn online_cards_use_single_state_action_button(cx: &mut TestAppContext) {
             Some("已是最新")
         );
         assert!(is_disabled(window, ("plugin-online-action", 2usize)));
-        assert!(!has_text(window, "可安装"));
-        assert!(!has_text(window, "有更新"));
+        assert_eq!(
+            window.find(("plugin-online-status", 1usize)).label(),
+            Some("可安装")
+        );
+        assert_eq!(
+            window.find(("plugin-online-status", 0usize)).label(),
+            Some("有更新")
+        );
         assert!(!has_text(window, "更新到"));
         let ssh_first = window.find(("plugin-online-tool", 0usize)).bounds();
         let ssh_second = window.find(("plugin-online-tool", 1usize)).bounds();
         assert_eq!(ssh_first.origin.y, ssh_second.origin.y);
         assert!(ssh_first.origin.x < ssh_second.origin.x);
-        assert_eq!(ssh_first.size.width, px(180.0));
-        assert_eq!(ssh_second.size.width, px(180.0));
+        assert!(ssh_first.size.width >= px(340.0));
+        assert!(ssh_first.size.width <= px(380.0));
+        assert_eq!(ssh_second.size.width, ssh_first.size.width);
+        assert!(ssh_first.right() <= ssh_second.origin.x);
         let sftp_first = window.find(("plugin-online-tool", 2usize)).bounds();
         let sftp_second = window.find(("plugin-online-tool", 3usize)).bounds();
         let sftp_third = window.find(("plugin-online-tool", 4usize)).bounds();
         assert_eq!(sftp_first.origin.y, sftp_second.origin.y);
-        assert_eq!(sftp_second.origin.y, sftp_third.origin.y);
         assert!(sftp_first.origin.x < sftp_second.origin.x);
-        assert!(sftp_second.origin.x < sftp_third.origin.x);
-        assert_eq!(sftp_first.size.width, px(180.0));
+        assert!(sftp_third.origin.y >= sftp_first.bottom());
+        assert_eq!(sftp_third.origin.x, sftp_first.origin.x);
+        assert_eq!(sftp_first.size.width, ssh_first.size.width);
+        assert_eq!(sftp_third.size.width, sftp_first.size.width);
+        for index in 0..5 {
+            assert_compact_card_layout(window, index, true);
+        }
     })
     .unwrap();
     fixture.close(cx);
@@ -1041,6 +1291,7 @@ async fn mirror_validation_save_reset_and_offline_resilience_work(cx: &mut TestA
     });
     cx.update_window(fixture.window, |_, window, cx| {
         window.render_frame(cx);
+        open_tool_menu(window, 1, cx);
         assert!(!is_disabled(window, ("plugin-disable", 1usize)));
         assert!(!is_disabled(window, "plugin-import"));
         window.click(("plugin-disable", 1usize), cx);
@@ -1052,7 +1303,9 @@ async fn mirror_validation_save_reset_and_offline_resilience_work(cx: &mut TestA
 }
 
 #[gpui_kit::test]
-async fn import_confirmation_twice_upgraded_path_and_state_stay_consistent(cx: &mut TestAppContext) {
+async fn import_confirmation_twice_upgraded_path_and_state_stay_consistent(
+    cx: &mut TestAppContext,
+) {
     let service = Arc::new(MockService::new(all_not_installed()));
     let fixture = open_settings(cx, AppLanguage::En, service.clone(), None);
     wait_rows(cx, fixture.window, 5).await;
@@ -1078,7 +1331,12 @@ async fn import_confirmation_twice_upgraded_path_and_state_stay_consistent(cx: &
         };
         assert_eq!(preview.manifest.tool_id, ToolId::Putty);
         assert_eq!(preview.manifest.version, "1.0.0");
-        assert!(service.calls().iter().all(|call| !call.starts_with("install:")));
+        assert!(
+            service
+                .calls()
+                .iter()
+                .all(|call| !call.starts_with("install:"))
+        );
     });
     cx.update_window(fixture.window, |_, window, cx| {
         window.render_frame(cx);
@@ -1140,6 +1398,7 @@ async fn import_confirmation_twice_upgraded_path_and_state_stay_consistent(cx: &
 
     cx.update_window(fixture.window, |_, window, cx| {
         window.render_frame(cx);
+        open_tool_menu(window, 1, cx);
         window.click(("plugin-remove", 1usize), cx);
     })
     .unwrap();
@@ -1171,7 +1430,10 @@ async fn localized_errors_use_plugin_management_wording_without_legacy_actions(
             Some("插件管理")
         );
         assert_eq!(window.find("plugin-import").label(), Some("本地导入"));
-        assert_eq!(window.find(("plugin-disable", 1usize)).label(), Some("停用"));
+        assert_eq!(
+            window.find(("plugin-disable", 1usize)).label(),
+            Some("停用")
+        );
         assert!(!maybe(window, "plugin-empty"));
         for legacy in ["plugin-rebind", "signature", "binding"] {
             assert!(window.try_find(legacy).is_none());
@@ -1181,6 +1443,7 @@ async fn localized_errors_use_plugin_management_wording_without_legacy_actions(
 
     service.set_remove_error(Some(PluginError::Busy));
     cx.update_window(fixture.window, |_, window, cx| {
+        open_tool_menu(window, 1, cx);
         window.click(("plugin-remove", 1usize), cx);
     })
     .unwrap();
@@ -1242,6 +1505,112 @@ async fn localized_errors_use_plugin_management_wording_without_legacy_actions(
     fixture.close(cx);
 }
 
+#[gpui_kit::test]
+async fn plugin_cards_keep_fixed_height_through_progress_and_errors(cx: &mut TestAppContext) {
+    let rows = ToolId::ALL
+        .into_iter()
+        .map(|tool| row(tool, PluginStatus::Enabled, Some("1.0.0")))
+        .collect();
+    let service = Arc::new(MockService::new(rows));
+    let online = Arc::new(MockOnlineService::new(
+        service.clone(),
+        Ok(sample_catalog(true)),
+    ));
+    let fixture = open_settings(cx, AppLanguage::En, service, Some(online));
+    wait_rows(cx, fixture.window, 5).await;
+    wait_registry_done(cx, fixture.window).await;
+
+    for width in [1400.0, 720.0] {
+        cx.simulate_window_resize(fixture.window, size(px(width), px(1280.0)));
+        for online in [false, true] {
+            for state in ["summary", "downloading", "verifying", "installing", "error"] {
+                cx.update(|cx| {
+                    let panel = cx.global::<PluginPanelGlobal>().0.clone();
+                    panel.update(cx, |panel, cx| {
+                        panel.active_tab = if online {
+                            PluginTab::Online
+                        } else {
+                            PluginTab::Installed
+                        };
+                        panel.tool_tasks.clear();
+                        panel.tool_errors.clear();
+                        panel.open_tool_menu = None;
+                        for tool in ToolId::ALL {
+                            let phase = match state {
+                                "downloading" => Some(super::ToolTaskPhase::Downloading {
+                                    downloaded: 200_000,
+                                    total: Some(400_000),
+                                    percent: Some(50),
+                                }),
+                                "verifying" => Some(super::ToolTaskPhase::Verifying),
+                                "installing" => Some(super::ToolTaskPhase::Installing),
+                                _ => None,
+                            };
+                            if let Some(phase) = phase {
+                                panel.tool_tasks.insert(
+                                    tool,
+                                    super::ToolTaskState {
+                                        phase,
+                                        cancel: Some(CancellationToken::new()),
+                                    },
+                                );
+                            }
+                            if state == "error" {
+                                panel.tool_errors.insert(
+                                    tool,
+                                    "A long plugin error message with diagnostic details. "
+                                        .repeat(32),
+                                );
+                            }
+                        }
+                        cx.notify();
+                    });
+                });
+                cx.update_window(fixture.window, |_, window, cx| {
+                    window.render_frame(cx);
+                    let (card_id, icon_id, footer_id, body_id) = if online {
+                        ("plugin-online-tool", "plugin-online-icon", "plugin-online-footer", match state {
+                            "error" => "plugin-online-error",
+                            "summary" => "plugin-online-summary",
+                            _ => "plugin-online-progress",
+                        })
+                    } else {
+                        ("plugin-tool", "plugin-icon", "plugin-footer", match state {
+                            "error" => "plugin-tool-error",
+                            "summary" => "plugin-summary",
+                            _ => "plugin-progress",
+                        })
+                    };
+                    for index in 0..5usize {
+                        let card = window.find((card_id, index)).bounds();
+                        let icon = window.find((icon_id, index)).bounds();
+                        let body = window.find((body_id, index)).bounds();
+                        let footer = window.find((footer_id, index)).bounds();
+                        assert_eq!(card.size.height, px(144.0), "{width} {online} {state} {index}: {card:?}");
+                        assert!(body.origin.y >= icon.bottom() - px(1.0), "body overlaps header: {width} {online} {state} {body:?}");
+                        assert!(body.bottom() <= footer.origin.y + px(1.0), "body overlaps footer: {width} {online} {state} {body:?}, {footer:?}");
+                        assert!(body.origin.x >= card.origin.x && body.right() <= card.right());
+                        assert!(footer.bottom() <= card.bottom());
+                        let controls: &[&str] = match (online, state) {
+                            (true, "downloading" | "verifying") => &["plugin-online-cancel"],
+                            (false, "downloading" | "verifying") => &["plugin-cancel"],
+                            (true, "error") => &["plugin-online-retry", "plugin-online-error-dismiss"],
+                            (false, "error") => &["plugin-tool-retry", "plugin-tool-error-dismiss"],
+                            _ => &[],
+                        };
+                        for &control in controls {
+                            let bounds = window.find((control, index)).bounds();
+                            assert!(bounds.origin.y >= body.origin.y - px(1.0) && bounds.bottom() <= body.bottom() + px(1.0), "clipped control {control}: {width} {online} {state} {bounds:?}, {body:?}");
+                            assert!(bounds.origin.x >= body.origin.x && bounds.right() <= body.right() + px(1.0));
+                        }
+                    }
+                }).unwrap();
+            }
+        }
+    }
+    fixture.close(cx);
+}
+
 #[test]
 fn plugin_management_section_is_available_on_every_platform() {
     assert!(SettingsSection::ALL.contains(&SettingsSection::ExternalTools));
@@ -1261,16 +1630,10 @@ fn plugin_management_section_is_available_on_every_platform() {
         SettingsSection::Keybindings.nav_group(),
         SettingsNavGroup::System
     );
-    assert_eq!(
-        SettingsSection::About.nav_group(),
-        SettingsNavGroup::System
-    );
+    assert_eq!(SettingsSection::About.nav_group(), SettingsNavGroup::System);
     assert_eq!(
         SettingsSection::Keybindings.title(ResolvedLanguage::ZhCn),
         "快捷键"
     );
-    assert_eq!(
-        SettingsSection::About.title(ResolvedLanguage::ZhCn),
-        "关于"
-    );
+    assert_eq!(SettingsSection::About.title(ResolvedLanguage::ZhCn), "关于");
 }

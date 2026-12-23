@@ -34,6 +34,7 @@ impl VaultStore {
     /// Open or create a SQLite vault database on disk.
     pub fn open(path: &Path) -> VaultResult<Self> {
         if let Some(parent) = path.parent() {
+            #[cfg(unix)]
             let parent_existed = parent.exists();
             std::fs::create_dir_all(parent)
                 .map_err(|e| VaultError::Storage(format!("create vault dir failed: {e}")))?;

@@ -2,19 +2,20 @@ use std::{collections::HashSet, sync::Arc, time::Duration};
 
 use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::component::button::ButtonVariants;
-use pipit_ui_controls::Button;
 use gpui_kit::component::{Icon, IconName, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use pipit_core::{HostProfile, ProtocolConfig, ResolvedLanguage};
 use pipit_remote_ops::{Accelerator, HostProbeKey, OneShotSnapshot};
 use pipit_transport::{HostMetricSample, MonitorStatus, RttProbeResult, SshConnectOptions};
+use pipit_ui_controls::Button;
 use uuid::Uuid;
 
 use crate::actions::ui_mono_font;
 use crate::design_tokens::{
-    HOST_CARD_METER_HEIGHT_PX, HOST_CARD_METRICS_HEIGHT_PX, HOST_METRIC_COLUMN_WIDTHS_PX,
-    HOST_METRIC_LINE_HEIGHT_PX, HOST_METER_HEIGHT_PX, SPACE_1, SPACE_2,
+    HOST_CARD_METER_HEIGHT_PX, HOST_CARD_METRICS_HEIGHT_PX, HOST_LIST_METER_SEGMENT_HEIGHT_PX,
+    HOST_LIST_METER_SEGMENT_WIDTH_PX, HOST_METRIC_COLUMN_WIDTHS_PX, HOST_METRIC_LINE_HEIGHT_PX,
+    SPACE_1, SPACE_2,
 };
 use crate::i18n::tr;
 use crate::ui_theme::UiSemanticPalette;
@@ -26,7 +27,83 @@ const HOST_LIST_METRICS_HEIGHT_PX: f32 = 36.0;
 const HOST_LIST_NETWORK_LINE_HEIGHT_PX: f32 = 15.0;
 const HOST_CARD_NETWORK_LINE_HEIGHT_PX: f32 = 16.0;
 const HOST_CARD_TICK_COUNT: usize = 10;
-const HOST_LIST_TICK_COUNT: usize = 6;
+const HOST_LIST_METER_SEGMENT_COUNT: usize = 5;
+const HOST_LIST_METER_SEGMENT_GAP_PX: f32 = 3.0;
+
+fn resource_segment_levels(value: f32) -> [f32; HOST_LIST_METER_SEGMENT_COUNT] {
+    let filled = valid_metric_value(value).unwrap_or_default().min(100.0) / 20.0;
+    std::array::from_fn(|index| (filled - index as f32).clamp(0.0, 1.0))
+}
+
+fn render_resource_meter(
+    key: Uuid,
+    metric_index: usize,
+    value: f32,
+    palette: &UiSemanticPalette,
+) -> impl IntoElement {
+    let levels = resource_segment_levels(value);
+    let current = levels.iter().rposition(|level| *level > 0.0);
+    let fill_color = MetricTone::percentage(value).fill(palette);
+    let track_color = palette
+        .card
+        .blend(
+            palette
+                .border_subtle
+                .opacity(if palette.is_dark { 0.65 } else { 0.85 }),
+        );
+    let strength = 0.55 + 0.45 * (value / 100.0).clamp(0.0, 1.0);
+    h_flex()
+        .id(SharedString::from(format!(
+            "host-metric-meter-{key}-{metric_index}"
+        )))
+        .w(px(HOST_LIST_METER_SEGMENT_COUNT as f32
+            * HOST_LIST_METER_SEGMENT_WIDTH_PX
+            + (HOST_LIST_METER_SEGMENT_COUNT - 1) as f32
+                * HOST_LIST_METER_SEGMENT_GAP_PX))
+        .h(px(HOST_LIST_METER_SEGMENT_HEIGHT_PX))
+        .flex_shrink_0()
+        .gap(px(HOST_LIST_METER_SEGMENT_GAP_PX))
+        .aria_label(format!("{value:.0}%"))
+        .children(levels.into_iter().enumerate().map(|(index, level)| {
+            let intensity = strength;
+            let fill_height = (HOST_LIST_METER_SEGMENT_HEIGHT_PX * level).max(1.2);
+            let segment = v_flex()
+                .id(SharedString::from(format!(
+                    "host-metric-segment-{key}-{metric_index}-{index}"
+                )))
+                .w(px(HOST_LIST_METER_SEGMENT_WIDTH_PX))
+                .h(px(HOST_LIST_METER_SEGMENT_HEIGHT_PX))
+                .flex_shrink_0()
+                .justify_end()
+                .rounded(px(HOST_LIST_METER_SEGMENT_WIDTH_PX / 2.0))
+                .bg(track_color)
+                .when(level > 0.0, |segment| {
+                    segment.child(
+                        div()
+                            .id(SharedString::from(format!(
+                                "host-metric-segment-fill-{key}-{metric_index}-{index}"
+                            )))
+                            .w_full()
+                            .h(px(fill_height))
+                            .flex_shrink_0()
+                            .rounded_full()
+                            .bg(fill_color.opacity(intensity))
+                            .test_support(),
+                    )
+                })
+                .when(current == Some(index), |segment| {
+                    segment.shadow(vec![
+                        BoxShadow::new(px(0.0), px(0.0), fill_color.opacity(intensity * 0.18))
+                            .blur_radius(px(3.0))
+                            .spread_radius(px(0.5)),
+                    ])
+                })
+                .aria_label(format!("{:.0}%", level * 20.0))
+                .test_support();
+            segment.into_any_element()
+        }))
+        .test_support()
+}
 
 fn tick_lit_count(value: Option<f32>, segments: usize) -> usize {
     match value.filter(|v| v.is_finite() && *v > 0.0) {
@@ -1195,24 +1272,12 @@ impl AppShell {
                     .h(px(HOST_LIST_METRICS_HEIGHT_PX))
                     .w(px(HOST_METRIC_COLUMN_WIDTHS_PX[metric as usize]))
                     .child(reading)
-                    .child(
-                        div().w(px(38.0)).flex_shrink_0().child(
-                            render_segmented_ticks(
-                                SharedString::from(format!(
-                                    "host-metric-meter-{}-{}",
-                                    host.meta.id, metric as usize
-                                )),
-                                host.meta.id,
-                                metric as usize,
-                                Some(value),
-                                HOST_LIST_TICK_COUNT,
-                                HOST_METER_HEIGHT_PX,
-                                1.5,
-                                1.0,
-                                &palette,
-                            ),
-                        ),
-                    )
+                    .child(render_resource_meter(
+                        host.meta.id,
+                        metric as usize,
+                        value,
+                        &palette,
+                    ))
                     .test_support()
                     .into_any_element();
             }
@@ -1453,16 +1518,16 @@ mod tests {
     use uuid::Uuid;
 
     use super::{
-        AppShell, HOST_CARD_METRICS_HEIGHT_PX, HOST_LIST_METRICS_HEIGHT_PX,
-        HOST_METRIC_COLUMN_WIDTHS_PX, HostMetric, HostTelemetry, MetricTone, MonitorStatus,
-        ResolvedLanguage, RttProbeResult, SPACE_2, compact_rate, metric_sort_key,
-        monitor_status_label, rtt_reading,
-    };
-    use crate::design_tokens::{
-        HOST_CARD_FOOTER_HEIGHT_PX, HOST_CARD_METER_HEIGHT_PX, HOST_LIST_ROW_HEIGHT_PX,
-        HOST_METER_HEIGHT_PX,
+        AppShell, HOST_CARD_METRICS_HEIGHT_PX, HOST_LIST_METER_SEGMENT_COUNT,
+        HOST_LIST_METRICS_HEIGHT_PX, HOST_METRIC_COLUMN_WIDTHS_PX, HostMetric, HostTelemetry,
+        MetricTone, MonitorStatus, ResolvedLanguage, RttProbeResult, SPACE_2, compact_rate,
+        metric_sort_key, monitor_status_label, resource_segment_levels, rtt_reading,
     };
     use crate::ThemeRegistry;
+    use crate::design_tokens::{
+        HOST_CARD_FOOTER_HEIGHT_PX, HOST_CARD_METER_HEIGHT_PX, HOST_LIST_METER_SEGMENT_HEIGHT_PX,
+        HOST_LIST_METER_SEGMENT_WIDTH_PX, HOST_LIST_ROW_HEIGHT_PX,
+    };
 
     fn sample() -> HostMetricSample {
         HostMetricSample {
@@ -1488,6 +1553,39 @@ mod tests {
             sample,
             accelerators: Vec::new(),
             captured_at: SystemTime::now(),
+        }
+    }
+
+    #[test]
+    fn resource_meter_preserves_each_twenty_percent_band_and_partial_fill() {
+        for (value, expected) in [
+            (0.0, [0.0, 0.0, 0.0, 0.0, 0.0]),
+            (4.0, [0.2, 0.0, 0.0, 0.0, 0.0]),
+            (20.0, [1.0, 0.0, 0.0, 0.0, 0.0]),
+            (40.0, [1.0, 1.0, 0.0, 0.0, 0.0]),
+            (47.0, [1.0, 1.0, 0.35, 0.0, 0.0]),
+            (60.0, [1.0, 1.0, 1.0, 0.0, 0.0]),
+            (80.0, [1.0, 1.0, 1.0, 1.0, 0.0]),
+            (87.0, [1.0, 1.0, 1.0, 1.0, 0.35]),
+            (100.0, [1.0, 1.0, 1.0, 1.0, 1.0]),
+            (125.0, [1.0, 1.0, 1.0, 1.0, 1.0]),
+        ] {
+            for (index, (actual, expected)) in resource_segment_levels(value)
+                .into_iter()
+                .zip(expected)
+                .enumerate()
+            {
+                assert!(
+                    (actual - expected).abs() < 0.00001,
+                    "{value}% segment {index}: expected {expected}, got {actual}"
+                );
+            }
+        }
+        for value in [-1.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(
+                resource_segment_levels(value),
+                [0.0; HOST_LIST_METER_SEGMENT_COUNT]
+            );
         }
     }
 
@@ -1848,7 +1946,9 @@ mod tests {
                 HostTelemetry::from_snapshot(OneShotSnapshot::Error("isolated error".into()), lang),
             ),
         ];
-        for value in [0.0, 74.0, 75.0, 89.0, 90.0, 125.0] {
+        for value in [
+            0.0, 4.0, 20.0, 47.0, 74.0, 75.0, 87.0, 89.0, 90.0, 100.0, 125.0,
+        ] {
             let mut reading = sample();
             reading.cpu_percent = value;
             reading.mem_used_mib = value as u64;
@@ -2069,14 +2169,72 @@ mod tests {
                             let list_track = list_track.unwrap();
                             assert_eq!(
                                 list_track.bounds().size.height,
-                                px(HOST_METER_HEIGHT_PX),
-                                "{name}: list micro-tick height"
+                                px(HOST_LIST_METER_SEGMENT_HEIGHT_PX),
+                                "{name}: list meter height"
                             );
-                            let expected_lit = super::tick_lit_count(Some(v), super::HOST_LIST_TICK_COUNT);
+                            let meter_width = HOST_LIST_METER_SEGMENT_COUNT as f32
+                                * HOST_LIST_METER_SEGMENT_WIDTH_PX
+                                + (HOST_LIST_METER_SEGMENT_COUNT - 1) as f32 * 3.0;
+                            assert_eq!(list_track.bounds().size.width, px(meter_width), "{name}");
                             assert_eq!(
                                 list_track.label(),
-                                Some(format!("{expected_lit}/{}", super::HOST_LIST_TICK_COUNT).as_str()),
-                                "{name}: list tick count"
+                                Some(format!("{v:.0}%").as_str()),
+                                "{name}: list meter retains the actual percentage"
+                            );
+                            let mut previous_segment: Option<Bounds<gpui_kit::Pixels>> = None;
+                            for (index, level) in resource_segment_levels(v).into_iter().enumerate() {
+                                let segment = window.within("telemetry-layout-list").find(
+                                    SharedString::from(format!(
+                                        "host-metric-segment-{id}-{metric}-{index}"
+                                    )),
+                                );
+                                let bounds = segment.bounds();
+                                assert_eq!(bounds.size.width, px(HOST_LIST_METER_SEGMENT_WIDTH_PX));
+                                assert_eq!(bounds.size.height, px(HOST_LIST_METER_SEGMENT_HEIGHT_PX));
+                                assert_eq!(bounds.center().y, list_track.bounds().center().y);
+                                assert!(bounds.left() >= list_track.bounds().left(), "{name}");
+                                assert!(bounds.right() <= list_track.bounds().right(), "{name}");
+                                if level > 0.0 {
+                                    let fill = window.within("telemetry-layout-list").find(
+                                        SharedString::from(format!(
+                                            "host-metric-segment-fill-{id}-{metric}-{index}"
+                                        )),
+                                    );
+                                    let expected_fill_height =
+                                        (HOST_LIST_METER_SEGMENT_HEIGHT_PX * level).max(1.2);
+                                    let actual_fill_height =
+                                        f32::from(fill.bounds().size.height);
+                                    assert!(
+                                        (actual_fill_height - expected_fill_height).abs() <= 0.5,
+                                        "{name}: segment {index} keeps its partial fill"
+                                    );
+                                } else {
+                                    assert!(
+                                        window.within("telemetry-layout-list").try_find(
+                                            SharedString::from(format!(
+                                                "host-metric-segment-fill-{id}-{metric}-{index}"
+                                            )),
+                                        ).is_none(),
+                                        "{name}: empty segment should not render fill"
+                                    );
+                                }
+                                assert_eq!(
+                                    segment.label(),
+                                    Some(format!("{:.0}%", level * 20.0).as_str()),
+                                    "{name}: segment {index} retains its partial fill"
+                                );
+                                if let Some(previous) = previous_segment {
+                                    assert_eq!(bounds.left() - previous.right(), px(3.0));
+                                }
+                                previous_segment = Some(bounds);
+                            }
+                            assert!(
+                                window.within("telemetry-layout-list").try_find(
+                                    SharedString::from(format!(
+                                        "host-metric-segment-{id}-{metric}-{HOST_LIST_METER_SEGMENT_COUNT}"
+                                    )),
+                                ).is_none(),
+                                "{name}: the compact resource meter has exactly five segments"
                             );
                         } else {
                             assert!(list_track.is_none(), "{name}");
