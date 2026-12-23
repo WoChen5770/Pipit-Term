@@ -740,9 +740,11 @@ impl WorkspaceServices {
             return Arc::clone(&services.transfers);
         }
 
-        let transfers = Arc::new(TransferManager::open(
+        let initial_ssh = settings.snapshot().ssh_defaults.clone();
+        let transfers = Arc::new(TransferManager::open_with_options(
             settings.path().with_file_name("transfers.json"),
-            3,
+            initial_ssh.clamped_max_concurrent_uploads() as usize,
+            initial_ssh.sftp_directory_archive_mode,
             runtime.clone(),
         ));
 
@@ -2629,6 +2631,18 @@ impl AppShell {
         }
         let prev_lang = prev.language.resolve();
         self.settings = next.clone();
+        if prev.ssh_defaults.sftp_max_concurrent_uploads
+            != next.ssh_defaults.sftp_max_concurrent_uploads
+        {
+            self.transfer_manager
+                .set_max_concurrent_uploads(next.ssh_defaults.clamped_max_concurrent_uploads() as usize);
+        }
+        if prev.ssh_defaults.sftp_directory_archive_mode
+            != next.ssh_defaults.sftp_directory_archive_mode
+        {
+            self.transfer_manager
+                .set_directory_archive_mode(next.ssh_defaults.sftp_directory_archive_mode);
+        }
         if prev.vault_security.workspace_lock_enabled != next.vault_security.workspace_lock_enabled
         {
             if !next.vault_security.workspace_lock_enabled {

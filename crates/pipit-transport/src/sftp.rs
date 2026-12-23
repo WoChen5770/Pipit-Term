@@ -1,24 +1,26 @@
 use std::ffi::{OsStr, OsString};
 use std::future::Future;
-use std::io::ErrorKind;
+use std::io::{ErrorKind, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
+use std::time::{Duration, UNIX_EPOCH};
 
+use futures_util::stream::{self, StreamExt};
 use notify::{Event, RecommendedWatcher, RecursiveMode, Watcher};
-use pipit_core::{CoreError, CoreResult};
+use pipit_core::{CoreError, CoreResult, DirectoryArchiveMode};
 use russh::keys::{PublicKeyBase64, ssh_key};
 use russh_sftp::client::{RawSftpSession, SftpSession, error::Error as SftpError};
 use russh_sftp::protocol::{FileAttributes, OpenFlags, Packet, StatusCode};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncSeekExt, AsyncWrite, AsyncWriteExt};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use crate::ssh::SshConnectionHandle;
 
+pub(crate) mod archive;
 mod scp;
 mod service;
 pub use service::SftpService;
@@ -35,7 +37,97 @@ pub struct SftpRevision {
     permissions: u32,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// Active transport strategy used for a transfer job (shown as a badge in the transfer center).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TransferMode {
+    #[default]
+    Standard,
+    ArchiveStream,
+    ArchiveFallback,
+}
+
+impl TransferMode {
+    pub fn from_u8(value: u8) -> Self {
+        match value {
+            1 => Self::ArchiveStream,
+            2 => Self::ArchiveFallback,
+            _ => Self::Standard,
+        }
+    }
+
+    pub fn as_u8(self) -> u8 {
+        match self {
+            Self::Standard => 0,
+            Self::ArchiveStream => 1,
+            Self::ArchiveFallback => 2,
+        }
+    }
+}
+
+/// Source file fingerprint used to validate upload checkpoints before resuming.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileFingerprint {
+    pub size: u64,
+    pub mtime_secs: i64,
+    pub mtime_nanos: u32,
+}
+
+impl FileFingerprint {
+    pub fn from_std_metadata(meta: &std::fs::Metadata) -> Self {
+        let (mtime_secs, mtime_nanos) = meta
+            .modified()
+            .ok()
+            .and_then(|t| match t.duration_since(UNIX_EPOCH) {
+                Ok(d) => Some((d.as_secs() as i64, d.subsec_nanos())),
+                Err(e) => {
+                    let d = e.duration();
+                    Some((-(d.as_secs() as i64), d.subsec_nanos()))
+                }
+            })
+            .unwrap_or((0, 0));
+        Self {
+            size: meta.len(),
+            mtime_secs,
+            mtime_nanos,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UploadFileCheckpoint {
+    pub remote_part: String,
+    pub source: FileFingerprint,
+    pub offset: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LargeFileCheckpoint {
+    pub relative: String,
+    pub source: FileFingerprint,
+    pub completed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upload_part: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub download: Option<DownloadCheckpoint>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DirectoryTransferCheckpoint {
+    pub staging_path: String,
+    pub total_bytes: u64,
+    pub completed_bytes: u64,
+    pub completed_small_batches: u32,
+    pub small_batch_plan_hash: String,
+    #[serde(default)]
+    pub used_archive: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub completed_small_files: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub large_files: Vec<LargeFileCheckpoint>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DownloadCheckpoint {
     part: Uuid,
     revision: SftpRevision,
@@ -49,10 +141,69 @@ impl DownloadCheckpoint {
     }
 }
 
+/// Unified persisted checkpoint covering downloads, single-file uploads, and directory transfers.
+/// Custom deserialization stays backward-compatible with legacy bare `DownloadCheckpoint` objects.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum TransferCheckpoint {
+    DownloadFile(DownloadCheckpoint),
+    UploadFile(UploadFileCheckpoint),
+    UploadDirectory(DirectoryTransferCheckpoint),
+    DownloadDirectory(DirectoryTransferCheckpoint),
+}
+
+impl<'de> Deserialize<'de> for TransferCheckpoint {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        if value.get("kind").is_some() {
+            #[derive(Deserialize)]
+            #[serde(tag = "kind", rename_all = "snake_case")]
+            enum Tagged {
+                DownloadFile(DownloadCheckpoint),
+                UploadFile(UploadFileCheckpoint),
+                UploadDirectory(DirectoryTransferCheckpoint),
+                DownloadDirectory(DirectoryTransferCheckpoint),
+            }
+            let tagged: Tagged = serde_json::from_value(value).map_err(serde::de::Error::custom)?;
+            return Ok(match tagged {
+                Tagged::DownloadFile(cp) => Self::DownloadFile(cp),
+                Tagged::UploadFile(cp) => Self::UploadFile(cp),
+                Tagged::UploadDirectory(cp) => Self::UploadDirectory(cp),
+                Tagged::DownloadDirectory(cp) => Self::DownloadDirectory(cp),
+            });
+        }
+        // Legacy format: bare DownloadCheckpoint JSON object.
+        let legacy: DownloadCheckpoint =
+            serde_json::from_value(value).map_err(serde::de::Error::custom)?;
+        Ok(Self::DownloadFile(legacy))
+    }
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct DownloadControl {
     pub checkpoint: Option<DownloadCheckpoint>,
     pub pause: Arc<AtomicBool>,
+}
+
+pub(crate) type CheckpointCallback = Arc<dyn Fn(TransferCheckpoint) + Send + Sync>;
+
+#[derive(Clone)]
+pub(crate) struct ResumeControl {
+    pub checkpoint: Option<TransferCheckpoint>,
+    pub pause: Arc<AtomicBool>,
+    pub on_checkpoint: Option<CheckpointCallback>,
+}
+
+impl std::fmt::Debug for ResumeControl {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ResumeControl")
+            .field("has_checkpoint", &self.checkpoint.is_some())
+            .field("pause", &self.pause.load(Ordering::Relaxed))
+            .finish()
+    }
 }
 
 impl SftpRevision {
@@ -104,6 +255,8 @@ pub enum TransferError {
     Cancelled,
     #[error("transfer paused")]
     PausedDownload(DownloadCheckpoint),
+    #[error("transfer paused")]
+    Paused(TransferCheckpoint),
     #[error("The source or temporary file changed. Retry from the beginning.")]
     InvalidCheckpoint,
     #[error("destination already exists")]
@@ -134,6 +287,10 @@ pub struct TransferCopy {
     pub cancel: CancellationToken,
     pub conflict: ConflictPolicy,
     pub(crate) download: Option<DownloadControl>,
+    pub(crate) resume: Option<ResumeControl>,
+    pub(crate) archive_mode: DirectoryArchiveMode,
+    pub(crate) mode_sink: Option<Arc<AtomicU8>>,
+    pub(crate) max_sub_concurrency: usize,
 }
 
 impl TransferCopy {
@@ -147,6 +304,32 @@ impl TransferCopy {
             cancel,
             conflict,
             download: None,
+            resume: None,
+            archive_mode: DirectoryArchiveMode::Auto,
+            mode_sink: None,
+            max_sub_concurrency: 1,
+        }
+    }
+
+    pub(crate) fn set_mode(&self, mode: TransferMode) {
+        if let Some(sink) = &self.mode_sink {
+            sink.store(mode.as_u8(), Ordering::Relaxed);
+        }
+    }
+
+    pub(crate) fn is_pause_requested(&self) -> bool {
+        self.resume
+            .as_ref()
+            .is_some_and(|r| r.pause.load(Ordering::Acquire))
+            || self
+                .download
+                .as_ref()
+                .is_some_and(|d| d.pause.load(Ordering::Acquire))
+    }
+
+    pub(crate) fn emit_checkpoint(&self, cp: TransferCheckpoint) {
+        if let Some(cb) = self.resume.as_ref().and_then(|r| r.on_checkpoint.as_ref()) {
+            cb(cp);
         }
     }
 
@@ -383,7 +566,12 @@ impl SftpBackend {
         destination: &str,
         options: &TransferCopy,
     ) -> Result<TransferOutcome<String>, TransferError> {
+        let resume_cp = options.resume.as_ref().and_then(|r| match &r.checkpoint {
+            Some(TransferCheckpoint::UploadFile(cp)) => Some(cp.clone()),
+            _ => None,
+        });
         if options.conflict == ConflictPolicy::Ask
+            && resume_cp.is_none()
             && options
                 .until_cancelled("check destination", async {
                     match self.session.symlink_metadata(destination).await {
@@ -404,12 +592,235 @@ impl SftpBackend {
                 "the upload source must be a file".into(),
             ));
         }
+        let fingerprint = FileFingerprint::from_std_metadata(&metadata);
         let mut local = options
             .until_cancelled("open local source", tokio::fs::File::open(local_src))
             .await?;
-        self.write_remote(&mut local, destination, options, None)
-            .await
-            .map(|(outcome, _)| outcome)
+        self.write_remote_resumable(
+            &mut local,
+            destination,
+            options,
+            fingerprint,
+            resume_cp.as_ref(),
+            true,
+        )
+        .await
+    }
+
+    /// Writes a single file into `staging/relative` for directory uploads without
+    /// hardlink publish (the whole staging directory is published atomically at the end).
+    async fn upload_file_into_staging(
+        &self,
+        local_src: &Path,
+        remote_target: &str,
+        options: &TransferCopy,
+        fingerprint: FileFingerprint,
+        existing_part: Option<&str>,
+        sync_file: bool,
+    ) -> Result<String, TransferError> {
+        let mut local = options
+            .until_cancelled("open local source", tokio::fs::File::open(local_src))
+            .await?;
+        let part = if let Some(part) = existing_part {
+            part.to_owned()
+        } else {
+            remote_target.to_owned()
+        };
+        let mut offset = 0u64;
+        let mut remote = if existing_part.is_some() {
+            match self.session.symlink_metadata(&part).await {
+                Ok(attrs) if attrs.is_regular() && attrs.size.unwrap_or(u64::MAX) <= fingerprint.size => {
+                    offset = attrs.size.unwrap_or(0);
+                    let mut file = self
+                        .session
+                        .open_with_flags(&part, OpenFlags::WRITE)
+                        .await
+                        .map_err(|e| TransferError::failed("reopen staged remote file", e))?;
+                    if offset > 0 {
+                        local
+                            .seek(SeekFrom::Start(offset))
+                            .await
+                            .map_err(|e| TransferError::failed("seek local source", e))?;
+                        file.seek(SeekFrom::Start(offset))
+                            .await
+                            .map_err(|e| TransferError::failed("seek staged remote file", e))?;
+                    }
+                    file
+                }
+                _ => {
+                    let mut attrs = FileAttributes::empty();
+                    attrs.permissions = Some(0o600);
+                    self.session
+                        .open_with_flags_and_attributes(
+                            &part,
+                            OpenFlags::WRITE | OpenFlags::CREATE | OpenFlags::TRUNCATE,
+                            attrs,
+                        )
+                        .await
+                        .map_err(|e| TransferError::failed("create staged remote file", e))?
+                }
+            }
+        } else {
+            let mut attrs = FileAttributes::empty();
+            attrs.permissions = Some(0o600);
+            self.session
+                .open_with_flags_and_attributes(
+                    &part,
+                    OpenFlags::WRITE | OpenFlags::CREATE | OpenFlags::TRUNCATE,
+                    attrs,
+                )
+                .await
+                .map_err(|e| TransferError::failed("create staged remote file", e))?
+        };
+
+        options.progress.fetch_add(offset, Ordering::Relaxed);
+        let write_result = async {
+            options.copy(&mut local, &mut remote).await?;
+            if sync_file {
+                options
+                    .until_cancelled("sync remote file", remote.sync_all())
+                    .await?;
+            }
+            Ok(())
+        }
+        .await;
+        let close_result = remote.close().await;
+        write_result?;
+        close_result.map_err(|e| TransferError::failed("close staged remote file", e))?;
+        Ok(part)
+    }
+
+    async fn write_remote_resumable(
+        &self,
+        source: &mut tokio::fs::File,
+        destination: &str,
+        options: &TransferCopy,
+        fingerprint: FileFingerprint,
+        resume: Option<&UploadFileCheckpoint>,
+        publish: bool,
+    ) -> Result<TransferOutcome<String>, TransferError> {
+        let name = destination.rsplit('/').next().unwrap_or_default();
+        if name.is_empty() || name == "." || name == ".." || name.contains('\0') {
+            return Err(TransferError::Failed("invalid remote filename".into()));
+        }
+        let prefix = &destination[..destination.len() - name.len()];
+
+        let (part, start_offset, mut remote) = if let Some(cp) = resume {
+            if cp.source != fingerprint || cp.offset > fingerprint.size {
+                let _ = self.session.remove_file(&cp.remote_part).await;
+                return Err(TransferError::InvalidCheckpoint);
+            }
+            let remote_attrs = match self.session.symlink_metadata(&cp.remote_part).await {
+                Ok(attrs) if attrs.is_regular() => attrs,
+                Ok(_) | Err(_) => {
+                    let _ = self.session.remove_file(&cp.remote_part).await;
+                    return Err(TransferError::InvalidCheckpoint);
+                }
+            };
+            let remote_size = remote_attrs.size.unwrap_or(0);
+            if remote_size > fingerprint.size {
+                let _ = self.session.remove_file(&cp.remote_part).await;
+                return Err(TransferError::InvalidCheckpoint);
+            }
+            let mut file = self
+                .session
+                .open_with_flags(&cp.remote_part, OpenFlags::WRITE)
+                .await
+                .map_err(|e| TransferError::failed("open partial remote upload", e))?;
+            source
+                .seek(SeekFrom::Start(remote_size))
+                .await
+                .map_err(|e| TransferError::failed("seek local upload source", e))?;
+            file.seek(SeekFrom::Start(remote_size))
+                .await
+                .map_err(|e| TransferError::failed("seek partial remote upload", e))?;
+            options.progress.store(remote_size, Ordering::Relaxed);
+            (cp.remote_part.clone(), remote_size, file)
+        } else {
+            let part = format!("{prefix}.pipit-{}.part", Uuid::new_v4());
+            let mut attributes = FileAttributes::empty();
+            attributes.permissions = Some(0o600);
+            options.check_cancelled()?;
+            let file = self
+                .session
+                .open_with_flags_and_attributes(
+                    &part,
+                    OpenFlags::WRITE | OpenFlags::CREATE | OpenFlags::EXCLUDE,
+                    attributes,
+                )
+                .await
+                .map_err(|error| {
+                    TransferError::failed(
+                        &format!("create exclusive remote temporary file {part}"),
+                        error,
+                    )
+                })?;
+            (part, 0u64, file)
+        };
+
+        let result = async {
+            options.copy(source, &mut remote).await?;
+            options
+                .until_cancelled("sync remote temporary file", remote.sync_all())
+                .await?;
+            options
+                .until_cancelled("close remote temporary file", remote.close())
+                .await?;
+            if publish {
+                self.commit_remote(&part, destination, name, options, None)
+                    .await
+            } else {
+                Ok(committed(part.clone()))
+            }
+        }
+        .await;
+
+        if matches!(result, Err(TransferError::Cancelled)) && options.is_pause_requested() {
+            let reported = options.progress.load(Ordering::Relaxed);
+            let persisted_offset = match self.session.symlink_metadata(&part).await {
+                Ok(attrs) => attrs.size.unwrap_or(reported).min(reported),
+                Err(_) => reported,
+            }
+            .max(start_offset)
+            .min(fingerprint.size);
+            if persisted_offset > 0 && persisted_offset < fingerprint.size {
+                return Err(TransferError::Paused(TransferCheckpoint::UploadFile(
+                    UploadFileCheckpoint {
+                        remote_part: part,
+                        source: fingerprint,
+                        offset: persisted_offset,
+                    },
+                )));
+            }
+        }
+
+        if matches!(&result, Err(TransferError::Failed(_))) && options.resume.is_some() {
+            // Preserve the remote .part file on transient network errors so the user can resume.
+            let reported = options.progress.load(Ordering::Relaxed);
+            let persisted_offset = match self.session.symlink_metadata(&part).await {
+                Ok(attrs) => attrs.size.unwrap_or(reported).min(reported),
+                Err(_) => reported,
+            }
+            .max(start_offset)
+            .min(fingerprint.size);
+            if persisted_offset > 0 && persisted_offset < fingerprint.size {
+                options.emit_checkpoint(TransferCheckpoint::UploadFile(UploadFileCheckpoint {
+                    remote_part: part,
+                    source: fingerprint,
+                    offset: persisted_offset,
+                }));
+                return result;
+            }
+        }
+
+        if options.conflict == ConflictPolicy::Overwrite
+            && matches!(&result, Ok(TransferOutcome::Committed { .. }))
+        {
+            return result;
+        }
+        let cleanup = self.session.remove_file(&part).await;
+        let cleanup_error = cleanup.err().filter(|error| !remote_missing(error));
+        finish_cleanup(result, part, cleanup_error)
     }
 
     pub(crate) async fn download_directory(
@@ -426,23 +837,376 @@ impl SftpBackend {
             .file_name()
             .ok_or_else(|| TransferError::Failed("invalid local folder name".into()))?;
         options.check_cancelled()?;
-        if tokio::fs::symlink_metadata(destination).await.is_ok() {
+        let resume_cp = options.resume.as_ref().and_then(|r| match &r.checkpoint {
+            Some(TransferCheckpoint::DownloadDirectory(cp)) => Some(cp.clone()),
+            _ => None,
+        });
+        if resume_cp.is_none() && tokio::fs::symlink_metadata(destination).await.is_ok() {
             match options.conflict {
                 ConflictPolicy::KeepBoth | ConflictPolicy::Overwrite => {}
                 ConflictPolicy::Skip => return Ok(TransferOutcome::Skipped),
                 _ => return Err(TransferError::Conflict),
             }
         }
-        // Build a private sibling tree. Never merge into pre-existing directories or follow links.
-        let staging = tempfile::Builder::new()
-            .prefix(".pipit-")
-            .suffix(".part")
-            .tempdir_in(parent)
-            .map_err(|e| TransferError::failed("create temporary download folder", e))?;
-        let mut pending = vec![(remote.to_owned(), staging.path().to_owned())];
+
+        let caps = if options.archive_mode != DirectoryArchiveMode::Never {
+            self.connection.probe_archive_capabilities().await
+        } else {
+            archive::RemoteArchiveCapabilities::unavailable()
+        };
+
+        // Collect remote manifest (fast `find` over exec when available, else SFTP read_dir).
+        let (dirs, planned_files) = self.scan_remote_directory(remote, options, caps).await?;
+        let plan = archive::plan_directory_transfer(&planned_files, options.archive_mode);
+        total.store(plan.total_bytes, Ordering::Relaxed);
+
+        // Prepare or validate local sibling staging directory (kept on pause/interruption).
+        let (staging_path, mut cp) = if let Some(saved) = resume_cp {
+            let saved_path = PathBuf::from(&saved.staging_path);
+            let valid_dir = tokio::fs::symlink_metadata(&saved_path)
+                .await
+                .is_ok_and(|m| m.is_dir());
+            if !valid_dir || saved.small_batch_plan_hash != plan.small_batch_plan_hash {
+                let _ = tokio::fs::remove_dir_all(&saved_path).await;
+                return Err(TransferError::InvalidCheckpoint);
+            }
+            (saved_path, saved)
+        } else {
+            let staging_path = parent.join(format!(".pipit-{}.part", Uuid::new_v4()));
+            tokio::fs::create_dir(&staging_path)
+                .await
+                .map_err(|e| TransferError::failed("create temporary download folder", e))?;
+            let cp = DirectoryTransferCheckpoint {
+                staging_path: staging_path.display().to_string(),
+                total_bytes: plan.total_bytes,
+                completed_bytes: 0,
+                completed_small_batches: 0,
+                small_batch_plan_hash: plan.small_batch_plan_hash.clone(),
+                used_archive: false,
+                completed_small_files: Vec::new(),
+                large_files: plan
+                    .large_files
+                    .iter()
+                    .map(|f| LargeFileCheckpoint {
+                        relative: f.relative.clone(),
+                        source: FileFingerprint {
+                            size: f.size,
+                            mtime_secs: f.mtime_secs,
+                            mtime_nanos: f.mtime_nanos,
+                        },
+                        completed: false,
+                        upload_part: None,
+                        download: None,
+                    })
+                    .collect(),
+            };
+            (staging_path, cp)
+        };
+
+        options.progress.store(cp.completed_bytes, Ordering::Relaxed);
+
+        // Create directory skeleton first so empty folders are preserved.
+        for dir_rel in &dirs {
+            if let Ok(safe_rel) = archive::validate_archive_entry_path(Path::new(dir_rel)) {
+                let local_dir = staging_path.join(safe_rel);
+                if let Err(e) = tokio::fs::create_dir_all(&local_dir).await {
+                    let _ = tokio::fs::remove_dir_all(&staging_path).await;
+                    return Err(TransferError::failed("create local subfolder", e));
+                }
+            }
+        }
+
+        let use_archive_stream = plan.use_archive && caps.can_download_archive();
+        if plan.use_archive && !caps.can_download_archive() {
+            options.set_mode(TransferMode::ArchiveFallback);
+        } else if use_archive_stream {
+            options.set_mode(TransferMode::ArchiveStream);
+            cp.used_archive = true;
+        } else {
+            options.set_mode(TransferMode::Standard);
+        }
+
+        let result: Result<(), TransferError> = async {
+            if use_archive_stream {
+                let start_batch = cp.completed_small_batches as usize;
+                for (batch_idx, batch) in plan.small_batches.iter().enumerate().skip(start_batch) {
+                    options.check_cancelled()?;
+                    let codec = plan.should_compress_batch(batch, caps.compression);
+                    let null_delimited = caps.tar_supports_null
+                        || batch.files.iter().all(|f| !f.relative.contains('\n'));
+                    let stdin_payload = if caps.tar_supports_null {
+                        let mut buf = Vec::new();
+                        for f in &batch.files {
+                            buf.extend_from_slice(f.relative.as_bytes());
+                            buf.push(0);
+                        }
+                        buf
+                    } else if null_delimited {
+                        let mut buf = Vec::new();
+                        for f in &batch.files {
+                            buf.extend_from_slice(f.relative.as_bytes());
+                            buf.push(b'\n');
+                        }
+                        buf
+                    } else {
+                        return Err(TransferError::Failed(
+                            "remote tar does not support --null for filenames containing newlines"
+                                .into(),
+                        ));
+                    };
+                    let cmd = archive::create_command(remote, codec, caps.tar_supports_null);
+                    let (tx, rx) = tokio::sync::mpsc::channel(16);
+                    let cancel_flag = Arc::new(AtomicBool::new(false));
+                    let cancel_flag_dec = Arc::clone(&cancel_flag);
+                    let cancel_watch = options.cancel.clone();
+                    let cancel_flag_watch = Arc::clone(&cancel_flag);
+                    let watcher = tokio::spawn(async move {
+                        cancel_watch.cancelled().await;
+                        cancel_flag_watch.store(true, Ordering::Release);
+                    });
+
+                    let stage_clone = staging_path.clone();
+                    let progress_arc = Arc::clone(&options.progress);
+                    let dec_task = tokio::task::spawn_blocking(move || {
+                        archive::decode_tar_batch_blocking(
+                            &stage_clone,
+                            codec,
+                            archive::ChannelSyncReader::new(rx, cancel_flag_dec.clone()),
+                            &progress_arc,
+                            &cancel_flag_dec,
+                        )
+                    });
+                    let exec_res = self
+                        .connection
+                        .exec_stream_download(&cmd, stdin_payload, tx, &options.cancel)
+                        .await;
+                    let dec_res = dec_task.await;
+                    watcher.abort();
+                    exec_res.map_err(|e| {
+                        if options.cancel.is_cancelled() {
+                            TransferError::Cancelled
+                        } else {
+                            TransferError::Failed(e.to_string())
+                        }
+                    })?;
+                    match dec_res {
+                        Ok(Ok(count)) => {
+                            if count < batch.files.len() {
+                                return Err(TransferError::Failed(format!(
+                                    "archive batch incomplete: expected {} files, extracted {count}",
+                                    batch.files.len()
+                                )));
+                            }
+                        }
+                        Ok(Err(e)) => {
+                            return Err(if options.cancel.is_cancelled() {
+                                TransferError::Cancelled
+                            } else {
+                                TransferError::failed("extract remote archive batch", e)
+                            });
+                        }
+                        Err(e) => {
+                            return Err(TransferError::failed("archive decoder task failed", e));
+                        }
+                    }
+                    cp.completed_small_batches = (batch_idx + 1) as u32;
+                    cp.completed_bytes = cp.completed_bytes.saturating_add(batch.total_bytes);
+                    options.progress.store(cp.completed_bytes, Ordering::Relaxed);
+                    options.emit_checkpoint(TransferCheckpoint::DownloadDirectory(cp.clone()));
+                }
+            } else {
+                // Pure SFTP fallback path for small files with file-level resume.
+                let done_set: std::collections::HashSet<String> =
+                    cp.completed_small_files.iter().cloned().collect();
+                for batch in &plan.small_batches {
+                    for file in &batch.files {
+                        if done_set.contains(&file.relative) {
+                            continue;
+                        }
+                        options.check_cancelled()?;
+                        let source = format!("{}/{}", remote.trim_end_matches('/'), file.relative);
+                        let target = staging_path.join(
+                            archive::validate_archive_entry_path(Path::new(&file.relative))
+                                .map_err(TransferError::Failed)?,
+                        );
+                        if let Some(p) = target.parent() {
+                            tokio::fs::create_dir_all(p)
+                                .await
+                                .map_err(|e| TransferError::failed("create local subfolder", e))?;
+                        }
+                        let mut file_options = options.clone();
+                        file_options.conflict = ConflictPolicy::Overwrite;
+                        file_options.download = None;
+                        file_options.resume = None;
+                        self.download(&source, &target, &file_options).await?;
+                        cp.completed_small_files.push(file.relative.clone());
+                        cp.completed_bytes = cp.completed_bytes.saturating_add(file.size);
+                        options.progress.store(cp.completed_bytes, Ordering::Relaxed);
+                        options.emit_checkpoint(TransferCheckpoint::DownloadDirectory(cp.clone()));
+                    }
+                }
+            }
+
+            // Large files always use byte-level resumable single-file downloads into staging.
+            for idx in 0..cp.large_files.len() {
+                if cp.large_files[idx].completed {
+                    continue;
+                }
+                options.check_cancelled()?;
+                let relative = cp.large_files[idx].relative.clone();
+                let large_size = cp.large_files[idx].source.size;
+                let source = format!("{}/{}", remote.trim_end_matches('/'), relative);
+                let target = staging_path.join(
+                    archive::validate_archive_entry_path(Path::new(&relative))
+                        .map_err(TransferError::Failed)?,
+                );
+                if let Some(p) = target.parent() {
+                    tokio::fs::create_dir_all(p)
+                        .await
+                        .map_err(|e| TransferError::failed("create local subfolder", e))?;
+                }
+                let file_progress = Arc::new(AtomicU64::new(0));
+                let pause_flag = options
+                    .resume
+                    .as_ref()
+                    .map(|r| Arc::clone(&r.pause))
+                    .unwrap_or_else(|| Arc::new(AtomicBool::new(false)));
+                let file_options = TransferCopy {
+                    progress: Arc::clone(&file_progress),
+                    cancel: options.cancel.clone(),
+                    conflict: ConflictPolicy::Overwrite,
+                    download: Some(DownloadControl {
+                        checkpoint: cp.large_files[idx].download.clone(),
+                        pause: pause_flag,
+                    }),
+                    resume: None,
+                    archive_mode: DirectoryArchiveMode::Never,
+                    mode_sink: None,
+                    max_sub_concurrency: 1,
+                };
+                match self.download(&source, &target, &file_options).await {
+                    Ok(_) => {
+                        cp.large_files[idx].completed = true;
+                        cp.large_files[idx].download = None;
+                        cp.completed_bytes = cp.completed_bytes.saturating_add(large_size);
+                        options.progress.store(cp.completed_bytes, Ordering::Relaxed);
+                        options.emit_checkpoint(TransferCheckpoint::DownloadDirectory(cp.clone()));
+                    }
+                    Err(TransferError::PausedDownload(file_cp)) => {
+                        cp.large_files[idx].download = Some(file_cp);
+                        return Err(TransferError::Cancelled);
+                    }
+                    Err(TransferError::InvalidCheckpoint) => {
+                        cp.large_files[idx].download = None;
+                        return Err(TransferError::InvalidCheckpoint);
+                    }
+                    Err(err) => return Err(err),
+                }
+            }
+            Ok(())
+        }
+        .await;
+
+        if let Err(err) = result {
+            if matches!(err, TransferError::Cancelled) && options.is_pause_requested() {
+                return Err(TransferError::Paused(TransferCheckpoint::DownloadDirectory(
+                    cp,
+                )));
+            }
+            if matches!(err, TransferError::Failed(_)) && options.resume.is_some() {
+                options.emit_checkpoint(TransferCheckpoint::DownloadDirectory(cp));
+                return Err(err);
+            }
+            let _ = tokio::fs::remove_dir_all(&staging_path).await;
+            return Err(err);
+        }
+
+        // Atomically commit the completed staging folder to destination.
+        for number in 0..=MAX_KEEP_BOTH_NAMES {
+            options.check_cancelled()?;
+            let target = if number == 0 {
+                destination.to_owned()
+            } else {
+                destination.with_file_name(copy_name(name, number, true))
+            };
+            match rename_directory_exclusive(&staging_path, &target) {
+                Ok(()) => return Ok(committed(target.display().to_string())),
+                Err(e) if e.kind() == ErrorKind::AlreadyExists => match options.conflict {
+                    ConflictPolicy::Overwrite => {
+                        if !tokio::fs::symlink_metadata(&target)
+                            .await
+                            .is_ok_and(|m| m.is_dir())
+                        {
+                            let _ = tokio::fs::remove_dir_all(&staging_path).await;
+                            return Err(TransferError::Failed(
+                                "cannot replace a non-directory with a folder".into(),
+                            ));
+                        }
+                        return replace_local_directory_path(&staging_path, &target);
+                    }
+                    ConflictPolicy::KeepBoth => continue,
+                    ConflictPolicy::Skip => {
+                        let _ = tokio::fs::remove_dir_all(&staging_path).await;
+                        return Ok(TransferOutcome::Skipped);
+                    }
+                    _ => {
+                        let _ = tokio::fs::remove_dir_all(&staging_path).await;
+                        return Err(TransferError::Conflict);
+                    }
+                },
+                Err(e) => {
+                    let _ = tokio::fs::remove_dir_all(&staging_path).await;
+                    return Err(TransferError::failed("commit download folder", e));
+                }
+            }
+        }
+        let _ = tokio::fs::remove_dir_all(&staging_path).await;
+        Err(TransferError::Conflict)
+    }
+
+    async fn scan_remote_directory(
+        &self,
+        remote: &str,
+        options: &TransferCopy,
+        caps: archive::RemoteArchiveCapabilities,
+    ) -> Result<(Vec<String>, Vec<archive::PlannedFile>), TransferError> {
+        if caps.has_find {
+            let cmd = archive::find_manifest_command(remote);
+            if let Ok(bytes) = self
+                .connection
+                .exec_raw_stdout_checked(&cmd, 64 * 1024 * 1024, &options.cancel)
+                .await
+                && let Ok(items) = archive::parse_remote_find_manifest(&bytes)
+            {
+                let mut dirs = Vec::new();
+                let mut files = Vec::new();
+                for item in items {
+                    match item {
+                        archive::RemoteManifestItem::Directory { relative } => dirs.push(relative),
+                        archive::RemoteManifestItem::File {
+                            relative,
+                            size,
+                            mtime_secs,
+                            mtime_nanos,
+                        } => files.push(archive::PlannedFile {
+                            relative,
+                            size,
+                            mtime_secs,
+                            mtime_nanos,
+                        }),
+                    }
+                }
+                dirs.sort();
+                return Ok((dirs, files));
+            }
+            options.check_cancelled()?;
+        }
+
+        // Fallback to SFTP recursive read_dir.
+        let mut pending = vec![(remote.to_owned(), String::new())];
+        let mut dirs = Vec::new();
         let mut files = Vec::new();
-        let mut size = 0u64;
-        while let Some((path, local)) = pending.pop() {
+        while let Some((path, rel_prefix)) = pending.pop() {
             let attrs = options
                 .until_cancelled(
                     "inspect remote folder",
@@ -467,16 +1231,22 @@ impl SftpBackend {
                     TransferError::Failed("invalid filename in remote folder".into())
                 })?;
                 let source = format!("{}/{component}", path.trim_end_matches('/'));
-                let target = local.join(component);
+                let relative = if rel_prefix.is_empty() {
+                    component.to_owned()
+                } else {
+                    format!("{rel_prefix}/{component}")
+                };
                 let attrs = child.metadata();
                 if attrs.file_type().is_dir() {
-                    tokio::fs::create_dir(&target)
-                        .await
-                        .map_err(|e| TransferError::failed("create local subfolder", e))?;
-                    pending.push((source, target));
+                    dirs.push(relative.clone());
+                    pending.push((source, relative));
                 } else if attrs.file_type().is_file() {
-                    size = size.saturating_add(attrs.size.unwrap_or(0));
-                    files.push((source, target));
+                    files.push(archive::PlannedFile {
+                        relative,
+                        size: attrs.size.unwrap_or(0),
+                        mtime_secs: attrs.mtime.unwrap_or(0) as i64,
+                        mtime_nanos: 0,
+                    });
                 } else {
                     return Err(TransferError::Failed(format!(
                         "folder download cannot include links or special files: {source}"
@@ -484,64 +1254,8 @@ impl SftpBackend {
                 }
             }
         }
-        total.store(size, Ordering::Relaxed);
-        let mut file_options = options.clone();
-        file_options.conflict = ConflictPolicy::Ask;
-        for (source, target) in files {
-            let attrs = options
-                .until_cancelled(
-                    "inspect remote file",
-                    self.session.symlink_metadata(&source),
-                )
-                .await?;
-            if !attrs.file_type().is_file() {
-                return Err(TransferError::Failed(format!(
-                    "remote file changed: {source}"
-                )));
-            }
-            match self.download(&source, &target, &file_options).await {
-                Err(TransferError::Conflict) => {
-                    return Err(TransferError::Failed(
-                        "duplicate filename in downloaded folder".into(),
-                    ));
-                }
-                result => {
-                    result?;
-                }
-            }
-        }
-        for number in 0..=MAX_KEEP_BOTH_NAMES {
-            options.check_cancelled()?;
-            let target = if number == 0 {
-                destination.to_owned()
-            } else {
-                destination.with_file_name(copy_name(name, number, true))
-            };
-            match rename_directory_exclusive(staging.path(), &target) {
-                Ok(()) => {
-                    let _ = staging.keep();
-                    return Ok(committed(target.display().to_string()));
-                }
-                Err(e) if e.kind() == ErrorKind::AlreadyExists => match options.conflict {
-                    ConflictPolicy::Overwrite => {
-                        if !tokio::fs::symlink_metadata(&target)
-                            .await
-                            .is_ok_and(|m| m.is_dir())
-                        {
-                            return Err(TransferError::Failed(
-                                "cannot replace a non-directory with a folder".into(),
-                            ));
-                        }
-                        return replace_local_directory(staging, &target);
-                    }
-                    ConflictPolicy::KeepBoth => continue,
-                    ConflictPolicy::Skip => return Ok(TransferOutcome::Skipped),
-                    _ => return Err(TransferError::Conflict),
-                },
-                Err(e) => return Err(TransferError::failed("commit download folder", e)),
-            }
-        }
-        Err(TransferError::Conflict)
+        dirs.sort();
+        Ok((dirs, files))
     }
 
     pub(crate) async fn upload_directory(
@@ -555,98 +1269,313 @@ impl SftpBackend {
         if name.is_empty() || name == "." || name == ".." || name.contains('\0') {
             return Err(TransferError::Failed("invalid remote folder name".into()));
         }
-        let Some((_, first_number)) = self
-            .directory_upload_target(destination, options, 0)
-            .await?
-        else {
-            return Ok(TransferOutcome::Skipped);
+        let resume_cp = options.resume.as_ref().and_then(|r| match &r.checkpoint {
+            Some(TransferCheckpoint::UploadDirectory(cp)) => Some(cp.clone()),
+            _ => None,
+        });
+        let first_number = if resume_cp.is_none() {
+            let Some((_, first)) = self
+                .directory_upload_target(destination, options, 0)
+                .await?
+            else {
+                return Ok(TransferOutcome::Skipped);
+            };
+            first
+        } else {
+            0
         };
-        let (entries, size) = collect_upload_directory(local, options).await?;
-        total.store(size, Ordering::Relaxed);
+
+        let (entries, _) = collect_upload_directory(local, options).await?;
+        let mut dirs = Vec::new();
+        let mut planned_files = Vec::new();
+        for entry in &entries {
+            if entry.directory {
+                dirs.push(entry.relative.clone());
+            } else if !archive::is_apple_double_path(&entry.relative) {
+                let meta = upload_source_metadata(&entry.local, options).await?;
+                let fp = FileFingerprint::from_std_metadata(&meta);
+                planned_files.push(archive::PlannedFile {
+                    relative: entry.relative.clone(),
+                    size: fp.size,
+                    mtime_secs: fp.mtime_secs,
+                    mtime_nanos: fp.mtime_nanos,
+                });
+            }
+        }
+        dirs.sort();
+
+        let plan = archive::plan_directory_transfer(&planned_files, options.archive_mode);
+        total.store(plan.total_bytes, Ordering::Relaxed);
 
         let prefix = &destination[..destination.len() - name.len()];
-        let staging = format!("{prefix}.pipit-{}.part", Uuid::new_v4());
-        options.check_cancelled()?;
-        self.session
-            .create_dir(&staging)
-            .await
-            .map_err(|error| TransferError::failed("create temporary remote folder", error))?;
-        let mut created = Vec::new();
-        let result = async {
-            for entry in entries {
+        let caps = if options.archive_mode != DirectoryArchiveMode::Never {
+            self.connection.probe_archive_capabilities().await
+        } else {
+            archive::RemoteArchiveCapabilities::unavailable()
+        };
+
+        let (staging, mut cp) = if let Some(saved) = resume_cp {
+            let exists = self
+                .session
+                .symlink_metadata(&saved.staging_path)
+                .await
+                .is_ok_and(|m| m.is_dir());
+            if !exists || saved.small_batch_plan_hash != plan.small_batch_plan_hash {
+                let _ = self
+                    .remove_remote_staging_fast(&saved.staging_path, caps.has_rm)
+                    .await;
+                return Err(TransferError::InvalidCheckpoint);
+            }
+            (saved.staging_path.clone(), saved)
+        } else {
+            let staging = format!("{prefix}.pipit-{}.part", Uuid::new_v4());
+            options.check_cancelled()?;
+            self.session
+                .create_dir(&staging)
+                .await
+                .map_err(|error| TransferError::failed("create temporary remote folder", error))?;
+            let cp = DirectoryTransferCheckpoint {
+                staging_path: staging.clone(),
+                total_bytes: plan.total_bytes,
+                completed_bytes: 0,
+                completed_small_batches: 0,
+                small_batch_plan_hash: plan.small_batch_plan_hash.clone(),
+                used_archive: false,
+                completed_small_files: Vec::new(),
+                large_files: plan
+                    .large_files
+                    .iter()
+                    .map(|f| LargeFileCheckpoint {
+                        relative: f.relative.clone(),
+                        source: FileFingerprint {
+                            size: f.size,
+                            mtime_secs: f.mtime_secs,
+                            mtime_nanos: f.mtime_nanos,
+                        },
+                        completed: false,
+                        upload_part: None,
+                        download: None,
+                    })
+                    .collect(),
+            };
+            (staging, cp)
+        };
+
+        options.progress.store(cp.completed_bytes, Ordering::Relaxed);
+
+        let use_archive_stream = plan.use_archive && caps.can_upload_archive();
+        if plan.use_archive && !caps.can_upload_archive() {
+            options.set_mode(TransferMode::ArchiveFallback);
+        } else if use_archive_stream {
+            options.set_mode(TransferMode::ArchiveStream);
+            cp.used_archive = true;
+        } else {
+            options.set_mode(TransferMode::Standard);
+        }
+
+        let result: Result<TransferOutcome<String>, TransferError> = async {
+            // Ensure remote subdirectories exist (for empty folders & large file targets).
+            for rel_dir in &dirs {
                 options.check_cancelled()?;
-                let remote = format!("{staging}/{}", entry.relative);
-                if entry.directory {
-                    self.session.create_dir(&remote).await.map_err(|error| {
-                        TransferError::failed(
-                            &format!("create remote folder {}", entry.relative),
+                let remote_dir = format!("{staging}/{rel_dir}");
+                match self.session.create_dir(&remote_dir).await {
+                    Ok(()) => {}
+                    Err(_) if self.session.symlink_metadata(&remote_dir).await.is_ok_and(|m| m.is_dir()) => {}
+                    Err(error) => {
+                        return Err(TransferError::failed(
+                            &format!("create remote folder {rel_dir}"),
                             error,
+                        ));
+                    }
+                }
+            }
+
+            if use_archive_stream {
+                let start_batch = cp.completed_small_batches as usize;
+                for (batch_idx, batch) in plan.small_batches.iter().enumerate().skip(start_batch) {
+                    options.check_cancelled()?;
+                    let codec = plan.should_compress_batch(batch, caps.compression);
+                    let cmd = archive::extract_command(&staging, codec);
+                    let (tx, rx) = tokio::sync::mpsc::channel(16);
+                    let cancel_flag = Arc::new(AtomicBool::new(false));
+                    let cancel_flag_enc = Arc::clone(&cancel_flag);
+                    let cancel_watch = options.cancel.clone();
+                    let cancel_flag_watch = Arc::clone(&cancel_flag);
+                    let watcher = tokio::spawn(async move {
+                        cancel_watch.cancelled().await;
+                        cancel_flag_watch.store(true, Ordering::Release);
+                    });
+
+                    let local_root = local.to_path_buf();
+                    let batch_files = batch.files.clone();
+                    let progress_arc = Arc::clone(&options.progress);
+                    let enc_task = tokio::task::spawn_blocking(move || {
+                        archive::encode_tar_batch_blocking(
+                            &local_root,
+                            &batch_files,
+                            codec,
+                            archive::ChannelSyncWriter::new(tx, cancel_flag_enc.clone()),
+                            &progress_arc,
+                            &cancel_flag_enc,
                         )
+                    });
+                    let exec_res = self
+                        .connection
+                        .exec_stream_upload(&cmd, rx, &options.cancel)
+                        .await;
+                    let enc_res = enc_task.await;
+                    watcher.abort();
+                    exec_res.map_err(|e| {
+                        if options.cancel.is_cancelled() {
+                            TransferError::Cancelled
+                        } else {
+                            TransferError::Failed(e.to_string())
+                        }
                     })?;
-                    created.push((remote, true));
+                    match enc_res {
+                        Ok(Ok(())) => {}
+                        Ok(Err(e)) => {
+                            return Err(if options.cancel.is_cancelled() {
+                                TransferError::Cancelled
+                            } else {
+                                TransferError::failed("encode upload archive batch", e)
+                            });
+                        }
+                        Err(e) => {
+                            return Err(TransferError::failed("archive encoder task failed", e));
+                        }
+                    }
+                    cp.completed_small_batches = (batch_idx + 1) as u32;
+                    cp.completed_bytes = cp.completed_bytes.saturating_add(batch.total_bytes);
+                    options.progress.store(cp.completed_bytes, Ordering::Relaxed);
+                    options.emit_checkpoint(TransferCheckpoint::UploadDirectory(cp.clone()));
+                }
+            } else {
+                // Pure SFTP fallback path: bounded sub-concurrency and no per-file sync_all.
+                let done_set: std::collections::HashSet<String> =
+                    cp.completed_small_files.iter().cloned().collect();
+                let pending_small: Vec<archive::PlannedFile> = plan
+                    .small_batches
+                    .iter()
+                    .flat_map(|b| b.files.iter().cloned())
+                    .filter(|f| !done_set.contains(&f.relative))
+                    .collect();
+                let sub_conc = options.max_sub_concurrency.clamp(1, 4);
+                let mut uploads = stream::iter(pending_small.into_iter().map(|file| {
+                    let local_file = local.join(&file.relative);
+                    let remote_file = format!("{staging}/{}", file.relative);
+                    let file_opts = options.clone();
+                    async move {
+                        let fp = FileFingerprint {
+                            size: file.size,
+                            mtime_secs: file.mtime_secs,
+                            mtime_nanos: file.mtime_nanos,
+                        };
+                        self.upload_file_into_staging(
+                            &local_file,
+                            &remote_file,
+                            &file_opts,
+                            fp,
+                            None,
+                            false,
+                        )
+                        .await?;
+                        Ok::<archive::PlannedFile, TransferError>(file)
+                    }
+                }))
+                .buffer_unordered(sub_conc);
+
+                while let Some(res) = uploads.next().await {
+                    let file = res?;
+                    cp.completed_small_files.push(file.relative);
+                    cp.completed_bytes = cp.completed_bytes.saturating_add(file.size);
+                    options.emit_checkpoint(TransferCheckpoint::UploadDirectory(cp.clone()));
+                }
+            }
+
+            // Large files always support byte-level resume inside the shared staging folder.
+            for idx in 0..cp.large_files.len() {
+                if cp.large_files[idx].completed {
                     continue;
                 }
-
-                let metadata = upload_source_metadata(&entry.local, options).await?;
-                if !metadata.is_file() {
-                    return Err(TransferError::Failed(format!(
-                        "the local file changed: {}",
-                        entry.local.display()
-                    )));
+                options.check_cancelled()?;
+                let relative = cp.large_files[idx].relative.clone();
+                let expected_source = cp.large_files[idx].source;
+                let existing = cp.large_files[idx].upload_part.clone();
+                let local_file = local.join(&relative);
+                let remote_file = format!("{staging}/{relative}");
+                let meta = upload_source_metadata(&local_file, options).await?;
+                let fp = FileFingerprint::from_std_metadata(&meta);
+                if fp != expected_source {
+                    return Err(TransferError::InvalidCheckpoint);
                 }
-                let mut local = options
-                    .until_cancelled("open local source", tokio::fs::File::open(&entry.local))
-                    .await?;
-                let mut attributes = FileAttributes::empty();
-                attributes.permissions = Some(0o600);
-                let mut file = self
-                    .session
-                    .open_with_flags_and_attributes(
-                        &remote,
-                        OpenFlags::WRITE | OpenFlags::CREATE | OpenFlags::EXCLUDE,
-                        attributes,
+                let part = self
+                    .upload_file_into_staging(
+                        &local_file,
+                        &remote_file,
+                        options,
+                        fp,
+                        existing.as_deref(),
+                        true,
                     )
-                    .await
-                    .map_err(|error| {
-                        TransferError::failed(
-                            &format!("create remote file {}", entry.relative),
-                            error,
-                        )
-                    })?;
-                created.push((remote, false));
-                let write = async {
-                    options.copy(&mut local, &mut file).await?;
-                    options
-                        .until_cancelled("sync remote file", file.sync_all())
-                        .await
+                    .await;
+                match part {
+                    Ok(_) => {
+                        cp.large_files[idx].completed = true;
+                        cp.large_files[idx].upload_part = Some(remote_file);
+                        cp.completed_bytes = cp.completed_bytes.saturating_add(fp.size);
+                        options.progress.store(cp.completed_bytes, Ordering::Relaxed);
+                        options.emit_checkpoint(TransferCheckpoint::UploadDirectory(cp.clone()));
+                    }
+                    Err(TransferError::Cancelled) if options.is_pause_requested() => {
+                        cp.large_files[idx].upload_part = Some(remote_file);
+                        return Err(TransferError::Cancelled);
+                    }
+                    Err(err) => {
+                        cp.large_files[idx].upload_part = Some(remote_file);
+                        return Err(err);
+                    }
                 }
-                .await;
-                let close = file.close().await;
-                write?;
-                close.map_err(|error| TransferError::failed("close remote file", error))?;
             }
+
             self.publish_upload_directory(&staging, destination, options, first_number)
                 .await
         }
         .await;
+
         if matches!(result, Ok(TransferOutcome::Committed { .. })) {
             return result;
         }
-
-        let mut cleanup_error = None;
-        for (path, directory) in created.into_iter().rev().chain([(staging.clone(), true)]) {
-            let cleanup = if directory {
-                self.session.remove_dir(path).await
-            } else {
-                self.session.remove_file(path).await
-            };
-            if let Err(error) = cleanup
-                && !remote_missing(&error)
-            {
-                cleanup_error.get_or_insert(error);
-            }
+        if matches!(result, Err(TransferError::Cancelled)) && options.is_pause_requested() {
+            return Err(TransferError::Paused(TransferCheckpoint::UploadDirectory(cp)));
         }
+        if matches!(result, Err(TransferError::Failed(_))) && options.resume.is_some() {
+            options.emit_checkpoint(TransferCheckpoint::UploadDirectory(cp));
+            return result;
+        }
+
+        let cleanup_error = self
+            .remove_remote_staging_fast(&staging, caps.has_rm)
+            .await
+            .err();
         finish_cleanup(result, staging, cleanup_error)
+    }
+
+    async fn remove_remote_staging_fast(
+        &self,
+        staging: &str,
+        has_rm: bool,
+    ) -> Result<(), TransferError> {
+        if has_rm
+            && self
+                .connection
+                .exec_status(&archive::rm_rf_command(staging), Duration::from_secs(30))
+                .await
+                .is_ok()
+        {
+            return Ok(());
+        }
+        self.remove_previous_directory(staging).await
     }
 
     async fn directory_upload_target(
@@ -861,6 +1790,10 @@ impl SftpBackend {
                 _ => ConflictPolicy::Overwrite,
             },
             download: None,
+            resume: None,
+            archive_mode: DirectoryArchiveMode::Never,
+            mode_sink: None,
+            max_sub_concurrency: 1,
         };
         let (result, revision) = self
             .write_remote(&mut text.as_bytes(), path, &options, Some(policy))
@@ -1559,39 +2492,42 @@ fn replace_local_directory(
     staging: tempfile::TempDir,
     target: &Path,
 ) -> Result<TransferOutcome<String>, TransferError> {
+    let outcome = replace_local_directory_path(staging.path(), target);
+    let _ = staging.keep();
+    outcome
+}
+
+fn replace_local_directory_path(
+    staging: &Path,
+    target: &Path,
+) -> Result<TransferOutcome<String>, TransferError> {
     #[cfg(any(target_vendor = "apple", target_os = "linux", target_os = "android"))]
     {
         use rustix::fs::{CWD, RenameFlags, renameat_with};
-        renameat_with(CWD, staging.path(), CWD, target, RenameFlags::EXCHANGE)
+        renameat_with(CWD, staging, CWD, target, RenameFlags::EXCHANGE)
             .map_err(|e| TransferError::failed("exchange local directories", e))?;
+        let cleanup_warning = std::fs::remove_dir_all(staging)
+            .err()
+            .map(|e| format!("previous folder at {}: {e}", staging.display()));
+        Ok(TransferOutcome::Committed {
+            destination: target.display().to_string(),
+            cleanup_warning,
+        })
     }
     #[cfg(not(any(target_vendor = "apple", target_os = "linux", target_os = "android")))]
     {
-        let backup = staging.path().with_extension("previous");
+        let backup = staging.with_extension("previous");
         rename_directory_exclusive(target, &backup)
             .map_err(|e| TransferError::failed("stage previous folder", e))?;
-        if let Err(e) = rename_directory_exclusive(staging.path(), target) {
+        if let Err(e) = rename_directory_exclusive(staging, target) {
             rename_directory_exclusive(&backup, target).map_err(|err| {
                 TransferError::failed(&format!("original at {}", backup.display()), err)
             })?;
             return Err(TransferError::failed("publish local folder", e));
         }
-        let _ = staging.keep();
         let cleanup_warning = std::fs::remove_dir_all(&backup)
             .err()
             .map(|e| format!("previous folder at {}: {e}", backup.display()));
-        return Ok(TransferOutcome::Committed {
-            destination: target.display().to_string(),
-            cleanup_warning,
-        });
-    }
-    #[cfg(any(target_vendor = "apple", target_os = "linux", target_os = "android"))]
-    {
-        let previous = staging.path().display().to_string();
-        let cleanup_warning = staging
-            .close()
-            .err()
-            .map(|e| format!("previous folder at {previous}: {e}"));
         Ok(TransferOutcome::Committed {
             destination: target.display().to_string(),
             cleanup_warning,
@@ -1728,6 +2664,10 @@ mod tests {
             cancel: CancellationToken::new(),
             conflict,
             download: None,
+            resume: None,
+            archive_mode: DirectoryArchiveMode::Never,
+            mode_sink: None,
+            max_sub_concurrency: 1,
         }
     }
 

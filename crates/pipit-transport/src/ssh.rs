@@ -79,6 +79,7 @@ pub struct SshConnectionHandle {
     jump_connections: Vec<SshConnectionHandle>,
     x11: X11State,
     remote_forwards: RemoteForwardState,
+    archive_caps: Arc<tokio::sync::OnceCell<crate::sftp::archive::RemoteArchiveCapabilities>>,
 }
 
 /// Derive the OpenSSH public representation without sending the private credential.
@@ -135,6 +136,7 @@ impl SshConnectionHandle {
             jump_connections: Vec::new(),
             x11,
             remote_forwards,
+            archive_caps: Arc::new(tokio::sync::OnceCell::new()),
         }
     }
 
@@ -230,6 +232,315 @@ impl SshConnectionHandle {
     /// Execute a single non-PTY command over a multiplexed SSH channel and return its stdout.
     pub async fn exec_stdout(&self, command: &str) -> CoreResult<String> {
         self.exec_stdout_capped(command, 16 * 1024 * 1024).await
+    }
+
+    /// Open a multiplexed SSH exec channel for streaming stdin/stdout/stderr operations.
+    pub async fn open_exec_channel(&self, command: &str) -> CoreResult<russh::Channel<client::Msg>> {
+        let channel = tokio::time::timeout(
+            Duration::from_secs(15),
+            self.open_session_channel(),
+        )
+        .await
+        .map_err(|_| CoreError::Transport("SSH exec channel open timed out".into()))??;
+        tokio::time::timeout(Duration::from_secs(15), channel.exec(true, command))
+            .await
+            .map_err(|_| CoreError::Transport("SSH exec request timed out".into()))?
+            .map_err(|e| CoreError::Transport(format!("SSH exec failed: {e}")))?;
+        Ok(channel)
+    }
+
+    /// Probe and cache remote streaming tar archive capabilities once per SSH session.
+    pub async fn probe_archive_capabilities(&self) -> crate::sftp::archive::RemoteArchiveCapabilities {
+        use crate::sftp::archive::RemoteArchiveCapabilities;
+        *self
+            .archive_caps
+            .get_or_init(|| async {
+                let probe = tokio::time::timeout(
+                    Duration::from_secs(6),
+                    self.exec_stdout_capped(RemoteArchiveCapabilities::probe_command(), 16 * 1024),
+                )
+                .await;
+                match probe {
+                    Ok(Ok(stdout)) => RemoteArchiveCapabilities::parse_probe_output(&stdout),
+                    Ok(Err(error)) => {
+                        tracing::debug!("remote archive capability probe unavailable: {error}");
+                        RemoteArchiveCapabilities::unavailable()
+                    }
+                    Err(_) => {
+                        tracing::debug!("remote archive capability probe timed out");
+                        RemoteArchiveCapabilities::unavailable()
+                    }
+                }
+            })
+            .await
+    }
+
+    /// Execute a command and collect raw stdout bytes (up to `max_bytes`) with exit status check.
+    pub async fn exec_raw_stdout_checked(
+        &self,
+        command: &str,
+        max_bytes: usize,
+        cancel: &CancellationToken,
+    ) -> CoreResult<Vec<u8>> {
+        let mut channel = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => return Err(CoreError::Transport("transfer cancelled".into())),
+            ch = self.open_exec_channel(command) => ch?,
+        };
+        let mut buf = Vec::new();
+        let mut stderr = Vec::new();
+        let mut exit_status: Option<u32> = None;
+        loop {
+            let msg = tokio::select! {
+                biased;
+                _ = cancel.cancelled() => {
+                    let _ = channel.close().await;
+                    return Err(CoreError::Transport("transfer cancelled".into()));
+                }
+                msg = channel.wait() => msg,
+            };
+            let Some(msg) = msg else { break };
+            match msg {
+                ChannelMsg::Data { data } => {
+                    if buf.len().saturating_add(data.len()) > max_bytes {
+                        let _ = channel.close().await;
+                        return Err(CoreError::Transport(
+                            "SSH command output exceeded the expected size".into(),
+                        ));
+                    }
+                    buf.extend_from_slice(&data);
+                }
+                ChannelMsg::ExtendedData { data, .. } => {
+                    if stderr.len() < 4096 {
+                        let take = (4096 - stderr.len()).min(data.len());
+                        stderr.extend_from_slice(&data[..take]);
+                    }
+                }
+                ChannelMsg::ExitStatus { exit_status: code } => exit_status = Some(code),
+                ChannelMsg::Close => break,
+                _ => {}
+            }
+        }
+        if exit_status.unwrap_or(0) != 0 {
+            let err_msg = String::from_utf8_lossy(&stderr).trim().to_owned();
+            return Err(CoreError::Transport(format!(
+                "remote command exited with {}: {}",
+                exit_status.unwrap_or(1),
+                err_msg
+            )));
+        }
+        Ok(buf)
+    }
+
+    /// Execute a remote command that is expected to exit cleanly with status 0 (e.g. `rm -rf`).
+    pub async fn exec_status(
+        &self,
+        command: &str,
+        timeout: Duration,
+    ) -> CoreResult<()> {
+        let mut channel = tokio::time::timeout(timeout, self.open_exec_channel(command))
+            .await
+            .map_err(|_| CoreError::Transport("SSH exec timed out".into()))??;
+        let mut exit_status: Option<u32> = None;
+        let mut stderr = Vec::new();
+        let waited = tokio::time::timeout(timeout, async {
+            while let Some(msg) = channel.wait().await {
+                match msg {
+                    ChannelMsg::ExitStatus { exit_status: code } => exit_status = Some(code),
+                    ChannelMsg::ExtendedData { data, .. } => {
+                        if stderr.len() < 1024 {
+                            let take = (1024 - stderr.len()).min(data.len());
+                            stderr.extend_from_slice(&data[..take]);
+                        }
+                    }
+                    ChannelMsg::Close => break,
+                    _ => {}
+                }
+            }
+        })
+        .await;
+        if waited.is_err() {
+            let _ = channel.close().await;
+            return Err(CoreError::Transport("remote command timed out".into()));
+        }
+        match exit_status {
+            Some(0) | None => Ok(()),
+            Some(code) => Err(CoreError::Transport(format!(
+                "remote command failed ({code}): {}",
+                String::from_utf8_lossy(&stderr).trim()
+            ))),
+        }
+    }
+
+    /// Streams archive bytes from `rx` into a remote `tar -xf -` exec channel concurrently with
+    /// reading combined stdout/stderr so the SSH channel never deadlocks. Returns `Ok(())` only
+    /// when `EXTRACT_OK_SENTINEL` is observed on the remote output stream.
+    pub async fn exec_stream_upload(
+        &self,
+        command: &str,
+        mut rx: tokio::sync::mpsc::Receiver<Vec<u8>>,
+        cancel: &CancellationToken,
+    ) -> CoreResult<()> {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let channel = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => return Err(CoreError::Transport("transfer cancelled".into())),
+            ch = self.open_exec_channel(command) => ch?,
+        };
+        let (mut reader, mut writer) = tokio::io::split(channel.into_stream());
+        let cancel_read = cancel.clone();
+        let read_task = tokio::spawn(async move {
+            let mut out = Vec::new();
+            let mut buf = [0u8; 4096];
+            loop {
+                let read = tokio::select! {
+                    biased;
+                    _ = cancel_read.cancelled() => return Err(CoreError::Transport("transfer cancelled".into())),
+                    r = reader.read(&mut buf) => r,
+                };
+                match read {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        if out.len() < 16 * 1024 {
+                            let take = (16 * 1024 - out.len()).min(n);
+                            out.extend_from_slice(&buf[..take]);
+                        } else {
+                            // Keep tail window so the final OK sentinel is never truncated.
+                            let keep = 8 * 1024;
+                            let start = out.len().saturating_sub(keep);
+                            out.drain(..start);
+                            let take = (8 * 1024).min(n);
+                            out.extend_from_slice(&buf[..take]);
+                        }
+                    }
+                    Err(error) => {
+                        return Err(CoreError::Transport(format!(
+                            "remote archive output read failed: {error}"
+                        )));
+                    }
+                }
+            }
+            Ok(String::from_utf8_lossy(&out).into_owned())
+        });
+
+        let mut write_error: Option<CoreError> = None;
+        while let Some(chunk) = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => {
+                write_error = Some(CoreError::Transport("transfer cancelled".into()));
+                None
+            }
+            chunk = rx.recv() => chunk,
+        } {
+            let written = tokio::select! {
+                biased;
+                _ = cancel.cancelled() => Err(std::io::Error::new(std::io::ErrorKind::Interrupted, "transfer cancelled")),
+                w = writer.write_all(&chunk) => w,
+            };
+            if let Err(error) = written {
+                write_error = Some(CoreError::Transport(format!(
+                    "remote archive write failed: {error}"
+                )));
+                break;
+            }
+        }
+        let _ = writer.shutdown().await;
+        drop(writer);
+        let output = read_task
+            .await
+            .map_err(|e| CoreError::Transport(format!("archive reader task failed: {e}")))??;
+        if let Some(error) = write_error {
+            return Err(error);
+        }
+        if !output.contains(crate::sftp::archive::EXTRACT_OK_SENTINEL) {
+            let detail = output.trim();
+            return Err(CoreError::Transport(if detail.is_empty() {
+                "remote tar extraction exited without confirmation".into()
+            } else {
+                format!("remote tar extraction failed: {detail}")
+            }));
+        }
+        Ok(())
+    }
+
+    /// Sends a file list over stdin to a remote `tar -cf - -T -` exec channel and streams
+    /// stdout chunks into `tx`, verifying the remote exit status is 0.
+    pub async fn exec_stream_download(
+        &self,
+        command: &str,
+        stdin_payload: Vec<u8>,
+        tx: tokio::sync::mpsc::Sender<Vec<u8>>,
+        cancel: &CancellationToken,
+    ) -> CoreResult<()> {
+        let mut channel = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => return Err(CoreError::Transport("transfer cancelled".into())),
+            ch = self.open_exec_channel(command) => ch?,
+        };
+        let send_res = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => return Err(CoreError::Transport("transfer cancelled".into())),
+            r = async {
+                channel.data(stdin_payload.as_slice()).await?;
+                channel.eof().await
+            } => r,
+        };
+        if let Err(error) = send_res {
+            let _ = channel.close().await;
+            return Err(CoreError::Transport(format!(
+                "send remote archive file list failed: {error}"
+            )));
+        }
+
+        let mut exit_status: Option<u32> = None;
+        let mut stderr = Vec::new();
+        loop {
+            let msg = tokio::select! {
+                biased;
+                _ = cancel.cancelled() => {
+                    let _ = channel.close().await;
+                    return Err(CoreError::Transport("transfer cancelled".into()));
+                }
+                msg = channel.wait() => msg,
+            };
+            let Some(msg) = msg else { break };
+            match msg {
+                ChannelMsg::Data { data } => {
+                    let chunk = data.to_vec();
+                    let sent = tokio::select! {
+                        biased;
+                        _ = cancel.cancelled() => {
+                            let _ = channel.close().await;
+                            return Err(CoreError::Transport("transfer cancelled".into()));
+                        }
+                        s = tx.send(chunk) => s,
+                    };
+                    if sent.is_err() {
+                        let _ = channel.close().await;
+                        return Err(CoreError::Transport("local archive decoder stopped".into()));
+                    }
+                }
+                ChannelMsg::ExtendedData { data, .. } => {
+                    if stderr.len() < 4096 {
+                        let take = (4096 - stderr.len()).min(data.len());
+                        stderr.extend_from_slice(&data[..take]);
+                    }
+                }
+                ChannelMsg::ExitStatus { exit_status: code } => exit_status = Some(code),
+                ChannelMsg::Close => break,
+                _ => {}
+            }
+        }
+        drop(tx);
+        if exit_status.unwrap_or(0) != 0 {
+            let detail = String::from_utf8_lossy(&stderr).trim().to_owned();
+            return Err(CoreError::Transport(format!(
+                "remote tar creation exited with {}: {}",
+                exit_status.unwrap_or(1),
+                detail
+            )));
+        }
+        Ok(())
     }
 
     pub async fn exec_stdout_capped(&self, command: &str, max_bytes: usize) -> CoreResult<String> {
@@ -1463,6 +1774,8 @@ mod tests {
         sftp_enabled: Arc<AtomicBool>,
         #[cfg(any(target_os = "macos", target_os = "windows"))]
         sftp_stalled: Arc<AtomicBool>,
+        #[cfg(target_os = "macos")]
+        real_exec_enabled: Arc<AtomicBool>,
         #[cfg(any(target_os = "macos", target_os = "windows"))]
         sftp_exec_enabled: Arc<AtomicBool>,
         #[cfg(any(target_os = "macos", target_os = "windows"))]
@@ -1733,6 +2046,107 @@ mod tests {
                 external_sftp::run_scp_fixture(ssh_channel, session.handle(), _data).await;
                 return Ok(());
             }
+            #[cfg(target_os = "macos")]
+            if self.state.real_exec_enabled.load(Ordering::Relaxed)
+                && _data != SFTP_SERVER_COMMAND.as_bytes()
+            {
+                use tokio::io::{AsyncReadExt, AsyncWriteExt};
+                let cmd = String::from_utf8_lossy(_data).into_owned();
+                let mut ssh_channel = self.subsystem_channels.remove(&channel).unwrap();
+                self.forwarded_channels.insert(channel);
+                let handle = session.handle();
+                session.channel_success(channel)?;
+                tokio::spawn(async move {
+                    let mut child = match tokio::process::Command::new("/bin/sh")
+                        .arg("-c")
+                        .arg(&cmd)
+                        .stdin(std::process::Stdio::piped())
+                        .stdout(std::process::Stdio::piped())
+                        .stderr(std::process::Stdio::piped())
+                        .spawn()
+                    {
+                        Ok(c) => c,
+                        Err(e) => {
+                            let _ = handle.extended_data(channel, 1, e.to_string().as_bytes().into()).await;
+                            let _ = handle.exit_status_request(channel, 127).await;
+                            let _ = handle.close(channel).await;
+                            return;
+                        }
+                    };
+                    let mut stdin = child.stdin.take();
+                    let mut stdout = child.stdout.take().unwrap();
+                    let mut stderr = child.stderr.take().unwrap();
+                    let handle_out = handle.clone();
+                    let out_task = tokio::spawn(async move {
+                        let mut buf = [0u8; 32 * 1024];
+                        loop {
+                            match stdout.read(&mut buf).await {
+                                Ok(0) | Err(_) => break,
+                                Ok(n) => {
+                                    if handle_out.data(channel, buf[..n].into()).await.is_err() {
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                    });
+                    let handle_err = handle.clone();
+                    let err_task = tokio::spawn(async move {
+                        let mut buf = [0u8; 4096];
+                        loop {
+                            match stderr.read(&mut buf).await {
+                                Ok(0) | Err(_) => break,
+                                Ok(n) => {
+                                    if handle_err.extended_data(channel, 1, buf[..n].into()).await.is_err() {
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                    });
+                    loop {
+                        tokio::select! {
+                            msg = ssh_channel.wait() => {
+                                match msg {
+                                    Some(ChannelMsg::Data { data }) => {
+                                        if let Some(si) = &mut stdin {
+                                            if si.write_all(&data).await.is_err() {
+                                                stdin = None;
+                                            }
+                                        }
+                                    }
+                                    Some(ChannelMsg::Eof) => {
+                                        drop(stdin.take());
+                                    }
+                                    Some(ChannelMsg::Close) | None => {
+                                        drop(stdin.take());
+                                        break;
+                                    }
+                                    Some(_) => {}
+                                }
+                            }
+                            status = child.wait() => {
+                                drop(stdin.take());
+                                let code = status.ok().and_then(|s| s.code()).unwrap_or(1) as u32;
+                                let _ = out_task.await;
+                                let _ = err_task.await;
+                                let _ = handle.exit_status_request(channel, code).await;
+                                let _ = handle.eof(channel).await;
+                                let _ = handle.close(channel).await;
+                                return;
+                            }
+                        }
+                    }
+                    drop(stdin);
+                    let status = child.wait().await.ok().and_then(|s| s.code()).unwrap_or(1) as u32;
+                    let _ = out_task.await;
+                    let _ = err_task.await;
+                    let _ = handle.exit_status_request(channel, status).await;
+                    let _ = handle.eof(channel).await;
+                    let _ = handle.close(channel).await;
+                });
+                return Ok(());
+            }
             #[cfg(any(target_os = "macos", target_os = "windows"))]
             if self.state.sftp_exec_enabled.load(Ordering::Relaxed)
                 && _data == SFTP_SERVER_COMMAND.as_bytes()
@@ -1853,6 +2267,8 @@ mod tests {
             sftp_enabled: Arc::new(AtomicBool::new(false)),
             #[cfg(any(target_os = "macos", target_os = "windows"))]
             sftp_stalled: Arc::new(AtomicBool::new(false)),
+            #[cfg(target_os = "macos")]
+            real_exec_enabled: Arc::new(AtomicBool::new(false)),
             #[cfg(any(target_os = "macos", target_os = "windows"))]
             sftp_exec_enabled: Arc::new(AtomicBool::new(false)),
             #[cfg(any(target_os = "macos", target_os = "windows"))]
@@ -2554,12 +2970,11 @@ mod tests {
         );
         assert_eq!(std::fs::read(received.join("root.txt")).unwrap(), b"second");
         let service = crate::SftpService::from_ssh(&connection).await.unwrap();
-        let overwrite = crate::sftp::TransferCopy {
-            progress: Default::default(),
-            cancel: Default::default(),
-            conflict: ConflictPolicy::Overwrite,
-            download: None,
-        };
+        let overwrite = crate::sftp::TransferCopy::new(
+            Default::default(),
+            Default::default(),
+            ConflictPolicy::Overwrite,
+        );
         let total = std::sync::atomic::AtomicU64::new(0);
         let existing_path = existing.to_str().unwrap().replace('\\', "/");
         service
@@ -2647,12 +3062,11 @@ mod tests {
             std::os::unix::fs::symlink(&dest, copied.join("link")).unwrap();
             let service = crate::SftpService::from_ssh(&connection).await.unwrap();
             let rejected = temp.path().join("rejected");
-            let copy = crate::sftp::TransferCopy {
-                progress: Default::default(),
-                cancel: Default::default(),
-                conflict: ConflictPolicy::Ask,
-                download: None,
-            };
+            let copy = crate::sftp::TransferCopy::new(
+                Default::default(),
+                Default::default(),
+                ConflictPolicy::Ask,
+            );
             assert!(
                 service
                     .download_directory(
@@ -3086,5 +3500,258 @@ mod tests {
         assert!(collected.contains("EARLY_BANNER"));
         assert!(collected.contains("MOCK_SSH_READY"));
         assert_eq!(srv_state.shell_requests.load(Ordering::SeqCst), 1);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn single_file_upload_resumes_and_invalidates_and_cancels_cleanly() {
+        use crate::{
+            ConflictPolicy, FileFingerprint, SftpService, TransferCheckpoint, TransferCopy,
+            TransferError, TransferOutcome, UploadFileCheckpoint,
+        };
+
+        let (port, server) = spawn_mock_server(None).await;
+        server.sftp_enabled.store(true, Ordering::Relaxed);
+        let transport = SshTransport::connect(
+            handshake_options(
+                password_target(port, "secret-pass"),
+                Arc::new(MemoryHostKeyStore::default()),
+                Arc::new(|_| Box::pin(async { HostKeyDecision::TrustOnce })),
+            ),
+            &TokioHandle::current(),
+        )
+        .await
+        .unwrap();
+        let connection = transport.connection_handle();
+        let service = SftpService::from_ssh(&connection).await.unwrap();
+
+        let temp = tempfile::tempdir().unwrap();
+        let src = temp.path().join("big_upload.bin");
+        let payload: Vec<u8> = (0..(256 * 1024)).map(|i| (i % 251) as u8).collect();
+        std::fs::write(&src, &payload).unwrap();
+        let fp = FileFingerprint::from_std_metadata(&std::fs::metadata(&src).unwrap());
+
+        let remote_dir = temp.path().join("remote");
+        std::fs::create_dir_all(&remote_dir).unwrap();
+        let remote_dest = remote_dir.join("big_upload.bin");
+        let remote_part = remote_dir.join(".pipit-resume-test.part");
+
+        // Seed a partial remote .part file matching the first 96 KiB.
+        let prefix = 96 * 1024;
+        std::fs::write(&remote_part, &payload[..prefix]).unwrap();
+
+        let mut opts = TransferCopy::new(
+            Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            CancellationToken::new(),
+            ConflictPolicy::Ask,
+        );
+        opts.resume = Some(crate::sftp::ResumeControl {
+            checkpoint: Some(TransferCheckpoint::UploadFile(UploadFileCheckpoint {
+                remote_part: remote_part.to_str().unwrap().to_owned(),
+                source: fp,
+                offset: prefix as u64,
+            })),
+            pause: Arc::new(AtomicBool::new(false)),
+            on_checkpoint: None,
+        });
+
+        let outcome = service
+            .upload(&src, remote_dest.to_str().unwrap(), &opts)
+            .await
+            .unwrap();
+        assert!(matches!(outcome, TransferOutcome::Committed { .. }));
+        assert_eq!(std::fs::read(&remote_dest).unwrap(), payload);
+        assert!(!remote_part.exists());
+
+        // Modified source must return InvalidCheckpoint and remove stale .part.
+        let stale_part = remote_dir.join(".pipit-stale.part");
+        std::fs::write(&stale_part, &payload[..4096]).unwrap();
+        let mut stale_fp = fp;
+        stale_fp.size += 1;
+        let mut stale_opts = TransferCopy::new(
+            Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            CancellationToken::new(),
+            ConflictPolicy::Overwrite,
+        );
+        stale_opts.resume = Some(crate::sftp::ResumeControl {
+            checkpoint: Some(TransferCheckpoint::UploadFile(UploadFileCheckpoint {
+                remote_part: stale_part.to_str().unwrap().to_owned(),
+                source: stale_fp,
+                offset: 4096,
+            })),
+            pause: Arc::new(AtomicBool::new(false)),
+            on_checkpoint: None,
+        });
+        let err = service
+            .upload(&src, remote_dest.to_str().unwrap(), &stale_opts)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, TransferError::InvalidCheckpoint));
+        assert!(!stale_part.exists());
+
+        // Explicit cancel must clean up its temporary .part file.
+        let cancelled = CancellationToken::new();
+        cancelled.cancel();
+        let cancel_opts = TransferCopy::new(
+            Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            cancelled,
+            ConflictPolicy::Ask,
+        );
+        let cancel_dest = remote_dir.join("cancelled.bin");
+        let err = service
+            .upload(&src, cancel_dest.to_str().unwrap(), &cancel_opts)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, TransferError::Cancelled));
+        assert!(!cancel_dest.exists());
+        assert!(
+            !std::fs::read_dir(&remote_dir).unwrap().any(|e| e
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .ends_with(".part"))
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn folder_streaming_archive_upload_download_and_sftp_fallback() {
+        use crate::{
+            ConflictPolicy, SftpService, TransferCopy, TransferMode, TransferOutcome,
+        };
+        use pipit_core::DirectoryArchiveMode;
+
+        // Build a fixture folder with 25 small files + 1 large file (>2 MiB) + 1 empty dir.
+        let temp = tempfile::tempdir().unwrap();
+        let src_dir = temp.path().join("src_tree");
+        std::fs::create_dir_all(src_dir.join("sub/empty")).unwrap();
+        for i in 0..25 {
+            std::fs::write(
+                src_dir.join(format!("sub/small_{i:02}.txt")),
+                format!("payload-{i}-hello-streaming-tar"),
+            )
+            .unwrap();
+        }
+        let large_bytes: Vec<u8> = (0..(2 * 1024 * 1024 + 4096))
+            .map(|i| (i % 199) as u8)
+            .collect();
+        std::fs::write(src_dir.join("big.bin"), &large_bytes).unwrap();
+        // macOS AppleDouble sidecar should be skipped during archive upload.
+        std::fs::write(src_dir.join("sub/._small_00.txt"), b"appledouble").unwrap();
+
+        // 1. Streaming archive mode over SSH exec (tar + auto compression).
+        let (port, server) = spawn_mock_server(None).await;
+        server.sftp_enabled.store(true, Ordering::Relaxed);
+        server.real_exec_enabled.store(true, Ordering::Relaxed);
+        let transport = SshTransport::connect(
+            handshake_options(
+                password_target(port, "secret-pass"),
+                Arc::new(MemoryHostKeyStore::default()),
+                Arc::new(|_| Box::pin(async { HostKeyDecision::TrustOnce })),
+            ),
+            &TokioHandle::current(),
+        )
+        .await
+        .unwrap();
+        let conn = transport.connection_handle();
+        let service = SftpService::from_ssh(&conn).await.unwrap();
+
+        let remote_up = temp.path().join("remote_up");
+        let mode_sink = Arc::new(std::sync::atomic::AtomicU8::new(0));
+        let mut up_opts = TransferCopy::new(
+            Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            CancellationToken::new(),
+            ConflictPolicy::Ask,
+        );
+        up_opts.archive_mode = DirectoryArchiveMode::Auto;
+        up_opts.mode_sink = Some(Arc::clone(&mode_sink));
+        let total = std::sync::atomic::AtomicU64::new(0);
+        let res = service
+            .upload_directory(&src_dir, remote_up.to_str().unwrap(), &up_opts, &total)
+            .await
+            .unwrap();
+        assert!(matches!(res, TransferOutcome::Committed { .. }));
+        assert_eq!(
+            TransferMode::from_u8(mode_sink.load(Ordering::Relaxed)),
+            TransferMode::ArchiveStream
+        );
+        assert!(remote_up.join("sub/empty").is_dir());
+        assert!(!remote_up.join("sub/._small_00.txt").exists());
+        assert_eq!(std::fs::read(remote_up.join("big.bin")).unwrap(), large_bytes);
+        for i in 0..25 {
+            assert_eq!(
+                std::fs::read_to_string(remote_up.join(format!("sub/small_{i:02}.txt"))).unwrap(),
+                format!("payload-{i}-hello-streaming-tar")
+            );
+        }
+
+        // Streaming archive download from the uploaded folder.
+        let local_dl = temp.path().join("local_dl");
+        let dl_mode = Arc::new(std::sync::atomic::AtomicU8::new(0));
+        let mut dl_opts = TransferCopy::new(
+            Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            CancellationToken::new(),
+            ConflictPolicy::Ask,
+        );
+        dl_opts.archive_mode = DirectoryArchiveMode::Auto;
+        dl_opts.mode_sink = Some(Arc::clone(&dl_mode));
+        let dl_res = service
+            .download_directory(remote_up.to_str().unwrap(), &local_dl, &dl_opts, &total)
+            .await
+            .unwrap();
+        assert!(matches!(dl_res, TransferOutcome::Committed { .. }));
+        assert_eq!(
+            TransferMode::from_u8(dl_mode.load(Ordering::Relaxed)),
+            TransferMode::ArchiveStream
+        );
+        assert!(local_dl.join("sub/empty").is_dir());
+        assert_eq!(std::fs::read(local_dl.join("big.bin")).unwrap(), large_bytes);
+        for i in 0..25 {
+            assert_eq!(
+                std::fs::read_to_string(local_dl.join(format!("sub/small_{i:02}.txt"))).unwrap(),
+                format!("payload-{i}-hello-streaming-tar")
+            );
+        }
+
+        // 2. SFTP-only server rejecting exec must transparently fall back without error.
+        let (fb_port, fb_server) = spawn_mock_server(None).await;
+        fb_server.sftp_enabled.store(true, Ordering::Relaxed);
+        fb_server.reject_exec.store(true, Ordering::Relaxed);
+        let fb_transport = SshTransport::connect(
+            handshake_options(
+                password_target(fb_port, "secret-pass"),
+                Arc::new(MemoryHostKeyStore::default()),
+                Arc::new(|_| Box::pin(async { HostKeyDecision::TrustOnce })),
+            ),
+            &TokioHandle::current(),
+        )
+        .await
+        .unwrap();
+        let fb_conn = fb_transport.connection_handle();
+        let fb_service = SftpService::from_ssh(&fb_conn).await.unwrap();
+        let fb_up = temp.path().join("remote_fb");
+        let fb_mode = Arc::new(std::sync::atomic::AtomicU8::new(0));
+        let mut fb_opts = TransferCopy::new(
+            Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            CancellationToken::new(),
+            ConflictPolicy::Ask,
+        );
+        fb_opts.archive_mode = DirectoryArchiveMode::Auto;
+        fb_opts.mode_sink = Some(Arc::clone(&fb_mode));
+        fb_opts.max_sub_concurrency = 3;
+        let fb_res = fb_service
+            .upload_directory(&src_dir, fb_up.to_str().unwrap(), &fb_opts, &total)
+            .await
+            .unwrap();
+        assert!(matches!(fb_res, TransferOutcome::Committed { .. }));
+        assert_eq!(
+            TransferMode::from_u8(fb_mode.load(Ordering::Relaxed)),
+            TransferMode::ArchiveFallback
+        );
+        assert_eq!(std::fs::read(fb_up.join("big.bin")).unwrap(), large_bytes);
+        assert_eq!(
+            std::fs::read_to_string(fb_up.join("sub/small_24.txt")).unwrap(),
+            "payload-24-hello-streaming-tar"
+        );
     }
 }

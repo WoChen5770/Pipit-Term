@@ -13,7 +13,7 @@ use pipit_core::{
 };
 use pipit_terminal::TerminalSession;
 use pipit_transport::{
-    MonitorStatus, RemoteFileOperation, SftpEntry, SftpService, SshConnectionHandle,
+    MonitorStatus, RemoteFileOperation, SftpEntry, SftpService, SshConnectionHandle, TransferMode,
     TransferOperation, TransferState, TunnelManager,
 };
 use pipit_ui_controls::Button;
@@ -2165,6 +2165,25 @@ impl AppShell {
                     && !job.operation.is_file_operation();
                 let is_conflict = job.state == TransferState::Conflict;
                 let can_resume = job.can_resume();
+                let mode_badge = match job.mode {
+                    TransferMode::ArchiveStream => Some((
+                        tr(lang, "Archive", "打包加速"),
+                        StatusChip::Ok,
+                    )),
+                    TransferMode::ArchiveFallback => Some((
+                        tr(lang, "SFTP", "SFTP 回退"),
+                        StatusChip::Neutral,
+                    )),
+                    TransferMode::Standard => None,
+                };
+                let can_pause_job = is_active
+                    && !job.operation.is_stream()
+                    && !job.operation.is_file_operation();
+                let can_cancel_saved = !is_active
+                    && can_resume
+                    && !job.state.is_complete()
+                    && !job.operation.is_stream();
+                let cancel_target = job.target.clone();
                 let retry_target = job.target.clone();
                 let conflict_job = job.clone();
                 let percent = if job.bytes_total > 0 {
@@ -2204,6 +2223,9 @@ impl AppShell {
                                     .text_color(palette.text_primary)
                                     .child(filename),
                             )
+                            .when_some(mode_badge, |row, (label, tone)| {
+                                row.child(status_chip(label, tone, &palette))
+                            })
                             .child(status_chip(state_label, state_tone, &palette)),
                     )
                     .child(
@@ -2306,6 +2328,18 @@ impl AppShell {
                                         cx.reveal_path(&path);
                                     })))
                             })
+                            .when(can_pause_job, |row| {
+                                row.child(
+                                    Button::new(SharedString::from(format!("transfer-pause-{id}")))
+                                        .ghost()
+                                        .xsmall()
+                                        .label(tr(lang, "Pause", "暂停"))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.transfer_manager.pause_job(id);
+                                            cx.notify();
+                                        })),
+                                )
+                            })
                             .when(is_active && !(job.operation.is_file_operation() && job.state == TransferState::Running), |row| {
                                 row.child(
                                     Button::new(SharedString::from(format!("transfer-cancel-{id}")))
@@ -2314,6 +2348,23 @@ impl AppShell {
                                         .label(tr(lang, "Cancel", "取消"))
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.transfer_manager.cancel(id);
+                                            cx.notify();
+                                        })),
+                                )
+                            })
+                            .when(can_cancel_saved, |row| {
+                                let cancel_target = cancel_target.clone();
+                                row.child(
+                                    Button::new(SharedString::from(format!("transfer-cancel-saved-{id}")))
+                                        .ghost()
+                                        .xsmall()
+                                        .label(tr(lang, "Cancel", "取消"))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            let conn = this
+                                                .transfer_connection_for_target(&cancel_target)
+                                                .map(|(_, c)| c);
+                                            this.transfer_manager
+                                                .cancel_with_connection(id, conn);
                                             cx.notify();
                                         })),
                                 )

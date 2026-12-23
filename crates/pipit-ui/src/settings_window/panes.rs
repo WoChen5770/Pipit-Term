@@ -11,9 +11,9 @@ use gpui_kit::component::{Disableable, Icon, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use pipit_core::{
-    AppLanguage, AppSettings, AppearanceMode, BellMode, CornerStyle,
+    AppLanguage, AppSettings, AppearanceMode, BellMode, CornerStyle, DirectoryArchiveMode,
     MiddleClickAction, OptionAsMeta, ResolvedLanguage, RgbColor, RightClickAction, SecretText,
-    SidebarMode, TerminalCursorStyle, UiDensity, VaultStatus,
+    SidebarMode, SshDefaultsSettings, TerminalCursorStyle, UiDensity, VaultStatus,
 };
 use pipit_terminal::readable_highlight_fg;
 
@@ -2834,6 +2834,101 @@ impl SettingsWindow {
                                             cfg.ssh_defaults.sftp_auto_upload_on_save = v;
                                         });
                                     })),
+                            ))
+                            .child(inset_group_divider(&palette))
+                            .child(self.searchable_inset_row(
+                                SettingItem::SftpMaxConcurrentUploads,
+                                tr(
+                                    lang,
+                                    "Applies immediately (max 8 to reserve SSH session slots).",
+                                    "修改后立即生效（上限 8，为终端与探测通道预留 SSH 会话余量）。",
+                                ),
+                                &palette,
+                                is_narrow,
+                                {
+                                    let current = ssh.clamped_max_concurrent_uploads();
+                                    h_flex()
+                                        .items_center()
+                                        .gap(px(SPACE_1))
+                                        .child(
+                                            Button::new("ssh-upload-conc-dec")
+                                                .small()
+                                                .outline()
+                                                .label("−")
+                                                .disabled(current <= SshDefaultsSettings::MIN_MAX_CONCURRENT_UPLOADS)
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    let next = current
+                                                        .saturating_sub(1)
+                                                        .max(SshDefaultsSettings::MIN_MAX_CONCURRENT_UPLOADS);
+                                                    this.mutate_settings(cx, |cfg| {
+                                                        cfg.ssh_defaults.sftp_max_concurrent_uploads = next;
+                                                    });
+                                                })),
+                                        )
+                                        .child(
+                                            div()
+                                                .id("ssh-upload-conc-value")
+                                                .min_w(px(28.0))
+                                                .text_center()
+                                                .font_family(ui_mono_font())
+                                                .text_size(palette.font_body())
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(palette.text_primary)
+                                                .child(current.to_string()),
+                                        )
+                                        .child(
+                                            Button::new("ssh-upload-conc-inc")
+                                                .small()
+                                                .outline()
+                                                .label("+")
+                                                .disabled(current >= SshDefaultsSettings::MAX_MAX_CONCURRENT_UPLOADS)
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    let next = current
+                                                        .saturating_add(1)
+                                                        .min(SshDefaultsSettings::MAX_MAX_CONCURRENT_UPLOADS);
+                                                    this.mutate_settings(cx, |cfg| {
+                                                        cfg.ssh_defaults.sftp_max_concurrent_uploads = next;
+                                                    });
+                                                })),
+                                        )
+                                },
+                            ))
+                            .child(inset_group_divider(&palette))
+                            .child(self.searchable_inset_row(
+                                SettingItem::SftpDirectoryArchiveMode,
+                                tr(
+                                    lang,
+                                    "Auto streams batched tar archives for folders with many small files.",
+                                    "默认自动对包含大量小文件的文件夹启用分批流式 tar 打包加速。",
+                                ),
+                                &palette,
+                                is_narrow,
+                                segmented_shell(&palette).children([
+                                    (DirectoryArchiveMode::Auto, "auto", tr(lang, "Auto", "自动")),
+                                    (
+                                        DirectoryArchiveMode::Always,
+                                        "always",
+                                        tr(lang, "Always", "始终打包"),
+                                    ),
+                                    (
+                                        DirectoryArchiveMode::Never,
+                                        "never",
+                                        tr(lang, "Never", "逐文件"),
+                                    ),
+                                ].map(|(mode, key, label)| {
+                                    let active = ssh.sftp_directory_archive_mode == mode;
+                                    segmented_option(
+                                        SharedString::from(format!("ssh-archive-mode-{key}")),
+                                        label,
+                                        active,
+                                        &palette,
+                                    )
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.mutate_settings(cx, |cfg| {
+                                            cfg.ssh_defaults.sftp_directory_archive_mode = mode;
+                                        });
+                                    }))
+                                })),
                             ))
                             .child(inset_group_divider(&palette))
                             .child(self.searchable_inset_row(

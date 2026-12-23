@@ -92,6 +92,8 @@ settings! {
     DefaultAutoReconnect => SshNetwork, "Default Auto-Reconnect", "默认自动重连", "reconnect 自动重连 断线重连",
     AutoOpenLeftSftpOnSsh => SshNetwork, "Auto-open Left SFTP on SSH", "连接 SSH 时自动展开左侧 SFTP", "file browser 远程文件 sftp",
     SftpAutoUploadOnLocalSave => SshNetwork, "SFTP Auto-Upload on Local Save", "SFTP 本地保存后自动上传", "sftp upload",
+    SftpMaxConcurrentUploads => SshNetwork, "Max Concurrent Uploads", "同时上传文件数量", "sftp upload concurrency parallel 同时上传 并发",
+    SftpDirectoryArchiveMode => SshNetwork, "Folder Archive Acceleration", "目录打包加速模式", "tar zip archive stream compress folder upload download 打包 压缩 加速",
     ExternalEditorCommand => SshNetwork, "External Editor", "外部编辑器", "code zed vim editor 编辑器",
     MonitorMetricsInterval => SshNetwork, "CPU, Memory, Disk & Network", "CPU、内存、磁盘与网络", "remote monitor poll interval 远程监控 采样 轮询",
     MonitorContainersInterval => SshNetwork, "Containers", "容器", "docker podman containers 容器 监控频率",

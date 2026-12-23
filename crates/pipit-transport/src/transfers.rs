@@ -3,20 +3,21 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use crate::sftp::{DownloadCheckpoint, DownloadControl};
 use parking_lot::Mutex;
-use pipit_core::{SessionDestination, SessionId};
+use pipit_core::{DirectoryArchiveMode, SessionDestination, SessionId};
 use serde::{Deserialize, Serialize};
 use tokio::runtime::Handle;
-use tokio::sync::{Semaphore, broadcast};
+use tokio::sync::{Notify, broadcast};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
+use crate::sftp::{DownloadControl, ResumeControl, archive};
 use crate::{
-    ConflictPolicy, SftpService, SshConnectionHandle, TransferCopy, TransferError, TransferOutcome,
+    ConflictPolicy, SftpService, SshConnectionHandle, TransferCheckpoint, TransferCopy,
+    TransferError, TransferMode, TransferOutcome,
 };
 
 const RECORD_VERSION: u32 = 1;
@@ -24,6 +25,90 @@ const RECORD_VERSION: u32 = 1;
 const OPEN_TIMEOUT: Duration = Duration::from_secs(20);
 #[cfg(test)]
 const OPEN_TIMEOUT: Duration = Duration::from_secs(2);
+
+struct LimiterState {
+    active: usize,
+    limit: usize,
+}
+
+/// Runtime-adjustable concurrency limiter.
+/// Raising the limit immediately wakes queued tasks; lowering it lets in-flight tasks finish
+/// naturally and caps subsequent dispatches until `active < limit`.
+pub(crate) struct DynamicConcurrencyLimiter {
+    state: Mutex<LimiterState>,
+    notify: Notify,
+}
+
+impl DynamicConcurrencyLimiter {
+    pub fn new(limit: usize) -> Self {
+        Self {
+            state: Mutex::new(LimiterState {
+                active: 0,
+                limit: limit.max(1),
+            }),
+            notify: Notify::new(),
+        }
+    }
+
+    pub fn limit(&self) -> usize {
+        self.state.lock().limit
+    }
+
+    #[cfg(test)]
+    pub fn active(&self) -> usize {
+        self.state.lock().active
+    }
+
+    pub fn set_limit(&self, new_limit: usize) {
+        let clamped = new_limit.max(1);
+        let grew = {
+            let mut state = self.state.lock();
+            let old = state.limit;
+            state.limit = clamped;
+            clamped > old
+        };
+        if grew {
+            self.notify.notify_waiters();
+        }
+    }
+
+    pub async fn acquire(
+        self: &Arc<Self>,
+        cancel: &CancellationToken,
+    ) -> Option<DynamicPermit> {
+        loop {
+            let notified = {
+                let mut state = self.state.lock();
+                if state.active < state.limit {
+                    state.active += 1;
+                    return Some(DynamicPermit {
+                        limiter: Arc::clone(self),
+                    });
+                }
+                self.notify.notified()
+            };
+            tokio::select! {
+                biased;
+                _ = cancel.cancelled() => return None,
+                _ = notified => {}
+            }
+        }
+    }
+}
+
+pub(crate) struct DynamicPermit {
+    limiter: Arc<DynamicConcurrencyLimiter>,
+}
+
+impl Drop for DynamicPermit {
+    fn drop(&mut self) {
+        {
+            let mut state = self.limiter.state.lock();
+            state.active = state.active.saturating_sub(1);
+        }
+        self.limiter.notify.notify_waiters();
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TransferTarget {
@@ -160,9 +245,11 @@ pub struct TransferJob {
     pub bytes_total: u64,
     #[serde(skip)]
     pub bytes_per_second: u64,
+    #[serde(default)]
+    pub mode: TransferMode,
     generation: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    checkpoint: Option<DownloadCheckpoint>,
+    checkpoint: Option<TransferCheckpoint>,
 }
 
 impl TransferJob {
@@ -170,11 +257,28 @@ impl TransferJob {
         self.checkpoint.is_some()
     }
 
-    fn checkpoint_path(&self) -> Option<PathBuf> {
+    pub fn checkpoint(&self) -> Option<&TransferCheckpoint> {
+        self.checkpoint.as_ref()
+    }
+
+    fn local_checkpoint_path(&self) -> Option<(PathBuf, bool)> {
         match (&self.operation, &self.checkpoint) {
-            (TransferOperation::Download { local, .. }, Some(checkpoint)) => {
-                Some(checkpoint.path(local))
-            }
+            (
+                TransferOperation::Download { local, .. },
+                Some(TransferCheckpoint::DownloadFile(checkpoint)),
+            ) => Some((checkpoint.path(local), false)),
+            (
+                TransferOperation::DownloadDirectory { .. },
+                Some(TransferCheckpoint::DownloadDirectory(checkpoint)),
+            ) => Some((PathBuf::from(&checkpoint.staging_path), true)),
+            _ => None,
+        }
+    }
+
+    fn remote_checkpoint_path(&self) -> Option<(String, bool)> {
+        match &self.checkpoint {
+            Some(TransferCheckpoint::UploadFile(cp)) => Some((cp.remote_part.clone(), false)),
+            Some(TransferCheckpoint::UploadDirectory(cp)) => Some((cp.staging_path.clone(), true)),
             _ => None,
         }
     }
@@ -185,6 +289,7 @@ struct Attempt {
     started: Option<Instant>,
     pause: bool,
     reported_total: Option<Arc<AtomicU64>>,
+    reported_mode: Option<Arc<AtomicU8>>,
 }
 
 struct Job {
@@ -206,11 +311,29 @@ struct Queue {
     paused: bool,
 }
 
+fn archive_mode_to_u8(mode: DirectoryArchiveMode) -> u8 {
+    match mode {
+        DirectoryArchiveMode::Auto => 0,
+        DirectoryArchiveMode::Always => 1,
+        DirectoryArchiveMode::Never => 2,
+    }
+}
+
+fn archive_mode_from_u8(val: u8) -> DirectoryArchiveMode {
+    match val {
+        1 => DirectoryArchiveMode::Always,
+        2 => DirectoryArchiveMode::Never,
+        _ => DirectoryArchiveMode::Auto,
+    }
+}
+
 /// Workspace-owned queue. Only queued and running workers retain SSH connections.
 pub struct TransferManager {
     path: PathBuf,
     runtime: Handle,
-    permits: Semaphore,
+    upload_limiter: Arc<DynamicConcurrencyLimiter>,
+    download_limiter: Arc<DynamicConcurrencyLimiter>,
+    archive_mode: Arc<AtomicU8>,
     queue: Mutex<Queue>,
     uploads: broadcast::Sender<(TransferTarget, String)>,
     downloads: broadcast::Sender<PathBuf>,
@@ -218,6 +341,15 @@ pub struct TransferManager {
 
 impl TransferManager {
     pub fn open(path: PathBuf, max_concurrency: usize, runtime: Handle) -> Self {
+        Self::open_with_options(path, max_concurrency, DirectoryArchiveMode::Auto, runtime)
+    }
+
+    pub fn open_with_options(
+        path: PathBuf,
+        max_concurrent_uploads: usize,
+        archive_mode: DirectoryArchiveMode,
+        runtime: Handle,
+    ) -> Self {
         let (records, history_error) = match read_history(&path) {
             Ok(records) => (records, None),
             Err(error) => (Vec::new(), Some(error.to_string())),
@@ -239,7 +371,9 @@ impl TransferManager {
         Self {
             path,
             runtime,
-            permits: Semaphore::new(max_concurrency.max(1)),
+            upload_limiter: Arc::new(DynamicConcurrencyLimiter::new(max_concurrent_uploads)),
+            download_limiter: Arc::new(DynamicConcurrencyLimiter::new(3)),
+            archive_mode: Arc::new(AtomicU8::new(archive_mode_to_u8(archive_mode))),
             uploads,
             downloads,
             queue: Mutex::new(Queue {
@@ -250,6 +384,25 @@ impl TransferManager {
                 paused: false,
             }),
         }
+    }
+
+    /// Hot-updates the maximum number of concurrent upload jobs without restarting the app.
+    pub fn set_max_concurrent_uploads(&self, limit: usize) {
+        self.upload_limiter.set_limit(limit.clamp(1, 8));
+    }
+
+    pub fn max_concurrent_uploads(&self) -> usize {
+        self.upload_limiter.limit()
+    }
+
+    /// Hot-updates the directory archive acceleration mode for subsequent folder transfers.
+    pub fn set_directory_archive_mode(&self, mode: DirectoryArchiveMode) {
+        self.archive_mode
+            .store(archive_mode_to_u8(mode), Ordering::Relaxed);
+    }
+
+    pub fn directory_archive_mode(&self) -> DirectoryArchiveMode {
+        archive_mode_from_u8(self.archive_mode.load(Ordering::Relaxed))
     }
 
     pub fn enqueue(
@@ -276,6 +429,7 @@ impl TransferManager {
                     bytes_done: 0,
                     bytes_total,
                     bytes_per_second: 0,
+                    mode: TransferMode::Standard,
                     generation: 0,
                     checkpoint: None,
                 },
@@ -313,19 +467,16 @@ impl TransferManager {
                 bytes_done: 0,
                 bytes_total: 0,
                 bytes_per_second: 0,
+                mode: TransferMode::Standard,
                 generation: 1,
                 checkpoint: None,
             },
             attempt: Some(Attempt {
-                copy: TransferCopy {
-                    progress,
-                    cancel,
-                    conflict: ConflictPolicy::Ask,
-                    download: None,
-                },
+                copy: TransferCopy::new(progress, cancel, ConflictPolicy::Ask),
                 started: Some(Instant::now()),
                 pause: false,
                 reported_total: Some(total),
+                reported_mode: None,
             }),
         });
         self.persist(&mut queue);
@@ -391,6 +542,25 @@ impl TransferManager {
         true
     }
 
+    pub fn pause_job(&self, id: Uuid) {
+        let mut queue = self.queue.lock();
+        if let Some(job) = queue.jobs.iter_mut().find(|job| job.record.id == id)
+            && let Some(attempt) = &mut job.attempt
+            && !attempt.copy.cancel.is_cancelled()
+            && !job.record.operation.is_stream()
+            && !job.record.operation.is_file_operation()
+        {
+            attempt.pause = true;
+            if let Some(download) = &attempt.copy.download {
+                download.pause.store(true, Ordering::Release);
+            }
+            if let Some(resume) = &attempt.copy.resume {
+                resume.pause.store(true, Ordering::Release);
+            }
+            attempt.copy.cancel.cancel();
+        }
+    }
+
     pub fn skip_conflict(&self, id: Uuid, apply_to_batch: bool) {
         let mut queue = self.queue.lock();
         let Some(selected) = queue
@@ -415,25 +585,58 @@ impl TransferManager {
     }
 
     pub fn cancel(&self, id: Uuid) {
-        let mut queue = self.queue.lock();
-        if let Some(job) = queue.jobs.iter_mut().find(|job| job.record.id == id) {
-            if job.record.operation.is_file_operation()
-                && job.record.state == TransferState::Running
-            {
-                return;
-            }
-            if let Some(attempt) = &mut job.attempt {
-                attempt.pause = false;
-                if let Some(download) = &attempt.copy.download {
-                    download.pause.store(false, Ordering::Release);
+        self.cancel_internal(id, None);
+    }
+
+    /// Cancels a transfer job and, when paused/interrupted with a remote staging path and an
+    /// active SSH connection is supplied, cleans up the remote `.part` file or directory.
+    pub fn cancel_with_connection(
+        self: &Arc<Self>,
+        id: Uuid,
+        connection: Option<SshConnectionHandle>,
+    ) {
+        self.cancel_internal(id, connection);
+    }
+
+    fn cancel_internal(&self, id: Uuid, connection: Option<SshConnectionHandle>) {
+        let mut remote_cleanup: Option<(SshConnectionHandle, String, bool)> = None;
+        {
+            let mut queue = self.queue.lock();
+            if let Some(job) = queue.jobs.iter_mut().find(|job| job.record.id == id) {
+                if job.record.operation.is_file_operation()
+                    && job.record.state == TransferState::Running
+                {
+                    return;
                 }
-                attempt.copy.cancel.cancel();
-            } else if !job.record.state.is_complete() {
-                job.record.state = discard_checkpoint(&mut job.record)
-                    .map_or_else(TransferState::Failed, |_| TransferState::Cancelled);
+                if let Some(attempt) = &mut job.attempt {
+                    attempt.pause = false;
+                    if let Some(download) = &attempt.copy.download {
+                        download.pause.store(false, Ordering::Release);
+                    }
+                    if let Some(resume) = &attempt.copy.resume {
+                        resume.pause.store(false, Ordering::Release);
+                    }
+                    attempt.copy.cancel.cancel();
+                } else if !job.record.state.is_complete() {
+                    if let Some((path, is_dir)) = job.record.remote_checkpoint_path() {
+                        if let Some(conn) = connection {
+                            remote_cleanup = Some((conn, path, is_dir));
+                        }
+                        job.record.checkpoint = None;
+                        job.record.state = TransferState::Cancelled;
+                    } else {
+                        job.record.state = discard_local_checkpoint(&mut job.record)
+                            .map_or_else(TransferState::Failed, |_| TransferState::Cancelled);
+                    }
+                }
             }
+            self.persist(&mut queue);
         }
-        self.persist(&mut queue);
+        if let Some((conn, path, is_dir)) = remote_cleanup {
+            self.runtime.spawn(async move {
+                cleanup_remote_path(&conn, &path, is_dir).await;
+            });
+        }
     }
 
     pub fn set_paused(&self, pause: bool) {
@@ -450,6 +653,9 @@ impl TransferManager {
                         && !job.record.operation.is_file_operation();
                     if let Some(download) = &attempt.copy.download {
                         download.pause.store(true, Ordering::Release);
+                    }
+                    if let Some(resume) = &attempt.copy.resume {
+                        resume.pause.store(true, Ordering::Release);
                     }
                     attempt.copy.cancel.cancel();
                 }
@@ -491,7 +697,13 @@ impl TransferManager {
                 if let Some(attempt) = &job.attempt {
                     record.bytes_done = attempt.copy.progress.load(Ordering::Relaxed);
                     if let Some(total) = &attempt.reported_total {
-                        record.bytes_total = total.load(Ordering::Relaxed);
+                        let reported = total.load(Ordering::Relaxed);
+                        if reported > 0 {
+                            record.bytes_total = reported;
+                        }
+                    }
+                    if let Some(mode) = &attempt.reported_mode {
+                        record.mode = TransferMode::from_u8(mode.load(Ordering::Relaxed));
                     }
                     if let Some(started) = attempt.started {
                         record.bytes_per_second = (record.bytes_done as f64
@@ -516,36 +728,72 @@ impl TransferManager {
         self.downloads.subscribe()
     }
 
+    fn record_checkpoint(&self, id: Uuid, generation: u64, checkpoint: TransferCheckpoint) {
+        let mut queue = self.queue.lock();
+        if let Some(job) = current_job(&mut queue, id, generation) {
+            job.record.checkpoint = Some(checkpoint);
+            self.persist(&mut queue);
+        }
+    }
+
     fn launch(
         self: &Arc<Self>,
         job: &mut Job,
         connection: SshConnectionHandle,
         conflict: ConflictPolicy,
     ) {
+        job.record.generation = job.record.generation.wrapping_add(1);
+        let job_id = job.record.id;
+        let generation = job.record.generation;
+        let manager_cb = Arc::clone(self);
+        let on_checkpoint = Arc::new(move |cp: TransferCheckpoint| {
+            manager_cb.record_checkpoint(job_id, generation, cp);
+        });
+        let pause_flag = Arc::new(AtomicBool::new(false));
+        let mode_sink = Arc::new(AtomicU8::new(TransferMode::Standard.as_u8()));
+        let download_cp = match &job.record.checkpoint {
+            Some(TransferCheckpoint::DownloadFile(cp)) => Some(cp.clone()),
+            _ => None,
+        };
+        let sub_conc = self.upload_limiter.limit().clamp(1, 4);
+        let archive_mode = self.directory_archive_mode();
+
         let copy = TransferCopy {
             progress: Arc::new(AtomicU64::new(0)),
             cancel: CancellationToken::new(),
             conflict,
             download: matches!(job.record.operation, TransferOperation::Download { .. }).then(
                 || DownloadControl {
-                    checkpoint: job.record.checkpoint.clone(),
-                    pause: Arc::new(AtomicBool::new(false)),
+                    checkpoint: download_cp,
+                    pause: Arc::clone(&pause_flag),
                 },
             ),
+            resume: (!job.record.operation.is_stream()
+                && !job.record.operation.is_file_operation())
+            .then(|| ResumeControl {
+                checkpoint: job.record.checkpoint.clone(),
+                pause: pause_flag,
+                on_checkpoint: Some(on_checkpoint),
+            }),
+            archive_mode,
+            mode_sink: Some(Arc::clone(&mode_sink)),
+            max_sub_concurrency: sub_conc,
         };
-        job.record.generation = job.record.generation.wrapping_add(1);
+
         job.record.bytes_done = 0;
+        job.record.mode = TransferMode::Standard;
         job.record.state = TransferState::Queued;
         let reported_total = matches!(
             job.record.operation,
             TransferOperation::UploadDirectory { .. } | TransferOperation::DownloadDirectory { .. }
         )
-        .then(|| Arc::new(AtomicU64::new(0)));
+        .then(|| Arc::new(AtomicU64::new(job.record.bytes_total)));
         job.attempt = Some(Attempt {
             copy: copy.clone(),
             started: None,
             pause: false,
             reported_total: reported_total.clone(),
+            reported_mode: Some(mode_sink),
         });
         let record = job.record.clone();
         let manager = Arc::clone(self);
@@ -589,10 +837,13 @@ impl TransferManager {
         copy: TransferCopy,
         reported_total: Option<&AtomicU64>,
     ) -> Result<TransferOutcome<String>, TransferError> {
-        let _permit = tokio::select! {
-            biased;
-            _ = copy.cancel.cancelled() => return Err(TransferError::Cancelled),
-            permit = self.permits.acquire() => permit.expect("queue semaphore is never closed"),
+        let limiter = if record.operation.is_upload() {
+            &self.upload_limiter
+        } else {
+            &self.download_limiter
+        };
+        let Some(_permit) = limiter.acquire(&copy.cancel).await else {
+            return Err(TransferError::Cancelled);
         };
         let service = tokio::select! {
             biased;
@@ -653,14 +904,26 @@ impl TransferManager {
         };
         job.record.bytes_done = attempt.copy.progress.load(Ordering::Relaxed);
         if let Some(total) = attempt.reported_total {
-            job.record.bytes_total = total.load(Ordering::Relaxed);
+            let reported = total.load(Ordering::Relaxed);
+            if reported > 0 {
+                job.record.bytes_total = reported;
+            }
+        }
+        if let Some(mode) = attempt.reported_mode {
+            job.record.mode = TransferMode::from_u8(mode.load(Ordering::Relaxed));
         }
         let mut cleanup_error = None;
         match &result {
             Err(TransferError::PausedDownload(checkpoint)) => {
+                job.record.checkpoint = Some(TransferCheckpoint::DownloadFile(checkpoint.clone()));
+                if !attempt.pause {
+                    cleanup_error = discard_local_checkpoint(&mut job.record).err();
+                }
+            }
+            Err(TransferError::Paused(checkpoint)) => {
                 job.record.checkpoint = Some(checkpoint.clone());
                 if !attempt.pause {
-                    cleanup_error = discard_checkpoint(&mut job.record).err();
+                    cleanup_error = discard_local_checkpoint(&mut job.record).err();
                 }
             }
             Ok(_) | Err(TransferError::InvalidCheckpoint | TransferError::Conflict) => {
@@ -669,8 +932,8 @@ impl TransferManager {
             _ => {
                 if job
                     .record
-                    .checkpoint_path()
-                    .is_some_and(|path| !path.exists())
+                    .local_checkpoint_path()
+                    .is_some_and(|(path, _)| !path.exists())
                 {
                     job.record.checkpoint = None;
                 }
@@ -686,12 +949,16 @@ impl TransferManager {
             },
             Ok(TransferOutcome::Skipped) => TransferState::Skipped,
             Err(TransferError::Conflict) => TransferState::Conflict,
-            Err(TransferError::Cancelled | TransferError::PausedDownload(_)) if attempt.pause => {
-                TransferState::Paused
-            }
-            Err(TransferError::Cancelled | TransferError::PausedDownload(_)) => {
-                TransferState::Cancelled
-            }
+            Err(
+                TransferError::Cancelled
+                | TransferError::PausedDownload(_)
+                | TransferError::Paused(_),
+            ) if attempt.pause => TransferState::Paused,
+            Err(
+                TransferError::Cancelled
+                | TransferError::PausedDownload(_)
+                | TransferError::Paused(_),
+            ) => TransferState::Cancelled,
             Err(error) => TransferState::Failed(error.to_string()),
         };
         if let Some(error) = cleanup_error {
@@ -729,9 +996,35 @@ impl TransferManager {
     }
 }
 
-fn discard_checkpoint(job: &mut TransferJob) -> Result<(), String> {
-    if let Some(path) = job.checkpoint_path() {
-        if let Err(error) = fs::remove_file(&path)
+async fn cleanup_remote_path(conn: &SshConnectionHandle, path: &str, is_dir: bool) {
+    if is_dir {
+        let caps = conn.probe_archive_capabilities().await;
+        if caps.has_rm
+            && conn
+                .exec_status(&archive::rm_rf_command(path), Duration::from_secs(30))
+                .await
+                .is_ok()
+        {
+            return;
+        }
+    }
+    if let Ok(sftp) = SftpService::from_ssh(conn).await {
+        if is_dir {
+            let _ = sftp.remove_dir(path).await;
+        } else {
+            let _ = sftp.remove_file(path).await;
+        }
+    }
+}
+
+fn discard_local_checkpoint(job: &mut TransferJob) -> Result<(), String> {
+    if let Some((path, is_dir)) = job.local_checkpoint_path() {
+        let res = if is_dir {
+            fs::remove_dir_all(&path)
+        } else {
+            fs::remove_file(&path)
+        };
+        if let Err(error) = res
             && error.kind() != io::ErrorKind::NotFound
         {
             return Err(format!("could not clean up {}: {error}", path.display()));
@@ -836,6 +1129,98 @@ fn write_history(path: &Path, history: &History) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sftp::{DirectoryTransferCheckpoint, FileFingerprint, UploadFileCheckpoint};
+
+    #[tokio::test]
+    async fn dynamic_concurrency_limiter_expands_immediately_and_shrinks_gracefully() {
+        let limiter = Arc::new(DynamicConcurrencyLimiter::new(2));
+        let cancel = CancellationToken::new();
+
+        let p1 = limiter.acquire(&cancel).await.unwrap();
+        let p2 = limiter.acquire(&cancel).await.unwrap();
+        assert_eq!(limiter.active(), 2);
+
+        // Third acquisition blocks until limit increases.
+        let lim_clone = Arc::clone(&limiter);
+        let cancel_clone = cancel.clone();
+        let third = tokio::spawn(async move { lim_clone.acquire(&cancel_clone).await });
+        tokio::task::yield_now().await;
+        assert!(!third.is_finished());
+
+        limiter.set_limit(4);
+        let p3 = tokio::time::timeout(Duration::from_secs(1), third)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(limiter.active(), 3);
+
+        // Shrinking to 1 does not interrupt active permits, and blocks a new acquirer until active == 0.
+        limiter.set_limit(1);
+        assert_eq!(limiter.active(), 3);
+        let lim_clone = Arc::clone(&limiter);
+        let cancel_clone = cancel.clone();
+        let fourth = tokio::spawn(async move { lim_clone.acquire(&cancel_clone).await });
+        drop(p1);
+        drop(p2);
+        tokio::task::yield_now().await;
+        assert_eq!(limiter.active(), 1);
+        assert!(!fourth.is_finished());
+
+        drop(p3);
+        let _p4 = tokio::time::timeout(Duration::from_secs(1), fourth)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(limiter.active(), 1);
+    }
+
+    #[test]
+    fn transfer_checkpoint_deserializes_legacy_download_and_new_variants() {
+        // Legacy bare DownloadCheckpoint JSON must deserialize as DownloadFile.
+        let legacy_json = r#"{
+            "part": "00000000-0000-0000-0000-000000000001",
+            "revision": {"modified": 123, "length": 1024, "permissions": 420},
+            "offset": 512,
+            "digest": [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]
+        }"#;
+        let cp: TransferCheckpoint = serde_json::from_str(legacy_json).unwrap();
+        assert!(matches!(cp, TransferCheckpoint::DownloadFile(_)));
+
+        // UploadFile variant round-trip.
+        let upload_cp = TransferCheckpoint::UploadFile(UploadFileCheckpoint {
+            remote_part: "/tmp/.pipit-test.part".into(),
+            source: FileFingerprint {
+                size: 4096,
+                mtime_secs: 1700000000,
+                mtime_nanos: 123,
+            },
+            offset: 2048,
+        });
+        let encoded = serde_json::to_string(&upload_cp).unwrap();
+        assert_eq!(
+            serde_json::from_str::<TransferCheckpoint>(&encoded).unwrap(),
+            upload_cp
+        );
+
+        // UploadDirectory variant round-trip.
+        let dir_cp = TransferCheckpoint::UploadDirectory(DirectoryTransferCheckpoint {
+            staging_path: "/tmp/.pipit-dir.part".into(),
+            total_bytes: 1000,
+            completed_bytes: 400,
+            completed_small_batches: 2,
+            small_batch_plan_hash: "abc".into(),
+            used_archive: true,
+            completed_small_files: Vec::new(),
+            large_files: Vec::new(),
+        });
+        let encoded = serde_json::to_string(&dir_cp).unwrap();
+        assert_eq!(
+            serde_json::from_str::<TransferCheckpoint>(&encoded).unwrap(),
+            dir_cp
+        );
+    }
 
     #[tokio::test]
     async fn only_committed_downloads_notify_the_local_directory() {
@@ -866,19 +1251,20 @@ mod tests {
                 bytes_done: 0,
                 bytes_total: 4,
                 bytes_per_second: 0,
+                mode: TransferMode::Standard,
                 generation: 1,
                 checkpoint: None,
             },
             attempt: Some(Attempt {
-                copy: TransferCopy {
-                    progress: Arc::new(AtomicU64::new(4)),
-                    cancel: CancellationToken::new(),
-                    conflict: ConflictPolicy::Ask,
-                    download: None,
-                },
+                copy: TransferCopy::new(
+                    Arc::new(AtomicU64::new(4)),
+                    CancellationToken::new(),
+                    ConflictPolicy::Ask,
+                ),
                 started: None,
                 pause: false,
                 reported_total: None,
+                reported_mode: None,
             }),
         };
         let failed = Uuid::new_v4();

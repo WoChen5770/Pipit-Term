@@ -38,8 +38,10 @@ pub use mosh::{MoshAuxiliarySsh, MoshConnectInfo, MoshLinkHealth, parse_mosh_con
 pub use roaming::RoamingTerminal;
 pub use serial::{SerialPortInfo, SerialTransport, discover_serial_ports, validate_serial_config};
 pub use sftp::{
-    ConflictPolicy, LocalEditWatcher, MAX_EDIT_BYTES, RemoteEditPolicy, RemoteText, SftpEntry,
-    SftpRevision, SftpService, TransferCopy, TransferError, TransferOutcome, safe_download_name,
+    ConflictPolicy, DirectoryTransferCheckpoint, DownloadCheckpoint, FileFingerprint,
+    LargeFileCheckpoint, LocalEditWatcher, MAX_EDIT_BYTES, RemoteEditPolicy, RemoteText, SftpEntry,
+    SftpRevision, SftpService, TransferCheckpoint, TransferCopy, TransferError, TransferMode,
+    TransferOutcome, UploadFileCheckpoint, safe_download_name,
 };
 pub use ssh::{
     AuthPromptCallback, HostKeyChallengeCallback, HostKeyStore, SshConnectOptions,

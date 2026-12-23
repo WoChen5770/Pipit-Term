@@ -68,6 +68,7 @@ zeroize = { version = "1.8", features = ["derive"] }
 rand = "0.8"
 rusqlite = { version = "0.32", features = ["bundled"] }
 sha2 = "0.10"
+tar = "0.4"
 zstd = "0.13"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
 

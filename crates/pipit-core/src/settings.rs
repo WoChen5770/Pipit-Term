@@ -377,6 +377,19 @@ impl OptionAsMeta {
     }
 }
 
+/// Directory transfer archive acceleration mode for SSH/SFTP folder uploads and downloads.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DirectoryArchiveMode {
+    /// Automatically enable streaming tar batching when a folder contains many small files.
+    #[default]
+    Auto,
+    /// Always use streaming tar batching whenever the remote host supports it.
+    Always,
+    /// Always transfer directory entries individually over SFTP.
+    Never,
+}
+
 /// SSH & SFTP default networking preferences.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -386,6 +399,23 @@ pub struct SshDefaultsSettings {
     pub default_forward_agent: bool,
     pub sftp_auto_upload_on_save: bool,
     pub external_editor_command: String,
+    /// Maximum number of concurrent upload jobs (and bounded fallback folder sub-concurrency).
+    pub sftp_max_concurrent_uploads: u8,
+    /// Mode controlling automatic streaming tar acceleration for folder transfers.
+    pub sftp_directory_archive_mode: DirectoryArchiveMode,
+}
+
+impl SshDefaultsSettings {
+    pub const DEFAULT_MAX_CONCURRENT_UPLOADS: u8 = 3;
+    pub const MIN_MAX_CONCURRENT_UPLOADS: u8 = 1;
+    pub const MAX_MAX_CONCURRENT_UPLOADS: u8 = 8;
+
+    pub fn clamped_max_concurrent_uploads(&self) -> u8 {
+        self.sftp_max_concurrent_uploads.clamp(
+            Self::MIN_MAX_CONCURRENT_UPLOADS,
+            Self::MAX_MAX_CONCURRENT_UPLOADS,
+        )
+    }
 }
 
 impl Default for SshDefaultsSettings {
@@ -396,6 +426,8 @@ impl Default for SshDefaultsSettings {
             default_forward_agent: false,
             sftp_auto_upload_on_save: true,
             external_editor_command: String::new(),
+            sftp_max_concurrent_uploads: Self::DEFAULT_MAX_CONCURRENT_UPLOADS,
+            sftp_directory_archive_mode: DirectoryArchiveMode::default(),
         }
     }
 }
@@ -1095,6 +1127,8 @@ fn sanitize_settings(settings: &mut AppSettings) -> bool {
         settings.session_history.recording_max_mib.clamp(64, 65_536);
     settings.cloud_auto_sync.interval_secs =
         settings.cloud_auto_sync.interval_secs.clamp(60, 86_400);
+    settings.ssh_defaults.sftp_max_concurrent_uploads =
+        settings.ssh_defaults.clamped_max_concurrent_uploads();
     settings.plugin_github_mirror = settings
         .plugin_github_mirror
         .as_deref()
@@ -1942,6 +1976,64 @@ mod tests {
         assert_eq!(legacy.hosts_view_mode, HostsViewMode::CardGrid);
         assert!(legacy.auto_open_sftp_on_ssh);
         assert!(legacy.show_terminal_status_bar);
+    }
+
+    #[test]
+    fn sftp_upload_concurrency_and_archive_mode_defaults_clamp_and_legacy() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("sftp_transfer_settings.json");
+
+        let store = SettingsStore::open(&path);
+        let snap = store.snapshot();
+        assert_eq!(snap.ssh_defaults.sftp_max_concurrent_uploads, 3);
+        assert_eq!(
+            snap.ssh_defaults.sftp_directory_archive_mode,
+            DirectoryArchiveMode::Auto
+        );
+
+        // Update + persist round-trip + clamping upper bound.
+        store
+            .update(|s| {
+                s.ssh_defaults.sftp_max_concurrent_uploads = 99;
+                s.ssh_defaults.sftp_directory_archive_mode = DirectoryArchiveMode::Always;
+            })
+            .unwrap();
+        let reloaded = SettingsStore::open(&path).snapshot();
+        assert_eq!(reloaded.ssh_defaults.sftp_max_concurrent_uploads, 8);
+        assert_eq!(
+            reloaded.ssh_defaults.sftp_directory_archive_mode,
+            DirectoryArchiveMode::Always
+        );
+
+        // Clamping lower bound (0 -> 1) and Never mode.
+        store
+            .update(|s| {
+                s.ssh_defaults.sftp_max_concurrent_uploads = 0;
+                s.ssh_defaults.sftp_directory_archive_mode = DirectoryArchiveMode::Never;
+            })
+            .unwrap();
+        let reloaded_low = SettingsStore::open(&path).snapshot();
+        assert_eq!(reloaded_low.ssh_defaults.sftp_max_concurrent_uploads, 1);
+        assert_eq!(
+            reloaded_low.ssh_defaults.sftp_directory_archive_mode,
+            DirectoryArchiveMode::Never
+        );
+
+        // Legacy JSON missing new ssh_defaults fields gets safe defaults.
+        let legacy_path = dir.path().join("legacy_ssh_defaults.json");
+        std::fs::write(
+            &legacy_path,
+            r#"{"ssh_defaults":{"default_keepalive_secs":45,"sftp_auto_upload_on_save":false}}"#,
+        )
+        .unwrap();
+        let legacy = SettingsStore::open(&legacy_path).snapshot();
+        assert_eq!(legacy.ssh_defaults.default_keepalive_secs, 45);
+        assert!(!legacy.ssh_defaults.sftp_auto_upload_on_save);
+        assert_eq!(legacy.ssh_defaults.sftp_max_concurrent_uploads, 3);
+        assert_eq!(
+            legacy.ssh_defaults.sftp_directory_archive_mode,
+            DirectoryArchiveMode::Auto
+        );
     }
 
     #[test]

@@ -56,11 +56,11 @@ pub use session::{
     TerminalSize,
 };
 pub use settings::{
-    AppLanguage, AppSettings, AppearanceMode, BellMode, CornerStyle, HighlightingSettings,
-    HostsTelemetrySettings, HostsViewMode, MiddleClickAction, OptionAsMeta, ResolvedLanguage,
-    RgbColor, RightClickAction, SETTINGS_SCHEMA_VERSION, SettingsEvent, SettingsStore,
-    SftpColumnsSettings, SidebarMode, SshDefaultsSettings, TerminalCursorStyle, TerminalPalette,
-    UiDensity, VaultSecuritySettings, WebDavSyncMetadata, default_settings_path,
+    AppLanguage, AppSettings, AppearanceMode, BellMode, CornerStyle, DirectoryArchiveMode,
+    HighlightingSettings, HostsTelemetrySettings, HostsViewMode, MiddleClickAction, OptionAsMeta,
+    ResolvedLanguage, RgbColor, RightClickAction, SETTINGS_SCHEMA_VERSION, SettingsEvent,
+    SettingsStore, SftpColumnsSettings, SidebarMode, SshDefaultsSettings, TerminalCursorStyle,
+    TerminalPalette, UiDensity, VaultSecuritySettings, WebDavSyncMetadata, default_settings_path,
     default_themes_dir, detect_system_language,
 };
 pub use transport::{
