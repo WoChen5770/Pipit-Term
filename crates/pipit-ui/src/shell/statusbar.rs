@@ -6,12 +6,12 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, IconName, Sizable, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use pipit_core::{SessionMetadata, SessionState, SyncStatus};
+use pipit_core::{SessionMetadata, SyncStatus};
 use pipit_transport::{TransferOperation, TransferState};
 
 use crate::actions::ui_mono_font;
 use crate::design_tokens::TERMINAL_STATUS_BAR_HEIGHT_PX;
-use crate::i18n::{session_state_label, sync_status_label, tr};
+use crate::i18n::{sync_status_label, tr};
 use crate::settings_window::SettingsSection;
 use crate::ui_theme::UiSemanticPalette;
 
@@ -26,12 +26,6 @@ impl AppShell {
     ) -> impl IntoElement {
         let p = UiSemanticPalette::current(cx);
         let lang = self.lang();
-        let state_dot = match meta.state {
-            SessionState::Running => p.success_dot,
-            SessionState::Connecting => p.warning_dot,
-            SessionState::Disconnected { .. } => p.danger_dot,
-            SessionState::Exited { .. } => p.text_faint,
-        };
         let dims = meta
             .terminal_size
             .map(|size| format!("{} × {}", size.cols, size.rows))
@@ -42,10 +36,6 @@ impl AppShell {
             .get(id)
             .and_then(|handle| handle.runtime_as::<pipit_terminal::TerminalSession>())
             .map(|session| session.encoding());
-        let destination = meta
-            .destination
-            .as_ref()
-            .map(|target| target.address.clone());
         // SSH and the local PTY advertise this terminal type. Other protocols show their own label.
         let term_type =
             matches!(meta.protocol_label.as_str(), "SSH" | "Local PTY").then_some("xterm-256color");
@@ -77,11 +67,6 @@ impl AppShell {
         let is_recording = self.is_active_session_recording();
         let active_theme_name = self.themes.read().active().name.clone();
 
-        let protocol_label: SharedString = if meta.protocol_label == "Local PTY" {
-            tr(lang, "Local", "本地终端").into()
-        } else {
-            meta.protocol_label.clone().into()
-        };
         let status_bar_h = p.style.row_height(TERMINAL_STATUS_BAR_HEIGHT_PX, 24.0);
         let item_h = px((20.0 * p.style.font_scale).round());
         let sync_color = match &self.sync_status {
@@ -132,33 +117,6 @@ impl AppShell {
             .font_features(FontFeatures(Arc::new(vec![("tnum".into(), 1)])))
             .text_size(p.font_caption())
             .text_color(p.text_muted)
-            .child(
-                h_flex()
-                    .min_w_0()
-                    .items_center()
-                    .gap(px(6.0))
-                    .overflow_hidden()
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .size(px(6.0))
-                            .rounded_full()
-                            .bg(state_dot),
-                    )
-                    .child(
-                        status_text(session_state_label(lang, &meta.state))
-                            .text_color(p.text_primary),
-                    ),
-            )
-            .when_some(destination, |row, address| {
-                row.child(status_sep(&p)).child(
-                    status_text(address)
-                        .font_family(ui_mono_font())
-                        .max_w(px(210.0)),
-                )
-            })
-            .child(status_sep(&p))
-            .child(status_text(protocol_label))
             .when_some(encoding, |row, encoding| {
                 row.child(
                     Button::new("status-character-encoding")
