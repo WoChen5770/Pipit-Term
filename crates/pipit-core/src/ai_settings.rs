@@ -59,6 +59,12 @@ pub enum AiProxy {
     Custom(String),
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AiModelSelection {
+    pub provider_id: Uuid,
+    pub model: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AiProvider {
     pub id: Uuid,
@@ -67,9 +73,22 @@ pub struct AiProvider {
     pub endpoint: String,
     pub model: String,
     pub models: Vec<String>,
+    #[serde(default)]
+    pub enabled_models: Vec<String>,
     pub proxy: AiProxy,
     pub timeout_secs: u64,
     pub requires_credentials: bool,
+}
+
+fn dedup_trimmed(items: impl IntoIterator<Item = String>) -> Vec<String> {
+    let mut out = Vec::new();
+    for raw in items {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() && !out.iter().any(|existing: &String| existing == trimmed) {
+            out.push(trimmed.to_owned());
+        }
+    }
+    out
 }
 
 impl AiProvider {
@@ -81,9 +100,88 @@ impl AiProvider {
             endpoint: protocol.base_url().into(),
             model: String::new(),
             models: Vec::new(),
+            enabled_models: Vec::new(),
             proxy: AiProxy::System,
             timeout_secs: 90,
             requires_credentials: protocol != AiProtocol::Ollama,
+        }
+    }
+
+    pub fn effective_enabled_models(&self) -> Vec<String> {
+        if !self.enabled_models.is_empty() {
+            dedup_trimmed(self.enabled_models.iter().cloned())
+        } else if !self.model.trim().is_empty() {
+            vec![self.model.trim().to_owned()]
+        } else {
+            Vec::new()
+        }
+    }
+
+    pub fn all_known_models(&self) -> Vec<String> {
+        dedup_trimmed(
+            self.models
+                .iter()
+                .cloned()
+                .chain(self.effective_enabled_models()),
+        )
+    }
+
+    pub fn is_model_enabled(&self, model: &str) -> bool {
+        let trimmed = model.trim();
+        !trimmed.is_empty()
+            && self
+                .effective_enabled_models()
+                .iter()
+                .any(|entry| entry == trimmed)
+    }
+
+    pub fn set_enabled_models(&mut self, enabled: Vec<String>) {
+        self.enabled_models = dedup_trimmed(enabled);
+        for model in &self.enabled_models {
+            if !self.models.iter().any(|existing| existing == model) {
+                self.models.push(model.clone());
+            }
+        }
+        let current = self.model.trim();
+        if current.is_empty() || !self.enabled_models.iter().any(|m| m == current) {
+            self.model = self.enabled_models.first().cloned().unwrap_or_default();
+        }
+    }
+
+    pub fn set_model_enabled(&mut self, model: &str, enabled: bool) {
+        let trimmed = model.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        let mut list = self.effective_enabled_models();
+        if enabled {
+            if !list.iter().any(|m| m == trimmed) {
+                list.push(trimmed.to_owned());
+            }
+        } else {
+            list.retain(|m| m != trimmed);
+        }
+        self.set_enabled_models(list);
+    }
+
+    pub fn merge_discovered_models(&mut self, discovered: Vec<String>) {
+        let mut combined = dedup_trimmed(
+            discovered
+                .into_iter()
+                .chain(self.effective_enabled_models()),
+        );
+        combined.sort_unstable();
+        combined.dedup();
+        self.models = combined;
+    }
+
+    pub fn primary_model(&self) -> Option<String> {
+        let enabled = self.effective_enabled_models();
+        let current = self.model.trim();
+        if !current.is_empty() && enabled.iter().any(|m| m == current) {
+            Some(current.to_owned())
+        } else {
+            enabled.into_iter().next()
         }
     }
 }
@@ -110,6 +208,8 @@ pub enum AiApprovalMode {
 pub struct AiSettings {
     pub providers: Vec<AiProvider>,
     pub active_provider: Option<Uuid>,
+    #[serde(default)]
+    pub active_model: Option<String>,
     pub redact_context: bool,
     pub context_lines: usize,
     pub approval: AiApprovalMode,
@@ -122,11 +222,65 @@ impl Default for AiSettings {
         Self {
             providers: Vec::new(),
             active_provider: None,
+            active_model: None,
             redact_context: true,
             context_lines: 200,
             approval: AiApprovalMode::Confirm,
             smart_auto_read_only: true,
             audit_retention_days: 30,
+        }
+    }
+}
+
+impl AiSettings {
+    pub fn enabled_model_options(&self) -> Vec<(&AiProvider, Vec<String>)> {
+        self.providers
+            .iter()
+            .filter_map(|provider| {
+                let enabled = provider.effective_enabled_models();
+                (!enabled.is_empty()).then_some((provider, enabled))
+            })
+            .collect()
+    }
+
+    pub fn resolve_selection(
+        &self,
+        requested: Option<&AiModelSelection>,
+    ) -> Option<(&AiProvider, String)> {
+        if let Some(sel) = requested
+            && let Some(provider) = self.providers.iter().find(|p| p.id == sel.provider_id)
+            && provider.is_model_enabled(&sel.model)
+        {
+            return Some((provider, sel.model.trim().to_owned()));
+        }
+        if let Some(active_id) = self.active_provider
+            && let Some(provider) = self.providers.iter().find(|p| p.id == active_id)
+        {
+            if let Some(active_model) = self.active_model.as_deref()
+                && provider.is_model_enabled(active_model)
+            {
+                return Some((provider, active_model.trim().to_owned()));
+            }
+            if let Some(primary) = provider.primary_model() {
+                return Some((provider, primary));
+            }
+        }
+        self.providers
+            .iter()
+            .find_map(|provider| provider.primary_model().map(|model| (provider, model)))
+    }
+
+    pub fn has_enabled_model(&self) -> bool {
+        self.resolve_selection(None).is_some()
+    }
+
+    pub fn sync_active_selection(&mut self) {
+        if let Some((id, model)) = self.resolve_selection(None).map(|(p, m)| (p.id, m)) {
+            self.active_provider = Some(id);
+            self.active_model = Some(model);
+        } else {
+            self.active_provider = None;
+            self.active_model = None;
         }
     }
 }
@@ -470,5 +624,134 @@ mod tests {
             McpClientExport::Windsurf.normalize_primary(),
             McpClientExport::Cursor
         );
+    }
+
+    #[test]
+    fn legacy_provider_deserializes_with_enabled_models_fallback() {
+        let legacy = serde_json::json!({
+            "id": Uuid::new_v4(),
+            "name": "Legacy OpenAI",
+            "protocol": "OpenAiChat",
+            "endpoint": "https://api.openai.com/v1",
+            "model": "gpt-4o",
+            "models": ["gpt-4o", "gpt-4o-mini"],
+            "proxy": "System",
+            "timeout_secs": 90,
+            "requires_credentials": true
+        });
+        let provider: AiProvider = serde_json::from_value(legacy).unwrap();
+        assert!(provider.enabled_models.is_empty());
+        assert_eq!(provider.effective_enabled_models(), vec!["gpt-4o"]);
+        assert!(provider.is_model_enabled("gpt-4o"));
+        assert!(!provider.is_model_enabled("gpt-4o-mini"));
+        assert_eq!(provider.all_known_models(), vec!["gpt-4o", "gpt-4o-mini"]);
+        assert_eq!(provider.primary_model().as_deref(), Some("gpt-4o"));
+    }
+
+    #[test]
+    fn enable_disable_models_keeps_model_field_consistent_even_when_emptied() {
+        let mut provider = AiProvider::new(AiProtocol::OpenAiChat);
+        provider.model = "gpt-4o".into();
+        provider.models = vec!["gpt-4o".into(), "gpt-4.1".into()];
+
+        // Enabling another model preserves legacy model too
+        provider.set_model_enabled("gpt-4.1", true);
+        assert_eq!(provider.effective_enabled_models(), vec!["gpt-4o", "gpt-4.1"]);
+        assert_eq!(provider.model, "gpt-4o");
+
+        // Disabling the primary model shifts primary to remaining enabled model
+        provider.set_model_enabled("gpt-4o", false);
+        assert_eq!(provider.effective_enabled_models(), vec!["gpt-4.1"]);
+        assert_eq!(provider.model, "gpt-4.1");
+        assert_eq!(provider.primary_model().as_deref(), Some("gpt-4.1"));
+
+        // Disabling the last model MUST clear `self.model` so fallback doesn't revive it
+        provider.set_model_enabled("gpt-4.1", false);
+        assert!(provider.enabled_models.is_empty());
+        assert!(provider.model.is_empty());
+        assert!(provider.effective_enabled_models().is_empty());
+        assert_eq!(provider.primary_model(), None);
+
+        // set_enabled_models trims, dedups, and adds missing entries to self.models
+        provider.set_enabled_models(vec!["  o3-mini ".into(), "o3-mini".into(), "".into()]);
+        assert_eq!(provider.enabled_models, vec!["o3-mini"]);
+        assert!(provider.models.contains(&"o3-mini".into()));
+        assert_eq!(provider.model, "o3-mini");
+    }
+
+    #[test]
+    fn merge_discovered_models_does_not_overwrite_enabled_or_auto_select_first() {
+        let mut provider = AiProvider::new(AiProtocol::OpenAiChat);
+        provider.set_enabled_models(vec!["gpt-4o".into()]);
+        provider.merge_discovered_models(vec![
+            "babbage-002".into(),
+            "gpt-4o-mini".into(),
+            "babbage-002".into(),
+            "  ".into(),
+        ]);
+        assert_eq!(provider.models, vec!["babbage-002", "gpt-4o", "gpt-4o-mini"]);
+        assert_eq!(provider.effective_enabled_models(), vec!["gpt-4o"]);
+
+        let mut empty = AiProvider::new(AiProtocol::OpenAiChat);
+        empty.merge_discovered_models(vec!["babbage-002".into(), "gpt-4o".into()]);
+        assert_eq!(empty.models, vec!["babbage-002", "gpt-4o"]);
+        assert!(empty.effective_enabled_models().is_empty());
+        assert!(empty.model.is_empty());
+    }
+
+    #[test]
+    fn resolve_and_sync_active_selection_handle_multi_provider_and_fallbacks() {
+        let mut p1 = AiProvider::new(AiProtocol::OpenAiChat);
+        p1.set_enabled_models(vec!["gpt-4o".into(), "gpt-4o-mini".into()]);
+        let mut p2 = AiProvider::new(AiProtocol::Anthropic);
+        p2.set_enabled_models(vec!["claude-sonnet-4".into()]);
+        let mut p3 = AiProvider::new(AiProtocol::Ollama);
+        p3.models = vec!["qwen2.5".into()]; // discovered but not enabled
+
+        let p1_id = p1.id;
+        let p2_id = p2.id;
+        let mut settings = AiSettings {
+            providers: vec![p1, p2, p3],
+            ..Default::default()
+        };
+        assert_eq!(settings.enabled_model_options().len(), 2);
+        assert!(settings.has_enabled_model());
+
+        // sync picks first enabled provider & its primary model
+        settings.sync_active_selection();
+        assert_eq!(settings.active_provider, Some(p1_id));
+        assert_eq!(settings.active_model.as_deref(), Some("gpt-4o"));
+
+        // Explicit valid selection wins
+        let req = AiModelSelection {
+            provider_id: p2_id,
+            model: "claude-sonnet-4".into(),
+        };
+        let (chosen, model) = settings.resolve_selection(Some(&req)).unwrap();
+        assert_eq!(chosen.id, p2_id);
+        assert_eq!(model, "claude-sonnet-4");
+
+        // Disabled/unknown requested model falls back to active_provider/active_model
+        let stale = AiModelSelection {
+            provider_id: p2_id,
+            model: "removed-model".into(),
+        };
+        let (chosen, model) = settings.resolve_selection(Some(&stale)).unwrap();
+        assert_eq!(chosen.id, p1_id);
+        assert_eq!(model, "gpt-4o");
+
+        // Removing active model falls back cleanly
+        settings.providers[0].set_model_enabled("gpt-4o", false);
+        settings.sync_active_selection();
+        assert_eq!(settings.active_provider, Some(p1_id));
+        assert_eq!(settings.active_model.as_deref(), Some("gpt-4o-mini"));
+
+        // Removing all enabled models clears active selection
+        settings.providers[0].set_enabled_models(Vec::new());
+        settings.providers[1].set_enabled_models(Vec::new());
+        settings.sync_active_selection();
+        assert_eq!(settings.active_provider, None);
+        assert_eq!(settings.active_model, None);
+        assert!(!settings.has_enabled_model());
     }
 }

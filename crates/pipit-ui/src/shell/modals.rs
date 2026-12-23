@@ -23,8 +23,8 @@ use crate::motion;
 use crate::ui_kit::clamp_popup_origin;
 use crate::ui_kit::{
     ConfirmAction, ConfirmTone, StatusChip, confirm_dialog_shell, inset_group_card,
-    inset_group_divider, kbd_cap, modal_header_title, modal_shell, section_header_rule, small_input,
-    status_chip,
+    inset_group_divider, kbd_cap, menu_card, menu_divider, menu_header, modal_header_title,
+    modal_shell, section_header_rule, small_input, status_chip,
 };
 use crate::ui_theme::UiSemanticPalette;
 
@@ -51,6 +51,7 @@ impl AppShell {
         self.active_context_menu = Some(ActiveContextMenu::Encoding {
             session_id,
             position: window.mouse_position(),
+            anchor: self.status_bar_anchors.encoding.get(),
         });
         window.focus(&self.focus_handle, cx);
         cx.notify();
@@ -70,6 +71,110 @@ impl AppShell {
         {
             session.set_encoding(encoding);
         }
+        self.active_context_menu = None;
+        self.restore_workspace_focus(window, cx);
+        cx.notify();
+    }
+
+    pub(crate) fn open_theme_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let selected = {
+            let reg = self.themes.read();
+            let active_id = reg.active().id.as_str();
+            reg.list()
+                .iter()
+                .position(|theme| theme.id == active_id)
+                .unwrap_or(0)
+        };
+        self.context_menu_selected = selected;
+        self.active_context_menu = Some(ActiveContextMenu::Theme {
+            position: window.mouse_position(),
+            anchor: self.status_bar_anchors.theme.get(),
+        });
+        window.focus(&self.focus_handle, cx);
+        cx.notify();
+    }
+
+    fn set_active_theme(
+        &mut self,
+        theme_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(is_dark) = self
+            .themes
+            .read()
+            .find_by_id(theme_id)
+            .map(|theme| theme.is_dark)
+        else {
+            self.active_context_menu = None;
+            self.restore_workspace_focus(window, cx);
+            cx.notify();
+            return;
+        };
+        let target_mode = if is_dark {
+            pipit_core::AppearanceMode::Dark
+        } else {
+            pipit_core::AppearanceMode::Light
+        };
+        let next_dark = if is_dark {
+            theme_id.to_owned()
+        } else {
+            self.settings.dark_theme_id.clone()
+        };
+        let next_light = if !is_dark {
+            theme_id.to_owned()
+        } else {
+            self.settings.light_theme_id.clone()
+        };
+        let system_is_dark = matches!(
+            window.appearance(),
+            WindowAppearance::Dark | WindowAppearance::VibrantDark
+        );
+        let resolved = {
+            let mut reg = self.themes.write();
+            reg.resolve_active_theme(target_mode, &next_dark, &next_light, system_is_dark)
+                .clone()
+        };
+        let _ = self.settings_store.update(|s| {
+            s.appearance_mode = target_mode;
+            s.dark_theme_id = next_dark;
+            s.light_theme_id = next_light;
+            s.palette = resolved.palette.clone();
+        });
+        self.active_context_menu = None;
+        self.restore_workspace_focus(window, cx);
+        cx.refresh_windows();
+        cx.notify();
+    }
+
+    pub(crate) fn open_font_size_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let current = self.settings.font_size;
+        let options = status_font_size_options(current);
+        self.context_menu_selected = options
+            .iter()
+            .position(|size| (*size - current).abs() < 0.05)
+            .unwrap_or(0);
+        self.active_context_menu = Some(ActiveContextMenu::FontSize {
+            position: window.mouse_position(),
+            anchor: self.status_bar_anchors.font_size.get(),
+        });
+        window.focus(&self.focus_handle, cx);
+        cx.notify();
+    }
+
+    fn set_terminal_font_size(
+        &mut self,
+        font_size: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let clamped = font_size.clamp(
+            pipit_core::AppSettings::MIN_FONT_SIZE,
+            pipit_core::AppSettings::MAX_FONT_SIZE,
+        );
+        let _ = self.settings_store.update(|s| {
+            s.font_size = clamped;
+        });
         self.active_context_menu = None;
         self.restore_workspace_focus(window, cx);
         cx.notify();
@@ -466,6 +571,10 @@ impl AppShell {
                 1 + usize::from(folder_id.is_some())
             }
             Some(ActiveContextMenu::Encoding { .. }) => 5,
+            Some(ActiveContextMenu::Theme { .. }) => self.themes.read().list().len(),
+            Some(ActiveContextMenu::FontSize { .. }) => {
+                status_font_size_options(self.settings.font_size).len()
+            }
             Some(ActiveContextMenu::LocalEntry { upload, .. }) => 3 + usize::from(upload),
             Some(ActiveContextMenu::SftpEntry { ref entry, .. }) => {
                 super::sftp_browser::sftp_menu_actions(entry).len()
@@ -569,6 +678,25 @@ impl AppShell {
                     self.set_session_encoding(session_id, *encoding, window, cx);
                 }
             }
+            ActiveContextMenu::Theme { .. } => {
+                let theme_id = self
+                    .themes
+                    .read()
+                    .list()
+                    .get(idx)
+                    .map(|theme| theme.id.clone());
+                if let Some(theme_id) = theme_id {
+                    self.set_active_theme(&theme_id, window, cx);
+                }
+            }
+            ActiveContextMenu::FontSize { .. } => {
+                if let Some(font_size) = status_font_size_options(self.settings.font_size)
+                    .get(idx)
+                    .copied()
+                {
+                    self.set_terminal_font_size(font_size, window, cx);
+                }
+            }
             ActiveContextMenu::LocalEntry { entry, .. } => {
                 self.run_local_menu_action(&entry, idx, cx)
             }
@@ -646,7 +774,22 @@ impl AppShell {
                 | ActiveContextMenu::LocalEntry { .. }
                 | ActiveContextMenu::SftpEntry { .. }
                 | ActiveContextMenu::SftpBlank { .. }
+                | ActiveContextMenu::Theme { .. }
+                | ActiveContextMenu::FontSize { .. }
         );
+        let is_encoding_menu = matches!(menu, ActiveContextMenu::Encoding { .. });
+        let is_theme_menu = matches!(menu, ActiveContextMenu::Theme { .. });
+        let is_font_size_menu = matches!(menu, ActiveContextMenu::FontSize { .. });
+        let menu_anchor: Option<Bounds<Pixels>> = match &menu {
+            ActiveContextMenu::Encoding { anchor, .. }
+            | ActiveContextMenu::Theme { anchor, .. }
+            | ActiveContextMenu::FontSize { anchor, .. } => *anchor,
+            _ => None,
+        };
+        let compact_anchored = menu_anchor.is_some();
+        let show_anchored_header = menu_anchor
+            .map(|bounds| f32::from(bounds.size.width) >= 110.0)
+            .unwrap_or(true);
         let (pos, items): (Point<Pixels>, Vec<AnyElement>) = match menu {
             ActiveContextMenu::HostGroup { group_id, position } => {
                 let group =
@@ -841,6 +984,7 @@ impl AppShell {
             ActiveContextMenu::Encoding {
                 session_id,
                 position,
+                ..
             } => {
                 let current_encoding = self
                     .registry
@@ -853,27 +997,138 @@ impl AppShell {
                         .into_iter()
                         .enumerate()
                         .map(|(index, encoding)| {
-                            self.ctx_item_styled(
-                                index,
-                                selected_idx,
-                                [
-                                    "ctx-encoding-utf8",
-                                    "ctx-encoding-gbk",
-                                    "ctx-encoding-gb18030",
-                                    "ctx-encoding-shiftjis",
-                                    "ctx-encoding-latin1",
-                                ][index],
-                                encoding.label(),
-                                false,
-                                current_encoding == Some(encoding),
-                                &palette,
-                                cx.listener(move |this, _, window, cx| {
-                                    this.set_session_encoding(session_id, encoding, window, cx)
-                                }),
-                            )
+                            let id = [
+                                "ctx-encoding-utf8",
+                                "ctx-encoding-gbk",
+                                "ctx-encoding-gb18030",
+                                "ctx-encoding-shiftjis",
+                                "ctx-encoding-latin1",
+                            ][index];
+                            if compact_anchored {
+                                self.ctx_picker_item(
+                                    index,
+                                    selected_idx,
+                                    id,
+                                    None,
+                                    encoding.label(),
+                                    true,
+                                    current_encoding == Some(encoding),
+                                    true,
+                                    &palette,
+                                    cx.listener(move |this, _, window, cx| {
+                                        this.set_session_encoding(session_id, encoding, window, cx)
+                                    }),
+                                )
+                            } else {
+                                self.ctx_item_styled(
+                                    index,
+                                    selected_idx,
+                                    id,
+                                    encoding.label(),
+                                    false,
+                                    current_encoding == Some(encoding),
+                                    &palette,
+                                    cx.listener(move |this, _, window, cx| {
+                                        this.set_session_encoding(session_id, encoding, window, cx)
+                                    }),
+                                )
+                            }
                         })
                         .collect(),
                 )
+            }
+            ActiveContextMenu::Theme { position, .. } => {
+                let (active_id, themes): (String, Vec<(String, String, u32, u32)>) = {
+                    let reg = self.themes.read();
+                    (
+                        reg.active().id.clone(),
+                        reg.list()
+                            .iter()
+                            .map(|theme| {
+                                (
+                                    theme.id.clone(),
+                                    theme.name.clone(),
+                                    theme.palette.background.to_u32(),
+                                    theme.palette.ansi[4].to_u32(),
+                                )
+                            })
+                            .collect(),
+                    )
+                };
+                let mut items = Vec::new();
+                if show_anchored_header {
+                    items.push(self.grouped_menu_header(
+                        IconName::Palette,
+                        palette.accent_ink(palette.popover),
+                        tr(lang, "Theme", "主题").to_owned(),
+                        &palette,
+                    ));
+                }
+                let swatch_px = if compact_anchored { 8.0 } else { 12.0 };
+                for (index, (id, name, bg_hex, accent_hex)) in themes.into_iter().enumerate() {
+                    let is_active = id == active_id;
+                    let target_id = id.clone();
+                    let swatch = div()
+                        .size(px(swatch_px))
+                        .rounded_full()
+                        .bg(rgb(bg_hex))
+                        .border_1()
+                        .border_color(if is_active {
+                            palette.accent
+                        } else {
+                            rgb(accent_hex).into()
+                        })
+                        .into_any_element();
+                    items.push(self.ctx_picker_item(
+                        index,
+                        selected_idx,
+                        format!("ctx-theme-{id}"),
+                        Some(swatch),
+                        name,
+                        false,
+                        is_active,
+                        compact_anchored,
+                        &palette,
+                        cx.listener(move |this, _, window, cx| {
+                            this.set_active_theme(&target_id, window, cx);
+                        }),
+                    ));
+                }
+                (position, items)
+            }
+            ActiveContextMenu::FontSize { position, .. } => {
+                let current = self.settings.font_size;
+                let options = status_font_size_options(current);
+                let mut items = Vec::new();
+                if show_anchored_header {
+                    items.push(self.grouped_menu_header_mark(
+                        Icon::new(LucideIcon::SlidersHorizontal)
+                            .xsmall()
+                            .text_color(palette.accent_ink(palette.popover))
+                            .into_any_element(),
+                        tr(lang, "Font Size", "字体大小").to_owned(),
+                        &palette,
+                    ));
+                }
+                for (index, size) in options.into_iter().enumerate() {
+                    let label = format_font_size_label(size);
+                    let is_active = (size - current).abs() < 0.05;
+                    items.push(self.ctx_picker_item(
+                        index,
+                        selected_idx,
+                        format!("ctx-font-size-{index}"),
+                        None,
+                        label,
+                        true,
+                        is_active,
+                        compact_anchored,
+                        &palette,
+                        cx.listener(move |this, _, window, cx| {
+                            this.set_terminal_font_size(size, window, cx);
+                        }),
+                    ));
+                }
+                (position, items)
             }
             ActiveContextMenu::Terminal {
                 session_id,
@@ -1309,16 +1564,49 @@ impl AppShell {
             }
         };
 
-        // Clamp context menu strictly inside window bounds with 8px margin.
-        let menu_width = if is_grouped_menu { 218.0 } else { 196.0 };
-        let max_menu_h = (f32::from(viewport.height) - 16.0).max(120.0);
-        let est_menu_h = ((items.len() as f32) * 30.0 + 14.0).min(max_menu_h);
-        let (clamped_x, clamped_y) = clamp_popup_origin(
-            (f32::from(pos.x), f32::from(pos.y) + 4.0 * (1.0 - progress)),
-            (menu_width, est_menu_h),
-            (f32::from(viewport.width), f32::from(viewport.height)),
-            8.0,
-        );
+        // When anchored to a status bar button, match its width with a compact minimum
+        // so every option label fits without truncation, and pin the menu's bottom edge
+        // straight above the button. Otherwise clamp at the cursor.
+        let (menu_width, max_menu_h, clamped_x, clamped_y, anchored_bottom) =
+            if let Some(bounds) = menu_anchor {
+                let min_w = if is_theme_menu {
+                    116.0
+                } else if is_encoding_menu {
+                    100.0
+                } else if is_font_size_menu {
+                    80.0
+                } else {
+                    1.0
+                };
+                let w = f32::from(bounds.size.width).max(min_w);
+                let max_h = (f32::from(bounds.origin.y) - 14.0).max(80.0);
+                let raw_x = if is_theme_menu || is_font_size_menu {
+                    f32::from(bounds.right()) - w
+                } else {
+                    f32::from(bounds.origin.x)
+                };
+                let x = raw_x.clamp(8.0, (f32::from(viewport.width) - w - 8.0).max(8.0));
+                let bottom = f32::from(viewport.height - bounds.origin.y) + 6.0
+                    - 4.0 * (1.0 - progress);
+                (w, max_h, x, 0.0, Some(bottom))
+            } else {
+                let w = if is_font_size_menu {
+                    136.0
+                } else if is_grouped_menu {
+                    218.0
+                } else {
+                    196.0
+                };
+                let max_h = (f32::from(viewport.height) - 16.0).max(120.0);
+                let est_h = ((items.len() as f32) * 30.0 + 14.0).min(max_h);
+                let (x, y) = clamp_popup_origin(
+                    (f32::from(pos.x), f32::from(pos.y) + 4.0 * (1.0 - progress)),
+                    (w, est_h),
+                    (f32::from(viewport.width), f32::from(viewport.height)),
+                    8.0,
+                );
+                (w, max_h, x, y, None)
+            };
 
         div()
             .id("pipit-context-menu-backdrop")
@@ -1341,33 +1629,32 @@ impl AppShell {
                 )
             })
             .child(
-                v_flex()
+                menu_card(&palette)
                     .id("pipit-context-menu-card")
                     .debug_selector(|| "pipit-context-menu-card".into())
                     .absolute()
                     .left(px(clamped_x))
-                    .top(px(clamped_y))
+                    .map(|el| match anchored_bottom {
+                        Some(bottom) => el.bottom(px(bottom)),
+                        None => el.top(px(clamped_y)),
+                    })
                     .w(px(menu_width))
                     .max_h(px(max_menu_h))
                     .opacity(progress)
                     .overflow_y_scroll()
                     .overflow_x_hidden()
-                    .p(if is_grouped_menu { px(5.0) } else { px(SPACE_1) })
-                    .gap(if is_grouped_menu { px(1.0) } else { px(2.0) })
-                    .rounded(palette.radius_control())
-                    .bg(palette.popover)
-                    .border_1()
-                    .border_color(if is_grouped_menu {
-                        palette.border_subtle
-                    } else {
-                        border
+                    .when(compact_anchored, |el| el.p(px(3.0)))
+                    .when(!is_grouped_menu && !compact_anchored, |el| {
+                        el.p(px(SPACE_1))
+                            .gap(px(2.0))
+                            .border_color(border)
                     })
-                    .shadow_lg()
-                    // `clamped_x` / `clamped_y` above keep the menu inside the viewport
-                    // so it never overflows past the window edge.
-                    .occlude()
+                    // `clamped_x` / `clamped_y` / `anchored_bottom` keep the menu inside
+                    // the viewport so it never overflows past the window edge.
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .when(is_grouped_menu, |el| el.role(Role::Menu))
+                    .when(is_grouped_menu || compact_anchored, |el| {
+                        el.role(Role::Menu)
+                    })
                     .children(items)
                     .when(!active, |el| el.child(motion::exiting_shield())),
             )
@@ -1384,14 +1671,7 @@ impl AppShell {
         let mut previous_group = None;
         for (group, row) in rows {
             if previous_group.is_some_and(|previous| previous != group) {
-                items.push(
-                    div()
-                        .w_full()
-                        .px(px(6.0))
-                        .py(px(3.0))
-                        .child(div().w_full().h(px(1.0)).bg(palette.border_subtle))
-                        .into_any_element(),
-                );
+                items.push(menu_divider(palette));
             }
             items.push(row);
             previous_group = Some(group);
@@ -1422,41 +1702,7 @@ impl AppShell {
         title: String,
         palette: &UiSemanticPalette,
     ) -> AnyElement {
-        v_flex()
-            .w_full()
-            .gap(px(4.0))
-            .pb(px(3.0))
-            .child(
-                h_flex()
-                    .w_full()
-                    .px(px(8.0))
-                    .py(px(4.0))
-                    .gap(px(7.0))
-                    .items_center()
-                    .child(
-                        div()
-                            .w(px(14.0))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .flex_shrink_0()
-                            .child(mark),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .truncate()
-                            .text_size(palette.font_caption())
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(palette.text_secondary)
-                            .child(title),
-                    ),
-            )
-            .child(div().w_full().h(px(1.0)).bg(palette.border_subtle))
-            .into_any_element()
+        menu_header(mark, title, palette)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1537,11 +1783,107 @@ impl AppShell {
     }
 
     #[allow(clippy::too_many_arguments)]
+    fn ctx_picker_item(
+        &self,
+        index: usize,
+        selected_index: usize,
+        id: impl Into<SharedString>,
+        mark: Option<AnyElement>,
+        label: impl Into<SharedString>,
+        mono: bool,
+        checked: bool,
+        compact: bool,
+        palette: &UiSemanticPalette,
+        on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> AnyElement {
+        let is_selected = index == selected_index;
+        let id = id.into();
+        let debug_id = id.clone();
+        let label = label.into();
+        let hover_bg = palette.hover;
+        let active_bg = palette.accent_soft;
+        let active_fg = palette.accent_ink(palette.popover.blend(palette.accent_soft));
+        let check_color = palette.accent_ink(palette.popover);
+        let row_bg = if compact && checked {
+            active_bg
+        } else if is_selected {
+            hover_bg
+        } else {
+            transparent_black()
+        };
+        let row_fg = if compact && checked {
+            active_fg
+        } else {
+            palette.text_primary
+        };
+        let mark_w = if compact { px(10.0) } else { px(14.0) };
+        h_flex()
+            .id(id)
+            .debug_selector(move || debug_id.to_string())
+            .role(Role::MenuItem)
+            .aria_label(label.clone())
+            .w_full()
+            .h(palette.style.row_height(28.0, 24.0))
+            .px(if compact { px(5.0) } else { px(SPACE_2) })
+            .gap(if compact { px(4.0) } else { px(SPACE_2) })
+            .items_center()
+            .rounded(palette.radius_control_inner())
+            .cursor_pointer()
+            .bg(row_bg)
+            .hover(move |el| {
+                el.bg(if compact && checked {
+                    active_bg
+                } else {
+                    hover_bg
+                })
+            })
+            .when_some(mark, |row, mark| {
+                row.child(
+                    div()
+                        .w(mark_w)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .flex_shrink_0()
+                        .child(mark),
+                )
+            })
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .truncate()
+                    .when(mono, |el| el.font_family(ui_mono_font()))
+                    .text_size(palette.font_item())
+                    .font_weight(if checked {
+                        FontWeight::MEDIUM
+                    } else {
+                        FontWeight::NORMAL
+                    })
+                    .text_color(row_fg)
+                    .child(label),
+            )
+            .when(checked && !compact, |row| {
+                row.child(
+                    Icon::new(IconName::Check)
+                        .xsmall()
+                        .flex_shrink_0()
+                        .text_color(check_color),
+                )
+            })
+            .on_click(on_click)
+            .test_support()
+            .into_any_element()
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn ctx_item_styled(
         &self,
         index: usize,
         selected_index: usize,
-        id: &'static str,
+        id: impl Into<SharedString>,
         label: impl Into<SharedString>,
         danger: bool,
         checked: bool,
@@ -1549,6 +1891,8 @@ impl AppShell {
         on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     ) -> AnyElement {
         let is_selected = index == selected_index;
+        let id = id.into();
+        let debug_id = id.clone();
         let label = label.into();
         let text_color = if danger {
             palette.danger_fg
@@ -1563,7 +1907,7 @@ impl AppShell {
         let check_color = palette.accent_ink(palette.popover);
         h_flex()
             .id(id)
-            .debug_selector(|| id.into())
+            .debug_selector(move || debug_id.to_string())
             .role(Role::MenuItem)
             .aria_label(label.clone())
             .w_full()
@@ -2394,8 +2738,15 @@ impl AppShell {
             ActiveModal::HostKeyChallenge {
                 challenge,
                 resume_editor,
+                error,
                 ..
-            } => self.render_host_key_modal(challenge, resume_editor.is_some(), viewport, cx),
+            } => self.render_host_key_modal(
+                challenge,
+                resume_editor.is_some(),
+                error.as_deref(),
+                viewport,
+                cx,
+            ),
 
             ActiveModal::AuthPrompt {
                 request,
@@ -3075,6 +3426,7 @@ impl AppShell {
         &self,
         challenge: &HostKeyChallenge,
         test_only: bool,
+        error: Option<&str>,
         viewport: Size<Pixels>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -3137,7 +3489,11 @@ impl AppShell {
                 key_type.clone(),
                 Some(expected_fingerprint.clone()),
                 received_fingerprint.clone(),
-                tr(lang, "Review Known Hosts", "已知主机"),
+                if can_save {
+                    tr(lang, "Trust & Connect", "信任并连接")
+                } else {
+                    tr(lang, "Trust Once", "本次信任")
+                },
             ),
         };
         let copy_fp = fingerprint.clone();
@@ -3250,6 +3606,21 @@ impl AppShell {
                         )),
                 )
             })
+            .when_some(error, |col, error| {
+                col.child(
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .p(px(SPACE_3))
+                        .rounded(palette.radius_control())
+                        .bg(palette.danger_bg)
+                        .border_1()
+                        .border_color(palette.danger_fg.opacity(0.45))
+                        .text_size(palette.font_caption())
+                        .text_color(palette.danger_fg)
+                        .child(error.to_owned()),
+                )
+            })
             .child(
                 inset_group_card(&palette)
                     .child(info_row(tr(lang, "Host", "主机"), host_addr))
@@ -3333,13 +3704,7 @@ impl AppShell {
                     .label(trust_label)
                     .on_click(cx.listener(move |this, _, window, cx| {
                         if mismatch {
-                            if let Some(ActiveModal::HostKeyChallenge { challenge, .. }) =
-                                this.active_modal.as_ref()
-                            {
-                                let challenge = challenge.clone();
-                                this.dismiss_modal(window, cx);
-                                this.review_host_key_in_settings(challenge, window, cx);
-                            }
+                            this.trust_changed_host_key(can_save, window, cx);
                             return;
                         }
                         if let Some(ActiveModal::HostKeyChallenge { reply, .. }) =
@@ -3369,6 +3734,94 @@ impl AppShell {
         )
         .border_color(accent_fg.opacity(0.45))
         .into_any_element()
+    }
+
+    fn trust_changed_host_key(
+        &mut self,
+        can_save: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let lang = self.lang();
+        let Some(ActiveModal::HostKeyChallenge {
+            challenge:
+                HostKeyChallenge::Mismatch {
+                    host,
+                    port,
+                    key_type,
+                    expected_vault_pin,
+                    expected_fingerprint,
+                    received_fingerprint,
+                    public_key_base64,
+                },
+            ..
+        }) = self.active_modal.as_ref()
+        else {
+            return;
+        };
+        let (
+            host,
+            port,
+            key_type,
+            expected_vault_pin,
+            expected_fingerprint,
+            received_fingerprint,
+            public_key_base64,
+        ) = (
+            host.clone(),
+            *port,
+            key_type.clone(),
+            *expected_vault_pin,
+            expected_fingerprint.clone(),
+            received_fingerprint.clone(),
+            public_key_base64.clone(),
+        );
+        let decision = if can_save {
+            match self.vault.replace_known_host(
+                host,
+                port,
+                key_type,
+                public_key_base64,
+                received_fingerprint,
+                expected_vault_pin.then_some(expected_fingerprint.as_str()),
+            ) {
+                Ok(_) => HostKeyDecision::TrustAndSave,
+                Err(error) => {
+                    let message = match error {
+                        pipit_vault::VaultError::KnownHostChanged => tr(
+                            lang,
+                            "The saved host key changed again. Reconnect to verify the current fingerprint.",
+                            "已保存的主机密钥再次发生变化，请重新连接以核对当前指纹。",
+                        )
+                        .to_owned(),
+                        other => format!(
+                            "{}: {other}",
+                            tr(
+                                lang,
+                                "Could not update the trusted host key",
+                                "无法更新已信任的主机密钥"
+                            )
+                        ),
+                    };
+                    if let Some(ActiveModal::HostKeyChallenge {
+                        error: modal_error, ..
+                    }) = self.active_modal.as_mut()
+                    {
+                        *modal_error = Some(message);
+                    }
+                    cx.notify();
+                    return;
+                }
+            }
+        } else {
+            HostKeyDecision::TrustOnce
+        };
+        if let Some(ActiveModal::HostKeyChallenge { reply, .. }) = self.active_modal.as_mut()
+            && let Some(tx) = reply.take()
+        {
+            let _ = tx.send(decision);
+        }
+        self.dismiss_modal(window, cx);
     }
 
     pub(super) fn submit_group_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -3503,6 +3956,30 @@ fn move_host_destination_row(
         .test_support()
 }
 
+pub(super) fn format_font_size_label(size: f32) -> String {
+    if (size - size.round()).abs() < 0.05 {
+        format!("{:.0}px", size.round())
+    } else {
+        format!("{size:.1}px")
+    }
+}
+
+fn status_font_size_options(current: f32) -> Vec<f32> {
+    const PRESETS: [f32; 11] = [
+        10.0, 11.0, 12.0, 13.0, 13.5, 14.0, 15.0, 16.0, 18.0, 20.0, 24.0,
+    ];
+    let mut options = PRESETS.to_vec();
+    let clamped = current.clamp(
+        pipit_core::AppSettings::MIN_FONT_SIZE,
+        pipit_core::AppSettings::MAX_FONT_SIZE,
+    );
+    if options.iter().all(|size| (*size - clamped).abs() >= 0.05) {
+        options.push(clamped);
+        options.sort_by(|a, b| a.total_cmp(b));
+    }
+    options
+}
+
 #[cfg(all(test, debug_assertions))]
 mod context_menu_tests {
     use std::sync::Arc;
@@ -3514,8 +3991,8 @@ mod context_menu_tests {
     };
     use parking_lot::RwLock;
     use pipit_core::{
-        HostProfile, HostsViewMode, ProtocolConfig, SessionId, SessionRegistry, SettingsStore,
-        TelnetConfig, VaultRecordMeta,
+        HostKeyChallenge, HostKeyDecision, HostProfile, HostsViewMode, ProtocolConfig, SessionId,
+        SessionRegistry, SettingsStore, TelnetConfig, VaultRecordMeta,
     };
     use pipit_transport::SftpEntry;
     use pipit_vault::VaultService;
@@ -3712,5 +4189,222 @@ mod context_menu_tests {
         let answer = request(&mut visual);
         visual.update(|window, cx| window.press("escape", cx));
         assert_eq!(runtime.block_on(answer).unwrap(), false);
+    }
+
+    #[gpui_kit::test]
+    fn changed_host_key_trust_connects_without_opening_settings(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let settings = Arc::new(SettingsStore::open(dir.path().join("settings.json")));
+        settings
+            .update(|s| {
+                s.reduce_motion = true;
+                s.vault_security.workspace_lock_enabled = false;
+            })
+            .unwrap();
+        let vault = Arc::new(VaultService::open(&dir.path().join("vault.db")).unwrap());
+        vault.initialize("fixture password").unwrap();
+        vault
+            .upsert_known_host("127.0.0.1", 22, "ssh-ed25519", "AAAAOLD==", "SHA256:old")
+            .unwrap();
+        let (handle, shell) = cx.update(|cx| {
+            let options = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                    point(px(0.), px(0.)),
+                    size(px(1200.), px(520.)),
+                ))),
+                ..Default::default()
+            };
+            gpui_kit::open_window(options, cx, |window, cx| {
+                cx.new(|cx| {
+                    AppShell::new(
+                        Arc::new(SessionRegistry::new()),
+                        Arc::clone(&vault),
+                        settings,
+                        Arc::new(RwLock::new(ThemeRegistry::new())),
+                        runtime.handle().clone(),
+                        window,
+                        cx,
+                    )
+                })
+            })
+            .unwrap()
+        });
+        let mut visual = VisualTestContext::from_window(handle, cx);
+        let (reply_tx, mut reply_rx) = tokio::sync::oneshot::channel();
+        visual.update(|window, cx| {
+            shell.update(cx, |shell, cx| {
+                shell.active_modal = Some(ActiveModal::HostKeyChallenge {
+                    source: super::super::ssh_sessions::PromptSource::Live {
+                        session: SessionId::new(),
+                        attempt: Uuid::new_v4(),
+                        interactive: true,
+                    },
+                    challenge: HostKeyChallenge::Mismatch {
+                        host: "127.0.0.1".into(),
+                        port: 22,
+                        key_type: "ssh-ed25519".into(),
+                        expected_vault_pin: true,
+                        expected_fingerprint: "SHA256:old".into(),
+                        received_fingerprint: "SHA256:new".into(),
+                        public_key_base64: "AAAANEW==".into(),
+                    },
+                    reply: Some(reply_tx),
+                    resume_editor: None,
+                    error: None,
+                });
+                window.focus(&shell.focus_handle, cx);
+                cx.notify();
+            });
+            window.render_frame(cx);
+        });
+        visual.update(|window, cx| window.click("hk-trust", cx));
+        visual.update(|window, cx| {
+            window.render_frame(cx);
+            assert!(shell.read(cx).active_modal.is_none());
+            assert!(shell.read(cx).settings_tab.is_none());
+        });
+        assert_eq!(
+            runtime.block_on(&mut reply_rx).unwrap(),
+            HostKeyDecision::TrustAndSave
+        );
+        let stored = vault.find_known_host("127.0.0.1", 22).unwrap().unwrap();
+        assert_eq!(stored.public_key_base64, "AAAANEW==");
+        assert_eq!(stored.fingerprint_sha256, "SHA256:new");
+    }
+
+    #[gpui_kit::test]
+    fn status_bar_theme_and_font_size_menus_apply_directly_and_hide_recording(
+        cx: &mut TestAppContext,
+    ) {
+        assert_eq!(super::format_font_size_label(14.0), "14px");
+        assert_eq!(super::format_font_size_label(13.5), "13.5px");
+        let opts = super::status_font_size_options(17.5);
+        assert!(opts.contains(&17.5));
+        assert!(opts.windows(2).all(|w| w[0] < w[1]));
+        assert_eq!(super::status_font_size_options(13.5).len(), 11);
+
+        cx.update(gpui_kit::init);
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let settings_store = Arc::new(SettingsStore::open(dir.path().join("settings.json")));
+        settings_store
+            .update(|s| {
+                s.reduce_motion = true;
+                s.vault_security.workspace_lock_enabled = false;
+            })
+            .unwrap();
+        let vault = Arc::new(VaultService::open(&dir.path().join("vault.db")).unwrap());
+        vault.initialize("fixture password").unwrap();
+        let themes = Arc::new(RwLock::new(ThemeRegistry::new()));
+        let registry = Arc::new(SessionRegistry::new());
+        let (handle, shell) = cx.update(|cx| {
+            let options = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                    point(px(0.), px(0.)),
+                    size(px(1200.), px(520.)),
+                ))),
+                ..Default::default()
+            };
+            gpui_kit::open_window(options, cx, |window, cx| {
+                cx.new(|cx| {
+                    AppShell::new(
+                        registry.clone(),
+                        vault,
+                        settings_store.clone(),
+                        themes.clone(),
+                        runtime.handle().clone(),
+                        window,
+                        cx,
+                    )
+                })
+            })
+            .unwrap()
+        });
+        let mut visual = VisualTestContext::from_window(handle, cx);
+        let anchor = Bounds::new(point(px(900.0), px(496.0)), size(px(72.0), px(20.0)));
+        visual.update(|window, cx| {
+            shell.update(cx, |shell, cx| {
+                shell.status_bar_anchors.theme.set(Some(anchor));
+                shell.open_theme_menu(window, cx);
+            });
+            window.render_frame(cx);
+            assert!(window.try_find("status-rec-indicator").is_none());
+        });
+        let menu_card = visual
+            .debug_bounds("pipit-context-menu-card")
+            .expect("context menu card missing");
+        assert!(
+            (menu_card.size.width - px(116.0)).abs() <= px(0.5),
+            "theme menu width should use compact minimum: {menu_card:?} vs {anchor:?}"
+        );
+        assert!(
+            (menu_card.right() - anchor.right()).abs() <= px(0.5),
+            "theme menu right edge should align with trigger: {menu_card:?} vs {anchor:?}"
+        );
+        assert!(
+            menu_card.bottom() <= anchor.origin.y
+                && (anchor.origin.y - menu_card.bottom() - px(6.0)).abs() <= px(1.0),
+            "menu bottom should sit directly above trigger: {menu_card:?} vs {anchor:?}"
+        );
+        let abyss_pos = visual
+            .debug_bounds("ctx-theme-abyss")
+            .expect("ctx-theme-abyss missing")
+            .center();
+        assert!(visual.debug_bounds("ctx-theme-cloud").is_some());
+        visual.simulate_click(abyss_pos, Modifiers::default());
+        let font_anchor = Bounds::new(point(px(980.0), px(496.0)), size(px(58.0), px(20.0)));
+        visual.update(|window, cx| {
+            window.render_frame(cx);
+            assert!(shell.read(cx).active_context_menu.is_none());
+            assert!(shell.read(cx).settings_tab.is_none());
+            assert_eq!(settings_store.snapshot().dark_theme_id, "abyss");
+            assert_eq!(
+                settings_store.snapshot().appearance_mode,
+                pipit_core::AppearanceMode::Dark
+            );
+            assert_eq!(themes.read().active().id, "abyss");
+
+            shell.update(cx, |shell, cx| {
+                shell.status_bar_anchors.font_size.set(Some(font_anchor));
+                shell.open_font_size_menu(window, cx);
+            });
+            window.render_frame(cx);
+        });
+        let font_card = visual
+            .debug_bounds("pipit-context-menu-card")
+            .expect("font menu card missing");
+        assert!(
+            (font_card.size.width - px(80.0)).abs() <= px(0.5),
+            "font menu width should use compact minimum: {font_card:?} vs {font_anchor:?}"
+        );
+        assert!(
+            (font_card.right() - font_anchor.right()).abs() <= px(0.5),
+            "font menu right edge should align with trigger: {font_card:?} vs {font_anchor:?}"
+        );
+        assert!(
+            font_card.bottom() <= font_anchor.origin.y
+                && (font_anchor.origin.y - font_card.bottom() - px(6.0)).abs() <= px(1.0),
+            "font menu bottom should sit directly above trigger: {font_card:?} vs {font_anchor:?}"
+        );
+        // Preset index 7 is 16px (includes default 13.5px).
+        let size_pos = visual
+            .debug_bounds("ctx-font-size-7")
+            .expect("ctx-font-size-7 missing")
+            .center();
+        visual.simulate_click(size_pos, Modifiers::default());
+        visual.update(|window, cx| {
+            window.render_frame(cx);
+            assert!(shell.read(cx).active_context_menu.is_none());
+            assert!(shell.read(cx).settings_tab.is_none());
+            assert_eq!(settings_store.snapshot().font_size, 16.0);
+        });
     }
 }

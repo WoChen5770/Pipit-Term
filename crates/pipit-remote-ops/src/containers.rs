@@ -80,8 +80,40 @@ impl Inventory {
 
 #[derive(Clone, Debug, Default)]
 pub struct ContainerDetails {
+    pub image: String,
+    pub status: String,
+    pub command: String,
+    pub restart_policy: String,
+    pub ports: Vec<ContainerPort>,
+    pub networks: Vec<String>,
     pub environment: Vec<String>,
-    pub mounts: Vec<String>,
+    pub mounts: Vec<ContainerMount>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ContainerPort {
+    pub container: String,
+    /// None means exposed in the container but not published on the host.
+    pub host: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ContainerMount {
+    pub source: String,
+    pub destination: String,
+    pub kind: String,
+    pub read_only: Option<bool>,
+}
+
+impl std::fmt::Display for ContainerMount {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let access = match self.read_only {
+            Some(true) => "ro",
+            Some(false) => "rw",
+            None => "unknown",
+        };
+        write!(f, "{} → {} [{access}]", self.source, self.destination)
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -224,36 +256,7 @@ impl RemoteOps {
                 stop,
             )
             .await?;
-        let value: Value =
-            serde_json::from_str(&capture.checked()?).map_err(|_| OpsError::Invalid)?;
-        let details = value
-            .as_array()
-            .and_then(|items| items.first())
-            .ok_or(OpsError::Invalid)?;
-        let environment = details["Config"]["Env"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-            .map(str::to_owned)
-            .collect();
-        let mounts = details["Mounts"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .map(|mount| {
-                format!(
-                    "{} → {} [{}]",
-                    field(mount, &["Source", "Name"]),
-                    field(mount, &["Destination"]),
-                    if mount["RW"] == true { "rw" } else { "ro" }
-                )
-            })
-            .collect();
-        Ok(ContainerDetails {
-            environment,
-            mounts,
-        })
+        parse_container_details(&capture.checked()?)
     }
 
     pub async fn container_action(
@@ -352,6 +355,154 @@ fn container_id(value: &str) -> Result<&str, OpsError> {
     } else {
         Err(OpsError::Invalid)
     }
+}
+
+fn parse_container_details(output: &str) -> Result<ContainerDetails, OpsError> {
+    let value: Value = serde_json::from_str(output).map_err(|_| OpsError::Invalid)?;
+    let details = value
+        .as_array()
+        .and_then(|items| items.first())
+        .unwrap_or(&value);
+    if !details.is_object() {
+        return Err(OpsError::Invalid);
+    }
+    let config = &details["Config"];
+    let configured = &details["HostConfig"]["PortBindings"];
+    let published = &details["NetworkSettings"]["Ports"];
+    let mut ports = BTreeMap::new();
+    for source in [&config["ExposedPorts"], configured, published] {
+        if let Some(source) = source.as_object() {
+            for port in source.keys() {
+                // Stopped containers can have null runtime bindings; keep their configured mapping.
+                let bindings = published[port]
+                    .as_array()
+                    .filter(|items| !items.is_empty())
+                    .or_else(|| configured[port].as_array());
+                let hosts: Vec<_> = bindings
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|binding| {
+                        let host_port = field(binding, &["HostPort"]);
+                        if host_port.is_empty() {
+                            return None;
+                        }
+                        let host_ip = field(binding, &["HostIp", "HostIP"]);
+                        let host_ip = if host_ip.is_empty() {
+                            "0.0.0.0"
+                        } else {
+                            &host_ip
+                        };
+                        Some(if host_ip.contains(':') {
+                            format!("[{host_ip}]:{host_port}")
+                        } else {
+                            format!("{host_ip}:{host_port}")
+                        })
+                    })
+                    .collect();
+                ports.insert(port.clone(), hosts);
+            }
+        }
+    }
+    let ports = ports
+        .into_iter()
+        .flat_map(|(container, hosts)| {
+            if hosts.is_empty() {
+                vec![ContainerPort {
+                    container,
+                    host: None,
+                }]
+            } else {
+                hosts
+                    .into_iter()
+                    .map(|host| ContainerPort {
+                        container: container.clone(),
+                        host: Some(host),
+                    })
+                    .collect()
+            }
+        })
+        .collect();
+    let mounts = details["Mounts"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|mount| {
+            let kind = field(mount, &["Type"]);
+            let source = mount["Source"]
+                .as_str()
+                .filter(|text| !text.is_empty())
+                .or_else(|| mount["Name"].as_str())
+                .unwrap_or(&kind)
+                .to_owned();
+            let read_only = mount["RW"].as_bool().map(|rw| !rw).or_else(|| {
+                mount["Mode"].as_str().and_then(|mode| {
+                    mode.split(',').find_map(|flag| match flag {
+                        "ro" => Some(true),
+                        "rw" => Some(false),
+                        _ => None,
+                    })
+                })
+            });
+            ContainerMount {
+                source,
+                destination: field(mount, &["Destination"]),
+                kind,
+                read_only,
+            }
+        })
+        .collect();
+    let networks = details["NetworkSettings"]["Networks"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .map(|(name, network)| {
+            let addresses: Vec<_> = ["IPAddress", "GlobalIPv6Address"]
+                .into_iter()
+                .filter_map(|key| network[key].as_str().filter(|text| !text.is_empty()))
+                .collect();
+            if addresses.is_empty() {
+                name.clone()
+            } else {
+                format!("{name} · {}", addresses.join(" · "))
+            }
+        })
+        .collect();
+    let mut command = field(details, &["Path"]);
+    if let Some(args) = details["Args"].as_array() {
+        for arg in args.iter().filter_map(Value::as_str) {
+            if !command.is_empty() {
+                command.push(' ');
+            }
+            command.push_str(arg);
+        }
+    }
+    if command.is_empty() {
+        command = config["Cmd"]
+            .as_array()
+            .map(|args| {
+                args.iter()
+                    .filter_map(Value::as_str)
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            })
+            .unwrap_or_else(|| field(config, &["Cmd"]));
+    }
+    Ok(ContainerDetails {
+        image: field(config, &["Image"]),
+        status: field(&details["State"], &["Status"]),
+        command,
+        restart_policy: field(&details["HostConfig"]["RestartPolicy"], &["Name"]),
+        ports,
+        networks,
+        environment: config["Env"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(str::to_owned)
+            .collect(),
+        mounts,
+    })
 }
 
 fn field(value: &Value, keys: &[&str]) -> String {
@@ -539,6 +690,76 @@ impl Logs {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn inspect_includes_multiple_bindings_exposed_ports_mount_access_and_networks() {
+        let details = parse_container_details(&serde_json::json!([{
+            "Config": {"Image": "nginx:alpine", "Env": ["TOKEN=secret"], "ExposedPorts": {"80/tcp": {}, "443/tcp": {}}},
+            "Path": "/entrypoint.sh", "Args": ["nginx", "-g", "daemon off;"],
+            "State": {"Status": "running"},
+            "HostConfig": {"RestartPolicy": {"Name": "unless-stopped"}, "PortBindings": {"80/tcp": [{"HostIp": "127.0.0.1", "HostPort": "9999"}]}},
+            "NetworkSettings": {
+                "Ports": {"80/tcp": [{"HostIp": "0.0.0.0", "HostPort": "8080"}, {"HostIp": "::", "HostPort": "8080"}], "443/tcp": null},
+                "Networks": {"frontend": {"IPAddress": "172.20.0.4", "GlobalIPv6Address": "fd00::4"}}
+            },
+            "Mounts": [
+                {"Type": "bind", "Source": "/srv/config", "Destination": "/etc/nginx", "RW": false},
+                {"Type": "volume", "Name": "cache", "Source": "", "Destination": "/var/cache", "RW": true}
+            ]
+        }]).to_string()).unwrap();
+        assert_eq!(details.image, "nginx:alpine");
+        assert_eq!(details.status, "running");
+        assert_eq!(details.command, "/entrypoint.sh nginx -g daemon off;");
+        assert_eq!(details.restart_policy, "unless-stopped");
+        assert_eq!(
+            details.ports,
+            vec![
+                ContainerPort {
+                    container: "443/tcp".into(),
+                    host: None
+                },
+                ContainerPort {
+                    container: "80/tcp".into(),
+                    host: Some("0.0.0.0:8080".into())
+                },
+                ContainerPort {
+                    container: "80/tcp".into(),
+                    host: Some("[::]:8080".into())
+                },
+            ]
+        );
+        assert_eq!(details.mounts[0].read_only, Some(true));
+        assert_eq!(details.mounts[1].source, "cache");
+        assert_eq!(details.mounts[1].read_only, Some(false));
+        assert_eq!(details.networks, ["frontend · 172.20.0.4 · fd00::4"]);
+        assert_eq!(details.environment, ["TOKEN=secret"]);
+    }
+
+    #[test]
+    fn stopped_inspect_keeps_configured_ports_and_does_not_invent_mount_permissions() {
+        let details = parse_container_details(
+            r#"[{
+            "Config":{"Cmd":["redis-server","--port","6379"]},
+            "State":{"Status":"exited"},
+            "HostConfig":{"PortBindings":{"6379/tcp":[{"HostIp":"","HostPort":"16379"}]}},
+            "NetworkSettings":{"Ports":null},
+            "Mounts":[
+                {"Type":"bind","Source":"/data","Destination":"/data","Mode":"ro,rbind"},
+                {"Type":"tmpfs","Destination":"/run"}
+            ]
+        }]"#,
+        )
+        .unwrap();
+        assert_eq!(details.ports[0].host.as_deref(), Some("0.0.0.0:16379"));
+        assert_eq!(details.status, "exited");
+        assert_eq!(details.command, "redis-server --port 6379");
+        assert_eq!(details.mounts[0].read_only, Some(true));
+        assert_eq!(details.mounts[1].read_only, None);
+        assert_eq!(details.mounts[1].source, "tmpfs");
+        assert!(details.networks.is_empty());
+        assert!(parse_container_details("[]").is_err());
+        assert!(parse_container_details("null").is_err());
+    }
 
     #[test]
     fn inventory_groups_compose_json_and_matches_usage() {

@@ -15,7 +15,7 @@ use pipit_terminal_gpui::{BroadcastTargets, LinkTarget, TerminalView, TerminalVi
 use crate::actions::ui_mono_font;
 use crate::design_tokens::{SPACE_1, SPACE_2};
 use crate::i18n::tr;
-use crate::ui_kit::{StatusChip, env_badge, protocol_badge, status_chip};
+use crate::ui_kit::{env_badge, protocol_badge};
 use crate::ui_theme::UiSemanticPalette;
 
 /// Events emitted by `SessionPanel` up to `AppShell`.
@@ -1002,14 +1002,7 @@ impl SessionPanel {
                             .text_color(palette.text_primary)
                             .child(title),
                     )
-                    .when_some(env_label, |row, env| row.child(env_badge(&env, palette)))
-                    .when(recording, |row| {
-                        row.child(status_chip(
-                            tr(lang, "REC", "录制中"),
-                            StatusChip::Error,
-                            palette,
-                        ))
-                    }),
+                    .when_some(env_label, |row, env| row.child(env_badge(&env, palette))),
             )
             .child(
                 h_flex()

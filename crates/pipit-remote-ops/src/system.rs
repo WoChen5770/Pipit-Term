@@ -29,11 +29,30 @@ impl Process {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RemoteUser {
+    pub uid: u32,
+    pub name: String,
+}
+
+impl RemoteUser {
+    pub fn can_signal(&self, target_user: &str) -> bool {
+        self.uid == 0
+            || (!self.name.is_empty() && self.name == target_user)
+            || target_user == self.uid.to_string()
+    }
+
+    pub fn can_signal_uid(&self, owner_uid: u32) -> bool {
+        self.uid == 0 || self.uid == owner_uid
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct ProcessDetails {
     pub pid: u32,
     pub command: String,
     pub environment: Option<Vec<String>>,
+    pub owner_uid: Option<u32>,
     start_ticks: u64,
 }
 
@@ -69,6 +88,20 @@ pub struct ListeningPort {
 }
 
 impl RemoteOps {
+    pub async fn current_user(&self, stop: &CancellationToken) -> Result<RemoteUser, OpsError> {
+        let output = self
+            .capture("LC_ALL=C id -u; LC_ALL=C id -un", stop)
+            .await?
+            .checked()?;
+        let mut lines = output.lines().map(str::trim).filter(|l| !l.is_empty());
+        let uid = lines
+            .next()
+            .and_then(|s| s.parse::<u32>().ok())
+            .ok_or(OpsError::Invalid)?;
+        let name = lines.next().unwrap_or_default().to_owned();
+        Ok(RemoteUser { uid, name })
+    }
+
     pub async fn processes(&self, stop: &CancellationToken) -> Result<Vec<Process>, OpsError> {
         let result = self.capture(PROCESSES, stop).await?;
         if result.code == Some(0) {
@@ -99,18 +132,23 @@ impl RemoteOps {
         let nonce = uuid::Uuid::new_v4().simple().to_string();
         let args_marker = format!("\n--PIPIT-ARGS-{nonce}--\n");
         let env_marker = format!("\n--PIPIT-ENV-{nonce}--\n");
+        let uid_marker = format!("\n--PIPIT-UID-{nonce}--\n");
         let stat_marker = format!("\n--PIPIT-STAT-{nonce}--\n");
         let no_access = format!("PIPIT_NO_ACCESS_{nonce}");
         let command = format!(
             "p=/proc/{pid}; cat \"$p/stat\" || exit $?; printf '\\n--PIPIT-ARGS-{nonce}--\\n'; \
              head -c 65536 \"$p/cmdline\" || exit $?; printf '\\n--PIPIT-ENV-{nonce}--\\n'; \
              if [ -r \"$p/environ\" ]; then head -c 131072 \"$p/environ\" 2>/dev/null || printf '{no_access}'; \
-             else printf '{no_access}'; fi; printf '\\n--PIPIT-STAT-{nonce}--\\n'; cat \"$p/stat\""
+             else printf '{no_access}'; fi; printf '\\n--PIPIT-UID-{nonce}--\\n'; \
+             awk '/^Uid:/{{print $2; exit}}' \"$p/status\" 2>/dev/null || true; \
+             printf '\\n--PIPIT-STAT-{nonce}--\\n'; cat \"$p/stat\""
         );
         let output = self.capture(&command, stop).await?.checked()?;
         let (stat, rest) = output.split_once(&args_marker).ok_or(OpsError::Invalid)?;
         let (arguments, rest) = rest.split_once(&env_marker).ok_or(OpsError::Invalid)?;
-        let (environment, final_stat) = rest.rsplit_once(&stat_marker).ok_or(OpsError::Invalid)?;
+        let (environment, rest) = rest.split_once(&uid_marker).ok_or(OpsError::Invalid)?;
+        let (uid_text, final_stat) = rest.rsplit_once(&stat_marker).ok_or(OpsError::Invalid)?;
+        let owner_uid = uid_text.trim().parse::<u32>().ok();
         let start_ticks = start_time(stat).ok_or(OpsError::Invalid)?;
         if start_time(final_stat) != Some(start_ticks) {
             return Err(OpsError::StaleProcess);
@@ -128,6 +166,7 @@ impl RemoteOps {
                 .collect::<Vec<_>>()
                 .join(" "),
             environment,
+            owner_uid,
             start_ticks,
         })
     }
@@ -332,5 +371,22 @@ mod tests {
             start_time(&format!("123 (name with ) chars) {}", fields.join(" "))),
             Some(456)
         );
+        let root = RemoteUser {
+            uid: 0,
+            name: "root".into(),
+        };
+        let alice = RemoteUser {
+            uid: 1000,
+            name: "alice".into(),
+        };
+        assert!(root.can_signal("alice"));
+        assert!(root.can_signal("root"));
+        assert!(alice.can_signal("alice"));
+        assert!(alice.can_signal("1000"));
+        assert!(!alice.can_signal("root"));
+        assert!(!alice.can_signal("bob"));
+        assert!(root.can_signal_uid(1000));
+        assert!(alice.can_signal_uid(1000));
+        assert!(!alice.can_signal_uid(0));
     }
 }

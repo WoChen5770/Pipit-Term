@@ -30,9 +30,9 @@ mod x11;
 
 pub use local_pty::{LocalPtyConfig, LocalPtyTransport};
 pub use monitor::{
-    HostMetricSample, HostMonitorService, LINUX_MONITOR_EXEC_CMD, MonitorRingBuffer, MonitorStatus,
-    OneShotProbeError, RawCounterSnapshot, RttProbeResult, TcpRttTarget, probe_linux_metrics_once,
-    probe_tcp_rtt,
+    DiskMount, HostMetricSample, HostMonitorService, LINUX_MONITOR_EXEC_CMD, MonitorRingBuffer,
+    MonitorStatus, NetInterface, OneShotProbeError, RawCounterSnapshot, RttProbeResult,
+    TcpRttTarget, probe_linux_metrics_once, probe_tcp_rtt,
 };
 pub use mosh::{MoshAuxiliarySsh, MoshConnectInfo, MoshLinkHealth, parse_mosh_connect};
 pub use roaming::RoamingTerminal;

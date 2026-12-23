@@ -490,6 +490,72 @@ pub fn surface_card(palette: &UiSemanticPalette) -> Div {
         .shadow_sm()
 }
 
+/// Shared floating menu / popover surface matching context menus across the app.
+pub(crate) fn menu_card(palette: &UiSemanticPalette) -> Div {
+    v_flex()
+        .p(px(5.0))
+        .gap(px(1.0))
+        .rounded(palette.radius_control())
+        .bg(palette.popover)
+        .border_1()
+        .border_color(palette.border_subtle)
+        .shadow_lg()
+        .occlude()
+}
+
+/// Thin horizontal divider separating groups inside a `menu_card`.
+pub(crate) fn menu_divider(palette: &UiSemanticPalette) -> AnyElement {
+    div()
+        .w_full()
+        .px(px(6.0))
+        .py(px(3.0))
+        .child(div().w_full().h(px(1.0)).bg(palette.border_subtle))
+        .into_any_element()
+}
+
+/// Unified header row (leading mark + truncated semibold title + bottom divider) for `menu_card`.
+pub(crate) fn menu_header(
+    mark: AnyElement,
+    title: impl Into<SharedString>,
+    palette: &UiSemanticPalette,
+) -> AnyElement {
+    v_flex()
+        .w_full()
+        .gap(px(4.0))
+        .pb(px(3.0))
+        .child(
+            h_flex()
+                .w_full()
+                .px(px(8.0))
+                .py(px(4.0))
+                .gap(px(7.0))
+                .items_center()
+                .child(
+                    div()
+                        .w(px(14.0))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .flex_shrink_0()
+                        .child(mark),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .truncate()
+                        .text_size(palette.font_caption())
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(palette.text_secondary)
+                        .child(title.into()),
+                ),
+        )
+        .child(div().w_full().h(px(1.0)).bg(palette.border_subtle))
+        .into_any_element()
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StatusChip {
     Neutral,
@@ -638,6 +704,7 @@ pub fn section_header_rule(label: &str, count: usize, p: &UiSemanticPalette) -> 
 pub enum ProgressTone {
     Default,
     Ok,
+    Warn,
     Error,
 }
 
@@ -649,6 +716,7 @@ pub fn progress_bar(fraction: f32, tone: ProgressTone, p: &UiSemanticPalette) ->
             linear_color_stop(p.accent_secondary, 1.0),
         ),
         ProgressTone::Ok => p.success_dot.into(),
+        ProgressTone::Warn => p.warning_fg.into(),
         ProgressTone::Error => p.danger_dot.into(),
     };
     let fraction = if fraction.is_nan() {

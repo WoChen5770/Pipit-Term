@@ -6,11 +6,12 @@ mod system;
 
 pub use accelerators::{Accelerator, AcceleratorKind};
 pub use containers::{
-    Availability, Container, ContainerAction, ContainerDetails, Engine, Inventory, Logs, Resources,
+    Availability, Container, ContainerAction, ContainerDetails, ContainerMount, ContainerPort,
+    Engine, Inventory, Logs, Resources,
 };
 pub use host_probes::{HostProbeCoordinator, HostProbeKey, OneShotSnapshot};
 pub use monitoring::{MonitorRegistry, MonitorTarget, SampleView};
-pub use system::{ListeningPort, Process, ProcessDetails, Signal};
+pub use system::{ListeningPort, Process, ProcessDetails, RemoteUser, Signal};
 
 use std::time::Duration;
 

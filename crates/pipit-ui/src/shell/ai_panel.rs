@@ -3,7 +3,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui_kit::assets::IconName as LucideIcon;
-use gpui_kit::base::Disableable;
+use gpui_kit::base::{Disableable, Popover};
 use gpui_kit::base::text::{TextView, TextViewStyle};
 use gpui_kit::component::button::ButtonVariants;
 use pipit_ui_controls::Button;
@@ -14,7 +14,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use pipit_ai::{AiError, ChatMessage, Delta, ProviderClient, Redaction, Role};
 use pipit_core::{ResolvedLanguage, SessionId};
-use pipit_core::ai_settings::AiSettings;
+use pipit_core::ai_settings::{AiModelSelection, AiProtocol, AiSettings};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
@@ -39,6 +39,7 @@ pub(super) struct AssistantState {
     next_used: u64,
     composer_height: f32,
     composer_resizing: Option<(f32, f32)>,
+    model_picker_open: bool,
 }
 
 struct ConversationTab {
@@ -48,6 +49,7 @@ struct ConversationTab {
     scope: Option<SessionId>,
     attached: Option<(SessionId, Redaction)>,
     show_context: bool,
+    selected_model: Option<AiModelSelection>,
     last_used: u64,
     unread: bool,
     conversation: Conversation,
@@ -318,6 +320,7 @@ impl AssistantState {
             next_used: 0,
             composer_height: COMPOSER_DEFAULT_HEIGHT,
             composer_resizing: None,
+            model_picker_open: false,
         };
         state.create_tab(None, lang, window, cx);
         state
@@ -326,6 +329,17 @@ impl AssistantState {
     fn create_tab(
         &mut self,
         scope: Option<SessionId>,
+        lang: ResolvedLanguage,
+        window: &mut Window,
+        cx: &mut Context<AppShell>,
+    ) -> Uuid {
+        self.create_tab_with_model(scope, None, lang, window, cx)
+    }
+
+    fn create_tab_with_model(
+        &mut self,
+        scope: Option<SessionId>,
+        selected_model: Option<AiModelSelection>,
         lang: ResolvedLanguage,
         window: &mut Window,
         cx: &mut Context<AppShell>,
@@ -357,6 +371,7 @@ impl AssistantState {
             scope,
             attached: None,
             show_context: false,
+            selected_model,
             last_used: self.next_used,
             unread: false,
             conversation: Conversation::default(),
@@ -394,6 +409,7 @@ impl AssistantState {
         self.next_used += 1;
         let used = self.next_used;
         self.active_tab = id;
+        self.model_picker_open = false;
         if let Some(tab) = self.tab_mut(id) {
             tab.last_used = used;
             tab.unread = false;
@@ -469,6 +485,7 @@ impl AssistantState {
         };
         let was_active = self.active_tab == id;
         self.tabs.remove(index);
+        self.model_picker_open = false;
         if self.tabs.is_empty() {
             self.active_tab = Uuid::nil();
         } else if was_active {
@@ -495,6 +512,7 @@ impl AssistantState {
         self.tabs.clear();
         self.active_tab = Uuid::nil();
         self.next_used = 0;
+        self.model_picker_open = false;
         self.create_tab(None, lang, window, cx);
     }
 
@@ -696,12 +714,10 @@ impl AppShell {
         if tab.conversation.request.is_some() {
             return;
         }
-        let Some(config) = settings
+        let Some((config, model)) = settings
             .ai
-            .providers
-            .iter()
-            .find(|config| Some(config.id) == settings.ai.active_provider)
-            .cloned()
+            .resolve_selection(tab.selected_model.as_ref())
+            .map(|(p, m)| (p.clone(), m))
         else {
             if let Some(tab) = self.ai_panel.tab_mut(tab_id) {
                 tab.conversation.error = Some(
@@ -716,7 +732,7 @@ impl AppShell {
             cx.notify();
             return;
         };
-        let client = match ProviderClient::open(&config, &self.vault) {
+        let client = match ProviderClient::open_with_model(&config, &model, &self.vault) {
             Ok(client) => client,
             Err(error) => {
                 if let Some(tab) = self.ai_panel.tab_mut(tab_id) {
@@ -726,6 +742,7 @@ impl AppShell {
                 return;
             }
         };
+        self.ai_panel.model_picker_open = false;
         let client = Arc::new(client);
         let tx = self.async_tx.clone();
         let tokio_handle = self.tokio_handle.clone();
@@ -1225,16 +1242,26 @@ impl AppShell {
             .unwrap_or_else(|| tr(lang, "No terminal", "未关联终端"))
             .into();
         let conversation = &active.conversation;
-        let provider = self
+        let resolved = self
             .settings
             .ai
-            .providers
-            .iter()
-            .find(|config| Some(config.id) == self.settings.ai.active_provider);
+            .resolve_selection(active.selected_model.as_ref());
+        let has_resolved = resolved.is_some();
+        let selected_pair = resolved
+            .as_ref()
+            .map(|(provider, model)| (provider.id, model.clone()));
+        let enabled_groups: Vec<(Uuid, String, AiProtocol, Vec<String>)> = self
+            .settings
+            .ai
+            .enabled_model_options()
+            .into_iter()
+            .map(|(provider, models)| (provider.id, provider.name.clone(), provider.protocol, models))
+            .collect();
         let busy = conversation.request.is_some();
         let has_messages = conversation.has_messages();
-        let status = provider
-            .map(|config| format!("{} · {}", config.name, config.model))
+        let status = resolved
+            .as_ref()
+            .map(|(config, model)| format!("{} · {}", config.name, model))
             .unwrap_or_else(|| tr(lang, "No model configured", "尚未配置模型").into());
 
         let mut transcript = v_flex()
@@ -1782,7 +1809,7 @@ impl AppShell {
             .min_w_0()
             .overflow_hidden()
             .child(tab_bar)
-            .when(provider.is_none(), |el| {
+            .when(!has_resolved, |el| {
                 el.child(
                     div().px(px(SPACE_2)).pt(px(SPACE_2)).child(
                         Button::new("assistant-settings")
@@ -1960,16 +1987,41 @@ impl AppShell {
                                             )
                                     })
                                     .child(div().flex_1())
-                                    .child(
-                                        h_flex()
+                                    .child({
+                                        let picker_open = self.ai_panel.model_picker_open;
+                                        let hover_bg = palette.hover;
+                                        let active_bg = palette.active_pill;
+                                        let active_fg = palette.active_pill_fg;
+                                        let dot_color = if has_resolved {
+                                            palette.success_dot
+                                        } else {
+                                            palette.border_strong
+                                        };
+                                        let chevron_icon = if picker_open {
+                                            IconName::ChevronDown
+                                        } else {
+                                            IconName::ChevronUp
+                                        };
+                                        let status_for_trigger = status.clone();
+                                        let muted = palette.text_muted;
+                                        let radius_badge = palette.radius_badge();
+                                        let font_micro = palette.font_micro();
+                                        let trigger = h_flex()
                                             .id("ai-model-status")
                                             .test_support()
                                             .aria_label(status.clone())
+                                            .aria_expanded(picker_open)
                                             .flex_shrink_1()
                                             .min_w_0()
-                                            .max_w(px(150.0))
+                                            .max_w(px(176.0))
+                                            .px(px(6.0))
+                                            .py(px(2.0))
                                             .items_center()
                                             .gap(px(4.0))
+                                            .rounded(radius_badge)
+                                            .cursor_pointer()
+                                            .when(picker_open, |el| el.bg(hover_bg))
+                                            .hover(move |st| st.bg(hover_bg))
                                             .tooltip(move |window, cx| {
                                                 Tooltip::new(model_status.clone()).build(window, cx)
                                             })
@@ -1978,11 +2030,7 @@ impl AppShell {
                                                     .flex_shrink_0()
                                                     .size(px(6.0))
                                                     .rounded_full()
-                                                    .bg(if provider.is_some() {
-                                                        palette.success_dot
-                                                    } else {
-                                                        palette.border_strong
-                                                    }),
+                                                    .bg(dot_color),
                                             )
                                             .child(
                                                 div()
@@ -1991,11 +2039,273 @@ impl AppShell {
                                                     .whitespace_nowrap()
                                                     .truncate()
                                                     .font_family(crate::actions::ui_mono_font())
-                                                    .text_size(palette.font_micro())
-                                                    .text_color(palette.text_muted)
-                                                    .child(status.clone()),
-                                            ),
-                                    )
+                                                    .text_size(font_micro)
+                                                    .text_color(muted)
+                                                    .child(status_for_trigger),
+                                            )
+                                            .child(
+                                                Icon::new(chevron_icon)
+                                                    .size(px(10.0))
+                                                    .flex_shrink_0()
+                                                    .text_color(muted),
+                                            );
+
+                                        let mut picker = Popover::new("ai-model-picker-popover")
+                                            .anchor(Anchor::BottomRight)
+                                            .offset(px(6.0))
+                                            .open(picker_open)
+                                            .trigger_with(move |_, _, _| trigger.into_any_element())
+                                            .on_open_change(cx.listener(
+                                                |this, open: &bool, _, cx| {
+                                                    this.ai_panel.model_picker_open = *open;
+                                                    cx.notify();
+                                                },
+                                            ));
+
+                                        if picker_open {
+                                            let mut body = v_flex()
+                                                .id("ai-model-picker-list")
+                                                .w_full()
+                                                .min_w_0()
+                                                .max_h(px(280.0))
+                                                .overflow_y_scroll()
+                                                .gap(px(2.0));
+
+                                            if enabled_groups.is_empty() {
+                                                body = body.child(
+                                                    div()
+                                                        .w_full()
+                                                        .px(px(8.0))
+                                                        .py(px(12.0))
+                                                        .text_size(palette.font_caption())
+                                                        .text_color(palette.text_muted)
+                                                        .child(tr(
+                                                            lang,
+                                                            "No enabled models. Configure providers in Settings.",
+                                                            "暂无已启用模型，请前往设置配置服务商并勾选模型。",
+                                                        )),
+                                                );
+                                            } else {
+                                                for (group_idx, (provider_id, provider_name, protocol, models)) in
+                                                    enabled_groups.into_iter().enumerate()
+                                                {
+                                                    if group_idx > 0 {
+                                                        body = body.child(
+                                                            div()
+                                                                .w_full()
+                                                                .h(px(1.0))
+                                                                .my(px(3.0))
+                                                                .bg(palette.border_hairline),
+                                                        );
+                                                    }
+                                                    body = body.child(
+                                                        h_flex()
+                                                            .w_full()
+                                                            .min_w_0()
+                                                            .px(px(8.0))
+                                                            .py(px(4.0))
+                                                            .items_center()
+                                                            .justify_between()
+                                                            .gap(px(6.0))
+                                                            .child(
+                                                                div()
+                                                                    .flex_1()
+                                                                    .min_w_0()
+                                                                    .overflow_hidden()
+                                                                    .whitespace_nowrap()
+                                                                    .truncate()
+                                                                    .text_size(palette.font_micro())
+                                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                                    .text_color(palette.text_muted)
+                                                                    .child(provider_name),
+                                                            )
+                                                            .child(
+                                                                div()
+                                                                    .flex_shrink_0()
+                                                                    .px(px(5.0))
+                                                                    .py(px(1.0))
+                                                                    .rounded(palette.radius_badge())
+                                                                    .bg(palette.bg_4)
+                                                                    .font_family(crate::actions::ui_mono_font())
+                                                                    .text_size(palette.font_micro())
+                                                                    .text_color(palette.text_secondary)
+                                                                    .child(protocol_short_tag(protocol)),
+                                                            ),
+                                                    );
+                                                    for model in models {
+                                                        let is_selected = selected_pair
+                                                            .as_ref()
+                                                            .is_some_and(|(pid, m)| {
+                                                                *pid == provider_id && m == &model
+                                                            });
+                                                        let model_for_pick = model.clone();
+                                                        let item_id = SharedString::from(format!(
+                                                            "ai-pick-model-{provider_id}-{model}"
+                                                        ));
+                                                        body = body.child(
+                                                            h_flex()
+                                                                .id(item_id)
+                                                                .test_support()
+                                                                .aria_label(model.clone())
+                                                                .w_full()
+                                                                .min_w_0()
+                                                                .px(px(8.0))
+                                                                .py(px(5.0))
+                                                                .gap(px(6.0))
+                                                                .items_center()
+                                                                .justify_between()
+                                                                .rounded(palette.radius_control_inner())
+                                                                .cursor_pointer()
+                                                                .bg(if is_selected {
+                                                                    active_bg
+                                                                } else {
+                                                                    Hsla::transparent_black()
+                                                                })
+                                                                .text_color(if is_selected {
+                                                                    active_fg
+                                                                } else {
+                                                                    palette.text_primary
+                                                                })
+                                                                .hover(move |st| {
+                                                                    if is_selected {
+                                                                        st
+                                                                    } else {
+                                                                        st.bg(hover_bg)
+                                                                    }
+                                                                })
+                                                                .on_click(cx.listener(
+                                                                    move |this, _, _, cx| {
+                                                                        let prev_default = this
+                                                                            .settings
+                                                                            .ai
+                                                                            .resolve_selection(None)
+                                                                            .map(|(p, m)| AiModelSelection {
+                                                                                provider_id: p.id,
+                                                                                model: m,
+                                                                            });
+                                                                        for tab in &mut this.ai_panel.tabs {
+                                                                            if tab.id != tab_id
+                                                                                && tab.selected_model.is_none()
+                                                                            {
+                                                                                tab.selected_model = prev_default.clone();
+                                                                            }
+                                                                        }
+                                                                        if let Some(tab) =
+                                                                            this.ai_panel.tab_mut(tab_id)
+                                                                        {
+                                                                            tab.selected_model = Some(
+                                                                                AiModelSelection {
+                                                                                    provider_id,
+                                                                                    model: model_for_pick.clone(),
+                                                                                },
+                                                                            );
+                                                                        }
+                                                                        this.ai_panel.model_picker_open = false;
+                                                                        let m = model_for_pick.clone();
+                                                                        let _ = this.settings_store.update(
+                                                                            |s| {
+                                                                                s.ai.active_provider =
+                                                                                    Some(provider_id);
+                                                                                s.ai.active_model =
+                                                                                    Some(m.clone());
+                                                                            },
+                                                                        );
+                                                                        this.settings.ai.active_provider =
+                                                                            Some(provider_id);
+                                                                        this.settings.ai.active_model =
+                                                                            Some(m);
+                                                                        cx.notify();
+                                                                    },
+                                                                ))
+                                                                .child(
+                                                                    div()
+                                                                        .flex_1()
+                                                                        .min_w_0()
+                                                                        .overflow_hidden()
+                                                                        .whitespace_nowrap()
+                                                                        .truncate()
+                                                                        .font_family(crate::actions::ui_mono_font())
+                                                                        .text_size(palette.font_caption())
+                                                                        .font_weight(if is_selected {
+                                                                            FontWeight::SEMIBOLD
+                                                                        } else {
+                                                                            FontWeight::NORMAL
+                                                                        })
+                                                                        .child(model),
+                                                                )
+                                                                .when(is_selected, |row| {
+                                                                    row.child(
+                                                                        Icon::new(IconName::Check)
+                                                                            .xsmall()
+                                                                            .flex_shrink_0()
+                                                                            .text_color(palette.accent),
+                                                                    )
+                                                                }),
+                                                        );
+                                                    }
+                                                }
+                                            }
+
+                                            let menu = v_flex()
+                                                .id("ai-model-picker-menu")
+                                                .test_support()
+                                                .w(px(280.0))
+                                                .p(px(6.0))
+                                                .gap(px(4.0))
+                                                .rounded(palette.radius_control())
+                                                .bg(palette.popover)
+                                                .border_1()
+                                                .border_color(palette.border_strong)
+                                                .shadow_md()
+                                                .child(body)
+                                                .child(
+                                                    div()
+                                                        .w_full()
+                                                        .h(px(1.0))
+                                                        .bg(palette.border_hairline),
+                                                )
+                                                .child(
+                                                    h_flex()
+                                                        .id("ai-open-provider-settings")
+                                                        .test_support()
+                                                        .w_full()
+                                                        .px(px(8.0))
+                                                        .py(px(5.0))
+                                                        .gap(px(6.0))
+                                                        .items_center()
+                                                        .rounded(palette.radius_control_inner())
+                                                        .cursor_pointer()
+                                                        .text_size(palette.font_caption())
+                                                        .text_color(palette.text_secondary)
+                                                        .hover(move |st| st.bg(hover_bg))
+                                                        .on_click(cx.listener(
+                                                            |this, _, window, cx| {
+                                                                this.ai_panel.model_picker_open =
+                                                                    false;
+                                                                this.open_settings_tab(
+                                                                    SettingsSection::Ai,
+                                                                    window,
+                                                                    cx,
+                                                                );
+                                                            },
+                                                        ))
+                                                        .child(
+                                                            Icon::new(IconName::Settings)
+                                                                .xsmall()
+                                                                .flex_shrink_0(),
+                                                        )
+                                                        .child(tr(
+                                                            lang,
+                                                            "Manage Providers…",
+                                                            "管理模型服务…",
+                                                        )),
+                                                );
+
+                                            picker = picker.content(move |_, _, _| menu);
+                                        }
+
+                                        picker
+                                    })
                                     .when(busy, |el| {
                                         el.child(
                                             Button::new("ai-cancel")
@@ -2022,7 +2332,7 @@ impl AppShell {
                                             .xsmall()
                                             .primary()
                                             .flex_shrink_0()
-                                            .disabled(busy || provider.is_none())
+                                            .disabled(busy || !has_resolved)
                                             .label(tr(lang, "Send", "发送"))
                                             .on_click(cx.listener(move |this, _, window, cx| {
                                                 this.send_ai_prompt_for_tab(tab_id, window, cx)
@@ -2035,7 +2345,17 @@ impl AppShell {
 
     fn new_ai_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let lang = self.lang();
-        let id = self.ai_panel.create_tab(None, lang, window, cx);
+        let initial = self
+            .settings
+            .ai
+            .resolve_selection(None)
+            .map(|(p, model)| AiModelSelection {
+                provider_id: p.id,
+                model,
+            });
+        let id = self
+            .ai_panel
+            .create_tab_with_model(None, initial, lang, window, cx);
         if let Some(tab) = self.ai_panel.tab(id) {
             window.focus(&tab.prompt.focus_handle(cx), cx);
         }
@@ -2084,6 +2404,17 @@ impl AppShell {
             return title.into();
         }
         tr(lang, "New chat", "新对话").into()
+    }
+}
+
+fn protocol_short_tag(protocol: AiProtocol) -> &'static str {
+    match protocol {
+        AiProtocol::OpenAiChat => "CHAT",
+        AiProtocol::OpenAiResponses => "RESP",
+        AiProtocol::Anthropic => "CLAUDE",
+        AiProtocol::Gemini => "GEMINI",
+        AiProtocol::DeepSeek => "DEEPSEEK",
+        AiProtocol::Ollama => "LOCAL",
     }
 }
 
@@ -3257,5 +3588,146 @@ mod tests {
         assert_eq!(second[0].text, "Check this output.");
         assert_eq!(second[1].text, "Please show the last line.");
         assert_eq!(conversation.messages[2].text, "Check again.");
+    }
+
+    #[gpui_kit::test]
+    fn assistant_tabs_keep_independent_model_selections_and_fallback_when_disabled(
+        cx: &mut TestAppContext,
+    ) {
+        use pipit_core::ai_settings::{AiProtocol, AiProvider};
+
+        cx.update(gpui_kit::init);
+        let directory = tempfile::tempdir().unwrap();
+        let vault =
+            Arc::new(pipit_vault::VaultService::open(&directory.path().join("vault.db")).unwrap());
+        vault.initialize("assistant fixture").unwrap();
+
+        let mut openai = AiProvider::new(AiProtocol::OpenAiChat);
+        openai.name = "OpenAI Prod".into();
+        openai.set_enabled_models(vec!["gpt-4o".into(), "gpt-4o-mini".into()]);
+        let openai_id = openai.id;
+
+        let mut anthropic = AiProvider::new(AiProtocol::Anthropic);
+        anthropic.name = "Claude Work".into();
+        anthropic.set_enabled_models(vec!["claude-sonnet-4".into()]);
+        let anthropic_id = anthropic.id;
+
+        let settings = Arc::new(pipit_core::SettingsStore::open(
+            directory.path().join("settings.json"),
+        ));
+        settings
+            .update(|s| {
+                s.reduce_motion = true;
+                s.language = pipit_core::AppLanguage::En;
+                s.ai.providers = vec![openai.clone(), anthropic.clone()];
+                s.ai.sync_active_selection();
+            })
+            .unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let (shell, cx) = cx.add_window_view(|window, cx| {
+            AppShell::new(
+                Arc::new(pipit_core::SessionRegistry::new()),
+                vault,
+                settings.clone(),
+                Arc::new(RwLock::new(crate::ThemeRegistry::new())),
+                runtime.handle().clone(),
+                window,
+                cx,
+            )
+        });
+
+        let (tab1, tab2) = cx.update(|window, cx| {
+            let ids = shell.update(cx, |shell, cx| {
+                shell.toggle_right_tool(Some(RightRailTool::Assistant), cx);
+                let tab1 = shell.ai_panel.active_tab;
+                shell.new_ai_tab(window, cx);
+                let tab2 = shell.ai_panel.active_tab;
+                (tab1, tab2)
+            });
+            window.draw(cx).clear(cx);
+            assert_eq!(
+                window.find("ai-model-status").label(),
+                Some("OpenAI Prod · gpt-4o")
+            );
+            ids
+        });
+
+        // Open picker on tab 2 and choose Claude Work / claude-sonnet-4
+        cx.update(|window, cx| {
+            window.click("ai-model-status", cx);
+            window.draw(cx).clear(cx);
+            assert!(window.find("ai-model-picker-menu").visible());
+            window.click(
+                gpui_kit::SharedString::from(format!(
+                    "ai-pick-model-{anthropic_id}-claude-sonnet-4"
+                )),
+                cx,
+            );
+            window.draw(cx).clear(cx);
+            assert_eq!(
+                window.find("ai-model-status").label(),
+                Some("Claude Work · claude-sonnet-4")
+            );
+        });
+
+        // Switch back to tab 1 -> MUST still show OpenAI Prod · gpt-4o
+        cx.update(|window, cx| {
+            shell.update(cx, |shell, cx| {
+                assert!(shell.ai_panel.activate(tab1));
+                cx.notify();
+            });
+            window.draw(cx).clear(cx);
+            assert_eq!(
+                window.find("ai-model-status").label(),
+                Some("OpenAI Prod · gpt-4o")
+            );
+        });
+
+        // Pick gpt-4o-mini on tab 1 and verify tab 2 stays on Claude
+        cx.update(|window, cx| {
+            window.click("ai-model-status", cx);
+            window.draw(cx).clear(cx);
+            window.click(
+                gpui_kit::SharedString::from(format!("ai-pick-model-{openai_id}-gpt-4o-mini")),
+                cx,
+            );
+            window.draw(cx).clear(cx);
+            assert_eq!(
+                window.find("ai-model-status").label(),
+                Some("OpenAI Prod · gpt-4o-mini")
+            );
+            shell.update(cx, |shell, cx| {
+                assert!(shell.ai_panel.activate(tab2));
+                cx.notify();
+            });
+            window.draw(cx).clear(cx);
+            assert_eq!(
+                window.find("ai-model-status").label(),
+                Some("Claude Work · claude-sonnet-4")
+            );
+        });
+
+        // Disable claude-sonnet-4 -> tab 2 falls back cleanly to active OpenAI model
+        cx.update(|window, cx| {
+            settings
+                .update(|s| {
+                    s.ai.providers[1].set_model_enabled("claude-sonnet-4", false);
+                    s.ai.sync_active_selection();
+                })
+                .unwrap();
+            shell.update(cx, |shell, cx| {
+                shell.settings = (*settings.snapshot()).clone();
+                cx.notify();
+            });
+            window.draw(cx).clear(cx);
+            assert_eq!(
+                window.find("ai-model-status").label(),
+                Some("OpenAI Prod · gpt-4o-mini")
+            );
+            window.remove_window();
+        });
     }
 }

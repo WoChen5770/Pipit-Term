@@ -838,9 +838,15 @@ impl AppShell {
         directory: &str,
         cx: &mut Context<Self>,
     ) {
-        if self.session_drawers.get(&id).is_some_and(|state| {
-            state.sftp_navigation.cwd == directory && state.sftp_navigation.pending.is_none()
-        }) {
+        let Some(has_sftp) = self.session_drawers.get(&id).and_then(|state| {
+            (state.sftp_navigation.cwd == directory && state.sftp_navigation.pending.is_none())
+                .then_some(state.sftp.is_some())
+        }) else {
+            return;
+        };
+        if has_sftp {
+            self.start_silent_sftp_refresh(id, cx);
+        } else {
             self.load_sftp_dir(id, None, cx);
         }
     }

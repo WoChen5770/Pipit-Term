@@ -1,12 +1,10 @@
 use std::path::PathBuf;
 
-use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::*;
 use pipit_core::{SessionId, SessionState};
 use pipit_terminal::zmodem;
 use pipit_transport::{
-    SftpEntry, SshConnectionHandle, TransferError, TransferJob, TransferOperation, TransferState,
-    TransferTarget,
+    SftpEntry, SshConnectionHandle, TransferError, TransferOperation, TransferState, TransferTarget,
 };
 
 use super::AppShell;
@@ -46,62 +44,17 @@ impl TransferFilter {
 }
 
 pub(super) struct TransferCenter {
-    pub search: Entity<InputState>,
     pub filter: TransferFilter,
     pub visible_limit: usize,
-    _search_events: Subscription,
 }
 
-impl TransferCenter {
-    pub fn new(
-        lang: pipit_core::ResolvedLanguage,
-        window: &mut Window,
-        cx: &mut Context<AppShell>,
-    ) -> Self {
-        let search = cx.new(|cx| {
-            InputState::new(window, cx).placeholder(tr(
-                lang,
-                "Search files, paths or hosts…",
-                "搜索文件、路径或主机…",
-            ))
-        });
-        let search_events = cx.subscribe(&search, |shell, _, event: &InputEvent, cx| {
-            if matches!(event, InputEvent::Change) {
-                shell.transfer_center.visible_limit = 100;
-                cx.notify();
-            }
-        });
+impl Default for TransferCenter {
+    fn default() -> Self {
         Self {
-            search,
             filter: TransferFilter::All,
             visible_limit: 100,
-            _search_events: search_events,
         }
     }
-}
-
-pub(super) fn transfer_matches_query(job: &TransferJob, query: &str) -> bool {
-    if query.is_empty() {
-        return true;
-    }
-    let paths = match &job.operation {
-        TransferOperation::Upload { local, remote }
-        | TransferOperation::UploadDirectory { local, remote }
-        | TransferOperation::Download { local, remote, .. }
-        | TransferOperation::DownloadDirectory { local, remote } => {
-            format!("{} {remote}", local.display())
-        }
-        TransferOperation::Stream { label, .. } => label.clone(),
-        TransferOperation::File(operation) => format!("{operation:?}"),
-    };
-    format!(
-        "{} {} {} {paths}",
-        job.operation.filename(),
-        job.target.title,
-        job.target.destination.address
-    )
-    .to_lowercase()
-    .contains(query)
 }
 
 impl AppShell {
@@ -482,7 +435,7 @@ mod tests {
     use super::AppShell;
     use gpui_kit::test::TestWindowExt;
     use gpui_kit::{
-        AppContext, Focusable, ScrollDelta, SharedString, TestAppContext, WindowOptions, point, px,
+        AppContext, ScrollDelta, SharedString, TestAppContext, WindowOptions, point, px,
     };
     use parking_lot::RwLock;
     use pipit_core::{AppLanguage, SessionDestination, SessionId, SessionRegistry, SettingsStore};
@@ -492,7 +445,7 @@ mod tests {
     use uuid::Uuid;
 
     #[gpui_kit::test]
-    fn transfer_history_can_load_older_records_and_search_paths(cx: &mut TestAppContext) {
+    fn transfer_history_can_load_older_records_and_change_filters(cx: &mut TestAppContext) {
         cx.background_executor.allow_parking();
         cx.update(gpui_kit::init);
         let directory = tempfile::tempdir().unwrap();
@@ -572,16 +525,20 @@ mod tests {
             window.render_frame(cx);
             assert!(window.try_find(oldest_copy.clone()).is_some());
             assert!(window.try_find("transfer-load-older").is_none());
-            window.focus(&shell.read(cx).transfer_center.search.focus_handle(cx), cx);
-            window.input("/archive/report-0.txt", cx);
+            assert!(window.try_find("transfer-search").is_none());
+            window.click("transfer-filter-1", cx);
         })
         .unwrap();
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
             let oldest_copy: SharedString = format!("transfer-copy-path-{oldest}").into();
-            assert!(window.try_find(oldest_copy).is_some());
+            assert!(window.try_find(oldest_copy.clone()).is_none());
             assert!(window.try_find("transfer-load-older").is_none());
             assert_eq!(shell.read(cx).transfer_center.visible_limit, 100);
+            window.click("transfer-filter-3", cx);
+            window.render_frame(cx);
+            assert!(window.try_find(oldest_copy).is_none());
+            assert!(window.try_find("transfer-load-older").is_some());
             shell.update(cx, |shell, cx| shell.open_remote_files(window, cx));
             window.render_frame(cx);
             window.click("right-rail-btn-transfers", cx);

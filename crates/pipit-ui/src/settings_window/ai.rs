@@ -2,10 +2,10 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 
 use chrono::{Local, TimeZone};
-use gpui_kit::base::Disableable;
+use gpui_kit::base::{Disableable, Popover};
 use gpui_kit::component::button::ButtonVariants;
 use pipit_ui_controls::Button;
-use gpui_kit::component::input::InputState;
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::{Icon, IconName, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -39,25 +39,83 @@ pub(super) struct AiPreferences {
     editor: Option<ProviderEditor>,
     audit: Vec<AuditEvent>,
     audit_loaded: bool,
-    testing_provider: Option<Uuid>,
+    fetching_providers: HashSet<Uuid>,
+    add_provider_menu_open: bool,
+    open_model_dropdown: Option<Uuid>,
+    row_model_filter: Option<(Uuid, Entity<InputState>, Subscription)>,
 }
 
 struct ProviderEditor {
     original: AiProvider,
+    is_new: bool,
     name: Entity<InputState>,
     endpoint: Entity<InputState>,
-    model: Entity<InputState>,
     proxy: Entity<InputState>,
     timeout: Entity<InputState>,
     key: Entity<InputState>,
     header: Entity<InputState>,
     header_value: Entity<InputState>,
     requires_credentials: bool,
+    available_models: Vec<String>,
+    enabled_models: Vec<String>,
+    model_dropdown_open: bool,
+    model_filter: Entity<InputState>,
+    manual_model: Entity<InputState>,
+    fetching_models: bool,
+    fetch_status: Option<(BannerTone, String)>,
+    _subscriptions: Vec<Subscription>,
+}
+
+fn unique_provider_name(protocol: AiProtocol, existing: &[AiProvider]) -> String {
+    let base = protocol.label();
+    if !existing
+        .iter()
+        .any(|p| p.name.eq_ignore_ascii_case(base))
+    {
+        return base.to_owned();
+    }
+    let mut index = 2usize;
+    loop {
+        let candidate = format!("{base} {index}");
+        if !existing
+            .iter()
+            .any(|p| p.name.eq_ignore_ascii_case(&candidate))
+        {
+            return candidate;
+        }
+        index += 1;
+    }
+}
+
+fn protocol_endpoint_placeholder(protocol: AiProtocol) -> &'static str {
+    protocol.base_url()
+}
+
+fn protocol_model_placeholder(protocol: AiProtocol) -> &'static str {
+    match protocol {
+        AiProtocol::OpenAiChat | AiProtocol::OpenAiResponses => "gpt-4o",
+        AiProtocol::Anthropic => "claude-sonnet-4-20250514",
+        AiProtocol::Gemini => "gemini-2.5-flash",
+        AiProtocol::DeepSeek => "deepseek-chat",
+        AiProtocol::Ollama => "qwen2.5:14b",
+    }
+}
+
+fn merge_unique_models(target: &mut Vec<String>, incoming: impl IntoIterator<Item = String>) {
+    for raw in incoming {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() && !target.iter().any(|existing| existing == trimmed) {
+            target.push(trimmed.to_owned());
+        }
+    }
+    target.sort_unstable();
+    target.dedup();
 }
 
 impl ProviderEditor {
     fn new(
         original: AiProvider,
+        is_new: bool,
         lang: ResolvedLanguage,
         window: &mut Window,
         cx: &mut Context<SettingsWindow>,
@@ -67,20 +125,29 @@ impl ProviderEditor {
             AiProxy::Direct => "direct".into(),
             AiProxy::Custom(url) => url.clone(),
         };
-        let endpoint_placeholder = match original.protocol {
-            AiProtocol::OpenAiChat | AiProtocol::OpenAiResponses => "https://api.openai.com/v1",
-            AiProtocol::Anthropic => "https://api.anthropic.com",
-            AiProtocol::Gemini => "https://generativelanguage.googleapis.com",
-            AiProtocol::DeepSeek => "https://api.deepseek.com/v1",
-            AiProtocol::Ollama => "http://127.0.0.1:11434",
-        };
-        let model_placeholder = match original.protocol {
-            AiProtocol::OpenAiChat | AiProtocol::OpenAiResponses => "gpt-4o",
-            AiProtocol::Anthropic => "claude-sonnet-4-20250514",
-            AiProtocol::Gemini => "gemini-2.5-flash",
-            AiProtocol::DeepSeek => "deepseek-chat",
-            AiProtocol::Ollama => "qwen2.5:14b",
-        };
+        let endpoint_placeholder = protocol_endpoint_placeholder(original.protocol);
+        let model_placeholder = protocol_model_placeholder(original.protocol);
+        let available_models = original.all_known_models();
+        let enabled_models = original.effective_enabled_models();
+        let model_filter = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(tr(lang, "Search models…", "搜索模型…"))
+        });
+        let manual_model =
+            cx.new(|cx| InputState::new(window, cx).placeholder(model_placeholder));
+        let filter_sub = cx.subscribe(&model_filter, |_, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                cx.notify();
+            }
+        });
+        let manual_sub = cx.subscribe_in(
+            &manual_model,
+            window,
+            |this, _, event: &InputEvent, window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    this.add_editor_manual_model(window, cx);
+                }
+            },
+        );
         Self {
             name: cx.new(|cx| {
                 InputState::new(window, cx)
@@ -91,11 +158,6 @@ impl ProviderEditor {
                 InputState::new(window, cx)
                     .placeholder(endpoint_placeholder)
                     .default_value(original.endpoint.clone())
-            }),
-            model: cx.new(|cx| {
-                InputState::new(window, cx)
-                    .placeholder(model_placeholder)
-                    .default_value(original.model.clone())
             }),
             proxy: cx.new(|cx| {
                 InputState::new(window, cx)
@@ -133,7 +195,16 @@ impl ProviderEditor {
                     .masked(true)
             }),
             requires_credentials: original.requires_credentials,
+            available_models,
+            enabled_models,
+            model_dropdown_open: false,
+            model_filter,
+            manual_model,
+            fetching_models: false,
+            fetch_status: None,
+            _subscriptions: vec![filter_sub, manual_sub],
             original,
+            is_new,
         }
     }
 }
@@ -207,6 +278,27 @@ fn ai_protocol_hint(protocol: AiProtocol, lang: ResolvedLanguage) -> &'static st
 }
 
 impl SettingsWindow {
+    pub(super) fn dismiss_ai_popovers(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if let Some(editor) = self.ai_preferences.editor.as_mut()
+            && editor.model_dropdown_open
+        {
+            editor.model_dropdown_open = false;
+            window.focus(&self.focus_handle, cx);
+            cx.notify();
+            return true;
+        }
+        if self.ai_preferences.add_provider_menu_open
+            || self.ai_preferences.open_model_dropdown.is_some()
+        {
+            self.ai_preferences.add_provider_menu_open = false;
+            self.ai_preferences.open_model_dropdown = None;
+            window.focus(&self.focus_handle, cx);
+            cx.notify();
+            return true;
+        }
+        false
+    }
+
     pub(super) fn has_open_ai_editor(&self) -> bool {
         self.ai_preferences.editor.is_some()
     }
@@ -214,6 +306,108 @@ impl SettingsWindow {
     pub(super) fn close_ai_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.clear_ai_secrets(window, cx);
         self.ai_preferences.editor = None;
+        cx.notify();
+    }
+
+    fn start_new_ai_provider(
+        &mut self,
+        protocol: AiProtocol,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.ai_preferences.add_provider_menu_open = false;
+        self.ai_preferences.open_model_dropdown = None;
+        let mut provider = AiProvider::new(protocol);
+        provider.name = unique_provider_name(protocol, &self.settings.ai.providers);
+        let auto_fetch = !provider.requires_credentials;
+        let lang = self.lang();
+        self.ai_preferences.editor = Some(ProviderEditor::new(provider, true, lang, window, cx));
+        if auto_fetch {
+            self.fetch_editor_models(cx);
+        }
+        cx.notify();
+    }
+
+    fn switch_editor_protocol(
+        &mut self,
+        protocol: AiProtocol,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(editor) = self.ai_preferences.editor.as_mut() else {
+            return;
+        };
+        if !editor.is_new || editor.original.protocol == protocol {
+            return;
+        }
+        let prev_protocol = editor.original.protocol;
+        let prev_default_name = unique_provider_name(prev_protocol, &self.settings.ai.providers);
+        let current_name = editor.name.read(cx).value().trim().to_owned();
+        let current_endpoint = editor.endpoint.read(cx).value().trim().to_owned();
+        editor.original.protocol = protocol;
+        editor.requires_credentials = protocol != AiProtocol::Ollama;
+        editor.fetch_status = None;
+        if current_name.is_empty()
+            || current_name == prev_default_name
+            || current_name == prev_protocol.label()
+        {
+            let next_name = unique_provider_name(protocol, &self.settings.ai.providers);
+            editor.name.update(cx, |state, cx| {
+                state.set_value(next_name, window, cx);
+            });
+        }
+        if current_endpoint.is_empty() || current_endpoint == prev_protocol.base_url() {
+            editor.endpoint.update(cx, |state, cx| {
+                state.set_value(protocol.base_url().to_owned(), window, cx);
+            });
+        }
+        editor.manual_model.update(cx, |state, cx| {
+            state.set_placeholder(protocol_model_placeholder(protocol), window, cx);
+        });
+        cx.notify();
+    }
+
+    fn ensure_row_model_filter(
+        &mut self,
+        provider_id: Uuid,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self
+            .ai_preferences
+            .row_model_filter
+            .as_ref()
+            .is_some_and(|(id, _, _)| *id == provider_id)
+        {
+            return;
+        }
+        let lang = self.lang();
+        let input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(tr(lang, "Search models…", "搜索模型…"))
+        });
+        let sub = cx.subscribe(&input, |_, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                cx.notify();
+            }
+        });
+        self.ai_preferences.row_model_filter = Some((provider_id, input, sub));
+    }
+
+    fn add_editor_manual_model(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(editor) = self.ai_preferences.editor.as_mut() else {
+            return;
+        };
+        let model = editor.manual_model.read(cx).value().trim().to_owned();
+        if model.is_empty() || model.len() > 256 {
+            return;
+        }
+        merge_unique_models(&mut editor.available_models, [model.clone()]);
+        if !editor.enabled_models.iter().any(|m| m == &model) {
+            editor.enabled_models.push(model);
+        }
+        editor.manual_model.update(cx, |state, cx| {
+            state.set_value("", window, cx);
+        });
         cx.notify();
     }
 
@@ -231,6 +425,152 @@ impl SettingsWindow {
         }
     }
 
+    fn fetch_editor_models(&mut self, cx: &mut Context<Self>) {
+        let Some(editor) = self.ai_preferences.editor.as_ref() else {
+            return;
+        };
+        if editor.fetching_models {
+            return;
+        }
+        let lang = self.lang();
+        let value = |input: &Entity<InputState>| input.read(cx).value().trim().to_owned();
+        let mut draft = editor.original.clone();
+        let editor_id = editor.original.id;
+        draft.name = value(&editor.name);
+        draft.endpoint = value(&editor.endpoint);
+        draft.requires_credentials = editor.requires_credentials;
+        draft.proxy = match value(&editor.proxy).as_str() {
+            "" => AiProxy::System,
+            "direct" => AiProxy::Direct,
+            url => AiProxy::Custom(url.to_owned()),
+        };
+        let timeout_raw = value(&editor.timeout);
+        draft.timeout_secs = if timeout_raw.is_empty() {
+            90
+        } else {
+            match timeout_raw.parse::<u64>() {
+                Ok(secs) if (5..=300).contains(&secs) => secs,
+                _ => {
+                    if let Some(editor) = self.ai_preferences.editor.as_mut() {
+                        editor.fetch_status = Some((
+                            BannerTone::Warning,
+                            tr(lang, "Timeout must be between 5 and 300 seconds.", "超时时间需在 5 到 300 秒之间。").into(),
+                        ));
+                    }
+                    cx.notify();
+                    return;
+                }
+            }
+        };
+        draft.set_enabled_models(editor.enabled_models.clone());
+        if let Err(error) = ProviderClient::validate_config(&draft) {
+            if let Some(editor) = self.ai_preferences.editor.as_mut() {
+                editor.fetch_status = Some((BannerTone::Danger, error.to_string()));
+            }
+            cx.notify();
+            return;
+        }
+        let key = SecretText::new(value(&editor.key));
+        let header = value(&editor.header);
+        let header_value = SecretText::new(value(&editor.header_value));
+        if header.is_empty() != header_value.is_empty() {
+            if let Some(editor) = self.ai_preferences.editor.as_mut() {
+                editor.fetch_status = Some((
+                    BannerTone::Warning,
+                    tr(
+                        lang,
+                        "Enter both the custom header name and value.",
+                        "请同时填写自定义请求头名称与值。",
+                    )
+                    .into(),
+                ));
+            }
+            cx.notify();
+            return;
+        }
+        let endpoint_unchanged = !editor.is_new && editor.original.endpoint == draft.endpoint;
+        let mut secrets = if endpoint_unchanged && self.vault.status() == VaultStatus::Unlocked {
+            self.vault
+                .load_ai_provider_secret(editor_id)
+                .ok()
+                .flatten()
+                .and_then(|payload| serde_json::from_slice::<ProviderSecrets>(&payload).ok())
+                .unwrap_or_default()
+        } else {
+            ProviderSecrets::default()
+        };
+        if !key.is_empty() {
+            secrets.api_key = Some(key);
+        }
+        if !header.is_empty() {
+            secrets
+                .headers
+                .insert(header.to_ascii_lowercase(), header_value);
+        }
+        let client = match ProviderClient::open_with_secrets(&draft, None, &secrets) {
+            Ok(client) => client,
+            Err(error) => {
+                if let Some(editor) = self.ai_preferences.editor.as_mut() {
+                    editor.fetch_status = Some((BannerTone::Danger, error.to_string()));
+                }
+                cx.notify();
+                return;
+            }
+        };
+        if let Some(editor) = self.ai_preferences.editor.as_mut() {
+            editor.fetching_models = true;
+            editor.fetch_status = None;
+        }
+        let task = self
+            .tokio_handle
+            .spawn(async move { client.models().await });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| {
+                let lang = this.lang();
+                let Some(editor) = this
+                    .ai_preferences
+                    .editor
+                    .as_mut()
+                    .filter(|e| e.original.id == editor_id)
+                else {
+                    return;
+                };
+                editor.fetching_models = false;
+                match result {
+                    Ok(Ok(report)) => {
+                        let count = report.models.len();
+                        let mut merged = editor.available_models.clone();
+                        merge_unique_models(&mut merged, report.models);
+                        merge_unique_models(&mut merged, editor.enabled_models.iter().cloned());
+                        editor.available_models = merged;
+                        editor.fetch_status = Some((
+                            BannerTone::Success,
+                            if lang.is_zh() {
+                                format!("已获取 {count} 个模型，请在下拉框勾选启用")
+                            } else {
+                                format!("Fetched {count} models — check models below to enable")
+                            },
+                        ));
+                        editor.model_dropdown_open = true;
+                    }
+                    Ok(Err(error)) => {
+                        editor.fetch_status = Some((BannerTone::Danger, error.to_string()));
+                    }
+                    Err(_) => {
+                        editor.fetch_status = Some((
+                            BannerTone::Danger,
+                            tr(lang, "Model fetch was interrupted.", "获取模型已中止。").into(),
+                        ));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
     fn save_provider(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(editor) = &self.ai_preferences.editor else {
             return;
@@ -241,7 +581,6 @@ impl SettingsWindow {
         let value = |input: &Entity<InputState>| input.read(cx).value().trim().to_owned();
         provider.name = value(&editor.name);
         provider.endpoint = value(&editor.endpoint);
-        provider.model = value(&editor.model);
         let timeout_raw = value(&editor.timeout);
         let parsed_timeout = if timeout_raw.is_empty() {
             90
@@ -251,11 +590,7 @@ impl SettingsWindow {
                 _ => {
                     self.show_toast(
                         BannerTone::Warning,
-                        tr(
-                            lang,
-                            "Invalid timeout",
-                            "超时值无效",
-                        ),
+                        tr(lang, "Invalid timeout", "超时值无效"),
                         cx,
                     );
                     cx.notify();
@@ -270,14 +605,11 @@ impl SettingsWindow {
             "direct" => AiProxy::Direct,
             url => AiProxy::Custom(url.to_owned()),
         };
-        if provider.name.is_empty() || provider.name.len() > 120 || provider.model.len() > 256 {
+        let pending_manual = value(&editor.manual_model);
+        if provider.name.is_empty() || provider.name.len() > 120 || pending_manual.len() > 256 {
             self.show_toast(
                 BannerTone::Warning,
-                tr(
-                    lang,
-                    "Fill required fields",
-                    "请填写完整",
-                ),
+                tr(lang, "Fill required fields", "请填写完整"),
                 cx,
             );
             cx.notify();
@@ -291,20 +623,27 @@ impl SettingsWindow {
         let key = SecretText::new(value(&editor.key));
         let header = value(&editor.header);
         let header_value = SecretText::new(value(&editor.header_value));
-        let origin_changed = editor.original.endpoint != provider.endpoint
+        let origin_changed = !editor.is_new
+            && editor.original.endpoint != provider.endpoint
             && self
                 .settings
                 .ai
                 .providers
                 .iter()
                 .any(|p| p.id == original_id);
+        let mut available_models = editor.available_models.clone();
+        let mut enabled_models = editor.enabled_models.clone();
+        if !pending_manual.is_empty() {
+            merge_unique_models(&mut available_models, [pending_manual.clone()]);
+            if !enabled_models.iter().any(|m| m == &pending_manual) {
+                enabled_models.push(pending_manual);
+            }
+        }
         if origin_changed {
             provider.id = Uuid::new_v4();
-            provider.models.clear();
         }
-        if !provider.model.is_empty() && !provider.models.contains(&provider.model) {
-            provider.models.push(provider.model.clone());
-        }
+        provider.models = available_models;
+        provider.set_enabled_models(enabled_models);
         if !key.is_empty() || !header.is_empty() || !header_value.is_empty() {
             let result = (|| -> Result<(), String> {
                 if header.is_empty() != header_value.is_empty() {
@@ -355,7 +694,6 @@ impl SettingsWindow {
                 return;
             }
         }
-        let id = provider.id;
         if self.mutate_settings(cx, move |config| {
             if let Some(existing) = config
                 .ai
@@ -367,7 +705,7 @@ impl SettingsWindow {
             } else {
                 config.ai.providers.push(provider);
             }
-            config.ai.active_provider = Some(id);
+            config.ai.sync_active_selection();
         }) {
             let cleared_old = if origin_changed {
                 self.vault
@@ -382,36 +720,27 @@ impl SettingsWindow {
                 if cleared_old {
                     self.show_toast(
                         BannerTone::Success,
-                        tr(
-                            lang,
-                            "Saved; keys cleared",
-                            "已保存并清凭据",
-                        ),
+                        tr(lang, "Saved; keys cleared", "已保存并清凭据"),
                         cx,
                     );
                 } else {
                     self.show_toast(
                         BannerTone::Warning,
-                        tr(
-                            lang,
-                            "Saved; unlock to clear",
-                            "请解锁以清理",
-                        ),
+                        tr(lang, "Saved; unlock to clear", "请解锁以清理"),
                         cx,
                     );
                 }
             } else {
-                self.show_toast(
-                    BannerTone::Success,
-                    tr(lang, "Saved", "已保存"),
-                    cx,
-                );
+                self.show_toast(BannerTone::Success, tr(lang, "Saved", "已保存"), cx);
             }
             cx.notify();
         }
     }
 
-    fn check_provider(&mut self, provider: AiProvider, cx: &mut Context<Self>) {
+    fn fetch_provider_models(&mut self, provider: AiProvider, cx: &mut Context<Self>) {
+        if self.ai_preferences.fetching_providers.contains(&provider.id) {
+            return;
+        }
         let client = match ProviderClient::open(&provider, &self.vault) {
             Ok(client) => client,
             Err(error) => {
@@ -420,48 +749,46 @@ impl SettingsWindow {
                 return;
             }
         };
-        let testing_id = provider.id;
-        self.ai_preferences.testing_provider = Some(testing_id);
+        let provider_id = provider.id;
+        self.ai_preferences.fetching_providers.insert(provider_id);
         let task = self
             .tokio_handle
             .spawn(async move { client.models().await });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |this, cx| {
-                if this.ai_preferences.testing_provider == Some(testing_id) {
-                    this.ai_preferences.testing_provider = None;
-                }
+                this.ai_preferences.fetching_providers.remove(&provider_id);
                 let lang = this.lang();
                 if !this
                     .settings
                     .ai
                     .providers
                     .iter()
-                    .any(|candidate| candidate == &provider)
+                    .any(|candidate| candidate.id == provider_id)
                 {
                     cx.notify();
                     return;
                 }
                 match result {
                     Ok(Ok(report)) => {
-                        let selected = provider.id;
+                        let count = report.models.len();
                         let models = report.models;
                         if let Some(editor) = &mut this.ai_preferences.editor
-                            && editor.original.id == selected
+                            && editor.original.id == provider_id
                         {
-                            editor.original.models = models.clone();
+                            let mut merged = editor.available_models.clone();
+                            merge_unique_models(&mut merged, models.iter().cloned());
+                            merge_unique_models(&mut merged, editor.enabled_models.iter().cloned());
+                            editor.available_models = merged;
                         }
                         let saved = this.mutate_settings(cx, |settings| {
                             if let Some(item) = settings
                                 .ai
                                 .providers
                                 .iter_mut()
-                                .find(|item| item.id == selected)
+                                .find(|item| item.id == provider_id)
                             {
-                                item.models = models;
-                                if item.model.is_empty() {
-                                    item.model = item.models.first().cloned().unwrap_or_default();
-                                }
+                                item.merge_discovered_models(models);
                             }
                         });
                         if !saved {
@@ -470,14 +797,18 @@ impl SettingsWindow {
                         }
                         this.show_toast(
                             BannerTone::Success,
-                            tr(lang, "Connected", "连接成功"),
+                            if lang.is_zh() {
+                                format!("已获取 {count} 个模型")
+                            } else {
+                                format!("Fetched {count} models")
+                            },
                             cx,
                         );
                     }
                     Ok(Err(error)) => this.set_banner(BannerTone::Danger, error.to_string()),
                     Err(_) => this.set_banner(
                         BannerTone::Danger,
-                        tr(lang, "Connection test was interrupted.", "连接测试已中止。"),
+                        tr(lang, "Model fetch was interrupted.", "获取模型已中止。"),
                     ),
                 }
                 cx.notify();
@@ -496,142 +827,126 @@ impl SettingsWindow {
         let palette = UiSemanticPalette::current(cx);
         let settings = &self.settings.ai;
 
-        // Redesigned 3-column (2-col narrow) quick-add protocol tile grid
-        let proto_per_row = if is_narrow { 2 } else { 3 };
-        let editing_proto = self
-            .ai_preferences
-            .editor
-            .as_ref()
-            .map(|e| e.original.protocol);
-        let proto_tiles: Vec<AnyElement> = AiProtocol::ALL
-            .into_iter()
-            .map(|protocol| {
-                let is_editing_proto = editing_proto == Some(protocol);
-                let hover_border = palette.accent;
-                let tile_surface = if is_editing_proto {
-                    palette.card.blend(palette.accent_soft)
-                } else {
-                    palette.bg_2
-                };
-                v_flex()
-                    .id(("add-ai-provider", protocol as usize))
-                    .flex_1()
-                    .min_w_0()
-                    .p(px(11.0))
-                    .gap(px(5.0))
-                    .rounded(palette.radius_control())
-                    .cursor_pointer()
-                    .bg(if is_editing_proto {
-                        palette.accent_soft
-                    } else {
-                        palette.bg_2
-                    })
-                    .border_1()
-                    .border_color(if is_editing_proto {
-                        palette.accent
-                    } else {
-                        palette.border_subtle
-                    })
-                    .hover(move |st| st.border_color(hover_border))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        let l = this.lang();
-                        this.ai_preferences.editor =
-                            Some(ProviderEditor::new(AiProvider::new(protocol), l, window, cx));
-                        cx.notify();
-                    }))
-                    .child(
-                        h_flex()
-                            .w_full()
-                            .items_center()
-                            .justify_between()
-                            .gap(px(6.0))
-                            .child(
-                                div()
-                                    .px(px(6.0))
-                                    .py(px(2.0))
-                                    .rounded(palette.radius_badge())
-                                    .bg(if is_editing_proto {
-                                        palette.accent.opacity(0.18)
-                                    } else {
-                                        palette.bg_4
-                                    })
-                                    .font_family(ui_mono_font())
-                                    .text_size(palette.font_micro())
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(if is_editing_proto {
-                                        palette.accent_ink(tile_surface)
-                                    } else {
-                                        palette.text_secondary
-                                    })
-                                    .child(ai_protocol_tag(protocol)),
-                            )
-                            .child(
-                                Icon::new(IconName::Plus)
-                                    .xsmall()
-                                    .text_color(palette.accent_ink(tile_surface)),
-                            ),
-                    )
-                    .child(
-                        v_flex()
-                            .w_full()
-                            .min_w_0()
-                            .gap(px(1.0))
-                            .child(
-                                truncate_text(protocol.label())
-                                    .text_size(palette.font_item())
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(palette.text_primary),
-                            )
-                            .child(
-                                truncate_text(ai_protocol_hint(protocol, lang))
-                                    .text_size(palette.font_caption())
-                                    .text_color(palette.text_muted),
-                            ),
-                    )
-                    .into_any_element()
+        let mut add_popover = Popover::new("ai-add-provider-popover")
+            .anchor(if is_narrow {
+                Anchor::TopLeft
+            } else {
+                Anchor::TopRight
             })
-            .collect();
+            .offset(px(6.0))
+            .open(self.ai_preferences.add_provider_menu_open)
+            .trigger(
+                Button::new("ai-add-provider-trigger")
+                    .small()
+                    .primary()
+                    .icon(IconName::Plus)
+                    .label(tr(lang, "Add Provider", "添加服务商"))
+                    .dropdown_caret(true)
+                    .aria_expanded(self.ai_preferences.add_provider_menu_open),
+            )
+            .on_open_change(cx.listener(|this, open: &bool, _, cx| {
+                this.ai_preferences.add_provider_menu_open = *open;
+                if *open {
+                    this.ai_preferences.open_model_dropdown = None;
+                }
+                cx.notify();
+            }));
 
-        let mut proto_rows: Vec<Div> = Vec::new();
-        let mut p_iter = proto_tiles.into_iter().peekable();
-        while p_iter.peek().is_some() {
-            let chunk: Vec<AnyElement> = p_iter.by_ref().take(proto_per_row).collect();
-            let missing = proto_per_row.saturating_sub(chunk.len());
-            proto_rows.push(
-                h_flex()
-                    .w_full()
-                    .min_w_0()
-                    .gap(px(SPACE_2))
-                    .children(chunk)
-                    .children((0..missing).map(|_| div().flex_1().min_w_0().into_any_element())),
-            );
+        if self.ai_preferences.add_provider_menu_open {
+            let hover_bg = palette.hover;
+            let menu_items: Vec<AnyElement> = AiProtocol::ALL
+                .into_iter()
+                .map(|protocol| {
+                    h_flex()
+                        .id(("add-ai-protocol", protocol as usize))
+                        .test_support()
+                        .w_full()
+                        .min_w_0()
+                        .px(px(10.0))
+                        .py(px(8.0))
+                        .gap(px(10.0))
+                        .items_center()
+                        .rounded(palette.radius_control_inner())
+                        .cursor_pointer()
+                        .hover(move |st| st.bg(hover_bg))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.start_new_ai_provider(protocol, window, cx);
+                        }))
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .min_w(px(66.0))
+                                .text_center()
+                                .px(px(6.0))
+                                .py(px(2.0))
+                                .rounded(palette.radius_badge())
+                                .bg(palette.bg_4)
+                                .font_family(ui_mono_font())
+                                .text_size(palette.font_micro())
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(palette.text_secondary)
+                                .child(ai_protocol_tag(protocol)),
+                        )
+                        .child(
+                            v_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .gap(px(1.0))
+                                .child(
+                                    truncate_text(protocol.label())
+                                        .text_size(palette.font_item())
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(palette.text_primary),
+                                )
+                                .child(
+                                    truncate_text(ai_protocol_hint(protocol, lang))
+                                        .text_size(palette.font_micro())
+                                        .text_color(palette.text_muted),
+                                ),
+                        )
+                        .into_any_element()
+                })
+                .collect();
+
+            let menu = v_flex()
+                .id("ai-add-provider-menu")
+                .test_support()
+                .w(px(300.0))
+                .p(px(4.0))
+                .gap(px(2.0))
+                .rounded(palette.radius_control())
+                .bg(palette.popover)
+                .border_1()
+                .border_color(palette.border_strong)
+                .shadow_md()
+                .children(menu_items);
+
+            add_popover = add_popover.content(move |_, _, _| menu);
         }
 
         let mut providers_card = inset_group_card(&palette).child(
-            v_flex()
+            h_flex()
                 .w_full()
                 .min_w_0()
                 .px(palette.style.inset_row_px())
                 .py(palette.style.inset_row_py())
-                .gap(px(10.0))
+                .flex_wrap()
+                .items_center()
+                .justify_between()
+                .gap(px(SPACE_2))
                 .child(
-                    h_flex()
-                        .w_full()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(SPACE_2))
-                        .child(
-                            div()
-                                .text_size(palette.font_caption())
-                                .text_color(palette.text_muted)
-                                .child(tr(
-                                    lang,
-                                    "Choose a protocol below to add a model provider. API keys & custom headers are encrypted in Vault.",
-                                    "点击下方协议卡片添加模型服务；API Key 与自定义请求头均加密保存在保险库中。",
-                                )),
-                        ),
+                    div()
+                        .flex_1()
+                        .min_w(px(200.0))
+                        .text_size(palette.font_caption())
+                        .text_color(palette.text_muted)
+                        .child(tr(
+                            lang,
+                            "Configure multiple model providers and check models to enable. API keys & custom headers are encrypted in Vault.",
+                            "支持配置多个模型服务商并勾选启用多个模型；API Key 与自定义请求头均加密保存在保险库中。",
+                        )),
                 )
-                .children(proto_rows),
+                .child(add_popover),
         );
 
         if self.settings.ai.providers.is_empty() {
@@ -646,19 +961,315 @@ impl SettingsWindow {
                         .text_color(palette.text_muted)
                         .child(tr(
                             lang,
-                            "No AI providers configured yet. Select a protocol card above to create your first provider.",
-                            "尚未配置模型服务，点击上方协议卡片即可快速添加。",
+                            "No AI providers configured yet. Click Add Provider above to get started.",
+                            "尚未配置模型服务商，点击上方「添加服务商」开始配置。",
                         )),
                 );
         } else {
             for provider in &self.settings.ai.providers {
                 let id = provider.id;
                 let edit = provider.clone();
-                let test = provider.clone();
+                let fetch_clone = provider.clone();
+                let fetch_for_dropdown = provider.clone();
+                let fetch_for_empty = provider.clone();
+                let fetch_for_open = provider.clone();
                 let provider_name = provider.name.clone();
-                let is_active = self.settings.ai.active_provider == Some(provider.id);
-                let is_testing_this = self.ai_preferences.testing_provider == Some(id);
-                let any_testing = self.ai_preferences.testing_provider.is_some();
+                let enabled = provider.effective_enabled_models();
+                let all_models = provider.all_known_models();
+                let enabled_count = enabled.len();
+                let total_count = all_models.len();
+                let is_fetching = self.ai_preferences.fetching_providers.contains(&id);
+                let is_dropdown_open = self.ai_preferences.open_model_dropdown == Some(id);
+
+                let dropdown_label = if enabled_count > 0 {
+                    if lang.is_zh() {
+                        format!("已选模型 ({enabled_count}/{total_count})")
+                    } else {
+                        format!("Models ({enabled_count}/{total_count})")
+                    }
+                } else if total_count > 0 {
+                    if lang.is_zh() {
+                        format!("选择启用模型 (0/{total_count})")
+                    } else {
+                        format!("Select Models (0/{total_count})")
+                    }
+                } else {
+                    tr(lang, "Select Models", "选择启用模型").to_owned()
+                };
+
+                let mut models_popover = Popover::new(SharedString::from(format!(
+                    "ai-row-models-popover-{id}"
+                )))
+                .anchor(Anchor::TopLeft)
+                .offset(px(6.0))
+                .open(is_dropdown_open)
+                .trigger(
+                    Button::new(SharedString::from(format!("ai-row-models-trigger-{id}")))
+                        .small()
+                        .outline()
+                        .label(dropdown_label)
+                        .dropdown_caret(true)
+                        .aria_expanded(is_dropdown_open),
+                )
+                .on_open_change(cx.listener(move |this, open: &bool, window, cx| {
+                    if *open {
+                        this.ai_preferences.add_provider_menu_open = false;
+                        this.ai_preferences.open_model_dropdown = Some(id);
+                        this.ensure_row_model_filter(id, window, cx);
+                        if fetch_for_open.all_known_models().is_empty()
+                            && !this.ai_preferences.fetching_providers.contains(&id)
+                            && (!fetch_for_open.requires_credentials
+                                || this.vault.status() == VaultStatus::Unlocked)
+                        {
+                            this.fetch_provider_models(fetch_for_open.clone(), cx);
+                        }
+                    } else if this.ai_preferences.open_model_dropdown == Some(id) {
+                        this.ai_preferences.open_model_dropdown = None;
+                    }
+                    cx.notify();
+                }));
+
+                if is_dropdown_open {
+                    let filter_state = self
+                        .ai_preferences
+                        .row_model_filter
+                        .as_ref()
+                        .filter(|(fid, _, _)| *fid == id)
+                        .map(|(_, state, _)| state.clone());
+                    let query = filter_state
+                        .as_ref()
+                        .map(|s| s.read(cx).value().trim().to_lowercase())
+                        .unwrap_or_default();
+                    let filtered_models: Vec<String> = all_models
+                        .iter()
+                        .filter(|m| query.is_empty() || m.to_lowercase().contains(&query))
+                        .cloned()
+                        .collect();
+                    let hover_bg = palette.hover;
+
+                    let mut list = v_flex()
+                        .id(SharedString::from(format!("ai-row-models-list-{id}")))
+                        .w_full()
+                        .min_w_0()
+                        .max_h(px(220.0))
+                        .overflow_y_scroll()
+                        .gap(px(2.0));
+
+                    if all_models.is_empty() {
+                        list = list.child(
+                            v_flex()
+                                .w_full()
+                                .px(px(8.0))
+                                .py(px(12.0))
+                                .items_center()
+                                .gap(px(8.0))
+                                .child(
+                                    div()
+                                        .text_size(palette.font_caption())
+                                        .text_color(palette.text_muted)
+                                        .child(tr(
+                                            lang,
+                                            "No models loaded yet.",
+                                            "尚未获取任何模型。",
+                                        )),
+                                )
+                                .child(
+                                    Button::new(SharedString::from(format!(
+                                        "ai-row-models-fetch-empty-{id}"
+                                    )))
+                                    .xsmall()
+                                    .primary()
+                                    .loading(is_fetching)
+                                    .disabled(is_fetching)
+                                    .label(tr(lang, "Fetch Models", "立即获取模型"))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.fetch_provider_models(fetch_for_empty.clone(), cx);
+                                    })),
+                                ),
+                        );
+                    } else if filtered_models.is_empty() {
+                        list = list.child(
+                            div()
+                                .w_full()
+                                .px(px(8.0))
+                                .py(px(12.0))
+                                .text_size(palette.font_caption())
+                                .text_color(palette.text_muted)
+                                .child(tr(lang, "No matching models", "没有匹配的模型")),
+                        );
+                    } else {
+                        for (idx, model) in filtered_models.into_iter().enumerate() {
+                            let checked = enabled.iter().any(|m| m == &model);
+                            let model_toggle = model.clone();
+                            list = list.child(
+                                h_flex()
+                                    .id(SharedString::from(format!(
+                                        "ai-row-model-option-{id}-{idx}"
+                                    )))
+                                    .test_support()
+                                    .aria_label(model.clone())
+                                    .w_full()
+                                    .min_w_0()
+                                    .px(px(8.0))
+                                    .py(px(6.0))
+                                    .gap(px(8.0))
+                                    .items_center()
+                                    .rounded(palette.radius_control_inner())
+                                    .cursor_pointer()
+                                    .bg(if checked {
+                                        palette.accent_soft.opacity(0.45)
+                                    } else {
+                                        transparent_black()
+                                    })
+                                    .hover(move |st| st.bg(hover_bg))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        let m = model_toggle.clone();
+                                        this.mutate_settings(cx, |settings| {
+                                            if let Some(item) = settings
+                                                .ai
+                                                .providers
+                                                .iter_mut()
+                                                .find(|item| item.id == id)
+                                            {
+                                                item.set_model_enabled(&m, !checked);
+                                            }
+                                            settings.ai.sync_active_selection();
+                                        });
+                                    }))
+                                    .child(
+                                        div()
+                                            .flex_shrink_0()
+                                            .size(px(16.0))
+                                            .rounded(palette.radius_badge())
+                                            .border_1()
+                                            .border_color(if checked {
+                                                palette.accent
+                                            } else {
+                                                palette.border_strong
+                                            })
+                                            .bg(if checked {
+                                                palette.accent
+                                            } else {
+                                                transparent_black()
+                                            })
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .when(checked, |cb| {
+                                                cb.child(
+                                                    SettingsIcon::Check
+                                                        .icon()
+                                                        .xsmall()
+                                                        .text_color(palette.accent_fg),
+                                                )
+                                            }),
+                                    )
+                                    .child(
+                                        truncate_text(model)
+                                            .font_family(ui_mono_font())
+                                            .text_size(palette.font_caption())
+                                            .text_color(palette.text_primary),
+                                    ),
+                            );
+                        }
+                    }
+
+                    let mut panel = v_flex()
+                        .id(SharedString::from(format!("ai-row-models-panel-{id}")))
+                        .test_support()
+                        .w(px(330.0))
+                        .p(px(8.0))
+                        .gap(px(8.0))
+                        .rounded(palette.radius_control())
+                        .bg(palette.popover)
+                        .border_1()
+                        .border_color(palette.border_strong)
+                        .shadow_md();
+
+                    if let Some(filter) = filter_state {
+                        panel = panel.child(
+                            h_flex()
+                                .w_full()
+                                .gap(px(6.0))
+                                .items_center()
+                                .child(
+                                    div().flex_1().min_w_0().child(
+                                        settings_input(&filter, &palette)
+                                            .max_w_full()
+                                            .prefix(
+                                                SettingsIcon::Search
+                                                    .icon()
+                                                    .xsmall()
+                                                    .text_color(palette.text_muted),
+                                            )
+                                            .cleanable(true),
+                                    ),
+                                )
+                                .child(
+                                    Button::new(SharedString::from(format!(
+                                        "ai-row-models-refresh-{id}"
+                                    )))
+                                    .small()
+                                    .outline()
+                                    .loading(is_fetching)
+                                    .disabled(is_fetching)
+                                    .label(tr(lang, "Refresh", "刷新"))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.fetch_provider_models(
+                                            fetch_for_dropdown.clone(),
+                                            cx,
+                                        );
+                                    })),
+                                ),
+                        );
+                    }
+
+                    panel = panel
+                        .child(list)
+                        .child(inset_group_divider(&palette))
+                        .child(
+                            h_flex()
+                                .w_full()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(SPACE_2))
+                                .child(
+                                    div()
+                                        .text_size(palette.font_micro())
+                                        .text_color(palette.text_muted)
+                                        .child(if lang.is_zh() {
+                                            format!("已启用 {enabled_count} / {total_count}")
+                                        } else {
+                                            format!("{enabled_count} / {total_count} enabled")
+                                        }),
+                                )
+                                .child(
+                                    Button::new(SharedString::from(format!(
+                                        "ai-row-models-clear-{id}"
+                                    )))
+                                    .xsmall()
+                                    .ghost()
+                                    .disabled(enabled.is_empty())
+                                    .label(tr(lang, "Clear", "清空"))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.mutate_settings(cx, |settings| {
+                                            if let Some(item) = settings
+                                                .ai
+                                                .providers
+                                                .iter_mut()
+                                                .find(|item| item.id == id)
+                                            {
+                                                item.set_enabled_models(Vec::new());
+                                            }
+                                            settings.ai.sync_active_selection();
+                                        });
+                                    })),
+                                ),
+                        );
+
+                    models_popover = models_popover.content(move |_, _, _| panel);
+                }
+
                 providers_card = providers_card.child(inset_group_divider(&palette)).child(
                     v_flex()
                         .w_full()
@@ -666,7 +1277,6 @@ impl SettingsWindow {
                         .px(palette.style.inset_row_px())
                         .py(palette.style.inset_row_py())
                         .gap(px(10.0))
-                        .when(is_active, |row| row.bg(palette.accent_soft.opacity(0.35)))
                         .child(
                             h_flex()
                                 .w_full()
@@ -685,7 +1295,7 @@ impl SettingsWindow {
                                                 .flex_shrink_0()
                                                 .size(px(8.0))
                                                 .rounded_full()
-                                                .bg(if is_active {
+                                                .bg(if enabled_count > 0 {
                                                     palette.success_dot
                                                 } else {
                                                     palette.border_strong
@@ -713,56 +1323,24 @@ impl SettingsWindow {
                                                         )),
                                                 )
                                                 .child(
-                                                    h_flex()
-                                                        .w_full()
-                                                        .min_w_0()
-                                                        .items_center()
-                                                        .gap(px(6.0))
-                                                        .child(
-                                                            div()
-                                                                .flex_shrink_0()
-                                                                .max_w(px(220.0))
-                                                                .overflow_hidden()
-                                                                .whitespace_nowrap()
-                                                                .truncate()
-                                                                .px(px(5.0))
-                                                                .py(px(1.0))
-                                                                .rounded(palette.radius_badge())
-                                                                .bg(palette.bg_4)
-                                                                .font_family(ui_mono_font())
-                                                                .text_size(palette.font_micro())
-                                                                .text_color(palette.text_primary)
-                                                                .child(
-                                                                    if provider.model.is_empty() {
-                                                                        tr(
-                                                                            lang,
-                                                                            "No model",
-                                                                            "未选模型",
-                                                                        )
-                                                                        .to_string()
-                                                                    } else {
-                                                                        provider.model.clone()
-                                                                    },
-                                                                ),
-                                                        )
-                                                        .child(
-                                                            truncate_text(
-                                                                provider.endpoint.clone(),
-                                                            )
-                                                            .font_family(ui_mono_font())
-                                                            .text_size(palette.font_caption())
-                                                            .text_color(palette.text_muted),
-                                                        ),
+                                                    truncate_text(provider.endpoint.clone())
+                                                        .font_family(ui_mono_font())
+                                                        .text_size(palette.font_caption())
+                                                        .text_color(palette.text_muted),
                                                 ),
                                         ),
                                 )
                                 .child(status_chip(
-                                    if is_active {
-                                        tr(lang, "Active", "当前启用")
+                                    if enabled_count > 0 {
+                                        if lang.is_zh() {
+                                            format!("已启用 {enabled_count} 个模型")
+                                        } else {
+                                            format!("{enabled_count} enabled")
+                                        }
                                     } else {
-                                        tr(lang, "Standby", "备用")
+                                        tr(lang, "No models enabled", "未启用模型").to_owned()
                                     },
-                                    if is_active {
+                                    if enabled_count > 0 {
                                         StatusChip::Ok
                                     } else {
                                         StatusChip::Neutral
@@ -770,6 +1348,38 @@ impl SettingsWindow {
                                     &palette,
                                 )),
                         )
+                        .when(!enabled.is_empty(), |row| {
+                            let extra = enabled.len().saturating_sub(6);
+                            row.child(
+                                h_flex()
+                                    .w_full()
+                                    .flex_wrap()
+                                    .gap(px(5.0))
+                                    .children(enabled.iter().take(6).map(|model| {
+                                        div()
+                                            .px(px(6.0))
+                                            .py(px(1.5))
+                                            .rounded(palette.radius_badge())
+                                            .bg(palette.bg_4)
+                                            .font_family(ui_mono_font())
+                                            .text_size(palette.font_micro())
+                                            .text_color(palette.text_primary)
+                                            .child(model.clone())
+                                    }))
+                                    .when(extra > 0, |chips| {
+                                        chips.child(
+                                            div()
+                                                .px(px(6.0))
+                                                .py(px(1.5))
+                                                .rounded(palette.radius_badge())
+                                                .bg(palette.bg_4)
+                                                .text_size(palette.font_micro())
+                                                .text_color(palette.text_muted)
+                                                .child(format!("+{extra}")),
+                                        )
+                                    }),
+                            )
+                        })
                         .child(
                             h_flex()
                                 .w_full()
@@ -780,19 +1390,27 @@ impl SettingsWindow {
                                 .child(
                                     h_flex()
                                         .flex_wrap()
+                                        .items_center()
                                         .gap(px(SPACE_2))
+                                        .child(models_popover)
                                         .child(
                                             Button::new(SharedString::from(format!(
-                                                "select-ai-{id}"
+                                                "test-ai-{id}"
                                             )))
                                             .small()
-                                            .primary()
-                                            .disabled(is_active)
-                                            .label(tr(lang, "Use", "设为当前"))
+                                            .outline()
+                                            .loading(is_fetching)
+                                            .disabled(is_fetching)
+                                            .label(if all_models.is_empty() {
+                                                tr(lang, "Fetch Models", "获取模型")
+                                            } else {
+                                                tr(lang, "Refresh Models", "刷新模型")
+                                            })
                                             .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.mutate_settings(cx, |settings| {
-                                                    settings.ai.active_provider = Some(id)
-                                                });
+                                                this.fetch_provider_models(
+                                                    fetch_clone.clone(),
+                                                    cx,
+                                                )
                                             })),
                                         )
                                         .child(
@@ -804,32 +1422,31 @@ impl SettingsWindow {
                                             .label(tr(lang, "Edit", "编辑"))
                                             .on_click(cx.listener(move |this, _, window, cx| {
                                                 let l = this.lang();
+                                                let should_auto_fetch = edit.models.is_empty()
+                                                    && (!edit.requires_credentials
+                                                        || (this.vault.status()
+                                                            == VaultStatus::Unlocked
+                                                            && this
+                                                                .vault
+                                                                .load_ai_provider_secret(edit.id)
+                                                                .ok()
+                                                                .flatten()
+                                                                .is_some()));
+                                                this.ai_preferences.open_model_dropdown = None;
+                                                this.ai_preferences.add_provider_menu_open = false;
                                                 this.ai_preferences.editor = Some(
                                                     ProviderEditor::new(
                                                         edit.clone(),
+                                                        false,
                                                         l,
                                                         window,
                                                         cx,
                                                     ),
                                                 );
+                                                if should_auto_fetch {
+                                                    this.fetch_editor_models(cx);
+                                                }
                                                 cx.notify();
-                                            })),
-                                        )
-                                        .child(
-                                            Button::new(SharedString::from(format!(
-                                                "test-ai-{id}"
-                                            )))
-                                            .small()
-                                            .outline()
-                                            .loading(is_testing_this)
-                                            .disabled(any_testing)
-                                            .label(tr(
-                                                lang,
-                                                "Test & Refresh Models",
-                                                "测试刷新",
-                                            ))
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.check_provider(test.clone(), cx)
                                             })),
                                         ),
                                 )
@@ -870,16 +1487,7 @@ impl SettingsWindow {
                                                                 .ai
                                                                 .providers
                                                                 .retain(|item| item.id != id);
-                                                            if settings.ai.active_provider
-                                                                == Some(id)
-                                                            {
-                                                                settings.ai.active_provider =
-                                                                    settings
-                                                                        .ai
-                                                                        .providers
-                                                                        .first()
-                                                                        .map(|item| item.id);
-                                                            }
+                                                            settings.ai.sync_active_selection();
                                                         }) {
                                                             return;
                                                         }
@@ -889,6 +1497,12 @@ impl SettingsWindow {
                                                             let _ = this
                                                                 .vault
                                                                 .store_ai_provider_secret(id, &[]);
+                                                        }
+                                                        if this.ai_preferences.open_model_dropdown
+                                                            == Some(id)
+                                                        {
+                                                            this.ai_preferences
+                                                                .open_model_dropdown = None;
                                                         }
                                                         if this
                                                             .ai_preferences
@@ -1460,13 +2074,7 @@ impl SettingsWindow {
                 "授权范围内自动放行。",
             ),
         };
-        let has_ai_provider = self.settings.ai.active_provider.is_some()
-            && self
-                .settings
-                .ai
-                .providers
-                .iter()
-                .any(|p| Some(p.id) == self.settings.ai.active_provider);
+        let has_ai_provider = self.settings.ai.has_enabled_model();
 
         // --- Card 1: Service & Port (including Access Policy) ---
         let mut service_card = inset_group_card(&palette)
@@ -2652,7 +3260,6 @@ impl SettingsWindow {
         let palette = UiSemanticPalette::current(cx);
         let is_narrow = viewport.width < px(540.0);
         let id = editor.original.id;
-        let input = editor.model.clone();
         let is_existing = self.settings.ai.providers.iter().any(|item| item.id == id);
         let has_saved_creds = self.vault.status() == VaultStatus::Unlocked
             && self
@@ -2693,7 +3300,274 @@ impl SettingsWindow {
                 .child(right)
         };
 
-        let active_model_val = editor.model.read(cx).value().trim().to_string();
+        let mut all_editor_models = editor.available_models.clone();
+        merge_unique_models(&mut all_editor_models, editor.enabled_models.iter().cloned());
+        let enabled_count = editor.enabled_models.len();
+        let total_count = all_editor_models.len();
+        let dropdown_summary = if enabled_count == 1 {
+            editor.enabled_models[0].clone()
+        } else if enabled_count > 1 {
+            if lang.is_zh() {
+                format!("已启用 {enabled_count} 个模型")
+            } else {
+                format!("{enabled_count} models enabled")
+            }
+        } else if total_count > 0 {
+            if lang.is_zh() {
+                format!("选择要启用的模型（共 {total_count} 个）")
+            } else {
+                format!("Select models to enable ({total_count} available)")
+            }
+        } else {
+            tr(
+                lang,
+                "Select models to enable…",
+                "选择要启用的模型…",
+            )
+            .to_owned()
+        };
+
+        let mut editor_models_popover = Popover::new("ai-editor-models-popover")
+            .w_full()
+            .anchor(Anchor::TopLeft)
+            .offset(px(6.0))
+            .open(editor.model_dropdown_open)
+            .trigger_with({
+                let accent = palette.accent;
+                let border_color = if editor.model_dropdown_open {
+                    accent
+                } else {
+                    palette.border_subtle
+                };
+                let text_color = if enabled_count > 0 {
+                    palette.text_primary
+                } else {
+                    palette.text_muted
+                };
+                let chevron = if editor.model_dropdown_open {
+                    IconName::ChevronUp
+                } else {
+                    IconName::ChevronDown
+                };
+                let card_bg = palette.card;
+                let hover_bg = palette.card_hover;
+                let h = palette.style.control_h_sm();
+                let radius = palette.radius_control();
+                let font_size = palette.font_item();
+                let muted = palette.text_muted;
+                move |_, _, _| {
+                    h_flex()
+                        .id("ai-editor-models-trigger")
+                        .test_support()
+                        .w_full()
+                        .min_w_0()
+                        .h(h)
+                        .px(px(10.0))
+                        .gap(px(8.0))
+                        .items_center()
+                        .justify_between()
+                        .rounded(radius)
+                        .cursor_pointer()
+                        .bg(card_bg)
+                        .border_1()
+                        .border_color(border_color)
+                        .hover(move |st| st.bg(hover_bg))
+                        .child(
+                            truncate_text(dropdown_summary.clone())
+                                .flex_1()
+                                .min_w_0()
+                                .text_size(font_size)
+                                .text_color(text_color),
+                        )
+                        .child(
+                            Icon::new(chevron)
+                                .xsmall()
+                                .flex_shrink_0()
+                                .text_color(muted),
+                        )
+                        .into_any_element()
+                }
+            })
+            .on_open_change(cx.listener(|this, open: &bool, window, cx| {
+                let mut closed = false;
+                if let Some(editor) = this.ai_preferences.editor.as_mut() {
+                    editor.model_dropdown_open = *open;
+                    if *open {
+                        window.focus(&editor.model_filter.focus_handle(cx), cx);
+                    } else {
+                        closed = true;
+                    }
+                }
+                if closed {
+                    window.focus(&this.focus_handle, cx);
+                }
+                cx.notify();
+            }));
+
+        if editor.model_dropdown_open {
+            let query = editor.model_filter.read(cx).value().trim().to_lowercase();
+            let filtered: Vec<String> = all_editor_models
+                .iter()
+                .filter(|m| query.is_empty() || m.to_lowercase().contains(&query))
+                .cloned()
+                .collect();
+            let hover_bg = palette.hover;
+            let mut list = v_flex()
+                .id("ai-editor-models-list")
+                .w_full()
+                .min_w_0()
+                .max_h(px(200.0))
+                .overflow_y_scroll()
+                .gap(px(2.0));
+
+            if all_editor_models.is_empty() {
+                list = list.child(
+                    div()
+                        .w_full()
+                        .px(px(8.0))
+                        .py(px(12.0))
+                        .text_size(palette.font_caption())
+                        .text_color(palette.text_muted)
+                        .child(tr(
+                            lang,
+                            "Click Fetch Models or add a model ID below.",
+                            "点击「获取模型」或在下方手动添加模型 ID。",
+                        )),
+                );
+            } else if filtered.is_empty() {
+                list = list.child(
+                    div()
+                        .w_full()
+                        .px(px(8.0))
+                        .py(px(12.0))
+                        .text_size(palette.font_caption())
+                        .text_color(palette.text_muted)
+                        .child(tr(lang, "No matching models", "没有匹配的模型")),
+                );
+            } else {
+                for (idx, model) in filtered.into_iter().enumerate() {
+                    let checked = editor.enabled_models.iter().any(|m| m == &model);
+                    let model_val = model.clone();
+                    list = list.child(
+                        h_flex()
+                            .id(SharedString::from(format!("ai-editor-model-option-{idx}")))
+                            .test_support()
+                            .aria_label(model.clone())
+                            .w_full()
+                            .min_w_0()
+                            .px(px(8.0))
+                            .py(px(6.0))
+                            .gap(px(8.0))
+                            .items_center()
+                            .rounded(palette.radius_control_inner())
+                            .cursor_pointer()
+                            .bg(if checked {
+                                palette.accent_soft.opacity(0.45)
+                            } else {
+                                transparent_black()
+                            })
+                            .hover(move |st| st.bg(hover_bg))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if let Some(editor) = this.ai_preferences.editor.as_mut() {
+                                    if checked {
+                                        editor.enabled_models.retain(|m| m != &model_val);
+                                    } else if !editor
+                                        .enabled_models
+                                        .iter()
+                                        .any(|m| m == &model_val)
+                                    {
+                                        editor.enabled_models.push(model_val.clone());
+                                    }
+                                    cx.notify();
+                                }
+                            }))
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .size(px(16.0))
+                                    .rounded(palette.radius_badge())
+                                    .border_1()
+                                    .border_color(if checked {
+                                        palette.accent
+                                    } else {
+                                        palette.border_strong
+                                    })
+                                    .bg(if checked {
+                                        palette.accent
+                                    } else {
+                                        transparent_black()
+                                    })
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .when(checked, |cb| {
+                                        cb.child(
+                                            SettingsIcon::Check
+                                                .icon()
+                                                .xsmall()
+                                                .text_color(palette.accent_fg),
+                                        )
+                                    }),
+                            )
+                            .child(
+                                truncate_text(model)
+                                    .font_family(ui_mono_font())
+                                    .text_size(palette.font_caption())
+                                    .text_color(palette.text_primary),
+                            ),
+                    );
+                }
+            }
+
+            let popover_width = if is_narrow { px(310.0) } else { px(380.0) };
+            let panel = v_flex()
+                .id("ai-editor-models-panel")
+                .test_support()
+                .w(popover_width)
+                .p(px(8.0))
+                .gap(px(8.0))
+                .rounded(palette.radius_control())
+                .bg(palette.popover)
+                .border_1()
+                .border_color(palette.border_strong)
+                .shadow_md()
+                .child(
+                    settings_input(&editor.model_filter, &palette)
+                        .max_w_full()
+                        .prefix(
+                            SettingsIcon::Search
+                                .icon()
+                                .xsmall()
+                                .text_color(palette.text_muted),
+                        )
+                        .cleanable(true),
+                )
+                .child(list)
+                .child(inset_group_divider(&palette))
+                .child(
+                    h_flex()
+                        .w_full()
+                        .gap(px(6.0))
+                        .items_center()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .child(settings_input(&editor.manual_model, &palette).max_w_full()),
+                        )
+                        .child(
+                            Button::new("ai-editor-manual-model-add")
+                                .small()
+                                .outline()
+                                .icon(IconName::Plus)
+                                .label(tr(lang, "Add", "添加"))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.add_editor_manual_model(window, cx);
+                                })),
+                        ),
+                );
+            editor_models_popover = editor_models_popover.content(move |_, _, _| panel);
+        }
 
         let header = h_flex()
             .w_full()
@@ -2782,68 +3656,40 @@ impl SettingsWindow {
             .when_some(self.render_status_banner(&palette, cx), |col, b| {
                 col.child(b)
             })
-            // Section 1: Basic Configuration
+            // Section 1: Basic Configuration & Endpoint
             .child(
                 v_flex()
                     .w_full()
                     .min_w_0()
-                    .gap(px(SPACE_3))
+                    .gap(px(SPACE_2))
                     .child(
                         div()
                             .text_size(palette.font_micro())
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(palette.text_faint)
-                            .child(tr(lang, "MODEL & ENDPOINT", "基础配置与端点")),
+                            .child(tr(lang, "BASIC INFO & ENDPOINT", "基础配置与端点")),
                     )
+                    .when(editor.is_new, |col| {
+                        col.child(h_flex().w_full().flex_wrap().gap(px(5.0)).children(
+                            AiProtocol::ALL.into_iter().map(|proto| {
+                                let active = editor.original.protocol == proto;
+                                Button::new(("ai-editor-proto", proto as usize))
+                                    .xsmall()
+                                    .map(|b| if active { b.primary() } else { b.outline() })
+                                    .label(ai_protocol_tag(proto))
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.switch_editor_protocol(proto, window, cx);
+                                    }))
+                            }),
+                        ))
+                    })
                     .child(two_col(
                         field_block(tr(lang, "Provider Name", "服务名称"), &editor.name, false),
-                        field_block(tr(lang, "Model ID", "模型 ID"), &editor.model, false),
-                    ))
-                    .when(!editor.original.models.is_empty(), |col| {
-                        col.child(
-                            v_flex()
-                                .w_full()
-                                .gap(px(5.0))
-                                .child(
-                                    div()
-                                        .text_size(palette.font_micro())
-                                        .text_color(palette.text_muted)
-                                        .child(tr(
-                                            lang,
-                                            "Available Models (click to select)",
-                                            "已获取的可选模型（点击快速填入）",
-                                        )),
-                                )
-                                .child(h_flex().flex_wrap().gap(px(5.0)).children(
-                                    editor.original.models.iter().take(24).enumerate().map(
-                                        |(index, model)| {
-                                            let selected = active_model_val == *model;
-                                            let model_val = model.clone();
-                                            let input = input.clone();
-                                            Button::new(("choose-ai-model", index))
-                                                .xsmall()
-                                                .map(|b| {
-                                                    if selected { b.primary() } else { b.outline() }
-                                                })
-                                                .label(model.clone())
-                                                .on_click(cx.listener(move |_, _, window, cx| {
-                                                    input.update(cx, |state, cx| {
-                                                        state.set_value(
-                                                            model_val.clone(),
-                                                            window,
-                                                            cx,
-                                                        )
-                                                    })
-                                                }))
-                                        },
-                                    ),
-                                )),
-                        )
-                    })
-                    .child(field_block(
-                        tr(lang, "Base URL", "服务地址（Base URL）"),
-                        &editor.endpoint,
-                        false,
+                        field_block(
+                            tr(lang, "Base URL", "服务地址（Base URL）"),
+                            &editor.endpoint,
+                            false,
+                        ),
                     )),
             )
             // Section 2: Authentication (Vault Encrypted)
@@ -2926,7 +3772,110 @@ impl SettingsWindow {
                         ),
                     )),
             )
-            // Section 3: Network & Timeout
+            // Section 3: Models (auto-fetch + multi-select checkbox dropdown)
+            .child(
+                v_flex()
+                    .w_full()
+                    .min_w_0()
+                    .gap(px(SPACE_2))
+                    .child(
+                        div()
+                            .text_size(palette.font_micro())
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(palette.text_faint)
+                            .child(tr(
+                                lang,
+                                "MODELS (AUTO-FETCH & CHECK TO ENABLE)",
+                                "模型选择（自动获取并勾选启用）",
+                            )),
+                    )
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .min_w_0()
+                            .gap(px(SPACE_2))
+                            .items_center()
+                            .child(div().flex_1().min_w_0().child(editor_models_popover))
+                            .child(
+                                Button::new("ai-editor-fetch-models")
+                                    .small()
+                                    .outline()
+                                    .flex_shrink_0()
+                                    .loading(editor.fetching_models)
+                                    .disabled(editor.fetching_models)
+                                    .label(tr(lang, "Fetch Models", "获取模型"))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.fetch_editor_models(cx);
+                                    })),
+                            ),
+                    )
+                    .when_some(editor.fetch_status.as_ref(), |col, (tone, msg)| {
+                        let color = match tone {
+                            BannerTone::Success => palette.success_fg,
+                            BannerTone::Warning => palette.warning_fg,
+                            BannerTone::Danger => palette.danger_fg,
+                            BannerTone::Info => palette.text_secondary,
+                        };
+                        col.child(
+                            div()
+                                .text_size(palette.font_caption())
+                                .text_color(color)
+                                .child(msg.clone()),
+                        )
+                    })
+                    .when(!editor.enabled_models.is_empty(), |col| {
+                        col.child(
+                            h_flex().w_full().flex_wrap().gap(px(5.0)).children(
+                                editor.enabled_models.iter().enumerate().map(|(idx, model)| {
+                                    let model_rm = model.clone();
+                                    h_flex()
+                                        .pl(px(7.0))
+                                        .pr(px(3.0))
+                                        .py(px(1.5))
+                                        .gap(px(4.0))
+                                        .items_center()
+                                        .rounded(palette.radius_badge())
+                                        .bg(palette.accent_soft)
+                                        .border_1()
+                                        .border_color(palette.accent_line)
+                                        .child(
+                                            div()
+                                                .font_family(ui_mono_font())
+                                                .text_size(palette.font_micro())
+                                                .text_color(palette.text_primary)
+                                                .child(model.clone()),
+                                        )
+                                        .child(
+                                            Button::new(SharedString::from(format!(
+                                                "ai-editor-model-chip-rm-{idx}"
+                                            )))
+                                            .ghost()
+                                            .xsmall()
+                                            .size(px(16.0))
+                                            .p_0()
+                                            .icon(Icon::new(IconName::Close).size(px(10.0)))
+                                            .accessibility_label(tr(
+                                                lang,
+                                                "Disable model",
+                                                "禁用模型",
+                                            ))
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                if let Some(editor) =
+                                                    this.ai_preferences.editor.as_mut()
+                                                {
+                                                    editor
+                                                        .enabled_models
+                                                        .retain(|m| m != &model_rm);
+                                                    cx.notify();
+                                                }
+                                            })),
+                                        )
+                                }),
+                            ),
+                        )
+                    }),
+            )
+            // Section 4: Network & Timeout
             .child(
                 v_flex()
                     .w_full()
@@ -3468,5 +4417,141 @@ impl SettingsWindow {
             Some(footer),
         )
         .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod multi_provider_tests {
+    use std::sync::Arc;
+
+    use gpui_kit::test::TestWindowExt;
+    use gpui_kit::{AppContext, TestAppContext, WindowOptions};
+    use parking_lot::RwLock;
+    use pipit_core::ai_settings::{AiProtocol, AiProvider};
+    use pipit_core::{AppLanguage, SettingsStore};
+    use pipit_vault::VaultService;
+
+    use crate::settings_window::{SettingsSection, SettingsWindow};
+    use crate::themes::ThemeRegistry;
+
+    #[gpui_kit::test]
+    fn add_provider_replaces_six_cards_and_checkbox_dropdown_toggles_models(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(gpui_kit::init);
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let settings_store = Arc::new(SettingsStore::open(dir.path().join("settings.json")));
+        let mut provider = AiProvider::new(AiProtocol::OpenAiChat);
+        provider.name = "Gateway".into();
+        provider.models = vec!["gpt-4o".into(), "gpt-4o-mini".into()];
+        let provider_id = provider.id;
+        settings_store
+            .update(|s| {
+                s.reduce_motion = true;
+                s.language = AppLanguage::En;
+                s.ai.providers = vec![provider];
+            })
+            .unwrap();
+        let vault = Arc::new(VaultService::open(&dir.path().join("vault.db")).unwrap());
+        let (handle, settings) = cx.update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                cx.new(|cx| {
+                    SettingsWindow::new(
+                        SettingsSection::Ai,
+                        settings_store.clone(),
+                        vault,
+                        Arc::new(RwLock::new(ThemeRegistry::new())),
+                        runtime.handle().clone(),
+                        window,
+                        cx,
+                    )
+                })
+            })
+            .unwrap()
+        });
+
+        cx.update_window(handle, |_, window, cx| {
+            window.draw(cx).clear(cx);
+            assert!(window.find("ai-add-provider-trigger").visible());
+            assert!(
+                !window.try_find("ai-add-provider-menu").is_some_and(|e| e.visible()),
+                "protocol menu should start collapsed"
+            );
+
+            // Open the single Add Provider menu and verify all 6 protocols appear
+            window.click("ai-add-provider-trigger", cx);
+            window.draw(cx).clear(cx);
+            assert!(window.find("ai-add-provider-menu").visible());
+            for protocol in AiProtocol::ALL {
+                assert!(
+                    window.find(("add-ai-protocol", protocol as usize)).visible(),
+                    "missing protocol option {protocol:?}"
+                );
+            }
+
+            // Pick Anthropic to open the new provider modal
+            window.click(("add-ai-protocol", AiProtocol::Anthropic as usize), cx);
+            window.draw(cx).clear(cx);
+            assert!(settings.read(cx).has_open_ai_editor());
+            assert!(window.find("ai-editor-models-trigger").visible());
+
+            // Open model dropdown inside modal; Escape closes dropdown first, then modal
+            window.click("ai-editor-models-trigger", cx);
+            window.draw(cx).clear(cx);
+            assert!(window.find("ai-editor-models-panel").visible());
+
+            window.press("escape", cx);
+            window.draw(cx).clear(cx);
+            assert!(
+                settings.read(cx).has_open_ai_editor(),
+                "first Escape must only close the model dropdown"
+            );
+
+            window.press("escape", cx);
+            window.draw(cx).clear(cx);
+            assert!(
+                !settings.read(cx).has_open_ai_editor(),
+                "second Escape should close the provider editor modal"
+            );
+
+            // Open row checkbox dropdown and enable BOTH models
+            let trigger_id = gpui_kit::SharedString::from(format!("ai-row-models-trigger-{provider_id}"));
+            let panel_id = gpui_kit::SharedString::from(format!("ai-row-models-panel-{provider_id}"));
+            let opt0 = gpui_kit::SharedString::from(format!("ai-row-model-option-{provider_id}-0"));
+            let opt1 = gpui_kit::SharedString::from(format!("ai-row-model-option-{provider_id}-1"));
+            window.click(trigger_id, cx);
+            window.draw(cx).clear(cx);
+            assert!(window.find(panel_id).visible());
+
+            window.click(opt0.clone(), cx);
+            window.draw(cx).clear(cx);
+            window.click(opt1, cx);
+            window.draw(cx).clear(cx);
+
+            let snap = settings_store.snapshot();
+            assert_eq!(
+                snap.ai.providers[0].effective_enabled_models(),
+                vec!["gpt-4o", "gpt-4o-mini"]
+            );
+            assert_eq!(snap.ai.active_provider, Some(provider_id));
+            assert_eq!(snap.ai.active_model.as_deref(), Some("gpt-4o"));
+
+            // Uncheck first model
+            window.click(opt0, cx);
+            window.draw(cx).clear(cx);
+            let snap = settings_store.snapshot();
+            assert_eq!(
+                snap.ai.providers[0].effective_enabled_models(),
+                vec!["gpt-4o-mini"]
+            );
+            assert_eq!(snap.ai.active_model.as_deref(), Some("gpt-4o-mini"));
+
+            window.remove_window();
+        })
+        .unwrap();
     }
 }

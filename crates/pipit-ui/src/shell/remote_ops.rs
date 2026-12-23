@@ -1,8 +1,8 @@
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use gpui_kit::base::{Disableable, Selectable};
+use gpui_kit::base::{Disableable, Placement, Selectable};
 use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::{Icon, IconName, Sizable, h_flex, v_flex};
@@ -11,7 +11,8 @@ use gpui_kit::*;
 use pipit_core::{SessionDestination, SessionId, SessionState, TerminalSize};
 use pipit_remote_ops::{
     Accelerator, Availability, Container, ContainerAction, ContainerDetails, Engine, Inventory,
-    ListeningPort, MonitorRegistry, MonitorTarget, Process, ProcessDetails, RemoteOps, Signal,
+    ListeningPort, MonitorRegistry, MonitorTarget, Process, ProcessDetails, RemoteOps, RemoteUser,
+    Signal,
 };
 use pipit_transport::{SshConnectionHandle, SshTransport};
 use pipit_ui_controls::Button;
@@ -134,6 +135,8 @@ pub(super) struct RemoteViews {
     polling: Option<Poll>,
     data_target: Option<(OpsKind, SessionId, bool)>,
     data: Option<Data>,
+    last_updated: Option<Instant>,
+    current_user: Option<RemoteUser>,
     selected: Option<Selection>,
     pending: Option<Action>,
     process_order: ProcessOrder,
@@ -164,6 +167,8 @@ impl RemoteViews {
             polling: None,
             data_target: None,
             data: None,
+            last_updated: None,
+            current_user: None,
             selected: None,
             pending: None,
             process_order: ProcessOrder::Cpu,
@@ -179,6 +184,8 @@ impl RemoteViews {
         self.polling = None;
         self.data_target = None;
         self.data = None;
+        self.last_updated = None;
+        self.current_user = None;
         self.selected = None;
         self.pending = None;
         self.container_group_filter = ContainerGroupFilter::All;
@@ -286,6 +293,8 @@ impl AppShell {
             self.remote_views.polling = None;
             self.remote_views.data_target = None;
             self.remote_views.data = None;
+            self.remote_views.last_updated = None;
+            self.remote_views.current_user = None;
             self.remote_views.selected = None;
             return;
         };
@@ -306,12 +315,21 @@ impl AppShell {
         }
         let target_key = (kind, session, ports);
         let same_target = self.remote_views.data_target == Some(target_key);
+        let same_session = self
+            .remote_views
+            .data_target
+            .is_some_and(|(_, prior_session, _)| prior_session == session);
         if !same_target {
             self.remote_views.data = None;
+            self.remote_views.last_updated = None;
             self.remote_views.selected = None;
             self.remote_views.container_group_filter = ContainerGroupFilter::All;
         }
+        if !same_session {
+            self.remote_views.current_user = None;
+        }
         self.remote_views.data_target = Some(target_key);
+        let known_user = self.remote_views.current_user.clone();
         let has_existing_data = same_target && self.remote_views.data.is_some();
         let key = Uuid::new_v4();
         let stop = CancellationToken::new();
@@ -328,8 +346,12 @@ impl AppShell {
         self.tokio_handle.spawn(async move {
             let host = RemoteOps(connection);
             let mut engine = None;
+            let mut user_cache = known_user;
             let mut sent_initial_containers = has_existing_data;
             while !stop.is_cancelled() {
+                if kind == OpsKind::Processes && user_cache.is_none() {
+                    user_cache = host.current_user(&stop).await.ok();
+                }
                 let data = match kind {
                     OpsKind::Containers => {
                         let status = match engine.clone() {
@@ -342,9 +364,12 @@ impl AppShell {
                                 match host.inventory_core(kind, &stop).await {
                                     Ok(mut data) => {
                                         if !sent_initial_containers {
-                                            let _ = sender.try_send(Data::Containers(
-                                                Availability::Ready(kind, version.clone()),
-                                                data.clone(),
+                                            let _ = sender.try_send((
+                                                Data::Containers(
+                                                    Availability::Ready(kind, version.clone()),
+                                                    data.clone(),
+                                                ),
+                                                user_cache.clone(),
                                             ));
                                             sent_initial_containers = true;
                                         }
@@ -364,8 +389,10 @@ impl AppShell {
                                 }
                             }
                             Ok(status) => {
-                                let _ =
-                                    sender.try_send(Data::Containers(status, Inventory::default()));
+                                let _ = sender.try_send((
+                                    Data::Containers(status, Inventory::default()),
+                                    user_cache.clone(),
+                                ));
                                 break;
                             }
                             Err(error) => Err(error),
@@ -383,7 +410,7 @@ impl AppShell {
                 if sender.is_closed() {
                     break;
                 }
-                let _ = sender.try_send(data);
+                let _ = sender.try_send((data, user_cache.clone()));
                 tokio::select! {
                     _ = stop.cancelled() => break,
                     _ = tokio::time::sleep(interval) => {},
@@ -391,7 +418,7 @@ impl AppShell {
             }
         });
         cx.spawn(async move |this, cx| {
-            while let Some(data) = receiver.recv().await {
+            while let Some((data, user)) = receiver.recv().await {
                 if this
                     .update(cx, |this, cx| {
                         if this
@@ -401,6 +428,10 @@ impl AppShell {
                             .is_some_and(|poll| poll.key == key)
                         {
                             this.remote_views.data = Some(data);
+                            this.remote_views.last_updated = Some(Instant::now());
+                            if user.is_some() {
+                                this.remote_views.current_user = user;
+                            }
                             cx.notify();
                         }
                     })
@@ -544,6 +575,101 @@ impl AppShell {
         cx.notify();
     }
 
+    fn request_kill_process(&mut self, process: Process, signal: Signal, cx: &mut Context<Self>) {
+        if self.active_modal.is_some()
+            || self.remote_views.action_in_flight
+            || self.workspace_ui_locked()
+        {
+            return;
+        }
+        let Some((_, connection)) = self.ops_target() else {
+            return;
+        };
+        let current_user = self.remote_views.current_user.clone();
+        if let Some(user) = current_user.as_ref()
+            && !user.can_signal(&process.user)
+        {
+            self.toast_message = Some(
+                tr(
+                    self.lang(),
+                    "Insufficient permission to signal this process.",
+                    "当前登录用户无权限结束该进程。",
+                )
+                .into(),
+            );
+            cx.notify();
+            return;
+        }
+        let stop = CancellationToken::new();
+        let pid = process.pid;
+        let task = self
+            .tokio_handle
+            .spawn(async move { RemoteOps(connection).process_details(pid, &stop).await });
+        cx.spawn(async move |this, cx| {
+            let outcome = task.await;
+            let _ = this.update(cx, |this, cx| {
+                let lang = this.lang();
+                match outcome {
+                    Ok(Ok(detail)) => {
+                        if let (Some(user), Some(owner_uid)) =
+                            (this.remote_views.current_user.as_ref(), detail.owner_uid)
+                            && !user.can_signal_uid(owner_uid)
+                        {
+                            this.toast_message = Some(
+                                tr(
+                                    lang,
+                                    "Insufficient permission to signal this process.",
+                                    "当前登录用户无权限结束该进程。",
+                                )
+                                .into(),
+                            );
+                            cx.notify();
+                            return;
+                        }
+                        let title = format!("{} · PID {}", process.name, process.pid);
+                        this.confirm_remote_action(
+                            title,
+                            String::new(),
+                            ActionKind::Signal(process, detail, signal),
+                            cx,
+                        );
+                    }
+                    Ok(Err(error)) => {
+                        this.toast_message = Some(error.to_string());
+                        cx.notify();
+                    }
+                    Err(_) => {
+                        this.toast_message = Some(
+                            tr(
+                                lang,
+                                "Process inspection was interrupted",
+                                "进程详情查询已中断",
+                            )
+                            .into(),
+                        );
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn request_kill_pid(&mut self, pid: u32, name: String, signal: Signal, cx: &mut Context<Self>) {
+        let process = Process {
+            pid,
+            ppid: 0,
+            user: String::new(),
+            cpu: 0.0,
+            memory: 0.0,
+            rss_kib: 0,
+            elapsed: String::new(),
+            name,
+            command: String::new(),
+        };
+        self.request_kill_process(process, signal, cx);
+    }
+
     fn open_container_logs(
         &mut self,
         engine: Engine,
@@ -651,6 +777,8 @@ impl AppShell {
                     .remote_connection(session)
                     .is_some_and(|active| active.same_connection(&connection))
                     || this.vault_lock_screen
+                    || !this.panels.contains_key(&session)
+                    || this.tab_index_for_session(session).is_none()
                 {
                     return;
                 }
@@ -666,13 +794,16 @@ impl AppShell {
                                 temporary_ssh: false,
                             });
                         let group_label = tr(this.lang(), "Containers", "容器").into();
+                        // The PTY opens asynchronously. Anchor the split to the SSH
+                        // pane that requested it, even if focus moved in the meantime.
+                        this.select_session_tab(session, window, cx);
                         this.mount_terminal_transport(
                             title,
                             Some(group_label),
                             destination,
                             Arc::new(transport),
                             size,
-                            None,
+                            Some(Placement::Right),
                             window,
                             cx,
                         );
@@ -852,6 +983,25 @@ impl AppShell {
             .trim()
             .to_lowercase();
 
+        let poll_interval = match kind {
+            OpsKind::Containers => self.settings.remote_monitoring.containers_interval(),
+            OpsKind::Processes => self.settings.remote_monitoring.processes_interval(),
+        };
+        let countdown_secs =
+            super::drawers::refresh_countdown_secs(self.remote_views.last_updated, poll_interval);
+        let refresh_label = match countdown_secs {
+            Some(secs) if secs > 0 => format!("{secs}s"),
+            Some(_) => "…".to_owned(),
+            None => "—".to_owned(),
+        };
+        let refresh_tooltip = if lang.is_zh() {
+            format!("立即刷新 · 每 {} 秒自动刷新", poll_interval.as_secs())
+        } else {
+            format!(
+                "Refresh now · Auto-refresh every {}s",
+                poll_interval.as_secs()
+            )
+        };
         let refresh_btn = Button::new(match kind {
             OpsKind::Containers => "remote-containers-refresh",
             OpsKind::Processes => "remote-processes-refresh",
@@ -859,9 +1009,12 @@ impl AppShell {
         .ghost()
         .small()
         .icon(IconName::RefreshCw)
-        .tooltip(tr(lang, "Refresh", "刷新"))
+        .font_family(crate::actions::ui_mono_font())
+        .label(refresh_label)
+        .tooltip(refresh_tooltip)
         .on_click(cx.listener(|this, _, window, cx| {
             this.remote_views.polling = None;
+            this.remote_views.last_updated = None;
             this.sync_remote_ops(window.is_visible(), cx);
             cx.notify();
         }));
@@ -1117,20 +1270,22 @@ impl AppShell {
                     .min_w_0()
                     .gap(px(SPACE_2))
                     .child(top_controls)
-                    .child(
-                        v_flex()
-                            .w_full()
-                            .min_w_0()
-                            .gap(px(SPACE_1))
-                            .child(summary)
-                            .when(self.remote_views.action_in_flight, |row| {
-                                row.child(status_chip(
-                                    tr(lang, "Applying action…", "正在执行操作…"),
-                                    StatusChip::Warn,
-                                    &palette,
-                                ))
-                            }),
-                    )
+                    .when(!detail_open, |header| {
+                        header.child(
+                            v_flex()
+                                .w_full()
+                                .min_w_0()
+                                .gap(px(SPACE_1))
+                                .child(summary)
+                                .when(self.remote_views.action_in_flight, |row| {
+                                    row.child(status_chip(
+                                        tr(lang, "Applying action…", "正在执行操作…"),
+                                        StatusChip::Warn,
+                                        &palette,
+                                    ))
+                                }),
+                        )
+                    })
                     .when(detail_open, |header| {
                         header.child(
                             Button::new("remote-detail-back")
@@ -1144,24 +1299,31 @@ impl AppShell {
                                 })),
                         )
                     })
-                    .child(
-                        div().w_full().min_w_0().child(
-                            small_input(&self.remote_views.filter)
-                                .disabled(self.remote_views.selected.as_ref().is_some_and(
-                                    |selected| selected.mode == SelectionMode::Details,
-                                ))
-                                .prefix(
-                                    Icon::new(IconName::Search)
-                                        .xsmall()
-                                        .text_color(palette.text_muted),
-                                )
-                                .cleanable(true),
-                        ),
+                    .when(
+                        !self
+                            .remote_views
+                            .selected
+                            .as_ref()
+                            .is_some_and(|selected| selected.mode == SelectionMode::Details),
+                        |header| {
+                            header.child(
+                                div().w_full().min_w_0().child(
+                                    small_input(&self.remote_views.filter)
+                                        .prefix(
+                                            Icon::new(IconName::Search)
+                                                .xsmall()
+                                                .text_color(palette.text_muted),
+                                        )
+                                        .cleanable(true),
+                                ),
+                            )
+                        },
                     ),
             )
             .child(
                 v_flex()
                     .id(scroll_id)
+                    .test_support()
                     .flex_1()
                     .min_h_0()
                     .min_w_0()
@@ -1193,8 +1355,15 @@ impl AppShell {
                 let name = port.process.as_deref().unwrap_or("—");
                 let pid = port.pid.map(|pid| format!("PID {pid}")).unwrap_or_default();
                 let hay = format!("{} {address} {name} {pid}", port.protocol).to_lowercase();
-                hay.contains(query)
-                    .then(|| (port.protocol.to_uppercase(), address, name.to_owned(), pid))
+                hay.contains(query).then(|| {
+                    (
+                        port.protocol.to_uppercase(),
+                        address,
+                        name.to_owned(),
+                        pid,
+                        port.pid,
+                    )
+                })
             })
             .collect();
         filtered.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
@@ -1220,9 +1389,10 @@ impl AppShell {
             .min_w_0()
             .gap(px(6.0))
             .children(filtered.into_iter().enumerate().map(
-                |(index, (proto, address, name, pid))| {
+                |(index, (proto, address, name, pid, raw_pid))| {
                     let proto_ink = palette.accent_ink(palette.bg_2.blend(palette.accent_soft));
                     let copy_address = address.clone();
+                    let kill_name = name.clone();
                     ops_row(&palette)
                         .child(
                             h_flex()
@@ -1265,7 +1435,33 @@ impl AppShell {
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.copy_remote_text(copy_address.clone(), cx);
                                         })),
-                                ),
+                                )
+                                .when_some(raw_pid, |row, target_pid| {
+                                    row.child(
+                                        Button::new(("remote-port-kill", index))
+                                            .ghost()
+                                            .xsmall()
+                                            .icon(
+                                                Icon::new(IconName::Delete)
+                                                    .xsmall()
+                                                    .text_color(palette.danger_fg),
+                                            )
+                                            .disabled(self.remote_views.action_in_flight)
+                                            .tooltip(tr(
+                                                lang,
+                                                "Terminate process (SIGTERM)",
+                                                "结束进程 (SIGTERM)",
+                                            ))
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.request_kill_pid(
+                                                    target_pid,
+                                                    kill_name.clone(),
+                                                    Signal::Terminate,
+                                                    cx,
+                                                );
+                                            })),
+                                    )
+                                }),
                         )
                         .child(
                             h_flex()
@@ -2111,9 +2307,29 @@ impl AppShell {
         }
 
         let truncated = rows.len() > 300;
+        let current_user = self.remote_views.current_user.as_ref();
         list = list.children(rows.into_iter().take(300).map(|process| {
             let details = process.clone();
+            let kill_process = process.clone();
             let hot = process.cpu >= 50.;
+            let can_kill = current_user.is_none_or(|user| user.can_signal(&process.user));
+            let kill_disabled =
+                self.remote_views.action_in_flight || !can_kill || process.critical();
+            let kill_tooltip = if !can_kill {
+                tr(
+                    lang,
+                    "Insufficient permission to kill this user's process",
+                    "无权限结束该用户的进程",
+                )
+            } else if process.critical() {
+                tr(
+                    lang,
+                    "Critical process — open details to signal",
+                    "系统关键进程，请进入详情操作",
+                )
+            } else {
+                tr(lang, "Terminate process (SIGTERM)", "结束进程 (SIGTERM)")
+            };
             ops_row(&palette)
                 .bg(palette.card)
                 .border_color(palette.border_hairline)
@@ -2179,6 +2395,27 @@ impl AppShell {
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.inspect_process(details.clone(), cx)
                                 })),
+                        )
+                        .child(
+                            Button::new(("remote-process-kill", process.pid))
+                                .ghost()
+                                .xsmall()
+                                .icon(Icon::new(IconName::Delete).xsmall().text_color(
+                                    if kill_disabled {
+                                        palette.text_faint
+                                    } else {
+                                        palette.danger_fg
+                                    },
+                                ))
+                                .disabled(kill_disabled)
+                                .tooltip(kill_tooltip)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.request_kill_process(
+                                        kill_process.clone(),
+                                        Signal::Terminate,
+                                        cx,
+                                    );
+                                })),
                         ),
                 )
         }));
@@ -2200,6 +2437,88 @@ impl AppShell {
         list.into_any_element()
     }
 
+    fn render_container_detail_rows(
+        &self,
+        id: &'static str,
+        title: &'static str,
+        rows: Vec<String>,
+        empty: &'static str,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let palette = UiSemanticPalette::current(cx);
+        v_flex()
+            .w_full()
+            .min_w_0()
+            .flex_shrink_0()
+            .gap(px(5.0))
+            .child(
+                h_flex()
+                    .w_full()
+                    .justify_between()
+                    .items_center()
+                    .text_size(palette.font_micro())
+                    .text_color(palette.text_muted)
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(format!("{title} ({})", rows.len())),
+                    )
+                    .child(tr(self.lang(), "Click to copy", "点击复制")),
+            )
+            .child(
+                v_flex()
+                    .id(id)
+                    .test_support()
+                    .flex_shrink_0()
+                    .w_full()
+                    .min_w_0()
+                    .max_h(px(150.0))
+                    .overflow_y_scroll()
+                    .overflow_x_scroll()
+                    .p(px(6.0))
+                    .rounded(palette.radius_control())
+                    .bg(if palette.is_dark {
+                        palette.term_bg
+                    } else {
+                        palette.bg_2
+                    })
+                    .gap(px(3.0))
+                    .when(rows.is_empty(), |list| {
+                        list.child(
+                            div()
+                                .text_size(palette.font_micro())
+                                .text_color(palette.text_muted)
+                                .child(empty),
+                        )
+                    })
+                    .children(rows.into_iter().enumerate().map(|(ix, row)| {
+                        let copy = row.clone();
+                        v_flex()
+                            .id((id, ix))
+                            .test_support()
+                            .flex_shrink_0()
+                            .min_w_0()
+                            .px(px(4.0))
+                            .py(px(3.0))
+                            .gap(px(2.0))
+                            .rounded(palette.radius_badge())
+                            .cursor_pointer()
+                            .hover(|el| el.bg(palette.hover))
+                            .font_family(crate::actions::ui_mono_font())
+                            .text_size(palette.font_micro())
+                            .text_color(palette.text_secondary)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.copy_remote_text(copy.clone(), cx)
+                            }))
+                            .children(
+                                row.lines()
+                                    .map(|line| div().whitespace_nowrap().child(line.to_owned())),
+                            )
+                    })),
+            )
+            .into_any_element()
+    }
+
     fn render_remote_detail(&self, query: &str, cx: &mut Context<Self>) -> Option<AnyElement> {
         let selected = self.remote_views.selected.as_ref()?;
         let lang = self.lang();
@@ -2207,8 +2526,48 @@ impl AppShell {
         let copy_payload = match &selected.detail {
             Detail::Container(detail) => {
                 let mut sections = Vec::new();
+                sections.push(format!(
+                    "[Container]\nImage: {}\nStatus: {}\nCommand: {}\nRestart: {}",
+                    detail.image, detail.status, detail.command, detail.restart_policy
+                ));
+                if !detail.ports.is_empty() {
+                    sections.push(format!(
+                        "[Ports]\n{}",
+                        detail
+                            .ports
+                            .iter()
+                            .map(|port| format!(
+                                "{} → {}",
+                                port.host.as_deref().unwrap_or("not published"),
+                                port.container
+                            ))
+                            .collect::<Vec<_>>()
+                            .join("\n")
+                    ));
+                }
                 if !detail.mounts.is_empty() {
-                    sections.push(format!("[Mounts]\n{}", detail.mounts.join("\n")));
+                    sections.push(format!(
+                        "[Mounts]\n{}",
+                        detail
+                            .mounts
+                            .iter()
+                            .map(|mount| format!(
+                                "{} → {} [{}; {}]",
+                                mount.source,
+                                mount.destination,
+                                mount.kind,
+                                match mount.read_only {
+                                    Some(true) => "ro",
+                                    Some(false) => "rw",
+                                    None => "unknown",
+                                }
+                            ))
+                            .collect::<Vec<_>>()
+                            .join("\n")
+                    ));
+                }
+                if !detail.networks.is_empty() {
+                    sections.push(format!("[Networks]\n{}", detail.networks.join("\n")));
                 }
                 if !detail.environment.is_empty() {
                     let env_lines: Vec<String> = detail
@@ -2251,6 +2610,7 @@ impl AppShell {
         let mut block = surface_card(&palette)
             .w_full()
             .min_w_0()
+            .flex_shrink_0()
             .overflow_hidden()
             .gap(px(SPACE_2))
             .p(px(10.0))
@@ -2351,73 +2711,89 @@ impl AppShell {
                 );
             }
             Detail::Container(detail) => {
+                let info: Vec<_> = [
+                    (tr(lang, "Image", "镜像"), &detail.image),
+                    (tr(lang, "Status", "状态"), &detail.status),
+                    (tr(lang, "Command", "启动命令"), &detail.command),
+                    (
+                        tr(lang, "Restart policy", "重启策略"),
+                        &detail.restart_policy,
+                    ),
+                ]
+                .into_iter()
+                .filter(|(_, value)| !value.is_empty())
+                .map(|(label, value)| format!("{label} · {value}"))
+                .collect();
                 block = block
+                    .when(!info.is_empty(), |block| {
+                        block.child(self.render_container_detail_rows(
+                            "remote-container-info",
+                            tr(lang, "Overview", "基本信息"),
+                            info,
+                            tr(lang, "No information", "暂无信息"),
+                            cx,
+                        ))
+                    })
                     .child(
-                        h_flex()
-                            .w_full()
-                            .justify_between()
-                            .items_center()
-                            .child(
-                                div()
-                                    .text_size(palette.font_micro())
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(palette.text_muted)
-                                    .child(format!(
-                                        "{} ({})",
-                                        tr(lang, "Mounts", "挂载"),
-                                        detail.mounts.len()
-                                    )),
-                            )
-                            .child(
-                                div()
-                                    .text_size(palette.font_micro())
-                                    .text_color(palette.text_muted)
-                                    .child(tr(lang, "Click row to copy", "点击行复制")),
-                            ),
+                        self.render_container_detail_rows(
+                            "remote-port-mappings",
+                            tr(lang, "Port mappings", "端口映射"),
+                            detail
+                                .ports
+                                .iter()
+                                .map(|port| match &port.host {
+                                    Some(host) => format!("{host} → {}", port.container),
+                                    None => format!(
+                                        "{} · {}",
+                                        port.container,
+                                        tr(lang, "not published", "未映射到主机")
+                                    ),
+                                })
+                                .collect(),
+                            tr(lang, "No exposed or published ports", "未声明或映射端口"),
+                            cx,
+                        ),
                     )
                     .child(
-                        v_flex()
-                            .id("remote-mounts-scroll")
-                            .w_full()
-                            .min_w_0()
-                            .max_h(px(130.0))
-                            .overflow_y_scroll()
-                            .overflow_x_scroll()
-                            .p(px(6.0))
-                            .rounded(palette.radius_control())
-                            .bg(code_bg)
-                            .gap(px(3.0))
-                            .when(detail.mounts.is_empty(), |box_el| {
-                                box_el.child(
-                                    div()
-                                        .text_size(palette.font_micro())
-                                        .text_color(palette.text_muted)
-                                        .child(tr(lang, "(none)", "（无挂载）")),
-                                )
-                            })
-                            .children(detail.mounts.iter().enumerate().map(|(ix, row)| {
-                                let copy_row = row.clone();
-                                div()
-                                    .id(("remote-mount-row", ix))
-                                    .px(px(4.0))
-                                    .py(px(2.0))
-                                    .rounded(palette.radius_badge())
-                                    .cursor_pointer()
-                                    .hover(|el| el.bg(palette.hover))
-                                    .whitespace_nowrap()
-                                    .font_family(crate::actions::ui_mono_font())
-                                    .text_size(palette.font_micro())
-                                    .text_color(palette.text_secondary)
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.copy_remote_text(copy_row.clone(), cx);
-                                    }))
-                                    .child(row.clone())
-                            })),
-                    );
+                        self.render_container_detail_rows(
+                            "remote-mounts-scroll",
+                            tr(lang, "Disk mounts", "磁盘挂载"),
+                            detail
+                                .mounts
+                                .iter()
+                                .map(|mount| {
+                                    let access = match mount.read_only {
+                                        Some(true) => tr(lang, "read-only", "只读"),
+                                        Some(false) => tr(lang, "read/write", "读写"),
+                                        None => tr(lang, "access unspecified", "未指定读写权限"),
+                                    };
+                                    format!(
+                                        "{} · {access}\n{}\n→ {}",
+                                        mount.kind, mount.source, mount.destination
+                                    )
+                                })
+                                .collect(),
+                            tr(lang, "No mounts", "无磁盘挂载"),
+                            cx,
+                        ),
+                    )
+                    .child(self.render_container_detail_rows(
+                        "remote-networks-scroll",
+                        tr(lang, "Networks", "网络地址"),
+                        detail.networks.clone(),
+                        tr(lang, "No attached networks", "未连接网络"),
+                        cx,
+                    ));
                 Some(&detail.environment)
             }
             Detail::Process(process, detail) => {
                 let copy_cmd = detail.command.clone();
+                let can_signal = self.remote_views.current_user.as_ref().is_none_or(|user| {
+                    match detail.owner_uid {
+                        Some(uid) => user.can_signal_uid(uid),
+                        None => user.can_signal(&process.user),
+                    }
+                });
                 block = block
                     .child(
                         div()
@@ -2450,7 +2826,7 @@ impl AppShell {
                                     let btn = Button::new(("process-signal", index))
                                         .xsmall()
                                         .label(signal.label())
-                                        .disabled(self.remote_views.action_in_flight)
+                                        .disabled(self.remote_views.action_in_flight || !can_signal)
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.confirm_remote_action(
                                                 label.clone(),
@@ -2466,7 +2842,19 @@ impl AppShell {
                                     }
                                 }),
                         ),
-                    );
+                    )
+                    .when(!can_signal, |el| {
+                        el.child(
+                            div()
+                                .text_size(palette.font_micro())
+                                .text_color(palette.text_muted)
+                                .child(tr(
+                                    lang,
+                                    "Current SSH user does not have permission to signal this process.",
+                                    "当前登录用户无权限向该进程发送信号。",
+                                )),
+                        )
+                    });
                 detail.environment.as_ref()
             }
             Detail::Logs(log) => {

@@ -19,7 +19,7 @@ use pipit_transport::{
 use pipit_ui_controls::Button;
 use uuid::Uuid;
 
-use super::file_transfers::{TransferFilter, transfer_matches_query};
+use super::file_transfers::TransferFilter;
 use super::sftp_browser::SftpBrowser;
 use super::{
     ActiveContextMenu, ActiveModal, ActiveWorkspaceView, AppShell, DragPreview, ShellAsyncMessage,
@@ -122,7 +122,7 @@ impl RightRailTool {
             Self::Notes => LucideIcon::FileText,
             Self::Snippets => LucideIcon::Code,
             Self::Credentials => LucideIcon::KeyRound,
-            Self::Transfers => LucideIcon::Download,
+            Self::Transfers => LucideIcon::ArrowUpDown,
         }
     }
 
@@ -327,6 +327,49 @@ pub(super) fn format_bytes(bytes: u64) -> String {
     }
 }
 
+pub(super) fn format_kib(kib: u64) -> String {
+    format_bytes(kib.saturating_mul(1024))
+}
+
+pub(super) fn format_mib(mib: u64) -> String {
+    if mib < 1024 {
+        format!("{mib} MiB")
+    } else {
+        format!("{:.1} GiB", mib as f64 / 1024.0)
+    }
+}
+
+pub(super) fn format_uptime(secs: u64, lang: pipit_core::ResolvedLanguage) -> String {
+    let days = secs / 86_400;
+    let hours = (secs % 86_400) / 3_600;
+    let mins = (secs % 3_600) / 60;
+    if days > 0 {
+        if lang.is_zh() {
+            format!("{days}天 {hours}时")
+        } else {
+            format!("{days}d {hours}h")
+        }
+    } else if hours > 0 {
+        if lang.is_zh() {
+            format!("{hours}时 {mins}分")
+        } else {
+            format!("{hours}h {mins}m")
+        }
+    } else if lang.is_zh() {
+        format!("{mins}分")
+    } else {
+        format!("{mins}m")
+    }
+}
+
+pub(super) fn refresh_countdown_secs(
+    last: Option<std::time::Instant>,
+    interval: Duration,
+) -> Option<u64> {
+    let elapsed = last?.elapsed();
+    Some(interval.saturating_sub(elapsed).as_secs())
+}
+
 pub(super) fn shell_escape(path: &str) -> String {
     format!("'{}'", path.replace('\'', "'\\''"))
 }
@@ -500,12 +543,9 @@ impl AppShell {
         {
             return Some(path);
         }
-        if let Some(path) = meta
-            .as_ref()
-            .and_then(|m| extract_cwd_from_title(&m.title, remote_home))
-        {
-            return Some(path);
-        }
+        // Prefer the live shell prompt over the window title, because many default
+        // Linux prompts (e.g. Debian `root@debian:/var/log#`) never emit OSC 7/2
+        // and may leave a stale login title behind.
         if allow_prompt
             && let Some(ts) = handle
                 .as_ref()
@@ -514,9 +554,54 @@ impl AppShell {
         {
             return Some(path);
         }
+        if let Some(path) = meta
+            .as_ref()
+            .and_then(|m| extract_cwd_from_title(&m.title, remote_home))
+        {
+            return Some(path);
+        }
         self.session_drawers
             .get(&sid)
             .and_then(|st| st.last_terminal_cwd.clone())
+    }
+
+    pub(super) fn poll_sftp_follow_terminal_cwd(
+        &mut self,
+        sid: SessionId,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let ready = self.session_drawers.get(&sid).is_some_and(|st| {
+            st.follow_terminal_cwd
+                && st.sftp.is_some()
+                && st.sftp_navigation.pending.is_none()
+                && st.sftp_error.is_none()
+                && !st
+                    .browser
+                    .is_interacting(&st.sftp_navigation.cwd, window, cx)
+        });
+        if !ready {
+            return;
+        }
+        let Some(path) = self.detect_session_terminal_cwd(sid, true) else {
+            return;
+        };
+        let should_load = if let Some(st) = self.session_drawers.get_mut(&sid) {
+            let changed = st.last_terminal_cwd.as_deref() != Some(&path);
+            st.last_terminal_cwd = Some(path.clone());
+            changed
+                && st.sftp_navigation.cwd != path
+                && !st
+                    .sftp_navigation
+                    .pending
+                    .as_ref()
+                    .is_some_and(|(pending, _)| pending == &path)
+        } else {
+            false
+        };
+        if should_load {
+            self.load_sftp_dir(sid, Some(path), cx);
+        }
     }
 
     pub(super) fn sync_sftp_to_terminal_cwd(&mut self, sid: SessionId, cx: &mut Context<Self>) {
@@ -936,6 +1021,7 @@ impl AppShell {
         } else {
             div()
                 .id("right-inspector-scroll")
+                .test_support()
                 .flex_1()
                 .min_h_0()
                 .min_w_0()
@@ -1830,19 +1916,9 @@ impl AppShell {
             .filter(|job| job.state.is_active())
             .map(|job| job.bytes_per_second)
             .sum();
-        let query = self
-            .transfer_center
-            .search
-            .read(cx)
-            .value()
-            .trim()
-            .to_lowercase();
         let mut visible_jobs: Vec<_> = jobs
             .iter()
-            .filter(|job| {
-                self.transfer_center.filter.matches(&job.state)
-                    && transfer_matches_query(job, &query)
-            })
+            .filter(|job| self.transfer_center.filter.matches(&job.state))
             .collect();
         visible_jobs.sort_by_key(|job| !job.state.is_active());
         let visible_limit = self.transfer_center.visible_limit;
@@ -1894,11 +1970,6 @@ impl AppShell {
                                 cx.notify();
                             })),
                     ),
-            )
-            .child(
-                small_input(&self.transfer_center.search)
-                    .prefix(Icon::new(IconName::Search).xsmall())
-                    .cleanable(true),
             )
             .child(
                 segmented_shell(&palette).w_full().children(
@@ -1953,7 +2024,7 @@ impl AppShell {
                     .py(px(28.0))
                     .gap(px(SPACE_1))
                     .child(
-                        Icon::new(IconName::ArrowDown)
+                        Icon::new(LucideIcon::ArrowUpDown)
                             .size(px(20.0))
                             .text_color(palette.text_faint),
                     )
@@ -2169,19 +2240,28 @@ impl AppShell {
                     format_bytes(job.bytes_done)
                 } else if job.bytes_total > 0 {
                     format!(
-                        "{:.0}% · {} / {} · {}/s",
+                        "{:.0}% · {} / {}",
                         percent * 100.0,
                         format_bytes(job.bytes_done),
-                        format_bytes(job.bytes_total),
-                        format_bytes(job.bytes_per_second)
+                        format_bytes(job.bytes_total)
                     )
                 } else {
-                    format!(
-                        "{} · {}/s",
-                        format_bytes(job.bytes_done),
-                        format_bytes(job.bytes_per_second)
-                    )
+                    format_bytes(job.bytes_done)
                 };
+                if is_active {
+                    card = card.child(
+                        div()
+                            .id(SharedString::from(format!("transfer-progress-{id}")))
+                            .aria_label(transfer_stats.clone())
+                            .test_support()
+                            .w_full()
+                            .min_w_0()
+                            .font_family(crate::actions::ui_mono_font())
+                            .text_size(palette.font_micro())
+                            .text_color(palette.text_secondary)
+                            .child(transfer_stats.clone()),
+                    );
+                }
                 if is_active
                     || job.bytes_done > 0
                     || can_retry
@@ -2202,7 +2282,11 @@ impl AppShell {
                                     .font_family(crate::actions::ui_mono_font())
                                     .text_size(palette.font_micro())
                                     .text_color(palette.text_secondary)
-                                    .child(transfer_stats),
+                                    .child(if is_active {
+                                        format!("{}/s", format_bytes(job.bytes_per_second))
+                                    } else {
+                                        transfer_stats
+                                    }),
                             )
                             .child(Button::new(SharedString::from(format!("transfer-copy-path-{id}")))
                                 .ghost()
@@ -2449,6 +2533,22 @@ impl AppShell {
             }
         });
 
+        let metrics_interval = self.settings.remote_monitoring.metrics_interval();
+        let countdown_secs = refresh_countdown_secs(mon.last_sample, metrics_interval);
+        let refresh_label = match countdown_secs {
+            Some(secs) if secs > 0 => format!("{secs}s"),
+            Some(_) => "…".to_owned(),
+            None => "—".to_owned(),
+        };
+        let refresh_tooltip = if lang.is_zh() {
+            format!("立即刷新 · 每 {} 秒自动刷新", metrics_interval.as_secs())
+        } else {
+            format!(
+                "Refresh now · Auto-refresh every {}s",
+                metrics_interval.as_secs()
+            )
+        };
+
         let status_bar = h_flex()
             .w_full()
             .min_w_0()
@@ -2472,7 +2572,9 @@ impl AppShell {
                     .ghost()
                     .xsmall()
                     .icon(IconName::RefreshCw)
-                    .tooltip(tr(lang, "Refresh Metrics", "刷新指标"))
+                    .font_family(crate::actions::ui_mono_font())
+                    .label(refresh_label)
+                    .tooltip(refresh_tooltip)
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.remote_views.monitors.refresh();
                         this.sync_remote_ops(window.is_visible(), cx);
@@ -2509,12 +2611,23 @@ impl AppShell {
                 let latest = samples.last();
                 let (
                     cpu,
+                    cpu_iowait,
                     mem_used,
                     mem_total,
+                    mem_buffers,
+                    mem_cached,
+                    swap_used,
+                    swap_total,
                     disk,
                     load,
+                    load_5m,
+                    load_15m,
                     rx,
                     tx,
+                    rx_total,
+                    tx_total,
+                    disk_read_bps,
+                    disk_write_bps,
                     cpu_available,
                     memory_available,
                     disk_available,
@@ -2523,24 +2636,52 @@ impl AppShell {
                 ) = match latest {
                     Some(m) => (
                         m.cpu_percent,
+                        m.cpu_iowait_percent,
                         m.mem_used_mib,
                         m.mem_total_mib,
+                        m.mem_buffers_mib,
+                        m.mem_cached_mib,
+                        m.swap_used_mib,
+                        m.swap_total_mib,
                         m.disk_used_percent,
                         m.load_1m,
+                        m.load_5m,
+                        m.load_15m,
                         m.net_rx_bytes_per_sec,
                         m.net_tx_bytes_per_sec,
+                        m.net_rx_total_bytes,
+                        m.net_tx_total_bytes,
+                        m.disk_read_bytes_per_sec,
+                        m.disk_write_bytes_per_sec,
                         m.available.cpu,
                         m.available.memory,
                         m.available.disk,
                         m.available.load,
                         m.available.network,
                     ),
-                    None => (0.0, 0, 0, 0.0, 0.0, 0, 0, false, false, false, false, false),
+                    None => (
+                        0.0, 0.0, 0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, None, None,
+                        false, false, false, false, false,
+                    ),
                 };
                 let mem_pct = if memory_available && mem_total > 0 {
                     (mem_used as f32 / mem_total as f32 * 100.0).clamp(0.0, 100.0)
                 } else {
                     0.0
+                };
+                let swap_pct = if swap_total > 0 {
+                    (swap_used as f32 / swap_total as f32 * 100.0).clamp(0.0, 100.0)
+                } else {
+                    0.0
+                };
+                let tone_for = |pct: f32| {
+                    if pct >= 90.0 {
+                        ProgressTone::Error
+                    } else if pct >= 75.0 {
+                        ProgressTone::Warn
+                    } else {
+                        ProgressTone::Default
+                    }
                 };
 
                 let sub_card = || {
@@ -2570,21 +2711,95 @@ impl AppShell {
                                 .min_w_0()
                                 .truncate()
                                 .font_family(crate::actions::ui_mono_font())
-                                .text_size(palette.font_px(26.0))
+                                .text_size(palette.font_px(24.0))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(palette.text_primary)
                                 .child(value_str),
                         );
                     if let Some(pct) = pct {
-                        let tone = if pct >= 90.0 {
-                            ProgressTone::Error
-                        } else {
-                            ProgressTone::Default
-                        };
-                        card = card.child(progress_bar(pct / 100.0, tone, &palette));
+                        card = card.child(progress_bar(pct / 100.0, tone_for(pct), &palette));
                     }
                     card
                 };
+
+                // Compact system identity strip: kernel, CPU cores, uptime, tasks.
+                let sys_chips: Vec<(&'static str, String)> = {
+                    let mut items = Vec::new();
+                    if let Some(m) = latest {
+                        if m.cpu_cores > 0 {
+                            items.push((tr(lang, "Cores", "核心"), format!("{}C", m.cpu_cores)));
+                        }
+                        if let Some(uptime) = m.uptime_secs {
+                            items.push((tr(lang, "Uptime", "运行"), format_uptime(uptime, lang)));
+                        }
+                        if m.tasks_total > 0 {
+                            items.push((
+                                tr(lang, "Tasks", "进程"),
+                                format!("{}/{}", m.tasks_running, m.tasks_total),
+                            ));
+                        }
+                    }
+                    items
+                };
+                let kernel_label = latest.and_then(|m| m.kernel.clone());
+                let sys_strip = (!sys_chips.is_empty() || kernel_label.is_some()).then(|| {
+                    sub_card()
+                        .w_full()
+                        .p(px(10.0))
+                        .gap(px(6.0))
+                        .when_some(kernel_label, |card, kernel| {
+                            card.child(
+                                h_flex()
+                                    .w_full()
+                                    .min_w_0()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .child(
+                                        Icon::new(IconName::HardDrive)
+                                            .xsmall()
+                                            .flex_shrink_0()
+                                            .text_color(palette.text_muted),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .truncate()
+                                            .font_family(crate::actions::ui_mono_font())
+                                            .text_size(palette.font_micro())
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(palette.text_primary)
+                                            .child(kernel),
+                                    ),
+                            )
+                        })
+                        .when(!sys_chips.is_empty(), |card| {
+                            card.child(h_flex().w_full().min_w_0().gap(px(SPACE_2)).children(
+                                sys_chips.into_iter().map(|(label, value)| {
+                                    v_flex()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .gap(px(2.0))
+                                        .child(
+                                            div()
+                                                .text_size(palette.font_micro())
+                                                .text_color(muted)
+                                                .truncate()
+                                                .child(label),
+                                        )
+                                        .child(
+                                            div()
+                                                .font_family(crate::actions::ui_mono_font())
+                                                .text_size(palette.font_caption())
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(fg)
+                                                .truncate()
+                                                .child(value),
+                                        )
+                                }),
+                            ))
+                        })
+                });
 
                 let cpu_samples: Vec<_> = samples
                     .iter()
@@ -2593,7 +2808,7 @@ impl AppShell {
                 let cpu_sample_count = cpu_samples.len().min(60);
                 let sparkline: AnyElement = if cpu_samples.is_empty() {
                     h_flex()
-                        .h(px(64.0))
+                        .h(px(56.0))
                         .w_full()
                         .items_center()
                         .justify_center()
@@ -2612,7 +2827,7 @@ impl AppShell {
                         .into_any_element()
                 } else {
                     h_flex()
-                        .h(px(64.0))
+                        .h(px(56.0))
                         .w_full()
                         .overflow_hidden()
                         .items_end()
@@ -2623,13 +2838,15 @@ impl AppShell {
                                 .map(|_| div().flex_1().h(px(1.0)).bg(palette.border_hairline)),
                         )
                         .children(cpu_samples.into_iter().rev().take(60).rev().map(|s| {
-                            let h = (s.cpu_percent / 100.0).clamp(0.01, 1.0);
+                            let h = (s.cpu_percent / 100.0).clamp(0.02, 1.0);
                             div()
                                 .flex_1()
                                 .h(relative(h))
                                 .rounded(palette.radius_indicator())
                                 .bg(if s.cpu_percent >= 90.0 {
                                     palette.danger_dot
+                                } else if s.cpu_percent >= 75.0 {
+                                    palette.warning_fg
                                 } else {
                                     palette.info_dot
                                 })
@@ -2637,10 +2854,238 @@ impl AppShell {
                         .into_any_element()
                 };
 
+                // Network mini sparkline (combined RX+TX normalized to recent peak).
+                let net_samples: Vec<_> = samples
+                    .iter()
+                    .filter(|s| s.available.network)
+                    .rev()
+                    .take(40)
+                    .collect();
+                let net_peak = net_samples
+                    .iter()
+                    .map(|s| {
+                        s.net_rx_bytes_per_sec
+                            .saturating_add(s.net_tx_bytes_per_sec)
+                    })
+                    .max()
+                    .unwrap_or(0)
+                    .max(1024);
+                let net_sparkline = (!net_samples.is_empty()).then(|| {
+                    let count = net_samples.len();
+                    h_flex()
+                        .h(px(32.0))
+                        .w_full()
+                        .overflow_hidden()
+                        .items_end()
+                        .gap(px(2.0))
+                        .px(px(2.0))
+                        .pt(px(2.0))
+                        .rounded(palette.radius_badge())
+                        .bg(palette.bg_2)
+                        .children(
+                            (count..40)
+                                .map(|_| div().flex_1().h(px(1.0)).bg(palette.border_hairline)),
+                        )
+                        .children(net_samples.into_iter().rev().map(|s| {
+                            let total = s
+                                .net_rx_bytes_per_sec
+                                .saturating_add(s.net_tx_bytes_per_sec);
+                            let h = (total as f32 / net_peak as f32).clamp(0.04, 1.0);
+                            div()
+                                .flex_1()
+                                .h(relative(h))
+                                .rounded(palette.radius_indicator())
+                                .bg(palette.accent.opacity(0.72))
+                        }))
+                });
+
+                // Multi-disk breakdown card.
+                let disks = latest.map(|m| m.disks.as_slice()).unwrap_or(&[]);
+                let disk_io_label = match (disk_read_bps, disk_write_bps) {
+                    (Some(r), Some(w)) => {
+                        Some(format!("R {}/s · W {}/s", format_bytes(r), format_bytes(w)))
+                    }
+                    _ => None,
+                };
+                let disks_card = sub_card()
+                    .w_full()
+                    .gap(px(SPACE_2))
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .min_w_0()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(SPACE_1))
+                            .child(
+                                h_flex()
+                                    .min_w_0()
+                                    .items_center()
+                                    .gap(px(SPACE_1))
+                                    .child(
+                                        div()
+                                            .flex_shrink_0()
+                                            .text_size(palette.font_caption())
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(palette.text_secondary)
+                                            .child(tr(lang, "Disks", "磁盘")),
+                                    )
+                                    .when(disks.len() > 1, |row| {
+                                        row.child(status_chip(
+                                            format!(
+                                                "{} {}",
+                                                disks.len(),
+                                                tr(lang, "mounts", "挂载")
+                                            ),
+                                            StatusChip::Neutral,
+                                            &palette,
+                                        ))
+                                    }),
+                            )
+                            .when_some(disk_io_label, |row, io| {
+                                row.child(
+                                    div()
+                                        .min_w_0()
+                                        .truncate()
+                                        .font_family(crate::actions::ui_mono_font())
+                                        .text_size(palette.font_micro())
+                                        .text_color(muted)
+                                        .child(io),
+                                )
+                            }),
+                    )
+                    .map(|card| {
+                        if !disks.is_empty() {
+                            card.children(disks.iter().enumerate().map(|(ix, d)| {
+                                let dev_hint = d
+                                    .filesystem
+                                    .rsplit('/')
+                                    .next()
+                                    .unwrap_or(&d.filesystem)
+                                    .to_owned();
+                                v_flex()
+                                    .w_full()
+                                    .min_w_0()
+                                    .gap(px(4.0))
+                                    .when(ix > 0, |el| {
+                                        el.pt(px(6.0))
+                                            .border_t_1()
+                                            .border_color(palette.border_hairline)
+                                    })
+                                    .child(
+                                        h_flex()
+                                            .w_full()
+                                            .min_w_0()
+                                            .items_center()
+                                            .justify_between()
+                                            .gap(px(SPACE_1))
+                                            .child(
+                                                h_flex()
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .items_center()
+                                                    .gap(px(6.0))
+                                                    .child(
+                                                        div()
+                                                            .min_w_0()
+                                                            .truncate()
+                                                            .font_family(
+                                                                crate::actions::ui_mono_font(),
+                                                            )
+                                                            .text_size(palette.font_caption())
+                                                            .font_weight(FontWeight::MEDIUM)
+                                                            .text_color(fg)
+                                                            .child(d.mount.clone()),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .flex_shrink_0()
+                                                            .font_family(
+                                                                crate::actions::ui_mono_font(),
+                                                            )
+                                                            .text_size(palette.font_micro())
+                                                            .text_color(muted)
+                                                            .child(dev_hint),
+                                                    ),
+                                            )
+                                            .child(
+                                                div()
+                                                    .flex_shrink_0()
+                                                    .font_family(crate::actions::ui_mono_font())
+                                                    .text_size(palette.font_caption())
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(if d.used_percent >= 90.0 {
+                                                        palette.danger_fg
+                                                    } else {
+                                                        fg
+                                                    })
+                                                    .child(format!("{:.0}%", d.used_percent)),
+                                            ),
+                                    )
+                                    .child(progress_bar(
+                                        d.used_percent / 100.0,
+                                        tone_for(d.used_percent),
+                                        &palette,
+                                    ))
+                                    .child(
+                                        h_flex()
+                                            .w_full()
+                                            .min_w_0()
+                                            .justify_between()
+                                            .font_family(crate::actions::ui_mono_font())
+                                            .text_size(palette.font_micro())
+                                            .text_color(muted)
+                                            .child(format!(
+                                                "{} / {}",
+                                                format_kib(d.used_kib),
+                                                format_kib(d.total_kib)
+                                            ))
+                                            .child(format!(
+                                                "{} {}",
+                                                tr(lang, "free", "可用"),
+                                                format_kib(d.avail_kib)
+                                            )),
+                                    )
+                            }))
+                        } else {
+                            card.child(
+                                h_flex()
+                                    .w_full()
+                                    .justify_between()
+                                    .items_center()
+                                    .child(
+                                        div()
+                                            .font_family(crate::actions::ui_mono_font())
+                                            .text_size(palette.font_caption())
+                                            .text_color(fg)
+                                            .child("/"),
+                                    )
+                                    .child(
+                                        div()
+                                            .font_family(crate::actions::ui_mono_font())
+                                            .text_size(palette.font_caption())
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(fg)
+                                            .child(if disk_available {
+                                                format!("{disk:.0}%")
+                                            } else {
+                                                "—".to_owned()
+                                            }),
+                                    ),
+                            )
+                            .when(disk_available, |el| {
+                                el.child(progress_bar(disk / 100.0, tone_for(disk), &palette))
+                            })
+                        }
+                    });
+
+                let net_ifaces = latest.map(|m| m.net_interfaces.as_slice()).unwrap_or(&[]);
+
                 v_flex()
                     .w_full()
                     .min_w_0()
                     .gap(px(SPACE_2))
+                    .when_some(sys_strip, |col, strip| col.child(strip))
                     .child(
                         gauge(
                             "CPU",
@@ -2662,73 +3107,132 @@ impl AppShell {
                                 .gap(px(SPACE_1))
                                 .child(
                                     div()
+                                        .min_w_0()
+                                        .truncate()
+                                        .font_family(crate::actions::ui_mono_font())
                                         .text_size(palette.font_micro())
                                         .text_color(muted)
                                         .child(if load_available {
                                             format!(
-                                                "{} {load:.2}",
-                                                tr(lang, "Load 1m", "1 分钟负载")
+                                                "{} {load:.2} · {load_5m:.2} · {load_15m:.2}",
+                                                tr(lang, "Load", "负载")
                                             )
                                         } else {
                                             tr(lang, "Load unavailable", "负载不可用").to_owned()
                                         }),
                                 )
-                                .child(
-                                    div()
-                                        .text_size(palette.font_micro())
-                                        .text_color(muted)
-                                        .child(format!(
-                                            "{} {}",
-                                            cpu_sample_count,
-                                            tr(lang, "samples", "次采样")
-                                        )),
-                                ),
+                                .when(cpu_available && cpu_iowait >= 0.1, |row| {
+                                    row.child(
+                                        div()
+                                            .flex_shrink_0()
+                                            .font_family(crate::actions::ui_mono_font())
+                                            .text_size(palette.font_micro())
+                                            .text_color(if cpu_iowait >= 20.0 {
+                                                palette.warning_fg
+                                            } else {
+                                                muted
+                                            })
+                                            .child(format!("IO {cpu_iowait:.1}%")),
+                                    )
+                                }),
                         ),
                     )
                     .child(
-                        h_flex()
+                        sub_card()
                             .w_full()
-                            .min_w_0()
                             .gap(px(SPACE_2))
                             .child(
-                                gauge(
-                                    tr(lang, "Memory", "内存"),
-                                    if memory_available {
-                                        format!("{mem_pct:.0}%")
-                                    } else {
-                                        "—".to_owned()
-                                    },
-                                    memory_available.then_some(mem_pct),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(palette.font_micro())
-                                        .text_color(muted)
-                                        .child(if memory_available {
-                                            format!("{mem_used} / {mem_total} MiB")
-                                        } else {
-                                            tr(lang, "Unavailable", "不可用").to_owned()
-                                        }),
-                                ),
+                                h_flex()
+                                    .w_full()
+                                    .items_center()
+                                    .justify_between()
+                                    .child(
+                                        div()
+                                            .text_size(palette.font_caption())
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(palette.text_secondary)
+                                            .child(tr(lang, "Memory", "内存")),
+                                    )
+                                    .child(
+                                        div()
+                                            .font_family(crate::actions::ui_mono_font())
+                                            .text_size(palette.font_caption())
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(fg)
+                                            .child(if memory_available {
+                                                format!("{mem_pct:.1}%")
+                                            } else {
+                                                "—".to_owned()
+                                            }),
+                                    ),
                             )
+                            .when(memory_available, |card| {
+                                card.child(progress_bar(
+                                    mem_pct / 100.0,
+                                    tone_for(mem_pct),
+                                    &palette,
+                                ))
+                            })
                             .child(
-                                gauge(
-                                    tr(lang, "Root Disk (/)", "根磁盘 (/)"),
-                                    if disk_available {
-                                        format!("{disk:.0}%")
+                                h_flex()
+                                    .w_full()
+                                    .min_w_0()
+                                    .justify_between()
+                                    .gap(px(SPACE_1))
+                                    .font_family(crate::actions::ui_mono_font())
+                                    .text_size(palette.font_micro())
+                                    .text_color(muted)
+                                    .child(if memory_available {
+                                        format!(
+                                            "{} / {}",
+                                            format_mib(mem_used),
+                                            format_mib(mem_total)
+                                        )
                                     } else {
-                                        "—".to_owned()
-                                    },
-                                    disk_available.then_some(disk),
+                                        tr(lang, "Unavailable", "不可用").to_owned()
+                                    })
+                                    .when(mem_cached > 0 || mem_buffers > 0, |row| {
+                                        row.child(format!(
+                                            "{} {}",
+                                            tr(lang, "Cache", "缓存"),
+                                            format_mib(mem_cached.saturating_add(mem_buffers))
+                                        ))
+                                    }),
+                            )
+                            .when(swap_total > 0, |card| {
+                                card.child(
+                                    v_flex()
+                                        .w_full()
+                                        .pt(px(6.0))
+                                        .border_t_1()
+                                        .border_color(palette.border_hairline)
+                                        .gap(px(4.0))
+                                        .child(
+                                            h_flex()
+                                                .w_full()
+                                                .justify_between()
+                                                .font_family(crate::actions::ui_mono_font())
+                                                .text_size(palette.font_micro())
+                                                .child(
+                                                    div()
+                                                        .text_color(palette.text_secondary)
+                                                        .child("Swap"),
+                                                )
+                                                .child(div().text_color(muted).child(format!(
+                                                    "{} / {} ({swap_pct:.0}%)",
+                                                    format_mib(swap_used),
+                                                    format_mib(swap_total)
+                                                ))),
+                                        )
+                                        .child(progress_bar(
+                                            swap_pct / 100.0,
+                                            tone_for(swap_pct),
+                                            &palette,
+                                        )),
                                 )
-                                .child(
-                                    div()
-                                        .text_size(palette.font_micro())
-                                        .text_color(muted)
-                                        .child(tr(lang, "Space used", "已用空间")),
-                                ),
-                            ),
+                            }),
                     )
+                    .child(disks_card)
                     .child(
                         sub_card()
                             .w_full()
@@ -2745,9 +3249,25 @@ impl AppShell {
                                             .flex_shrink_0()
                                             .whitespace_nowrap()
                                             .text_size(palette.font_caption())
+                                            .font_weight(FontWeight::MEDIUM)
                                             .text_color(palette.text_secondary)
                                             .child(tr(lang, "Network", "网络")),
-                                    ),
+                                    )
+                                    .when(rx_total > 0 || tx_total > 0, |row| {
+                                        row.child(
+                                            div()
+                                                .min_w_0()
+                                                .truncate()
+                                                .font_family(crate::actions::ui_mono_font())
+                                                .text_size(palette.font_micro())
+                                                .text_color(muted)
+                                                .child(format!(
+                                                    "↓{} · ↑{}",
+                                                    format_bytes(rx_total),
+                                                    format_bytes(tx_total)
+                                                )),
+                                        )
+                                    }),
                             )
                             .child(
                                 h_flex().w_full().min_w_0().gap(px(SPACE_2)).children(
@@ -2773,6 +3293,7 @@ impl AppShell {
                                                     .truncate()
                                                     .font_family(crate::actions::ui_mono_font())
                                                     .text_size(palette.font_item())
+                                                    .font_weight(FontWeight::MEDIUM)
                                                     .text_color(fg)
                                                     .child(if network_available {
                                                         format!("{}/s", format_bytes(bytes))
@@ -2782,7 +3303,43 @@ impl AppShell {
                                             )
                                     }),
                                 ),
-                            ),
+                            )
+                            .when_some(net_sparkline, |card, spark| card.child(spark))
+                            .when(net_ifaces.len() > 1, |card| {
+                                card.child(
+                                    v_flex()
+                                        .w_full()
+                                        .pt(px(6.0))
+                                        .border_t_1()
+                                        .border_color(palette.border_hairline)
+                                        .gap(px(3.0))
+                                        .children(net_ifaces.iter().take(4).map(|iface| {
+                                            h_flex()
+                                                .w_full()
+                                                .min_w_0()
+                                                .justify_between()
+                                                .gap(px(SPACE_1))
+                                                .font_family(crate::actions::ui_mono_font())
+                                                .text_size(palette.font_micro())
+                                                .child(
+                                                    div()
+                                                        .min_w_0()
+                                                        .truncate()
+                                                        .text_color(palette.text_secondary)
+                                                        .child(iface.name.clone()),
+                                                )
+                                                .child(
+                                                    div().flex_shrink_0().text_color(muted).child(
+                                                        format!(
+                                                            "↓{}/s ↑{}/s",
+                                                            format_bytes(iface.rx_bytes_per_sec),
+                                                            format_bytes(iface.tx_bytes_per_sec)
+                                                        ),
+                                                    ),
+                                                )
+                                        })),
+                                )
+                            }),
                     )
                     .child(self.render_accelerators(&mon.accelerators, cx))
             }
@@ -2799,6 +3356,73 @@ impl AppShell {
     // -----------------------------------------------------------------------
     // Port Forwarding Tunnels Drawer
     // -----------------------------------------------------------------------
+    fn open_tunnel_form(
+        &mut self,
+        rule: Option<TunnelRule>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (mode, bind_host, bind_port, endpoint) = match rule.as_ref().map(|rule| &rule.direction)
+        {
+            Some(TunnelDirection::Local {
+                bind_host,
+                bind_port,
+                remote_host,
+                remote_port,
+            }) => (
+                TunnelFormMode::Local,
+                bind_host.clone(),
+                *bind_port,
+                format_tunnel_endpoint(remote_host, *remote_port),
+            ),
+            Some(TunnelDirection::Remote {
+                bind_host,
+                bind_port,
+                local_host,
+                local_port,
+            }) => (
+                TunnelFormMode::Remote,
+                bind_host.clone(),
+                *bind_port,
+                format_tunnel_endpoint(local_host, *local_port),
+            ),
+            Some(TunnelDirection::Dynamic {
+                bind_host,
+                bind_port,
+            }) => (
+                TunnelFormMode::Dynamic,
+                bind_host.clone(),
+                *bind_port,
+                String::new(),
+            ),
+            None => (
+                TunnelFormMode::Local,
+                "127.0.0.1".into(),
+                15432,
+                "127.0.0.1:5432".into(),
+            ),
+        };
+        self.tunnel_name_input.update(cx, |input, cx| {
+            input.set_value(
+                rule.as_ref()
+                    .map_or(String::new(), |rule| rule.name.clone()),
+                window,
+                cx,
+            )
+        });
+        self.tunnel_bind_host_input
+            .update(cx, |input, cx| input.set_value(bind_host, window, cx));
+        self.tunnel_local_port_input.update(cx, |input, cx| {
+            input.set_value(bind_port.to_string(), window, cx)
+        });
+        self.tunnel_remote_addr_input
+            .update(cx, |input, cx| input.set_value(endpoint, window, cx));
+        self.tunnel_form_mode = mode;
+        self.tunnel_editing = rule;
+        self.tunnel_form_open = true;
+        cx.notify();
+    }
+
     fn start_inspector_tunnel(
         &mut self,
         session: SessionId,
@@ -3078,9 +3702,8 @@ impl AppShell {
                     .w_full()
                     .icon(IconName::Plus)
                     .label(tr(lang, "New tunnel", "新建转发规则"))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.tunnel_form_open = !this.tunnel_form_open;
-                        cx.notify();
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.open_tunnel_form(None, window, cx);
                     })),
             )
         });
@@ -3140,6 +3763,7 @@ impl AppShell {
                     ),
                 };
                 let rule_clone = rule.clone();
+                let edit_rule = rule.clone();
                 let conn_c = conn_opt.clone();
                 let can_toggle = running || conn_c.is_some();
 
@@ -3182,6 +3806,17 @@ impl AppShell {
                                         .flex_shrink_0()
                                         .gap(px(4.0))
                                         .items_center()
+                                        .child(
+                                            Button::new(SharedString::from(format!("tun-edit-{rid}")))
+                                                .ghost()
+                                                .xsmall()
+                                                .icon(LucideIcon::Pencil)
+                                                .tooltip(tr(lang, "Edit Rule", "编辑规则"))
+                                                .disabled(deleting_disabled)
+                                                .on_click(cx.listener(move |this, _, window, cx| {
+                                                    this.open_tunnel_form(Some(edit_rule.clone()), window, cx);
+                                                })),
+                                        )
                                         .child(
                                             small_switch(SharedString::from(format!(
                                                 "tun-sw-{rid}"
@@ -3257,6 +3892,10 @@ impl AppShell {
                                                                         Ok(()) => {
                                                                             for state in this.session_drawers.values() {
                                                                                 state.tunnel_manager.stop_tunnel(rid);
+                                                                            }
+                                                                            if this.tunnel_editing.as_ref().is_some_and(|rule| rule.meta.id == rid) {
+                                                                                this.tunnel_editing = None;
+                                                                                this.tunnel_form_open = false;
                                                                             }
                                                                         }
                                                                         Err(error) => {
@@ -3356,11 +3995,25 @@ impl AppShell {
             TunnelFormMode::Remote => tr(lang, "Local Endpoint", "本机服务地址"),
             TunnelFormMode::Dynamic => tr(lang, "Endpoint", "服务地址"),
         };
-        let save_label = match form_mode {
-            TunnelFormMode::Local => tr(lang, "Save Local Forward", "保存本地转发"),
-            TunnelFormMode::Remote => tr(lang, "Save Remote Forward", "保存远程转发"),
-            TunnelFormMode::Dynamic => tr(lang, "Save SOCKS5 Proxy", "保存 SOCKS5 代理"),
+        let save_label = if self.tunnel_editing.is_some() {
+            tr(lang, "Save Changes", "保存修改")
+        } else {
+            match form_mode {
+                TunnelFormMode::Local => tr(lang, "Save Local Forward", "保存本地转发"),
+                TunnelFormMode::Remote => tr(lang, "Save Remote Forward", "保存远程转发"),
+                TunnelFormMode::Dynamic => tr(lang, "Save SOCKS5 Proxy", "保存 SOCKS5 代理"),
+            }
         };
+        let editing_running = self.tunnel_editing.as_ref().is_some_and(|rule| {
+            self.session_drawers
+                .values()
+                .any(|state| state.tunnel_manager.stats(rule.meta.id).running)
+        });
+        let editing_starting = self.tunnel_editing.as_ref().is_some_and(|rule| {
+            self.starting_tunnels
+                .iter()
+                .any(|(_, id)| *id == rule.meta.id)
+        });
         v_flex()
             .w_full()
             .min_w_0()
@@ -3384,7 +4037,11 @@ impl AppShell {
                                         .text_size(palette.font_item())
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(fg)
-                                        .child(tr(lang, "Create a tunnel", "创建转发规则")),
+                                        .child(if self.tunnel_editing.is_some() {
+                                            tr(lang, "Edit tunnel", "编辑转发规则")
+                                        } else {
+                                            tr(lang, "Create a tunnel", "创建转发规则")
+                                        }),
                                 )
                                 .when(has_rules, |header| {
                                     header.child(
@@ -3395,6 +4052,7 @@ impl AppShell {
                                             .tooltip(tr(lang, "Close form", "收起表单"))
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 this.tunnel_form_open = false;
+                                                this.tunnel_editing = None;
                                                 cx.notify();
                                             })),
                                     )
@@ -3409,6 +4067,7 @@ impl AppShell {
                                         form_mode == TunnelFormMode::Local,
                                         &palette,
                                     )
+                                    .test_support()
                                     .on_click(cx.listener(
                                         |this, _, _, cx| {
                                             this.tunnel_form_mode = TunnelFormMode::Local;
@@ -3423,6 +4082,7 @@ impl AppShell {
                                         form_mode == TunnelFormMode::Remote,
                                         &palette,
                                     )
+                                    .test_support()
                                     .on_click(cx.listener(
                                         |this, _, _, cx| {
                                             this.tunnel_form_mode = TunnelFormMode::Remote;
@@ -3437,6 +4097,7 @@ impl AppShell {
                                         form_mode == TunnelFormMode::Dynamic,
                                         &palette,
                                     )
+                                    .test_support()
                                     .on_click(cx.listener(
                                         |this, _, _, cx| {
                                             this.tunnel_form_mode = TunnelFormMode::Dynamic;
@@ -3452,6 +4113,14 @@ impl AppShell {
                                 .text_color(palette.text_muted)
                                 .child(mode_description),
                         )
+                        .when(editing_running, |form| form.child(
+                            div()
+                                .text_size(palette.font_micro())
+                                .text_color(palette.warning_fg)
+                                .child(tr(lang,
+                                    "Saving stops this rule’s running tunnels. Start it again to apply the changes.",
+                                    "保存后将停止此规则正在运行的隧道，请重新启动以应用修改。")),
+                        ))
                         .child(
                             v_flex()
                                 .w_full()
@@ -3463,7 +4132,16 @@ impl AppShell {
                                         .text_color(muted)
                                         .child(tr(lang, "Rule Name", "规则名称")),
                                 )
-                                .child(small_input(&self.tunnel_name_input)),
+                                .child(small_input(&self.tunnel_name_input).id("tunnel-name")),
+                        )
+                        .child(
+                            v_flex()
+                                .w_full()
+                                .min_w_0()
+                                .gap(px(2.0))
+                                .child(div().text_size(palette.font_micro()).text_color(muted)
+                                    .child(tr(lang, "Bind Address", "监听地址")))
+                                .child(small_input(&self.tunnel_bind_host_input).id("tunnel-bind-host")),
                         )
                         .child(
                             h_flex()
@@ -3481,7 +4159,7 @@ impl AppShell {
                                                 .text_color(muted)
                                                 .child(port_label),
                                         )
-                                        .child(small_input(&self.tunnel_local_port_input)),
+                                        .child(small_input(&self.tunnel_local_port_input).id("tunnel-port")),
                                 )
                                 .when(form_mode != TunnelFormMode::Dynamic, |row| {
                                     row.child(
@@ -3495,7 +4173,7 @@ impl AppShell {
                                                     .text_color(muted)
                                                     .child(endpoint_label),
                                             )
-                                            .child(small_input(&self.tunnel_remote_addr_input)),
+                                            .child(small_input(&self.tunnel_remote_addr_input).id("tunnel-endpoint")),
                                     )
                                 }),
                         )
@@ -3505,10 +4183,23 @@ impl AppShell {
                                 .small()
                                 .w_full()
                                 .label(save_label)
+                                .disabled(editing_starting)
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     let lang = this.lang();
+                                    if this.tunnel_editing.as_ref().is_some_and(|rule| {
+                                        this.starting_tunnels.iter().any(|(_, id)| *id == rule.meta.id)
+                                    }) {
+                                        return;
+                                    }
                                     let name =
                                         this.tunnel_name_input.read(cx).value().trim().to_string();
+                                    let mode = this.tunnel_form_mode;
+                                    let bind_host = this.tunnel_bind_host_input.read(cx).value().trim().to_string();
+                                    if (bind_host.is_empty() && mode != TunnelFormMode::Remote) || bind_host.contains(char::is_whitespace) || bind_host.contains(['[', ']', '/', '\\']) {
+                                        this.toast_message = Some(tr(lang, "Enter a bind address, such as 127.0.0.1 or ::1.", "请输入监听地址，如 127.0.0.1 或 ::1。").into());
+                                        cx.notify();
+                                        return;
+                                    }
                                     let bind_port = this
                                         .tunnel_local_port_input
                                         .read(cx)
@@ -3517,7 +4208,6 @@ impl AppShell {
                                         .parse::<u16>()
                                         .ok()
                                         .filter(|port| *port != 0);
-                                    let mode = this.tunnel_form_mode;
                                     let endpoint = if mode == TunnelFormMode::Dynamic {
                                         Some((String::new(), 0))
                                     } else {
@@ -3559,35 +4249,49 @@ impl AppShell {
                                     }
                                     let direction = match mode {
                                         TunnelFormMode::Local => TunnelDirection::Local {
-                                            bind_host: "127.0.0.1".to_string(),
+                                            bind_host,
                                             bind_port,
                                             remote_host: host,
                                             remote_port: port,
                                         },
                                         TunnelFormMode::Remote => TunnelDirection::Remote {
-                                            bind_host: "127.0.0.1".to_string(),
+                                            bind_host,
                                             bind_port,
                                             local_host: host,
                                             local_port: port,
                                         },
                                         TunnelFormMode::Dynamic => TunnelDirection::Dynamic {
-                                            bind_host: "127.0.0.1".to_string(),
+                                            bind_host,
                                             bind_port,
                                         },
                                     };
-                                    let rule = TunnelRule {
+                                    let mut rule = this.tunnel_editing.clone().unwrap_or_else(|| TunnelRule {
                                         meta: VaultRecordMeta::new(Uuid::nil()),
-                                        name,
+                                        name: String::new(),
                                         host_id: Uuid::nil(),
-                                        direction,
+                                        direction: direction.clone(),
                                         auto_start: false,
-                                    };
+                                    });
+                                    rule.name = name;
+                                    rule.direction = direction;
+                                    let edited_id = this.tunnel_editing.as_ref().map(|rule| rule.meta.id);
                                     if let Err(error) = this.vault.save_tunnel(rule) {
                                         this.toast_message = Some(format!(
                                             "{}: {error}",
                                             tr(lang, "Failed to save tunnel", "保存隧道失败")
                                         ));
                                     } else {
+                                        let mut stopped = false;
+                                        if let Some(id) = edited_id {
+                                            for state in this.session_drawers.values() {
+                                                stopped |= state.tunnel_manager.stats(id).running;
+                                                state.tunnel_manager.stop_tunnel(id);
+                                            }
+                                        }
+                                        if stopped {
+                                            this.toast_message = Some(tr(lang, "Changes saved. Restart the tunnel to apply them.", "修改已保存，请重新启动隧道以应用新配置。").into());
+                                        }
+                                        this.tunnel_editing = None;
                                         this.tunnel_form_open = false;
                                         this.tunnel_name_input.update(cx, |input, cx| {
                                             input.set_value(String::new(), window, cx)

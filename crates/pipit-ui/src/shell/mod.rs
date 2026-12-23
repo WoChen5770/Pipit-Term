@@ -377,6 +377,12 @@ pub(crate) enum ShellAsyncMessage {
         request_id: Uuid,
         result: Result<Vec<SftpEntry>, String>,
     },
+    SftpSilentRefreshLoaded {
+        session_id: SessionId,
+        request_id: Uuid,
+        directory: String,
+        result: Option<Vec<SftpEntry>>,
+    },
     TerminalTransferOffer(SessionId, pipit_terminal::zmodem::Offer),
     TmuxLayout(SessionId, pipit_transport::tmux::TmuxSnapshot),
     RemoteEditor(remote_editor::EditorEvent),
@@ -384,7 +390,15 @@ pub(crate) enum ShellAsyncMessage {
     SyncStatusChanged(SyncStatus),
 }
 
-/// Active context menu displayed at a mouse position.
+/// Captured trigger button bounds so status bar popups open directly above them.
+#[derive(Default)]
+pub(crate) struct StatusBarAnchors {
+    pub(crate) encoding: Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
+    pub(crate) theme: Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
+    pub(crate) font_size: Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
+}
+
+/// Active context menu displayed at a mouse position or anchored to a trigger button.
 #[derive(Debug, Clone)]
 pub(crate) enum ActiveContextMenu {
     Terminal {
@@ -420,6 +434,15 @@ pub(crate) enum ActiveContextMenu {
     Encoding {
         session_id: SessionId,
         position: Point<Pixels>,
+        anchor: Option<Bounds<Pixels>>,
+    },
+    Theme {
+        position: Point<Pixels>,
+        anchor: Option<Bounds<Pixels>>,
+    },
+    FontSize {
+        position: Point<Pixels>,
+        anchor: Option<Bounds<Pixels>>,
     },
     LocalEntry {
         entry: file_workspace::LocalEntry,
@@ -529,6 +552,7 @@ pub(crate) enum ActiveModal {
         challenge: HostKeyChallenge,
         reply: Option<oneshot::Sender<HostKeyDecision>>,
         resume_editor: Option<Box<host_editor::HostEditor>>,
+        error: Option<String>,
     },
     AuthPrompt {
         source: ssh_sessions::PromptSource,
@@ -856,10 +880,12 @@ pub struct AppShell {
     workspaces: workspaces::WorkspaceStore,
     workspace_panes: HashMap<SessionId, workspaces::RestoredPane>,
     pub(crate) tunnel_name_input: Entity<InputState>,
+    tunnel_bind_host_input: Entity<InputState>,
     pub(crate) tunnel_local_port_input: Entity<InputState>,
     pub(crate) tunnel_remote_addr_input: Entity<InputState>,
     tunnel_form_mode: TunnelFormMode,
     tunnel_form_open: bool,
+    tunnel_editing: Option<pipit_core::TunnelRule>,
     starting_tunnels: HashSet<(SessionId, Uuid)>,
     pub(crate) cred_name_input: Entity<InputState>,
     pub(crate) cred_user_input: Entity<InputState>,
@@ -887,6 +913,7 @@ pub struct AppShell {
     pub(crate) active_context_menu: Option<ActiveContextMenu>,
     last_context_menu: Option<(ActiveContextMenu, usize)>,
     pub(crate) context_menu_selected: usize,
+    pub(crate) status_bar_anchors: StatusBarAnchors,
     pub(crate) toast_message: Option<String>,
     toast_dismiss_task: Option<Task<()>>,
     last_toast: Option<String>,
@@ -906,6 +933,11 @@ pub struct AppShell {
 }
 
 impl AppShell {
+    /// Returns the workspace transfer queue shared by terminal sessions and SFTP.
+    pub fn transfer_manager(&self) -> Arc<TransferManager> {
+        Arc::clone(&self.transfer_manager)
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         registry: Arc<SessionRegistry>,
@@ -1002,6 +1034,11 @@ impl AppShell {
             InputState::new(window, cx)
                 .placeholder("15432")
                 .default_value("15432")
+        });
+        let tunnel_bind_host_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("127.0.0.1")
+                .default_value("127.0.0.1")
         });
         let tunnel_remote_addr_input = cx.new(|cx| {
             InputState::new(window, cx)
@@ -1691,7 +1728,7 @@ impl AppShell {
             session_drawers: HashMap::new(),
             sftp_auto_refresh_hovered: HashSet::new(),
             transfer_manager,
-            transfer_center: file_transfers::TransferCenter::new(lang, window, cx),
+            transfer_center: file_transfers::TransferCenter::default(),
             remote_editors: HashMap::new(),
             ssh_sessions: HashMap::new(),
             adb_sessions: HashMap::new(),
@@ -1704,10 +1741,12 @@ impl AppShell {
             workspaces,
             workspace_panes: HashMap::new(),
             tunnel_name_input,
+            tunnel_bind_host_input,
             tunnel_local_port_input,
             tunnel_remote_addr_input,
             tunnel_form_mode: TunnelFormMode::Local,
             tunnel_form_open: false,
+            tunnel_editing: None,
             starting_tunnels: HashSet::new(),
             cred_name_input,
             cred_user_input,
@@ -1733,6 +1772,7 @@ impl AppShell {
             active_context_menu: None,
             last_context_menu: None,
             context_menu_selected: 0,
+            status_bar_anchors: StatusBarAnchors::default(),
             toast_message: None,
             toast_dismiss_task: None,
             last_toast: None,
@@ -2072,20 +2112,6 @@ impl AppShell {
         let focus = tab.read(cx).focus_handle.clone();
         window.focus(&focus, cx);
         cx.notify();
-    }
-
-    pub(crate) fn review_host_key_in_settings(
-        &mut self,
-        challenge: pipit_core::HostKeyChallenge,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.open_settings_tab(SettingsSection::VaultSecurity, window, cx);
-        if let Some(tab) = self.settings_tab.as_ref() {
-            tab.update(cx, |win, cx| {
-                win.set_known_host_replacement(challenge, cx);
-            });
-        }
     }
 
     pub(crate) fn close_settings_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -2897,6 +2923,7 @@ impl AppShell {
                     challenge,
                     reply: Some(reply),
                     resume_editor,
+                    error: None,
                 });
                 cx.notify();
             }
@@ -3086,6 +3113,14 @@ impl AppShell {
                 request_id,
                 result,
             } => self.complete_sftp_auto_refresh(session_id, request_id, result, window, cx),
+            ShellAsyncMessage::SftpSilentRefreshLoaded {
+                session_id,
+                request_id,
+                directory,
+                result,
+            } => {
+                self.complete_silent_sftp_refresh(session_id, request_id, directory, result, cx)
+            }
             ShellAsyncMessage::TmuxLayout(session, snapshot) => {
                 self.apply_tmux(session, snapshot, window, cx)
             }

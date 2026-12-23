@@ -404,9 +404,6 @@ impl client::Handler for SshClientHandler {
             }
         });
 
-        let mismatch = stored
-            .as_ref()
-            .is_some_and(|key| key.public_key_base64 != pubkey_b64);
         let challenge = match stored {
             Some(ref known) if known.public_key_base64 == pubkey_b64 => {
                 debug!(host = %self.host, port = self.port, "SSH host key verified");
@@ -436,7 +433,7 @@ impl client::Handler for SshClientHandler {
             _ = self.cancellation.cancelled() => return Ok(false),
             decision = (self.challenge_cb)(challenge) => decision,
         };
-        if mismatch || self.cancellation.is_cancelled() {
+        if self.cancellation.is_cancelled() {
             return Ok(false);
         }
         match decision {
@@ -2904,6 +2901,101 @@ mod tests {
             0,
             "ZERO auth attempts may reach the server on host-key mismatch!"
         );
+    }
+
+    #[tokio::test]
+    async fn ssh_host_key_mismatch_trust_and_save_replaces_pin_and_connects() {
+        let (port, srv_state) = spawn_mock_server(None).await;
+        let store = Arc::new(MemoryHostKeyStore::default());
+        store
+            .save(
+                "127.0.0.1",
+                port,
+                StoredHostKey {
+                    key_type: "ssh-ed25519".to_string(),
+                    public_key_base64: "AAAABOGUSKEY==".to_string(),
+                    fingerprint_sha256: "SHA256:bogus".to_string(),
+                },
+            )
+            .unwrap();
+
+        let saw_mismatch = Arc::new(AtomicBool::new(false));
+        let saw_mismatch_cb = Arc::clone(&saw_mismatch);
+        let challenge_cb: HostKeyChallengeCallback = Arc::new(move |ch| {
+            let flag = Arc::clone(&saw_mismatch_cb);
+            Box::pin(async move {
+                assert!(matches!(ch, HostKeyChallenge::Mismatch { .. }));
+                flag.store(true, Ordering::SeqCst);
+                HostKeyDecision::TrustAndSave
+            })
+        });
+
+        let transport = SshTransport::connect(
+            SshConnectOptions {
+                config: password_target(port, "secret-pass"),
+                initial_size: TerminalSize::new(80, 24),
+                host_key_store: store.clone(),
+                host_key_cb: challenge_cb,
+                auth_prompt_cb: None,
+                check_openssh_known_hosts: false,
+                shell_integration: false,
+            },
+            &TokioHandle::current(),
+        )
+        .await
+        .expect("trusting the changed host key should connect");
+
+        assert!(saw_mismatch.load(Ordering::SeqCst));
+        assert_eq!(srv_state.auth_attempts.load(Ordering::SeqCst), 1);
+        let stored = store.lookup("127.0.0.1", port).expect("stored host key");
+        assert_ne!(stored.public_key_base64, "AAAABOGUSKEY==");
+        assert_ne!(stored.fingerprint_sha256, "SHA256:bogus");
+        transport.close().unwrap();
+    }
+
+    #[tokio::test]
+    async fn ssh_host_key_mismatch_trust_once_connects_without_replacing_pin() {
+        let (port, srv_state) = spawn_mock_server(None).await;
+        let store = Arc::new(MemoryHostKeyStore::default());
+        store
+            .save(
+                "127.0.0.1",
+                port,
+                StoredHostKey {
+                    key_type: "ssh-ed25519".to_string(),
+                    public_key_base64: "AAAABOGUSKEY==".to_string(),
+                    fingerprint_sha256: "SHA256:bogus".to_string(),
+                },
+            )
+            .unwrap();
+
+        let challenge_cb: HostKeyChallengeCallback = Arc::new(|ch| {
+            Box::pin(async move {
+                assert!(matches!(ch, HostKeyChallenge::Mismatch { .. }));
+                HostKeyDecision::TrustOnce
+            })
+        });
+
+        let transport = SshTransport::connect(
+            SshConnectOptions {
+                config: password_target(port, "secret-pass"),
+                initial_size: TerminalSize::new(80, 24),
+                host_key_store: store.clone(),
+                host_key_cb: challenge_cb,
+                auth_prompt_cb: None,
+                check_openssh_known_hosts: false,
+                shell_integration: false,
+            },
+            &TokioHandle::current(),
+        )
+        .await
+        .expect("trusting the changed host key for one session should connect");
+
+        assert_eq!(srv_state.auth_attempts.load(Ordering::SeqCst), 1);
+        let stored = store.lookup("127.0.0.1", port).expect("stored host key");
+        assert_eq!(stored.public_key_base64, "AAAABOGUSKEY==");
+        assert_eq!(stored.fingerprint_sha256, "SHA256:bogus");
+        transport.close().unwrap();
     }
 
     #[tokio::test]

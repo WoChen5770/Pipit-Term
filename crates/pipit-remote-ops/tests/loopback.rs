@@ -114,7 +114,7 @@ impl server::Handler for Fixture {
     ) -> Result<(), Self::Error> {
         let command = std::str::from_utf8(input).unwrap();
         session.channel_success(channel)?;
-        let (mut stdout, code) = if command.starts_with("head -n1 /proc/stat") {
+        let (mut stdout, code) = if command.starts_with("grep '^cpu' /proc/stat") {
             let sample = self.activity.sampling.fetch_add(1, Ordering::SeqCst);
             let active = 10 + sample * 10;
             let idle = 80 + sample * 10;
@@ -172,10 +172,11 @@ impl server::Handler for Fixture {
             let nonce = &command[nonce_start..nonce_end];
             let args_marker = format!("\n--PIPIT-ARGS-{nonce}--\n");
             let env_marker = format!("\n--PIPIT-ENV-{nonce}--\n");
+            let uid_marker = format!("\n--PIPIT-UID-{nonce}--\n");
             let stat_marker = format!("\n--PIPIT-STAT-{nonce}--\n");
             (
                 format!(
-                    "{stat}{args_marker}fixture\0--work\0{env_marker}PIPIT_NO_ACCESS_{nonce}{stat_marker}{stat}\n"
+                    "{stat}{args_marker}fixture\0--work\0{env_marker}PIPIT_NO_ACCESS_{nonce}{uid_marker}1000\n{stat_marker}{stat}\n"
                 ),
                 0,
             )

@@ -64,7 +64,6 @@ impl AppShell {
                 }
                 TransferOperation::File(_) => (up, down),
             });
-        let is_recording = self.is_active_session_recording();
         let active_theme_name = self.themes.read().active().name.clone();
 
         let status_bar_h = p.style.row_height(TERMINAL_STATUS_BAR_HEIGHT_PX, 24.0);
@@ -80,27 +79,11 @@ impl AppShell {
             sync_color
         };
         let sync_label = sync_status_label(lang, &self.sync_status);
-        let rec_label = if is_recording {
-            tr(lang, "Recording", "录制中")
-        } else {
-            tr(lang, "Rec", "录制")
-        };
-        let rec_tooltip = if is_recording {
-            tr(lang, "Stop Session Recording", "停止会话录制")
-        } else {
-            tr(lang, "Start Session Recording", "开始会话录制")
-        };
         let sync_tooltip = tr(lang, "Open Cloud Sync Settings", "打开云同步设置");
-        let theme_tooltip = tr(lang, "Open Appearance Settings", "打开外观设置");
-        let font_tooltip = tr(lang, "Open Terminal Font Settings", "打开终端字体设置");
+        let theme_tooltip = tr(lang, "Switch Theme", "切换主题");
+        let font_tooltip = tr(lang, "Change Font Size", "切换字体大小");
         let encoding_tooltip = tr(lang, "Change Character Encoding", "切换字符编码");
-        let font_size_label = if (self.settings.font_size - self.settings.font_size.round()).abs()
-            < 0.05
-        {
-            format!("{:.0}px", self.settings.font_size.round())
-        } else {
-            format!("{:.1}px", self.settings.font_size)
-        };
+        let font_size_label = super::modals::format_font_size_label(self.settings.font_size);
 
         h_flex()
             .id("terminal-status-bar")
@@ -118,20 +101,24 @@ impl AppShell {
             .text_size(p.font_caption())
             .text_color(p.text_muted)
             .when_some(encoding, |row, encoding| {
+                let enc_slot = self.status_bar_anchors.encoding.clone();
                 row.child(
-                    Button::new("status-character-encoding")
-                        .preserve_layout()
-                        .ghost()
-                        .xsmall()
-                        .h(item_h)
-                        .px(px(6.0))
-                        .rounded(p.radius_badge())
-                        .font_family(ui_mono_font())
-                        .label(encoding.label())
-                        .tooltip(encoding_tooltip)
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.open_encoding_menu(id, window, cx)
-                        })),
+                    div().relative().flex_shrink_0().child(
+                        Button::new("status-character-encoding")
+                            .preserve_layout()
+                            .ghost()
+                            .xsmall()
+                            .h(item_h)
+                            .px(px(6.0))
+                            .rounded(p.radius_badge())
+                            .font_family(ui_mono_font())
+                            .label(encoding.label())
+                            .tooltip(encoding_tooltip)
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.open_encoding_menu(id, window, cx)
+                            })),
+                    )
+                    .child(track_bounds(enc_slot)),
                 )
             })
             .when_some(term_type, |row, label| {
@@ -172,37 +159,6 @@ impl AppShell {
             )
             .child(status_sep(&p))
             .child(
-                status_button("status-rec-indicator", item_h, &p, rec_tooltip)
-                    .text_color(if is_recording {
-                        p.danger_fg
-                    } else {
-                        p.text_muted
-                    })
-                    .when(is_recording, |btn| btn.bg(p.danger_bg))
-                    .hover(move |s| {
-                        if is_recording {
-                            s.bg(p.danger_bg.opacity(0.85)).text_color(p.danger_fg)
-                        } else {
-                            s.bg(p.hover).text_color(p.text_primary)
-                        }
-                    })
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.toggle_active_recording(cx);
-                    }))
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .size(px(6.0))
-                            .rounded_full()
-                            .bg(if is_recording {
-                                p.danger_dot
-                            } else {
-                                p.text_faint
-                            }),
-                    )
-                    .child(status_text(rec_label)),
-            )
-            .child(
                 status_button("status-sync-indicator", item_h, &p, sync_tooltip)
                     .max_w(px(120.0))
                     .text_color(sync_color)
@@ -221,10 +177,11 @@ impl AppShell {
             )
             .child(
                 status_button("status-theme-indicator", item_h, &p, theme_tooltip)
+                    .relative()
                     .max_w(px(144.0))
                     .hover(move |s| s.bg(p.hover).text_color(p.text_primary))
                     .on_click(cx.listener(|this, _, window, cx| {
-                        this.open_settings_tab(SettingsSection::Appearance, window, cx);
+                        this.open_theme_menu(window, cx);
                     }))
                     .child(
                         div()
@@ -233,15 +190,18 @@ impl AppShell {
                             .flex_shrink_0()
                             .child(Icon::new(IconName::Palette).xsmall()),
                     )
-                    .child(status_text(active_theme_name)),
+                    .child(status_text(active_theme_name))
+                    .child(track_bounds(self.status_bar_anchors.theme.clone())),
             )
             .child(
                 status_button("status-font-indicator", item_h, &p, font_tooltip)
+                    .relative()
                     .hover(move |s| s.bg(p.hover).text_color(p.text_primary))
                     .on_click(cx.listener(|this, _, window, cx| {
-                        this.open_settings_tab(SettingsSection::Terminal, window, cx);
+                        this.open_font_size_menu(window, cx);
                     }))
-                    .child(status_text(font_size_label).font_family(ui_mono_font())),
+                    .child(status_text(font_size_label).font_family(ui_mono_font()))
+                    .child(track_bounds(self.status_bar_anchors.font_size.clone())),
             )
             .test_support()
     }
@@ -283,4 +243,15 @@ fn status_text(label: impl Into<SharedString>) -> Div {
         .whitespace_nowrap()
         .truncate()
         .child(label.into())
+}
+
+fn track_bounds(slot: std::rc::Rc<std::cell::Cell<Option<Bounds<Pixels>>>>) -> impl IntoElement {
+    canvas(
+        move |bounds, _, _| {
+            slot.set(Some(bounds));
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .inset_0()
 }

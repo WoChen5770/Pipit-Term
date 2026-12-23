@@ -674,7 +674,6 @@ pub struct SettingsWindow {
     pub(crate) mcp_port_input: Entity<InputState>,
     pub(crate) mcp_host_dropdown_open: bool,
     pub(crate) mcp_host_filter_input: Entity<InputState>,
-    pub(crate) known_host_replacement: Option<pipit_core::HostKeyChallenge>,
     // Recording privacy consent prompt inside Session History & Recording
     pub(crate) pending_auto_record_consent: bool,
     // Themed confirmation dialog shared by all Preferences panes
@@ -1224,7 +1223,6 @@ impl SettingsWindow {
             mcp_port_input,
             mcp_host_dropdown_open: false,
             mcp_host_filter_input,
-            known_host_replacement: None,
             pending_auto_record_consent: false,
             pending_confirm: None,
             status_banner: None,
@@ -1319,16 +1317,6 @@ impl SettingsWindow {
             );
             panel.update(cx, |panel, cx| panel.on_panel_opened(cx));
         }
-        cx.notify();
-    }
-
-    pub(crate) fn set_known_host_replacement(
-        &mut self,
-        challenge: pipit_core::HostKeyChallenge,
-        cx: &mut Context<Self>,
-    ) {
-        self.select_section(SettingsSection::VaultSecurity, cx);
-        self.known_host_replacement = Some(challenge);
         cx.notify();
     }
 
@@ -1505,6 +1493,9 @@ impl SettingsWindow {
         }
         if self.has_open_cloud_editor() {
             self.close_cloud_editors(window, cx);
+            return true;
+        }
+        if self.dismiss_ai_popovers(window, cx) {
             return true;
         }
         if self.has_open_ai_editor() {

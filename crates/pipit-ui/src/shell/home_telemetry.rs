@@ -1545,6 +1545,7 @@ mod tests {
             disk_used_percent: 72.,
             net_rx_bytes_per_sec: 100,
             net_tx_bytes_per_sec: 100,
+            ..HostMetricSample::default()
         }
     }
 

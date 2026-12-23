@@ -1071,7 +1071,7 @@ impl HeadlessRuntime {
                 Ok(json!({
                     "id": cid,
                     "environment": details.environment.iter().map(|e| redact(e).text).collect::<Vec<_>>(),
-                    "mounts": details.mounts,
+                    "mounts": details.mounts.iter().map(ToString::to_string).collect::<Vec<_>>(),
                 }))
             }
             "start" | "stop" | "restart" => {

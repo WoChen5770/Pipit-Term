@@ -119,21 +119,17 @@ impl ProviderClient {
         Ok(())
     }
 
-    pub fn open(config: &AiProvider, vault: &VaultService) -> Result<Self, AiError> {
+    pub fn open_with_secrets(
+        config: &AiProvider,
+        model_override: Option<&str>,
+        secrets: &ProviderSecrets,
+    ) -> Result<Self, AiError> {
         let (endpoint, local) = endpoint(config)?;
-        let secrets: ProviderSecrets = match vault.load_ai_provider_secret(config.id) {
-            Ok(Some(data)) => serde_json::from_slice(&data).map_err(|_| AiError::Response)?,
-            Ok(None) => ProviderSecrets::default(),
-            Err(VaultError::Locked) if local && !config.requires_credentials => {
-                ProviderSecrets::default()
-            }
-            Err(error) => return Err(vault_error(error)),
-        };
         if config.requires_credentials && secrets.api_key.is_none() && secrets.headers.is_empty() {
             return Err(AiError::MissingCredential);
         }
         let mut builder = Client::builder()
-            .default_headers(build_headers(config.protocol, &secrets)?)
+            .default_headers(build_headers(config.protocol, secrets)?)
             .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(Duration::from_secs(10))
             .timeout(Duration::from_secs(config.timeout_secs.clamp(5, 300)));
@@ -151,13 +147,35 @@ impl ProviderClient {
                     .proxy(reqwest::Proxy::all(proxy_url(proxy)?.as_str()).map_err(network)?)
             }
         };
+        let model = model_override
+            .map(str::trim)
+            .filter(|m| !m.is_empty())
+            .map(str::to_owned)
+            .or_else(|| config.primary_model())
+            .unwrap_or_else(|| config.model.trim().to_owned());
         Ok(Self {
             client: builder.build().map_err(network)?,
             endpoint,
             protocol: config.protocol,
-            model: config.model.trim().to_owned(),
-            manual_models: config.models.clone(),
+            model,
+            manual_models: config.effective_enabled_models(),
         })
+    }
+
+    pub fn open_with_model(
+        config: &AiProvider,
+        model: &str,
+        vault: &VaultService,
+    ) -> Result<Self, AiError> {
+        let (_, local) = endpoint(config)?;
+        let secrets = load_provider_secrets(config, local, vault)?;
+        Self::open_with_secrets(config, Some(model), &secrets)
+    }
+
+    pub fn open(config: &AiProvider, vault: &VaultService) -> Result<Self, AiError> {
+        let (_, local) = endpoint(config)?;
+        let secrets = load_provider_secrets(config, local, vault)?;
+        Self::open_with_secrets(config, None, &secrets)
     }
 
     fn route(&self, segments: &[&str]) -> Url {
@@ -327,6 +345,21 @@ impl ProviderClient {
             return Err(AiError::Response);
         }
         Ok(())
+    }
+}
+
+fn load_provider_secrets(
+    config: &AiProvider,
+    local: bool,
+    vault: &VaultService,
+) -> Result<ProviderSecrets, AiError> {
+    match vault.load_ai_provider_secret(config.id) {
+        Ok(Some(data)) => serde_json::from_slice(&data).map_err(|_| AiError::Response),
+        Ok(None) => Ok(ProviderSecrets::default()),
+        Err(VaultError::Locked) if local && !config.requires_credentials => {
+            Ok(ProviderSecrets::default())
+        }
+        Err(error) => Err(vault_error(error)),
     }
 }
 
@@ -738,5 +771,130 @@ mod tests {
             Err(AiError::Locked)
         ));
         assert!(ProviderClient::open(&AiProvider::new(AiProtocol::Ollama), &vault).is_ok());
+    }
+
+    #[tokio::test]
+    async fn open_with_model_overrides_model_in_request_body() {
+        use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+        use tokio::net::TcpListener;
+
+        let directory = tempfile::tempdir().unwrap();
+        let vault = VaultService::open(&directory.path().join("fixture.db")).unwrap();
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let mut config = AiProvider::new(AiProtocol::OpenAiChat);
+        config.endpoint = format!("http://{}/v1", listener.local_addr().unwrap());
+        config.requires_credentials = false;
+        config.model = "default-model".into();
+        config.set_enabled_models(vec!["default-model".into(), "override-model".into()]);
+        config.timeout_secs = 5;
+
+        let client = ProviderClient::open_with_model(&config, "override-model", &vault).unwrap();
+        let server = tokio::spawn(async move {
+            let (socket, _) = listener.accept().await.unwrap();
+            let mut reader = BufReader::new(socket);
+            let mut line = String::new();
+            reader.read_line(&mut line).await.unwrap();
+            let mut content_length = 0usize;
+            loop {
+                line.clear();
+                reader.read_line(&mut line).await.unwrap();
+                if line == "\r\n" {
+                    break;
+                }
+                if let Some(len) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    content_length = len.trim().parse().unwrap();
+                }
+            }
+            let mut body = vec![0; content_length];
+            reader.read_exact(&mut body).await.unwrap();
+            let parsed: Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(parsed["model"].as_str(), Some("override-model"));
+            let sse = format!(
+                "data: {}\r\n\r\n",
+                json!({"choices":[{"delta":{"content":"hi"}}]})
+            );
+            let mut socket = reader.into_inner();
+            socket
+                .write_all(
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{sse}",
+                        sse.len()
+                    )
+                    .as_bytes(),
+                )
+                .await
+                .unwrap();
+        });
+
+        let mut out = Vec::new();
+        client
+            .stream(
+                &[ChatMessage {
+                    role: Role::User,
+                    text: "hello".into(),
+                }],
+                |delta| {
+                    out.push(delta);
+                    true
+                },
+            )
+            .await
+            .unwrap();
+        server.await.unwrap();
+        assert_eq!(out, [Delta::Text("hi".into())]);
+    }
+
+    #[tokio::test]
+    async fn open_with_secrets_fetches_models_without_vault_entry() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let mut config = AiProvider::new(AiProtocol::OpenAiChat);
+        config.endpoint = format!("http://{}/v1", listener.local_addr().unwrap());
+        config.requires_credentials = true;
+        config.timeout_secs = 5;
+
+        let secrets = ProviderSecrets {
+            api_key: Some(SecretText::new("draft-key")),
+            headers: BTreeMap::new(),
+        };
+        let client = ProviderClient::open_with_secrets(&config, None, &secrets).unwrap();
+        let server = tokio::spawn(async move {
+            let (socket, _) = listener.accept().await.unwrap();
+            let mut reader = BufReader::new(socket);
+            let mut request_line = String::new();
+            reader.read_line(&mut request_line).await.unwrap();
+            assert!(request_line.starts_with("GET /v1/models "));
+            let mut saw_auth = false;
+            loop {
+                let mut line = String::new();
+                reader.read_line(&mut line).await.unwrap();
+                if line == "\r\n" {
+                    break;
+                }
+                if line.to_ascii_lowercase().starts_with("authorization:") {
+                    assert!(line.contains("Bearer draft-key"));
+                    saw_auth = true;
+                }
+            }
+            assert!(saw_auth);
+            let payload = json!({"data":[{"id":"gpt-4o"},{"id":"o3-mini"}]}).to_string();
+            let mut socket = reader.into_inner();
+            socket
+                .write_all(
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+                        payload.len()
+                    )
+                    .as_bytes(),
+                )
+                .await
+                .unwrap();
+        });
+
+        let status = client.models().await.unwrap();
+        server.await.unwrap();
+        assert_eq!(status.models, vec!["gpt-4o", "o3-mini"]);
     }
 }

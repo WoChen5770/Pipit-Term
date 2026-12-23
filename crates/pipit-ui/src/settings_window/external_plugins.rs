@@ -33,8 +33,8 @@ use crate::actions::ui_mono_font;
 use crate::design_tokens::{SPACE_1, SPACE_2, SPACE_3, SPACE_4};
 use crate::i18n::tr;
 use crate::ui_kit::{
-    ProgressTone, StatusChip, inset_group_card, progress_bar, segmented_option, segmented_shell,
-    setting_group_title, surface_card, truncate_text,
+    ProgressTone, StatusChip, inset_group_card, menu_card, menu_divider, menu_header, progress_bar,
+    segmented_option, segmented_shell, setting_group_title, surface_card, truncate_text,
 };
 use crate::ui_theme::UiSemanticPalette;
 
@@ -1025,98 +1025,105 @@ impl ExternalPluginsPanel {
             }));
 
         if is_open {
-            let menu = v_flex()
+            let copy_label = if self.copied_tool == Some(tool) {
+                tr(lang, "Copied", "已复制")
+            } else {
+                tr(lang, "Copy Path", "复制路径")
+            };
+            let copy_icon = if self.copied_tool == Some(tool) {
+                IconName::Check
+            } else {
+                IconName::Copy
+            };
+            let header = menu_header(
+                SettingsIcon::Plugins
+                    .icon()
+                    .xsmall()
+                    .text_color(palette.accent_ink(palette.popover))
+                    .into_any_element(),
+                tool.display_name(),
+                palette,
+            );
+            let menu = menu_card(palette)
                 .id(("plugin-menu", index))
-                .role(Role::Group)
+                .role(Role::Menu)
                 .aria_label(tr(lang, "Plugin actions", "插件操作"))
                 .test_support()
-                .w(px(176.0))
-                .p(px(SPACE_1))
-                .gap(px(2.0))
-                .rounded(palette.radius_control())
-                .bg(palette.popover)
-                .border_1()
-                .border_color(palette.border_strong)
-                .shadow_lg()
-                .occlude()
-                .child(
-                    Button::new(("plugin-copy-path", index))
-                        .small()
-                        .ghost()
-                        .w_full()
-                        .label(if self.copied_tool == Some(tool) {
-                            tr(lang, "Copied", "已复制")
-                        } else {
-                            tr(lang, "Copy Path", "复制路径")
-                        })
-                        .disabled(busy || !can_use_path)
-                        .on_click(cx.listener(move |panel, _, _, cx| {
-                            panel.open_tool_menu = None;
-                            panel.use_path(tool, false, cx);
-                        })),
-                )
-                .child(
-                    Button::new(("plugin-reveal", index))
-                        .small()
-                        .ghost()
-                        .w_full()
-                        .label(tr(lang, "Reveal File", "定位文件"))
-                        .disabled(busy || !can_use_path)
-                        .on_click(cx.listener(move |panel, _, _, cx| {
-                            panel.open_tool_menu = None;
-                            panel.use_path(tool, true, cx);
-                        })),
-                )
+                .w(px(208.0))
+                .child(header)
+                .child(plugin_menu_item(
+                    ("plugin-copy-path", index),
+                    copy_icon,
+                    copy_label,
+                    false,
+                    busy || !can_use_path,
+                    palette,
+                    cx.listener(move |panel, _, _, cx| {
+                        panel.open_tool_menu = None;
+                        panel.use_path(tool, false, cx);
+                    }),
+                ))
+                .child(plugin_menu_item(
+                    ("plugin-reveal", index),
+                    IconName::FolderOpen,
+                    tr(lang, "Reveal File", "定位文件"),
+                    false,
+                    busy || !can_use_path,
+                    palette,
+                    cx.listener(move |panel, _, _, cx| {
+                        panel.open_tool_menu = None;
+                        panel.use_path(tool, true, cx);
+                    }),
+                ))
                 .when(
                     show_state_action && info.status == PluginStatus::Disabled,
                     |menu| {
-                        menu.child(
-                            Button::new(("plugin-enable", index))
-                                .small()
-                                .ghost()
-                                .w_full()
-                                .label(tr(lang, "Enable", "启用"))
-                                .disabled(busy)
-                                .on_click(cx.listener(move |panel, _, _, cx| {
-                                    panel.open_tool_menu = None;
-                                    panel.set_enabled(tool, true, cx);
-                                })),
-                        )
+                        menu.child(plugin_menu_item(
+                            ("plugin-enable", index),
+                            IconName::Eye,
+                            tr(lang, "Enable", "启用"),
+                            false,
+                            busy,
+                            palette,
+                            cx.listener(move |panel, _, _, cx| {
+                                panel.open_tool_menu = None;
+                                panel.set_enabled(tool, true, cx);
+                            }),
+                        ))
                     },
                 )
                 .when(
                     show_state_action
                         && matches!(info.status, PluginStatus::Enabled | PluginStatus::InUse),
                     |menu| {
-                        menu.child(
-                            Button::new(("plugin-disable", index))
-                                .small()
-                                .ghost()
-                                .w_full()
-                                .label(tr(lang, "Disable", "停用"))
-                                .disabled(busy)
-                                .on_click(cx.listener(move |panel, _, _, cx| {
-                                    panel.open_tool_menu = None;
-                                    panel.set_enabled(tool, false, cx);
-                                })),
-                        )
+                        menu.child(plugin_menu_item(
+                            ("plugin-disable", index),
+                            IconName::EyeOff,
+                            tr(lang, "Disable", "停用"),
+                            false,
+                            busy,
+                            palette,
+                            cx.listener(move |panel, _, _, cx| {
+                                panel.open_tool_menu = None;
+                                panel.set_enabled(tool, false, cx);
+                            }),
+                        ))
                     },
                 )
                 .when(info.status != PluginStatus::InUse, |menu| {
-                    menu.child(
-                        Button::new(("plugin-remove", index))
-                            .small()
-                            .ghost()
-                            .w_full()
-                            .text_color(palette.danger_fg)
-                            .label(tr(lang, "Remove", "移除"))
-                            .disabled(busy)
-                            .on_click(cx.listener(move |panel, _, _, cx| {
-                                panel.open_tool_menu = None;
-                                panel.pending = Some(PendingAction::Remove(tool));
-                                cx.notify();
-                            })),
-                    )
+                    menu.child(menu_divider(palette)).child(plugin_menu_item(
+                        ("plugin-remove", index),
+                        IconName::Delete,
+                        tr(lang, "Remove", "移除"),
+                        true,
+                        busy,
+                        palette,
+                        cx.listener(move |panel, _, _, cx| {
+                            panel.open_tool_menu = None;
+                            panel.pending = Some(PendingAction::Remove(tool));
+                            cx.notify();
+                        }),
+                    ))
                 });
             popover = popover.content(move |_, _, _| menu);
         }
@@ -1262,7 +1269,7 @@ impl ExternalPluginsPanel {
                 .test_support()
                 .w_full()
                 .min_w_0()
-                .line_clamp(1)
+                .line_clamp(2)
                 .text_size(palette.font_caption())
                 .line_height(palette.style.line_height(17.0))
                 .text_color(palette.text_muted)
@@ -1270,7 +1277,7 @@ impl ExternalPluginsPanel {
                 .into_any_element()
         });
 
-        plugin_card(palette, status_tone)
+        plugin_card(palette, status_tone, ("plugin-card-accent", index))
             .id(("plugin-tool", index))
             .role(Role::Group)
             .aria_label(format!(
@@ -1289,6 +1296,7 @@ impl ExternalPluginsPanel {
                     .child(plugin_identity(
                         tool,
                         tool.display_name(),
+                        Some((("plugin-version", index), &version_text)),
                         ("plugin-icon", index),
                         lang,
                         palette,
@@ -1319,32 +1327,23 @@ impl ExternalPluginsPanel {
                     .items_center()
                     .gap(px(SPACE_2))
                     .child(
-                        v_flex()
+                        h_flex()
+                            .id(("plugin-path", index))
+                            .test_support()
                             .flex_1()
                             .min_w_0()
-                            .gap(px(SPACE_1))
+                            .h(palette.style.control_h_sm())
+                            .items_center()
+                            .px(px(8.0))
+                            .rounded(palette.radius_control())
+                            .bg(palette.bg_2)
+                            .border_1()
+                            .border_color(palette.border_hairline)
                             .child(
-                                truncate_text(version_text)
+                                truncate_text(display_path(&info.executable))
                                     .font_family(ui_mono_font())
                                     .text_size(palette.font_micro())
-                                    .text_color(palette.text_secondary),
-                            )
-                            .child(
-                                div()
-                                    .w_full()
-                                    .min_w_0()
-                                    .px(px(6.0))
-                                    .py(px(3.0))
-                                    .rounded(palette.radius_control())
-                                    .bg(palette.bg_2)
-                                    .border_1()
-                                    .border_color(palette.border_hairline)
-                                    .child(
-                                        truncate_text(display_path(&info.executable))
-                                            .font_family(ui_mono_font())
-                                            .text_size(palette.font_micro())
-                                            .text_color(palette.text_muted),
-                                    ),
+                                    .text_color(palette.text_muted),
                             ),
                     )
                     .when_some(primary_action, |footer, button| {
@@ -1646,7 +1645,7 @@ impl ExternalPluginsPanel {
                 .test_support()
                 .w_full()
                 .min_w_0()
-                .line_clamp(1)
+                .line_clamp(2)
                 .text_size(palette.font_caption())
                 .line_height(palette.style.line_height(17.0))
                 .text_color(palette.text_muted)
@@ -1654,7 +1653,7 @@ impl ExternalPluginsPanel {
                 .into_any_element()
         });
 
-        plugin_card(palette, status_tone)
+        plugin_card(palette, status_tone, ("plugin-online-card-accent", index))
             .id(("plugin-online-tool", index))
             .role(Role::Group)
             .aria_label(format!("{name} · {status_text}"))
@@ -1669,6 +1668,9 @@ impl ExternalPluginsPanel {
                     .child(plugin_identity(
                         tool,
                         name,
+                        version_text
+                            .as_deref()
+                            .map(|v| (("plugin-online-version", index), v)),
                         ("plugin-online-icon", index),
                         lang,
                         palette,
@@ -1695,18 +1697,8 @@ impl ExternalPluginsPanel {
                         h_flex()
                             .flex_1()
                             .min_w_0()
-                            .flex_wrap()
                             .items_center()
                             .gap(px(SPACE_2))
-                            .when_some(version_text, |meta, version| {
-                                meta.child(
-                                    div()
-                                        .text_size(palette.font_micro())
-                                        .font_family(ui_mono_font())
-                                        .text_color(palette.text_secondary)
-                                        .child(version),
-                                )
-                            })
                             .when_some(size_text, |meta, size| {
                                 meta.child(
                                     div()
@@ -2094,7 +2086,81 @@ fn plugin_status_color(tone: StatusChip, palette: &UiSemanticPalette) -> Hsla {
     }
 }
 
-fn plugin_card(palette: &UiSemanticPalette, tone: StatusChip) -> Div {
+fn plugin_menu_item(
+    id: (&'static str, usize),
+    icon: IconName,
+    label: &'static str,
+    danger: bool,
+    disabled: bool,
+    palette: &UiSemanticPalette,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Button {
+    let text_color = if danger {
+        palette.danger_fg
+    } else {
+        palette.text_primary
+    };
+    let icon_color = if danger {
+        palette.danger_fg
+    } else {
+        palette.text_secondary
+    };
+    let row_h = palette.style.row_height(28.0, 24.0);
+    Button::new(id)
+        .preserve_layout()
+        .ghost()
+        .w_full()
+        .h(row_h)
+        .min_h(row_h)
+        .max_h(row_h)
+        .px(px(SPACE_2))
+        .py_0()
+        .justify_start()
+        .rounded(palette.radius_control_inner())
+        .shadow_none()
+        .accessibility_label(label)
+        .disabled(disabled)
+        .on_click(on_click)
+        .child(
+            h_flex()
+                .w_full()
+                .min_w_0()
+                .items_center()
+                .gap(px(SPACE_2))
+                .child(
+                    div()
+                        .w(px(14.0))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .flex_shrink_0()
+                        .child(Icon::new(icon).xsmall().text_color(icon_color)),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .truncate()
+                        .text_size(palette.font_item())
+                        .font_weight(if danger {
+                            FontWeight::MEDIUM
+                        } else {
+                            FontWeight::NORMAL
+                        })
+                        .text_color(text_color)
+                        .child(label),
+                ),
+        )
+}
+
+fn plugin_card(
+    palette: &UiSemanticPalette,
+    tone: StatusChip,
+    accent_id: (&'static str, usize),
+) -> Div {
+    let accent_inset = palette.radius_card();
     surface_card(palette)
         .relative()
         .flex_shrink_0()
@@ -2109,11 +2175,14 @@ fn plugin_card(palette: &UiSemanticPalette, tone: StatusChip) -> Div {
         .py(px(12.0))
         .child(
             div()
+                .id(accent_id)
+                .test_support()
                 .absolute()
                 .left_0()
-                .top_0()
-                .bottom_0()
+                .top(accent_inset)
+                .bottom(accent_inset)
                 .w(px(3.0))
+                .rounded_r(palette.radius_indicator())
                 .bg(plugin_status_color(tone, palette).opacity(0.85)),
         )
 }
@@ -2132,6 +2201,7 @@ fn plugin_card_body(content: AnyElement) -> Div {
 fn plugin_identity(
     tool: ToolId,
     name: &str,
+    version_text: Option<((&'static str, usize), &str)>,
     icon_id: (&'static str, usize),
     lang: ResolvedLanguage,
     palette: &UiSemanticPalette,
@@ -2171,10 +2241,29 @@ fn plugin_identity(
                 .min_w_0()
                 .gap(px(3.0))
                 .child(
-                    truncate_text(name.to_owned())
-                        .text_size(palette.font_body())
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(palette.text_primary),
+                    h_flex()
+                        .w_full()
+                        .min_w_0()
+                        .items_baseline()
+                        .gap(px(6.0))
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .text_size(palette.font_body())
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(palette.text_primary)
+                                .child(name.to_owned()),
+                        )
+                        .when_some(version_text, |row, (version_id, version)| {
+                            row.child(
+                                truncate_text(version.to_owned())
+                                    .id(version_id)
+                                    .test_support()
+                                    .font_family(ui_mono_font())
+                                    .text_size(palette.font_micro())
+                                    .text_color(palette.text_secondary),
+                            )
+                        }),
                 )
                 .child(
                     div()

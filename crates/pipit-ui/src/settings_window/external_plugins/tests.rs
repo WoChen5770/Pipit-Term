@@ -508,10 +508,12 @@ fn open_tool_menu(window: &mut gpui_kit::Window, index: usize, cx: &mut gpui_kit
 }
 
 fn assert_compact_card_layout(window: &gpui_kit::Window, index: usize, online: bool) {
-    let (card_id, icon_id, status_id, summary_id, footer_id) = if online {
+    let (card_id, accent_id, icon_id, version_id, status_id, summary_id, footer_id) = if online {
         (
             "plugin-online-tool",
+            "plugin-online-card-accent",
             "plugin-online-icon",
+            "plugin-online-version",
             "plugin-online-status",
             "plugin-online-summary",
             "plugin-online-footer",
@@ -519,20 +521,34 @@ fn assert_compact_card_layout(window: &gpui_kit::Window, index: usize, online: b
     } else {
         (
             "plugin-tool",
+            "plugin-card-accent",
             "plugin-icon",
+            "plugin-version",
             "plugin-status",
             "plugin-summary",
             "plugin-footer",
         )
     };
     let card = window.find((card_id, index)).bounds();
+    let accent = window.find((accent_id, index)).bounds();
     let icon = window.find((icon_id, index)).bounds();
+    let version = window.find((version_id, index)).bounds();
     let status = window.find((status_id, index)).bounds();
     let summary = window.find((summary_id, index)).bounds();
     let footer = window.find((footer_id, index)).bounds();
     assert_eq!(card.size.height, px(144.0), "{card_id} {index}: {card:?}");
+    assert!(
+        accent.origin.y >= card.origin.y + px(6.0)
+            && accent.bottom() <= card.bottom() - px(6.0),
+        "accent bar extends into card corners: {accent:?}, {card:?}"
+    );
+    assert!(
+        summary.size.height >= px(17.0),
+        "summary vertically clipped: {summary:?}"
+    );
     for (label, bounds) in [
         ("icon", icon),
+        ("version", version),
         ("status", status),
         ("summary", summary),
         ("footer", footer),
@@ -560,6 +576,11 @@ fn assert_compact_card_layout(window: &gpui_kit::Window, index: usize, online: b
         icon.right() <= status.origin.x,
         "header overlap: {icon:?}, {status:?}"
     );
+    assert!(
+        version.right() <= status.origin.x + px(1.0),
+        "version overlaps status: {version:?}, {status:?}"
+    );
+    assert!(version.bottom() <= summary.origin.y + px(1.0));
     assert!(icon.bottom() <= summary.origin.y + px(1.0));
     assert!(status.bottom() <= summary.origin.y + px(1.0));
     assert!(summary.bottom() <= footer.origin.y + px(1.0));
@@ -570,6 +591,26 @@ fn assert_compact_card_layout(window: &gpui_kit::Window, index: usize, online: b
         assert!(action.right() <= footer.right() + px(1.0));
         assert!(action.bottom() <= footer.bottom() + px(1.0));
         assert!(action.size.width < footer.size.width - px(80.0));
+    } else {
+        let path = window.find(("plugin-path", index)).bounds();
+        assert!(path.origin.y >= footer.origin.y);
+        assert!(path.bottom() <= footer.bottom() + px(1.0));
+        let action_bounds = window
+            .try_find(("plugin-disable", index))
+            .or_else(|| window.try_find(("plugin-enable", index)))
+            .or_else(|| window.try_find(("plugin-online-update", index)))
+            .or_else(|| window.try_find(("plugin-online-reinstall", index)))
+            .map(|el| el.bounds());
+        if let Some(action) = action_bounds {
+            assert!(
+                (path.center().y - action.center().y).abs() <= px(1.0),
+                "path and action button not vertically aligned: {path:?}, {action:?}"
+            );
+            assert!(
+                (path.size.height - action.size.height).abs() <= px(1.0),
+                "path and action button heights differ: {path:?}, {action:?}"
+            );
+        }
     }
 }
 

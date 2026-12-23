@@ -188,7 +188,13 @@ impl TunnelManager {
             } => {
                 let bound_port = conn.request_tcpip_forward(bind_host, *bind_port).await?;
                 let cancel_host = bind_host.clone();
-                let cancel_port = u16::try_from(bound_port).unwrap_or(*bind_port);
+                // An explicit-port success has no payload (RFC 4254 §7.1),
+                // which russh reports as zero rather than the requested port.
+                let cancel_port = if bound_port == 0 {
+                    *bind_port
+                } else {
+                    u16::try_from(bound_port).unwrap_or(*bind_port)
+                };
                 conn.register_remote_forward(crate::ssh::RemoteForwardTarget {
                     bind_host: cancel_host.clone(),
                     bind_port: cancel_port,

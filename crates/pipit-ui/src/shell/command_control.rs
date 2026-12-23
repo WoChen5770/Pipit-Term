@@ -2821,7 +2821,7 @@ impl AppShell {
                                 Ok(json!({
                                     "id": cid,
                                     "environment": details.environment.iter().map(|e| redact(e).text).collect::<Vec<_>>(),
-                                    "mounts": details.mounts,
+                                    "mounts": details.mounts.iter().map(ToString::to_string).collect::<Vec<_>>(),
                                 }))
                             }
                             other => Err(format!("Unsupported remote_containers action '{other}'")),
@@ -3030,12 +3030,11 @@ impl AppShell {
                 // "AI 审批" — consult active AI provider asynchronously
                 let lang = self.lang();
                 let settings = self.settings_store.snapshot();
-                let provider = settings
-                    .ai
-                    .providers
-                    .iter()
-                    .find(|p| Some(p.id) == settings.ai.active_provider)
-                    .cloned();
+                let provider = settings.ai.resolve_selection(None).map(|(p, model)| {
+                    let mut cloned = p.clone();
+                    cloned.model = model;
+                    cloned
+                });
                 let Some(provider) = provider else {
                     let mut escalated = pending;
                     escalated.ai_note = Some(

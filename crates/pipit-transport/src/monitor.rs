@@ -175,21 +175,60 @@ pub async fn probe_linux_metrics_once_with<T, F: Future<Output = T>>(
     result
 }
 
-/// Single point-in-time Linux remote host resource sample.
+/// Single mounted block filesystem returned by `df -Pk`.
 #[derive(Debug, Clone, PartialEq)]
+pub struct DiskMount {
+    pub filesystem: String,
+    pub mount: String,
+    pub used_kib: u64,
+    pub total_kib: u64,
+    pub avail_kib: u64,
+    pub used_percent: f32,
+}
+
+/// Per-interface network throughput and cumulative counters from `/proc/net/dev`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NetInterface {
+    pub name: String,
+    pub rx_bytes_per_sec: u64,
+    pub tx_bytes_per_sec: u64,
+    pub rx_total_bytes: u64,
+    pub tx_total_bytes: u64,
+}
+
+/// Single point-in-time Linux remote host resource sample.
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct HostMetricSample {
     pub available: MetricAvailability,
     pub cpu_percent: f32,
+    pub cpu_iowait_percent: f32,
+    pub cpu_cores: u32,
     pub mem_used_mib: u64,
     pub mem_total_mib: u64,
+    pub mem_buffers_mib: u64,
+    pub mem_cached_mib: u64,
+    pub swap_used_mib: u64,
+    pub swap_total_mib: u64,
     pub load_1m: f32,
+    pub load_5m: f32,
+    pub load_15m: f32,
+    pub tasks_running: u32,
+    pub tasks_total: u32,
+    pub uptime_secs: Option<u64>,
+    pub kernel: Option<String>,
     pub disk_used_percent: f32,
+    pub disks: Vec<DiskMount>,
+    pub disk_read_bytes_per_sec: Option<u64>,
+    pub disk_write_bytes_per_sec: Option<u64>,
     pub net_rx_bytes_per_sec: u64,
     pub net_tx_bytes_per_sec: u64,
+    pub net_rx_total_bytes: u64,
+    pub net_tx_total_bytes: u64,
+    pub net_interfaces: Vec<NetInterface>,
 }
 
 /// Distinguishes measured zeroes from unavailable readings in partial samples.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct MetricAvailability {
     pub cpu: bool,
     pub memory: bool,
@@ -198,13 +237,19 @@ pub struct MetricAvailability {
     pub network: bool,
 }
 
-/// Raw cumulative counters parsed from `/proc/stat` and `/proc/net/dev` for delta math.
-#[derive(Debug, Clone, Copy, Default)]
+/// Raw cumulative counters parsed from `/proc/stat`, `/proc/net/dev`, and `/proc/diskstats`
+/// for delta math.
+#[derive(Debug, Clone, Default)]
 pub struct RawCounterSnapshot {
     pub cpu_total: u64,
     pub cpu_idle: u64,
+    pub cpu_iowait: u64,
     pub net_rx_bytes: u64,
     pub net_tx_bytes: u64,
+    pub net_ifaces: Vec<(String, u64, u64)>,
+    pub disk_read_sectors: u64,
+    pub disk_write_sectors: u64,
+    pub disk_io_available: bool,
 }
 
 /// Bounded 60-sample ring buffer for sparkline rendering.
@@ -236,18 +281,30 @@ impl MonitorRingBuffer {
         elapsed_secs: f64,
     ) -> Option<HostMetricSample> {
         let parsed = parse_linux_metrics_bundle(output)?;
-        let cpu = self.prev_counters.and_then(|(prev, _)| {
-            let total = parsed.counters.cpu_total.checked_sub(prev.cpu_total)?;
-            let idle = parsed.counters.cpu_idle.checked_sub(prev.cpu_idle)?;
-            (total > 0).then(|| {
-                (100.0 * total.saturating_sub(idle) as f32 / total as f32).clamp(0.0, 100.0)
+        let secs = elapsed_secs.max(0.1);
+        let (cpu, cpu_iowait) = self
+            .prev_counters
+            .as_ref()
+            .and_then(|(prev, _)| {
+                let total = parsed.counters.cpu_total.checked_sub(prev.cpu_total)?;
+                let idle = parsed.counters.cpu_idle.checked_sub(prev.cpu_idle)?;
+                let iowait = parsed
+                    .counters
+                    .cpu_iowait
+                    .saturating_sub(prev.cpu_iowait);
+                (total > 0).then(|| {
+                    (
+                        (100.0 * total.saturating_sub(idle) as f32 / total as f32)
+                            .clamp(0.0, 100.0),
+                        (100.0 * iowait as f32 / total as f32).clamp(0.0, 100.0),
+                    )
+                })
             })
-        });
-        let network = self.prev_counters.and_then(|(prev, network_available)| {
+            .map_or((None, 0.0), |(c, io)| (Some(c), io));
+        let network = self.prev_counters.as_ref().and_then(|(prev, network_available)| {
             if !network_available || !parsed.network_available {
                 return None;
             }
-            let secs = elapsed_secs.max(0.1);
             let rx = parsed
                 .counters
                 .net_rx_bytes
@@ -258,7 +315,65 @@ impl MonitorRingBuffer {
                 .checked_sub(prev.net_tx_bytes)?;
             Some(((rx as f64 / secs) as u64, (tx as f64 / secs) as u64))
         });
-        self.prev_counters = Some((parsed.counters, parsed.network_available));
+        let mut net_interfaces: Vec<NetInterface> = parsed
+            .counters
+            .net_ifaces
+            .iter()
+            .map(|(name, rx_total, tx_total)| {
+                let (rx_rate, tx_rate) = self
+                    .prev_counters
+                    .as_ref()
+                    .and_then(|(prev, _)| {
+                        let (_, prx, ptx) = prev.net_ifaces.iter().find(|(pn, _, _)| pn == name)?;
+                        let drx = rx_total.checked_sub(*prx)?;
+                        let dtx = tx_total.checked_sub(*ptx)?;
+                        Some(((drx as f64 / secs) as u64, (dtx as f64 / secs) as u64))
+                    })
+                    .unwrap_or((0, 0));
+                NetInterface {
+                    name: name.clone(),
+                    rx_bytes_per_sec: rx_rate,
+                    tx_bytes_per_sec: tx_rate,
+                    rx_total_bytes: *rx_total,
+                    tx_total_bytes: *tx_total,
+                }
+            })
+            .collect();
+        net_interfaces.sort_by(|a, b| {
+            let a_rate = a.rx_bytes_per_sec.saturating_add(a.tx_bytes_per_sec);
+            let b_rate = b.rx_bytes_per_sec.saturating_add(b.tx_bytes_per_sec);
+            b_rate
+                .cmp(&a_rate)
+                .then_with(|| {
+                    b.rx_total_bytes
+                        .saturating_add(b.tx_total_bytes)
+                        .cmp(&a.rx_total_bytes.saturating_add(a.tx_total_bytes))
+                })
+                .then_with(|| a.name.cmp(&b.name))
+        });
+        let (disk_read_bps, disk_write_bps) = self
+            .prev_counters
+            .as_ref()
+            .and_then(|(prev, _)| {
+                if !prev.disk_io_available || !parsed.counters.disk_io_available {
+                    return None;
+                }
+                let r_sec = parsed
+                    .counters
+                    .disk_read_sectors
+                    .checked_sub(prev.disk_read_sectors)?;
+                let w_sec = parsed
+                    .counters
+                    .disk_write_sectors
+                    .checked_sub(prev.disk_write_sectors)?;
+                // Linux /proc/diskstats sector size is always 512 bytes.
+                Some((
+                    ((r_sec as f64 * 512.0) / secs) as u64,
+                    ((w_sec as f64 * 512.0) / secs) as u64,
+                ))
+            })
+            .map_or((None, None), |(r, w)| (Some(r), Some(w)));
+        self.prev_counters = Some((parsed.counters.clone(), parsed.network_available));
         let sample = HostMetricSample {
             available: MetricAvailability {
                 cpu: cpu.is_some(),
@@ -268,12 +383,30 @@ impl MonitorRingBuffer {
                 network: network.is_some(),
             },
             cpu_percent: cpu.unwrap_or_default(),
+            cpu_iowait_percent: cpu_iowait,
+            cpu_cores: parsed.cpu_cores,
             mem_used_mib: parsed.mem_used_mib,
             mem_total_mib: parsed.mem_total_mib,
+            mem_buffers_mib: parsed.mem_buffers_mib,
+            mem_cached_mib: parsed.mem_cached_mib,
+            swap_used_mib: parsed.swap_used_mib,
+            swap_total_mib: parsed.swap_total_mib,
             load_1m: parsed.load_1m.unwrap_or_default(),
+            load_5m: parsed.load_5m,
+            load_15m: parsed.load_15m,
+            tasks_running: parsed.tasks_running,
+            tasks_total: parsed.tasks_total,
+            uptime_secs: parsed.uptime_secs,
+            kernel: parsed.kernel,
             disk_used_percent: parsed.disk_used_percent.unwrap_or_default(),
+            disks: parsed.disks,
+            disk_read_bytes_per_sec: disk_read_bps,
+            disk_write_bytes_per_sec: disk_write_bps,
             net_rx_bytes_per_sec: network.unwrap_or_default().0,
             net_tx_bytes_per_sec: network.unwrap_or_default().1,
+            net_rx_total_bytes: parsed.counters.net_rx_bytes,
+            net_tx_total_bytes: parsed.counters.net_tx_bytes,
+            net_interfaces,
         };
         if self.samples.len() == self.capacity {
             self.samples.pop_front();
@@ -393,27 +526,143 @@ impl HostMonitorService {
 }
 
 /// Shell one-liner executed over a non-PTY SSH `exec` channel to gather all metrics in 1 round trip.
-pub const LINUX_MONITOR_EXEC_CMD: &str = "head -n1 /proc/stat; echo ---MEM---; grep -E '^(MemTotal|MemAvailable):' /proc/meminfo; echo ---LOAD---; cat /proc/loadavg; echo ---NET---; cat /proc/net/dev; echo ---DF---; df -P / | tail -n1";
+pub const LINUX_MONITOR_EXEC_CMD: &str = "grep '^cpu' /proc/stat; echo ---MEM---; grep -E '^(MemTotal|MemAvailable|Buffers|Cached|SwapTotal|SwapFree):' /proc/meminfo; echo ---LOAD---; cat /proc/loadavg; echo ---UPTIME---; cat /proc/uptime; echo ---UNAME---; uname -sr; echo ---NET---; cat /proc/net/dev; echo ---DISKIO---; cat /proc/diskstats 2>/dev/null || true; echo ---DF---; (df -Pk -x tmpfs -x devtmpfs -x squashfs -x overlay -x proc -x sysfs -x devpts -x efivarfs -x cgroup -x cgroup2 2>/dev/null || df -Pk)";
 
 struct ParsedBundle {
     counters: RawCounterSnapshot,
+    cpu_cores: u32,
     mem_used_mib: u64,
     mem_total_mib: u64,
+    mem_buffers_mib: u64,
+    mem_cached_mib: u64,
+    swap_used_mib: u64,
+    swap_total_mib: u64,
     memory_available: bool,
     load_1m: Option<f32>,
+    load_5m: f32,
+    load_15m: f32,
+    tasks_running: u32,
+    tasks_total: u32,
+    uptime_secs: Option<u64>,
+    kernel: Option<String>,
     disk_used_percent: Option<f32>,
+    disks: Vec<DiskMount>,
     network_available: bool,
+}
+
+fn is_whole_block_device(name: &str) -> bool {
+    if let Some(rest) = name.strip_prefix("sd") {
+        return !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_lowercase());
+    }
+    if let Some(rest) = name.strip_prefix("vd") {
+        return !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_lowercase());
+    }
+    if let Some(rest) = name.strip_prefix("xvd") {
+        return !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_lowercase());
+    }
+    if let Some(rest) = name.strip_prefix("nvme") {
+        return rest.contains('n') && !rest.contains('p');
+    }
+    if let Some(rest) = name.strip_prefix("mmcblk") {
+        return !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit());
+    }
+    false
+}
+
+fn is_pseudo_filesystem(fs: &str, mount: &str) -> bool {
+    if matches!(
+        fs,
+        "tmpfs"
+            | "devtmpfs"
+            | "squashfs"
+            | "overlay"
+            | "proc"
+            | "sysfs"
+            | "devpts"
+            | "efivarfs"
+            | "cgroup"
+            | "cgroup2"
+            | "udev"
+            | "none"
+            | "shm"
+            | "nsfs"
+    ) {
+        return true;
+    }
+    fs.starts_with("tmpfs")
+        || fs.starts_with("overlay")
+        || fs.starts_with("cgroup")
+        || mount.starts_with("/proc")
+        || mount.starts_with("/sys")
+        || mount.starts_with("/dev/")
+        || mount.starts_with("/run/")
+        || mount.starts_with("/snap/")
+}
+
+fn parse_df_row(line: &str) -> Option<DiskMount> {
+    let parts: Vec<&str> = line.split_whitespace().collect();
+    // Standard `df -Pk` line: Filesystem 1024-blocks Used Available Capacity Mounted-on
+    if parts.len() < 6 {
+        return None;
+    }
+    if parts[0] == "Filesystem" {
+        return None;
+    }
+    let total_kib = parts[1].parse::<u64>().ok()?;
+    if total_kib == 0 {
+        return None;
+    }
+    let used_kib = parts[2].parse::<u64>().ok()?;
+    let avail_kib = parts[3].parse::<u64>().ok()?;
+    let used_percent = parts[4]
+        .strip_suffix('%')
+        .and_then(|s| s.parse::<f32>().ok())
+        .filter(|v| (0.0..=100.0).contains(v))
+        .unwrap_or_else(|| (used_kib as f32 / total_kib as f32 * 100.0).clamp(0.0, 100.0));
+    let mount = parts[5..].join(" ");
+    if !mount.starts_with('/') {
+        return None;
+    }
+    let filesystem = parts[0].to_owned();
+    if is_pseudo_filesystem(&filesystem, &mount) {
+        return None;
+    }
+    Some(DiskMount {
+        filesystem,
+        mount,
+        used_kib,
+        total_kib,
+        avail_kib,
+        used_percent,
+    })
 }
 
 fn parse_linux_metrics_bundle(output: &str) -> Option<ParsedBundle> {
     let mut cpu_total = None;
     let mut cpu_idle = 0_u64;
+    let mut cpu_iowait = 0_u64;
+    let mut cpu_cores = 0_u32;
     let mut mem_total_kib = 0_u64;
     let mut mem_avail_kib = None::<u64>;
+    let mut mem_buffers_kib = 0_u64;
+    let mut mem_cached_kib = 0_u64;
+    let mut swap_total_kib = 0_u64;
+    let mut swap_free_kib = 0_u64;
     let mut load_1m = None::<f32>;
+    let mut load_5m = 0.0_f32;
+    let mut load_15m = 0.0_f32;
+    let mut tasks_running = 0_u32;
+    let mut tasks_total = 0_u32;
+    let mut uptime_secs = None::<u64>;
+    let mut kernel = None::<String>;
     let mut net_rx = 0_u64;
     let mut net_tx = 0_u64;
+    let mut net_ifaces: Vec<(String, u64, u64)> = Vec::new();
     let mut network_available = false;
+    let mut disk_read_sectors = 0_u64;
+    let mut disk_write_sectors = 0_u64;
+    let mut disk_io_available = false;
+    let mut disks: Vec<DiskMount> = Vec::new();
     let mut disk_pct = None::<f32>;
 
     let mut section = "STAT";
@@ -428,8 +677,20 @@ fn parse_linux_metrics_bundle(output: &str) -> Option<ParsedBundle> {
                 section = "LOAD";
                 continue;
             }
+            "---UPTIME---" => {
+                section = "UPTIME";
+                continue;
+            }
+            "---UNAME---" => {
+                section = "UNAME";
+                continue;
+            }
             "---NET---" => {
                 section = "NET";
+                continue;
+            }
+            "---DISKIO---" => {
+                section = "DISKIO";
                 continue;
             }
             "---DF---" => {
@@ -449,29 +710,80 @@ fn parse_linux_metrics_bundle(output: &str) -> Option<ParsedBundle> {
                     .collect();
                 if nums.len() >= 4 {
                     cpu_total = Some(nums.iter().sum());
-                    cpu_idle = nums[3] + nums.get(4).copied().unwrap_or(0);
+                    cpu_iowait = nums.get(4).copied().unwrap_or(0);
+                    cpu_idle = nums[3] + cpu_iowait;
+                }
+            }
+            "STAT" if trimmed.starts_with("cpu") => {
+                if trimmed
+                    .split_whitespace()
+                    .next()
+                    .and_then(|tag| tag.strip_prefix("cpu"))
+                    .is_some_and(|suffix| {
+                        !suffix.is_empty() && suffix.bytes().all(|b| b.is_ascii_digit())
+                    })
+                {
+                    cpu_cores = cpu_cores.saturating_add(1);
                 }
             }
             "MEM" => {
-                if let Some(rest) = trimmed.strip_prefix("MemTotal:") {
-                    mem_total_kib = rest
-                        .split_whitespace()
+                let parse_kib = |rest: &str| {
+                    rest.split_whitespace()
                         .next()
-                        .and_then(|s| s.parse().ok())
-                        .unwrap_or(0);
+                        .and_then(|s| s.parse::<u64>().ok())
+                };
+                if let Some(rest) = trimmed.strip_prefix("MemTotal:") {
+                    mem_total_kib = parse_kib(rest).unwrap_or(0);
                 } else if let Some(rest) = trimmed.strip_prefix("MemAvailable:") {
-                    mem_avail_kib = rest.split_whitespace().next().and_then(|s| s.parse().ok());
+                    mem_avail_kib = parse_kib(rest);
+                } else if let Some(rest) = trimmed.strip_prefix("Buffers:") {
+                    mem_buffers_kib = parse_kib(rest).unwrap_or(0);
+                } else if let Some(rest) = trimmed.strip_prefix("Cached:") {
+                    mem_cached_kib = parse_kib(rest).unwrap_or(0);
+                } else if let Some(rest) = trimmed.strip_prefix("SwapTotal:") {
+                    swap_total_kib = parse_kib(rest).unwrap_or(0);
+                } else if let Some(rest) = trimmed.strip_prefix("SwapFree:") {
+                    swap_free_kib = parse_kib(rest).unwrap_or(0);
                 }
             }
             "LOAD" => {
-                load_1m = trimmed
-                    .split_whitespace()
+                let mut parts = trimmed.split_whitespace();
+                load_1m = parts
                     .next()
                     .and_then(|s| s.parse::<f32>().ok())
                     .filter(|value| value.is_finite() && *value >= 0.0);
+                load_5m = parts
+                    .next()
+                    .and_then(|s| s.parse::<f32>().ok())
+                    .filter(|value| value.is_finite() && *value >= 0.0)
+                    .unwrap_or(0.0);
+                load_15m = parts
+                    .next()
+                    .and_then(|s| s.parse::<f32>().ok())
+                    .filter(|value| value.is_finite() && *value >= 0.0)
+                    .unwrap_or(0.0);
+                if let Some((running, total)) = parts.next().and_then(|tok| tok.split_once('/')) {
+                    tasks_running = running.parse().unwrap_or(0);
+                    tasks_total = total.parse().unwrap_or(0);
+                }
+            }
+            "UPTIME" => {
+                uptime_secs = trimmed
+                    .split_whitespace()
+                    .next()
+                    .and_then(|s| s.parse::<f64>().ok())
+                    .filter(|v| v.is_finite() && *v >= 0.0)
+                    .map(|v| v as u64);
+            }
+            "UNAME" if kernel.is_none() => {
+                let text = trimmed.to_owned();
+                if !text.is_empty() {
+                    kernel = Some(text);
+                }
             }
             "NET" => {
                 if let Some((iface, rest)) = trimmed.split_once(':') {
+                    let iface_name = iface.trim();
                     let mut counters = rest.split_whitespace();
                     if let Some(rx) = counters
                         .next()
@@ -481,19 +793,39 @@ fn parse_linux_metrics_bundle(output: &str) -> Option<ParsedBundle> {
                             .and_then(|counter| counter.parse::<u64>().ok())
                     {
                         network_available = true;
-                        if iface.trim() != "lo" {
+                        if iface_name != "lo" {
                             net_rx = net_rx.saturating_add(rx);
                             net_tx = net_tx.saturating_add(tx);
+                            net_ifaces.push((iface_name.to_owned(), rx, tx));
                         }
                     }
                 }
             }
+            "DISKIO" => {
+                let parts: Vec<&str> = trimmed.split_whitespace().collect();
+                // /proc/diskstats columns: major minor name rd_ios rd_merges rd_sec rd_ms wr_ios wr_merges wr_sec ...
+                if parts.len() >= 10
+                    && is_whole_block_device(parts[2])
+                    && let (Ok(r_sec), Ok(w_sec)) =
+                        (parts[5].parse::<u64>(), parts[9].parse::<u64>())
+                {
+                    disk_io_available = true;
+                    disk_read_sectors = disk_read_sectors.saturating_add(r_sec);
+                    disk_write_sectors = disk_write_sectors.saturating_add(w_sec);
+                }
+            }
             "DF" => {
-                for tok in trimmed.split_whitespace() {
-                    if let Some(pct) = tok.strip_suffix('%')
-                        && let Ok(v) = pct.parse::<f32>()
-                    {
-                        disk_pct = (0.0..=100.0).contains(&v).then_some(v);
+                if let Some(mount) = parse_df_row(trimmed) {
+                    if !disks.iter().any(|existing| existing.mount == mount.mount) {
+                        disks.push(mount);
+                    }
+                } else {
+                    for tok in trimmed.split_whitespace() {
+                        if let Some(pct) = tok.strip_suffix('%')
+                            && let Ok(v) = pct.parse::<f32>()
+                        {
+                            disk_pct = (0.0..=100.0).contains(&v).then_some(v);
+                        }
                     }
                 }
             }
@@ -501,22 +833,54 @@ fn parse_linux_metrics_bundle(output: &str) -> Option<ParsedBundle> {
         }
     }
 
+    disks.sort_by(|a, b| {
+        (a.mount != "/")
+            .cmp(&(b.mount != "/"))
+            .then_with(|| a.mount.cmp(&b.mount))
+    });
+    if let Some(primary) = disks
+        .iter()
+        .find(|d| d.mount == "/")
+        .or_else(|| disks.first())
+    {
+        disk_pct = Some(primary.used_percent);
+    }
+
     let cpu_total = cpu_total?;
     let mem_total_mib = mem_total_kib / 1024;
     let mem_used_mib = mem_total_kib.saturating_sub(mem_avail_kib.unwrap_or_default()) / 1024;
+    let swap_total_mib = swap_total_kib / 1024;
+    let swap_used_mib = swap_total_kib.saturating_sub(swap_free_kib) / 1024;
 
     Some(ParsedBundle {
         counters: RawCounterSnapshot {
             cpu_total,
             cpu_idle,
+            cpu_iowait,
             net_rx_bytes: net_rx,
             net_tx_bytes: net_tx,
+            net_ifaces,
+            disk_read_sectors,
+            disk_write_sectors,
+            disk_io_available,
         },
+        cpu_cores,
         mem_used_mib,
         mem_total_mib,
+        mem_buffers_mib: mem_buffers_kib / 1024,
+        mem_cached_mib: mem_cached_kib / 1024,
+        swap_used_mib,
+        swap_total_mib,
         memory_available: mem_total_mib > 0 && mem_avail_kib.is_some(),
         load_1m,
+        load_5m,
+        load_15m,
+        tasks_running,
+        tasks_total,
+        uptime_secs,
+        kernel,
         disk_used_percent: disk_pct,
+        disks,
         network_available,
     })
 }
@@ -608,5 +972,98 @@ eth0: 12000 0 0 0 0 0 0 0 24000 0 0 0 0 0 0 0
             ring.push_from_proc_output("Darwin kernel unsupported", 2.0)
                 .is_none()
         );
+    }
+
+    #[test]
+    fn parses_multi_disk_swap_uptime_kernel_disk_io_and_ifaces() {
+        let s1 = "\
+cpu  1000 0 500 8000 500 0 0 0
+cpu0 500 0 250 4000 250 0 0 0
+cpu1 500 0 250 4000 250 0 0 0
+---MEM---
+MemTotal:       16384000 kB
+MemAvailable:    8192000 kB
+Buffers:          512000 kB
+Cached:          2048000 kB
+SwapTotal:       4096000 kB
+SwapFree:        3072000 kB
+---LOAD---
+1.20 0.90 0.65 3/210 9999
+---UPTIME---
+90061.50 12345.00
+---UNAME---
+Linux 6.1.0-28-amd64
+---NET---
+  lo: 10 0 0 0 0 0 0 0 10 0 0 0 0 0 0 0
+eth0: 10000 0 0 0 0 0 0 0 20000 0 0 0 0 0 0 0
+docker0: 500 0 0 0 0 0 0 0 500 0 0 0 0 0 0 0
+---DISKIO---
+   8       0 sda 100 0 2000 0 50 0 1000 0 0 0 0
+   8       1 sda1 100 0 2000 0 50 0 1000 0 0 0 0
+ 259       0 nvme0n1 10 0 400 0 20 0 800 0 0 0 0
+---DF---
+Filesystem     1024-blocks     Used Available Capacity Mounted on
+tmpfs              4096000        0   4096000       0% /dev/shm
+/dev/nvme0n1p1   512000000 256000000 256000000     50% /data
+/dev/sda1        100000000  30000000  70000000     30% /
+";
+        let s2 = "\
+cpu  1500 0 600 8200 700 0 0 0
+cpu0 750 0 300 4100 350 0 0 0
+cpu1 750 0 300 4100 350 0 0 0
+---MEM---
+MemTotal:       16384000 kB
+MemAvailable:    8192000 kB
+Buffers:          512000 kB
+Cached:          2048000 kB
+SwapTotal:       4096000 kB
+SwapFree:        3072000 kB
+---LOAD---
+1.40 0.95 0.68 4/212 10001
+---UPTIME---
+90063.50 12346.00
+---UNAME---
+Linux 6.1.0-28-amd64
+---NET---
+  lo: 10 0 0 0 0 0 0 0 10 0 0 0 0 0 0 0
+eth0: 14000 0 0 0 0 0 0 0 26000 0 0 0 0 0 0 0
+docker0: 500 0 0 0 0 0 0 0 500 0 0 0 0 0 0 0
+---DISKIO---
+   8       0 sda 110 0 2008 0 60 0 1004 0 0 0 0
+   8       1 sda1 110 0 2008 0 60 0 1004 0 0 0 0
+ 259       0 nvme0n1 10 0 400 0 20 0 800 0 0 0 0
+---DF---
+Filesystem     1024-blocks     Used Available Capacity Mounted on
+tmpfs              4096000        0   4096000       0% /dev/shm
+/dev/nvme0n1p1   512000000 256000000 256000000     50% /data
+/dev/sda1        100000000  30000000  70000000     30% /
+";
+        let mut ring = MonitorRingBuffer::new(60);
+        ring.push_from_proc_output(s1, 2.0).unwrap();
+        let sample = ring.push_from_proc_output(s2, 2.0).unwrap();
+        assert_eq!(sample.cpu_cores, 2);
+        assert!((sample.cpu_iowait_percent - 20.0).abs() < 0.1);
+        assert_eq!(sample.mem_buffers_mib, 500);
+        assert_eq!(sample.mem_cached_mib, 2000);
+        assert_eq!(sample.swap_total_mib, 4000);
+        assert_eq!(sample.swap_used_mib, 1000);
+        assert!((sample.load_5m - 0.95).abs() < 0.01);
+        assert!((sample.load_15m - 0.68).abs() < 0.01);
+        assert_eq!(sample.tasks_running, 4);
+        assert_eq!(sample.tasks_total, 212);
+        assert_eq!(sample.uptime_secs, Some(90063));
+        assert_eq!(sample.kernel.as_deref(), Some("Linux 6.1.0-28-amd64"));
+        // Pseudo tmpfs filtered out; `/` sorted first ahead of `/data`.
+        assert_eq!(sample.disks.len(), 2);
+        assert_eq!(sample.disks[0].mount, "/");
+        assert_eq!(sample.disks[1].mount, "/data");
+        assert!((sample.disk_used_percent - 30.0).abs() < 0.01);
+        // Only whole disks sda & nvme0n1 counted (not sda1): +8 read sectors = 4096 B / 2s = 2048 B/s.
+        assert_eq!(sample.disk_read_bytes_per_sec, Some(2048));
+        assert_eq!(sample.disk_write_bytes_per_sec, Some(1024));
+        assert_eq!(sample.net_interfaces.len(), 2);
+        assert_eq!(sample.net_interfaces[0].name, "eth0");
+        assert_eq!(sample.net_interfaces[0].rx_bytes_per_sec, 2000);
+        assert_eq!(sample.net_interfaces[0].tx_bytes_per_sec, 3000);
     }
 }

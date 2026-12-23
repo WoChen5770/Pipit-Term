@@ -24,6 +24,9 @@ pub(super) struct SftpAutoRefresh {
     pending: bool,
     result: Option<Result<Vec<SftpEntry>, String>>,
     error: Option<String>,
+    silent_pending: bool,
+    silent_dirty: bool,
+    silent_request_id: Uuid,
 }
 
 enum RefreshAction {
@@ -41,6 +44,9 @@ impl SftpAutoRefresh {
             pending: false,
             result: None,
             error: None,
+            silent_pending: false,
+            silent_dirty: false,
+            silent_request_id: Uuid::nil(),
         }
     }
 
@@ -49,7 +55,36 @@ impl SftpAutoRefresh {
         self.pending = false;
         self.result = None;
         self.error = None;
+        self.silent_pending = false;
+        self.silent_dirty = false;
+        self.silent_request_id = Uuid::new_v4();
         self.next_refresh = now + REFRESH_INTERVAL;
+    }
+
+    fn begin_silent_refresh(&mut self) -> Option<Uuid> {
+        if self.silent_pending {
+            self.silent_dirty = true;
+            return None;
+        }
+        self.silent_pending = true;
+        self.silent_dirty = false;
+        self.silent_request_id = Uuid::new_v4();
+        Some(self.silent_request_id)
+    }
+
+    /// Returns `(accepted, should_rerun)`.
+    fn finish_silent_refresh(&mut self, request_id: Uuid, now: Instant) -> (bool, bool) {
+        if !self.silent_pending || self.silent_request_id != request_id {
+            return (false, false);
+        }
+        self.silent_pending = false;
+        self.next_refresh = now + REFRESH_INTERVAL;
+        let rerun = std::mem::take(&mut self.silent_dirty);
+        (true, rerun)
+    }
+
+    fn clear_error(&mut self) {
+        self.error = None;
     }
 
     fn set_hovered(&mut self, hovered: bool, now: Instant) {
@@ -169,6 +204,24 @@ impl AppShell {
     pub(super) fn tick_sftp_auto_refresh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let now = cx.background_executor().now();
         let visible = self.visible_sftp_auto_refresh_session();
+        if let Some(id) = visible
+            && window.is_visible()
+            && !cx.has_active_drag()
+        {
+            self.poll_sftp_follow_terminal_cwd(id, window, cx);
+        }
+        if window.is_visible()
+            && matches!(
+                self.active_right_tool,
+                Some(
+                    super::drawers::RightRailTool::Monitor
+                        | super::drawers::RightRailTool::Processes
+                        | super::drawers::RightRailTool::Containers
+                )
+            )
+        {
+            cx.notify();
+        }
         let surface = self.visible_sftp_auto_refresh_surface();
         self.sftp_auto_refresh_hovered
             .retain(|hovered| visible.is_some() && *hovered == surface);
@@ -239,6 +292,92 @@ impl AppShell {
             self.tick_sftp_auto_refresh(window, cx);
         }
     }
+
+    /// Triggers a seamless background `list_dir` without setting `sftp_navigation.pending`,
+    /// clearing selection, or flashing a loading placeholder. Concurrent calls coalesce
+    /// into at most one in-flight RPC plus one follow-up refresh.
+    pub(super) fn start_silent_sftp_refresh(&mut self, id: SessionId, _cx: &mut Context<Self>) {
+        let Some(state) = self.session_drawers.get_mut(&id) else {
+            return;
+        };
+        if state.sftp_navigation.pending.is_some() {
+            return;
+        }
+        let Some(sftp) = state.sftp.clone() else {
+            return;
+        };
+        let Some(request_id) = state.browser.auto_refresh.begin_silent_refresh() else {
+            return;
+        };
+        let directory = state.sftp_navigation.cwd.clone();
+        let tx = self.async_tx.clone();
+        self.tokio_handle.spawn(async move {
+            let result = tokio::time::timeout(Duration::from_secs(20), sftp.list_dir(&directory))
+                .await
+                .ok()
+                .and_then(Result::ok);
+            let _ = tx
+                .send(ShellAsyncMessage::SftpSilentRefreshLoaded {
+                    session_id: id,
+                    request_id,
+                    directory,
+                    result,
+                })
+                .await;
+        });
+    }
+
+    pub(super) fn complete_silent_sftp_refresh(
+        &mut self,
+        id: SessionId,
+        request_id: Uuid,
+        directory: String,
+        result: Option<Vec<SftpEntry>>,
+        cx: &mut Context<Self>,
+    ) {
+        let now = cx.background_executor().now();
+        let mut rerun = false;
+        if let Some(state) = self.session_drawers.get_mut(&id) {
+            if state.sftp_navigation.cwd != directory || state.sftp_navigation.pending.is_some() {
+                let _ = state
+                    .browser
+                    .auto_refresh
+                    .finish_silent_refresh(request_id, now);
+                return;
+            }
+            let (accepted, should_rerun) = state
+                .browser
+                .auto_refresh
+                .finish_silent_refresh(request_id, now);
+            if !accepted {
+                return;
+            }
+            rerun = should_rerun;
+            if let Some(entries) = result {
+                state.browser.auto_refresh.clear_error();
+                if !sftp_entries_equal(&state.sftp_entries, &entries) {
+                    state.browser.reconcile_selection(&entries);
+                    state.sftp_entries = entries;
+                    cx.notify();
+                }
+            }
+        }
+        if rerun {
+            self.start_silent_sftp_refresh(id, cx);
+        }
+    }
+}
+
+fn sftp_entries_equal(a: &[SftpEntry], b: &[SftpEntry]) -> bool {
+    a.len() == b.len()
+        && a.iter().zip(b.iter()).all(|(lhs, rhs)| {
+            lhs.name == rhs.name
+                && lhs.path == rhs.path
+                && lhs.is_dir == rhs.is_dir
+                && lhs.size == rhs.size
+                && lhs.permissions == rhs.permissions
+                && lhs.mtime == rhs.mtime
+        })
 }
 
 #[cfg(test)]
@@ -349,6 +488,36 @@ mod tests {
             refresh.poll(now + Duration::from_secs(32), false),
             RefreshAction::Start(_)
         ));
+    }
+
+    #[test]
+    fn silent_refresh_coalesces_concurrent_calls_and_discards_stale_results() {
+        let now = Instant::now();
+        let mut refresh = SftpAutoRefresh::new(now);
+        let first = refresh
+            .begin_silent_refresh()
+            .expect("first silent refresh starts");
+        assert!(refresh.begin_silent_refresh().is_none());
+        assert!(refresh.begin_silent_refresh().is_none());
+        // Stale request ID is ignored.
+        assert_eq!(
+            refresh.finish_silent_refresh(uuid::Uuid::new_v4(), now + Duration::from_secs(1)),
+            (false, false)
+        );
+        // Active request finishes and signals one coalesced rerun.
+        assert_eq!(
+            refresh.finish_silent_refresh(first, now + Duration::from_secs(1)),
+            (true, true)
+        );
+        // Reset (e.g. navigation) invalidates in-flight silent refresh.
+        let second = refresh
+            .begin_silent_refresh()
+            .expect("second silent refresh starts");
+        refresh.reset(now + Duration::from_secs(2));
+        assert_eq!(
+            refresh.finish_silent_refresh(second, now + Duration::from_secs(3)),
+            (false, false)
+        );
     }
 
     struct HoverFixture(Entity<AppShell>);
