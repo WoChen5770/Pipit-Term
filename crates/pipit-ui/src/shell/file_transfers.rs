@@ -1,10 +1,12 @@
 use std::path::PathBuf;
 
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::*;
 use pipit_core::{SessionId, SessionState};
 use pipit_terminal::zmodem;
 use pipit_transport::{
-    SftpEntry, SshConnectionHandle, TransferError, TransferOperation, TransferTarget,
+    SftpEntry, SshConnectionHandle, TransferError, TransferJob, TransferOperation, TransferState,
+    TransferTarget,
 };
 
 use super::AppShell;
@@ -15,6 +17,91 @@ use pipit_transport::safe_download_name;
 pub(super) enum SftpUploadKind {
     Files,
     Folder,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum TransferFilter {
+    #[default]
+    All,
+    Active,
+    Attention,
+    History,
+}
+
+impl TransferFilter {
+    pub fn matches(self, state: &TransferState) -> bool {
+        match self {
+            Self::All => true,
+            Self::Active => state.is_active(),
+            Self::Attention => matches!(
+                state,
+                TransferState::Conflict
+                    | TransferState::Interrupted
+                    | TransferState::Paused
+                    | TransferState::Failed(_)
+            ),
+            Self::History => !state.is_active(),
+        }
+    }
+}
+
+pub(super) struct TransferCenter {
+    pub search: Entity<InputState>,
+    pub filter: TransferFilter,
+    pub visible_limit: usize,
+    _search_events: Subscription,
+}
+
+impl TransferCenter {
+    pub fn new(
+        lang: pipit_core::ResolvedLanguage,
+        window: &mut Window,
+        cx: &mut Context<AppShell>,
+    ) -> Self {
+        let search = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(tr(
+                lang,
+                "Search files, paths or hosts…",
+                "搜索文件、路径或主机…",
+            ))
+        });
+        let search_events = cx.subscribe(&search, |shell, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                shell.transfer_center.visible_limit = 100;
+                cx.notify();
+            }
+        });
+        Self {
+            search,
+            filter: TransferFilter::All,
+            visible_limit: 100,
+            _search_events: search_events,
+        }
+    }
+}
+
+pub(super) fn transfer_matches_query(job: &TransferJob, query: &str) -> bool {
+    if query.is_empty() {
+        return true;
+    }
+    let paths = match &job.operation {
+        TransferOperation::Upload { local, remote }
+        | TransferOperation::UploadDirectory { local, remote }
+        | TransferOperation::Download { local, remote, .. }
+        | TransferOperation::DownloadDirectory { local, remote } => {
+            format!("{} {remote}", local.display())
+        }
+        TransferOperation::Stream { label, .. } => label.clone(),
+        TransferOperation::File(operation) => format!("{operation:?}"),
+    };
+    format!(
+        "{} {} {} {paths}",
+        job.operation.filename(),
+        job.target.title,
+        job.target.destination.address
+    )
+    .to_lowercase()
+    .contains(query)
 }
 
 impl AppShell {
@@ -207,7 +294,11 @@ impl AppShell {
                 Ok(Err(error)) => {
                     shell.toast_message = Some(format!(
                         "{}: {error}",
-                        tr(shell.lang(), "Could not select upload files", "无法选择上传文件")
+                        tr(
+                            shell.lang(),
+                            "Could not select upload files",
+                            "无法选择上传文件"
+                        )
                     ));
                     cx.notify();
                 }
@@ -355,6 +446,20 @@ impl AppShell {
             connection,
         ))
     }
+
+    pub(super) fn transfer_connection_for_target(
+        &self,
+        target: &TransferTarget,
+    ) -> Option<(TransferTarget, SshConnectionHandle)> {
+        self.registry.list().into_iter().find_map(|metadata| {
+            metadata
+                .destination
+                .as_ref()
+                .is_some_and(|destination| target.matches(metadata.id, destination))
+                .then(|| self.transfer_connection(metadata.id))
+                .flatten()
+        })
+    }
 }
 
 pub(super) fn download_operation(entry: SftpEntry, local: PathBuf) -> TransferOperation {
@@ -369,5 +474,121 @@ pub(super) fn download_operation(entry: SftpEntry, local: PathBuf) -> TransferOp
             remote: entry.path,
             size: entry.size,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::AppShell;
+    use gpui_kit::test::TestWindowExt;
+    use gpui_kit::{
+        AppContext, Focusable, ScrollDelta, SharedString, TestAppContext, WindowOptions, point, px,
+    };
+    use parking_lot::RwLock;
+    use pipit_core::{AppLanguage, SessionDestination, SessionId, SessionRegistry, SettingsStore};
+    use pipit_transport::{TransferOperation, TransferState, TransferTarget};
+    use pipit_vault::VaultService;
+    use std::sync::Arc;
+    use uuid::Uuid;
+
+    #[gpui_kit::test]
+    fn transfer_history_can_load_older_records_and_search_paths(cx: &mut TestAppContext) {
+        cx.background_executor.allow_parking();
+        cx.update(gpui_kit::init);
+        let directory = tempfile::tempdir().unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let vault = Arc::new(VaultService::open(&directory.path().join("vault.db")).unwrap());
+        vault.initialize("transfer history fixture").unwrap();
+        let settings = Arc::new(SettingsStore::open(directory.path().join("settings.json")));
+        settings
+            .update(|settings| {
+                settings.language = AppLanguage::En;
+                settings.reduce_motion = true;
+            })
+            .unwrap();
+        let target = TransferTarget {
+            session: SessionId::new(),
+            title: "Fixture".into(),
+            destination: SessionDestination {
+                host_profile_id: Some(Uuid::new_v4()),
+                address: "fixture.invalid".into(),
+                temporary_ssh: false,
+            },
+        };
+        let oldest = Uuid::new_v4();
+        let jobs: Vec<_> = (0..101)
+            .map(|index| {
+                serde_json::json!({
+                    "id": if index == 0 { oldest } else { Uuid::new_v4() },
+                    "batch": Uuid::new_v4(),
+                    "target": target,
+                    "operation": TransferOperation::Download {
+                        remote: format!("/archive/report-{index}.txt"),
+                        local: directory.path().join(format!("report-{index}.txt")),
+                        size: 3,
+                    },
+                    "state": TransferState::Completed { destination: String::new(), warning: None },
+                    "bytes_done": 3, "bytes_total": 3, "generation": 1,
+                })
+            })
+            .collect();
+        std::fs::write(
+            directory.path().join("transfers.json"),
+            serde_json::to_vec(&serde_json::json!({ "version": 1, "jobs": jobs })).unwrap(),
+        )
+        .unwrap();
+        let (handle, shell) = cx.update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                cx.new(|cx| {
+                    AppShell::new(
+                        Arc::new(SessionRegistry::new()),
+                        vault,
+                        settings,
+                        Arc::new(RwLock::new(crate::ThemeRegistry::new())),
+                        runtime.handle().clone(),
+                        window,
+                        cx,
+                    )
+                })
+            })
+            .unwrap()
+        });
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.click("right-rail-btn-transfers", cx);
+            window.render_frame(cx);
+            assert!(window.try_find("transfer-load-older").is_some());
+            let oldest_copy: SharedString = format!("transfer-copy-path-{oldest}").into();
+            assert!(window.try_find(oldest_copy.clone()).is_none());
+            window.scroll(
+                "transfer-center-scroll",
+                ScrollDelta::Pixels(point(px(0.0), px(-100_000.0))),
+                cx,
+            );
+            window.click("transfer-load-older", cx);
+            window.render_frame(cx);
+            assert!(window.try_find(oldest_copy.clone()).is_some());
+            assert!(window.try_find("transfer-load-older").is_none());
+            window.focus(&shell.read(cx).transfer_center.search.focus_handle(cx), cx);
+            window.input("/archive/report-0.txt", cx);
+        })
+        .unwrap();
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            let oldest_copy: SharedString = format!("transfer-copy-path-{oldest}").into();
+            assert!(window.try_find(oldest_copy).is_some());
+            assert!(window.try_find("transfer-load-older").is_none());
+            assert_eq!(shell.read(cx).transfer_center.visible_limit, 100);
+            shell.update(cx, |shell, cx| shell.open_remote_files(window, cx));
+            window.render_frame(cx);
+            window.click("right-rail-btn-transfers", cx);
+            window.render_frame(cx);
+            assert!(window.try_find("transfer-center-scroll").is_some());
+            window.remove_window();
+        })
+        .unwrap();
     }
 }

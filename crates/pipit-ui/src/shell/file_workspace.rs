@@ -756,12 +756,12 @@ impl AppShell {
         let Some(ActiveModal::FileConflict { job, all }) = &self.active_modal else {
             return;
         };
-        if job.id != job_id || self.visible_transfer_session() != Some(job.target.session) {
+        if job.id != job_id {
             return;
         }
         if policy == ConflictPolicy::Skip {
             self.transfer_manager.skip_conflict(job_id, *all);
-        } else if !self.transfer_connection(job.target.session).is_some_and(
+        } else if !self.transfer_connection_for_target(&job.target).is_some_and(
             |(target, connection)| {
                 self.transfer_manager
                     .restart(job_id, &target, connection, Some(policy), *all)
@@ -793,7 +793,7 @@ impl AppShell {
         let Some(ActiveModal::FileConflict { job, .. }) = &self.active_modal else {
             return;
         };
-        if job.id != job_id || self.visible_transfer_session() != Some(job.target.session) {
+        if job.id != job_id {
             return;
         }
         let batch = job.batch;
@@ -826,7 +826,7 @@ impl AppShell {
         let lang = self.lang();
         let p = UiSemanticPalette::current(cx);
         let job_id = job.id;
-        let ready = self.transfer_connection(job.target.session).is_some();
+        let ready = self.transfer_connection_for_target(&job.target).is_some();
         let folder = |op: &TransferOperation| {
             matches!(
                 op,

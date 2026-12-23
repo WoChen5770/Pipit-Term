@@ -101,7 +101,7 @@ use crate::ui_theme::UiSemanticPalette;
 use crate::vault_bridge::VaultHostKeyStore;
 
 use self::credential_fill::CredentialFillSource;
-use self::drawers::{DrawerTab, RightRailTool, SessionDrawerState};
+use self::drawers::{DrawerTab, RightRailTool, SessionDrawerState, TunnelFormMode};
 use self::home_page::{HomeGroupFilter, HostSort};
 use self::vault_password::VaultPasswordEntry;
 
@@ -843,6 +843,7 @@ pub struct AppShell {
     pub(crate) session_drawers: HashMap<SessionId, SessionDrawerState>,
     sftp_auto_refresh_hovered: HashSet<sftp_auto_refresh::SftpRefreshSurface>,
     transfer_manager: Arc<TransferManager>,
+    transfer_center: file_transfers::TransferCenter,
     remote_editors: HashMap<Uuid, remote_editor::RemoteEditor>,
     tmux_workspaces: HashMap<SessionId, tmux::TmuxWorkspace>,
     ssh_sessions: HashMap<SessionId, ssh_sessions::LiveSshSession>,
@@ -857,6 +858,9 @@ pub struct AppShell {
     pub(crate) tunnel_name_input: Entity<InputState>,
     pub(crate) tunnel_local_port_input: Entity<InputState>,
     pub(crate) tunnel_remote_addr_input: Entity<InputState>,
+    tunnel_form_mode: TunnelFormMode,
+    tunnel_form_open: bool,
+    starting_tunnels: HashSet<(SessionId, Uuid)>,
     pub(crate) cred_name_input: Entity<InputState>,
     pub(crate) cred_user_input: Entity<InputState>,
     pub(crate) cred_secret_input: Entity<InputState>,
@@ -1590,7 +1594,10 @@ impl AppShell {
                     .await;
                 if this
                     .update_in(cx, |this, window, cx| {
-                        let monitor = this.active_right_tool == Some(RightRailTool::Monitor);
+                        let monitor = matches!(
+                            this.active_right_tool,
+                            Some(RightRailTool::Monitor | RightRailTool::Tunnels)
+                        );
                         let inline = this.host_inventory_available();
                         let active_transfers = this.transfer_manager.has_active();
                         let refresh_transfers = active_transfers || had_active_transfers;
@@ -1684,6 +1691,7 @@ impl AppShell {
             session_drawers: HashMap::new(),
             sftp_auto_refresh_hovered: HashSet::new(),
             transfer_manager,
+            transfer_center: file_transfers::TransferCenter::new(lang, window, cx),
             remote_editors: HashMap::new(),
             ssh_sessions: HashMap::new(),
             adb_sessions: HashMap::new(),
@@ -1698,6 +1706,9 @@ impl AppShell {
             tunnel_name_input,
             tunnel_local_port_input,
             tunnel_remote_addr_input,
+            tunnel_form_mode: TunnelFormMode::Local,
+            tunnel_form_open: false,
+            starting_tunnels: HashSet::new(),
             cred_name_input,
             cred_user_input,
             cred_secret_input,
@@ -4736,13 +4747,14 @@ impl Render for AppShell {
             && !protected_session
             && self.contextual_session().is_some()
             && !self.right_rail_session_tools().is_empty();
+        let show_utility_rail = show_session_rail || home_inventory_visible || files_page;
         let show_command_jobs_inspector =
             self.active_right_tool == Some(RightRailTool::CommandJobs);
         let show_assistant_inspector =
             !workspace_locked && self.active_right_tool == Some(RightRailTool::Assistant);
         let show_global_inspector = show_command_jobs_inspector
             || show_assistant_inspector
-            || (home_inventory_visible
+            || ((home_inventory_visible || files_page)
                 && self
                     .active_right_tool
                     .is_some_and(RightRailTool::available_on_hosts));
@@ -4777,6 +4789,8 @@ impl Render for AppShell {
             window,
             cx,
         );
+        let reserve_right_inspector = show_session_rail
+            || ((home_inventory_visible || files_page) && right.should_render());
         let sftp_width = px(self.settings.clamped_sftp_width());
         let inspector_width = px(self.clamped_right_inspector_width());
         if self.sftp_resizing.is_some() && sftp_open {
@@ -4854,8 +4868,13 @@ impl Render for AppShell {
         } else if files_page {
             let width = f32::from(viewport.width)
                 - left_rail_width_px
-                - if show_session_rail {
+                - if show_utility_rail {
                     RIGHT_UTILITY_RAIL_WIDTH_PX
+                        + if viewport.width >= px(820.0) && reserve_right_inspector {
+                            f32::from(self.right_inspector_layout_width)
+                        } else {
+                            0.0
+                        }
                 } else {
                     0.0
                 };
@@ -4878,7 +4897,17 @@ impl Render for AppShell {
                     }
                     let width = viewport.width
                         - px(left_rail_width_px)
-                        - px(HOSTS_HUB_NAV_WIDTH_PX) * source.progress;
+                        - px(HOSTS_HUB_NAV_WIDTH_PX) * source.progress
+                        - if show_utility_rail {
+                            px(RIGHT_UTILITY_RAIL_WIDTH_PX)
+                                + if viewport.width >= px(820.0) && reserve_right_inspector {
+                                    self.right_inspector_layout_width
+                                } else {
+                                    px(0.0)
+                                }
+                        } else {
+                            px(0.0)
+                        };
                     let center = v_flex()
                         .flex_1()
                         .min_w_0()
@@ -4949,8 +4978,8 @@ impl Render for AppShell {
         }
         body = body.child(page_content);
 
-        if show_session_rail {
-            let width = if viewport.width < px(820.0) {
+        if show_utility_rail {
+            let width = if viewport.width < px(820.0) || !reserve_right_inspector {
                 px(0.0)
             } else {
                 self.right_inspector_layout_width
@@ -4989,7 +5018,7 @@ impl Render for AppShell {
                 body = body.child(drawer_layer(
                     inspector_width,
                     right.progress,
-                    Some(px(if show_session_rail {
+                    Some(px(if show_utility_rail {
                         RIGHT_UTILITY_RAIL_WIDTH_PX
                     } else {
                         0.0
@@ -5142,7 +5171,7 @@ impl Render for AppShell {
         if !toast_sample.should_render() {
             self.last_toast = None;
         }
-        let toast_right_base = if show_session_rail {
+        let toast_right_base = if show_utility_rail {
             RIGHT_UTILITY_RAIL_WIDTH_PX + 12.0
         } else {
             12.0

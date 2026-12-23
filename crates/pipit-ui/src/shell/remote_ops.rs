@@ -1,10 +1,9 @@
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
 use gpui_kit::base::{Disableable, Selectable};
 use gpui_kit::component::button::ButtonVariants;
-use pipit_ui_controls::Button;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::{Icon, IconName, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -15,6 +14,7 @@ use pipit_remote_ops::{
     ListeningPort, MonitorRegistry, MonitorTarget, Process, ProcessDetails, RemoteOps, Signal,
 };
 use pipit_transport::{SshConnectionHandle, SshTransport};
+use pipit_ui_controls::Button;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
@@ -122,6 +122,7 @@ struct Action {
 #[derive(Clone)]
 enum ActionKind {
     Container(Engine, Option<String>, ContainerAction),
+    ContainerGroup(Engine, Vec<String>, ContainerAction),
     Signal(Process, ProcessDetails, Signal),
 }
 
@@ -148,9 +149,8 @@ impl RemoteViews {
         window: &mut Window,
         cx: &mut Context<AppShell>,
     ) -> Self {
-        let filter = cx.new(|cx| {
-            InputState::new(window, cx).placeholder(tr(lang, "Filter…", "筛选…"))
-        });
+        let filter =
+            cx.new(|cx| InputState::new(window, cx).placeholder(tr(lang, "Filter…", "筛选…")));
         let filter_events = cx.subscribe(&filter, |_, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
                 cx.notify();
@@ -187,7 +187,8 @@ impl RemoteViews {
     // Tool switches do not always have a Window; clear the input before its next frame.
     pub(super) fn sync_filter(&mut self, window: &mut Window, cx: &mut Context<AppShell>) {
         if std::mem::take(&mut self.reset_filter) {
-            self.filter.update(cx, |input, cx| input.set_value("", window, cx));
+            self.filter
+                .update(cx, |input, cx| input.set_value("", window, cx));
         }
     }
 
@@ -198,7 +199,9 @@ impl RemoteViews {
 
 impl AppShell {
     fn remote_connection(&self, session: SessionId) -> Option<SshConnectionHandle> {
-        if self.registry.get(session)?.metadata().ephemeral { return None; }
+        if self.registry.get(session)?.metadata().ephemeral {
+            return None;
+        }
         (self.registry.get(session)?.metadata().state == SessionState::Running)
             .then(|| self.session_drawers.get(&session)?.ssh_conn.clone())
             .flatten()
@@ -564,6 +567,9 @@ impl AppShell {
         let Some((_, connection)) = self.ops_target() else {
             return;
         };
+        if toggle_if_open {
+            self.remote_views.reset_filter = true;
+        }
         let (id, stop) = self.select_remote_detail(
             label,
             Some(container_id.clone()),
@@ -738,17 +744,33 @@ impl AppShell {
             return;
         }
         self.remote_views.action_in_flight = true;
+        let lang = self.lang();
         let task = self.tokio_handle.spawn(async move {
             let host = RemoteOps(action.connection);
             let stop = CancellationToken::new();
             match action.kind {
-                ActionKind::Container(engine, id, verb) => {
-                    host.container_action(engine, id.as_deref(), verb, &stop)
-                        .await
+                ActionKind::Container(engine, id, verb) => host
+                    .container_action(engine, id.as_deref(), verb, &stop)
+                    .await
+                    .map_err(|error| error.to_string()),
+                ActionKind::ContainerGroup(engine, ids, verb) => {
+                    for (index, id) in ids.iter().enumerate() {
+                        if let Err(error) =
+                            host.container_action(engine, Some(id), verb, &stop).await
+                        {
+                            return Err(format!(
+                                "{index}/{} {} · {id} · {error}",
+                                ids.len(),
+                                tr(lang, "completed", "项已完成")
+                            ));
+                        }
+                    }
+                    Ok(())
                 }
-                ActionKind::Signal(_, details, signal) => {
-                    host.signal(&details, signal, &stop).await
-                }
+                ActionKind::Signal(_, details, signal) => host
+                    .signal(&details, signal, &stop)
+                    .await
+                    .map_err(|error| error.to_string()),
             }
         });
         cx.spawn_in(window, async move |this, cx| {
@@ -889,11 +911,14 @@ impl AppShell {
                                     !ports,
                                     &palette,
                                 )
+                                .test_support()
                                 .on_click(cx.listener(
                                     |this, _, window, cx| {
                                         if this.remote_views.ports {
                                             this.remote_views.ports = false;
-                                            this.remote_views.filter.update(cx, |input, cx| input.set_value("", window, cx));
+                                            this.remote_views.filter.update(cx, |input, cx| {
+                                                input.set_value("", window, cx)
+                                            });
                                             this.sync_remote_ops(window.is_visible(), cx);
                                             cx.notify();
                                         }
@@ -907,11 +932,14 @@ impl AppShell {
                                     ports,
                                     &palette,
                                 )
+                                .test_support()
                                 .on_click(cx.listener(
                                     |this, _, window, cx| {
                                         if !this.remote_views.ports {
                                             this.remote_views.ports = true;
-                                            this.remote_views.filter.update(cx, |input, cx| input.set_value("", window, cx));
+                                            this.remote_views.filter.update(cx, |input, cx| {
+                                                input.set_value("", window, cx)
+                                            });
                                             this.sync_remote_ops(window.is_visible(), cx);
                                             cx.notify();
                                         }
@@ -923,6 +951,108 @@ impl AppShell {
                     .into_any_element()
             }
         };
+
+        let summary_values = match &self.remote_views.data {
+            Some(Data::Containers(_, inventory)) => {
+                if self.remote_views.container_tab == 1 {
+                    vec![
+                        (
+                            tr(lang, "Images", "镜像"),
+                            inventory.images.len().to_string(),
+                        ),
+                        (
+                            tr(lang, "Volumes", "数据卷"),
+                            inventory.volumes.len().to_string(),
+                        ),
+                    ]
+                } else {
+                    let running = inventory
+                        .containers
+                        .iter()
+                        .filter(|item| is_running_container_state(&item.state))
+                        .count();
+                    let projects: HashSet<_> = inventory
+                        .containers
+                        .iter()
+                        .filter_map(|container| container.project.as_ref())
+                        .collect();
+                    vec![
+                        (
+                            tr(lang, "Containers", "容器"),
+                            inventory.containers.len().to_string(),
+                        ),
+                        (tr(lang, "Running", "运行中"), running.to_string()),
+                        ("Compose", projects.len().to_string()),
+                    ]
+                }
+            }
+            Some(Data::Processes(items)) => {
+                vec![
+                    (tr(lang, "Processes", "进程"), items.len().to_string()),
+                    (
+                        tr(lang, "High CPU", "高 CPU"),
+                        items
+                            .iter()
+                            .filter(|process| process.cpu >= 50.0)
+                            .count()
+                            .to_string(),
+                    ),
+                ]
+            }
+            Some(Data::Ports(items)) => {
+                vec![
+                    (tr(lang, "Listening", "监听端口"), items.len().to_string()),
+                    (
+                        "TCP",
+                        items
+                            .iter()
+                            .filter(|port| port.protocol.to_lowercase().starts_with("tcp"))
+                            .count()
+                            .to_string(),
+                    ),
+                    (
+                        "UDP",
+                        items
+                            .iter()
+                            .filter(|port| port.protocol.to_lowercase().starts_with("udp"))
+                            .count()
+                            .to_string(),
+                    ),
+                ]
+            }
+            _ => vec![(tr(lang, "Live inventory", "实时资源清单"), "—".to_owned())],
+        };
+        let summary = h_flex()
+            .w_full()
+            .min_w_0()
+            .gap(px(SPACE_2))
+            .p(px(10.0))
+            .rounded(palette.radius_control())
+            .bg(palette.bg_2)
+            .children(summary_values.into_iter().map(|(label, value)| {
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap(px(SPACE_1))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .font_family(crate::actions::ui_mono_font())
+                            .text_size(palette.font_px(22.0))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(palette.text_primary)
+                            .child(value),
+                    )
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(palette.font_micro())
+                            .text_color(palette.text_muted)
+                            .child(label),
+                    )
+            }));
 
         let body: AnyElement = match &self.remote_views.data {
             None => v_flex()
@@ -971,13 +1101,14 @@ impl AppShell {
             OpsKind::Containers => "remote-containers-scroll",
             OpsKind::Processes => "remote-processes-scroll",
         };
+        let detail = self.render_remote_detail(&query, cx);
+        let detail_open = detail.is_some();
 
         v_flex()
             .size_full()
             .min_h_0()
             .min_w_0()
             .overflow_hidden()
-            .p(px(SPACE_2))
             .gap(px(SPACE_2))
             .child(
                 v_flex()
@@ -987,8 +1118,38 @@ impl AppShell {
                     .gap(px(SPACE_2))
                     .child(top_controls)
                     .child(
+                        v_flex()
+                            .w_full()
+                            .min_w_0()
+                            .gap(px(SPACE_1))
+                            .child(summary)
+                            .when(self.remote_views.action_in_flight, |row| {
+                                row.child(status_chip(
+                                    tr(lang, "Applying action…", "正在执行操作…"),
+                                    StatusChip::Warn,
+                                    &palette,
+                                ))
+                            }),
+                    )
+                    .when(detail_open, |header| {
+                        header.child(
+                            Button::new("remote-detail-back")
+                                .ghost()
+                                .small()
+                                .icon(IconName::ArrowLeft)
+                                .label(tr(lang, "Back to resources", "返回资源列表"))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.remote_views.selected = None;
+                                    cx.notify();
+                                })),
+                        )
+                    })
+                    .child(
                         div().w_full().min_w_0().child(
                             small_input(&self.remote_views.filter)
+                                .disabled(self.remote_views.selected.as_ref().is_some_and(
+                                    |selected| selected.mode == SelectionMode::Details,
+                                ))
                                 .prefix(
                                     Icon::new(IconName::Search)
                                         .xsmall()
@@ -1008,13 +1169,7 @@ impl AppShell {
                     .overflow_y_scroll()
                     .overflow_x_hidden()
                     .gap(px(SPACE_2))
-                    .when_some(
-                        (kind == OpsKind::Processes)
-                            .then(|| self.render_remote_detail(&query, cx))
-                            .flatten(),
-                        |el, detail| el.child(detail),
-                    )
-                    .child(body),
+                    .child(detail.unwrap_or(body)),
             )
             .into_any_element()
     }
@@ -1027,7 +1182,7 @@ impl AppShell {
     ) -> AnyElement {
         let lang = self.lang();
         let palette = UiSemanticPalette::current(cx);
-        let filtered: Vec<_> = items
+        let mut filtered: Vec<_> = items
             .iter()
             .filter_map(|port| {
                 let address = if port.address.contains(':') {
@@ -1041,8 +1196,10 @@ impl AppShell {
                 hay.contains(query)
                     .then(|| (port.protocol.to_uppercase(), address, name.to_owned(), pid))
             })
-            .take(300)
             .collect();
+        filtered.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+        let truncated = filtered.len() > 300;
+        filtered.truncate(300);
 
         if filtered.is_empty() {
             return div()
@@ -1062,72 +1219,99 @@ impl AppShell {
             .w_full()
             .min_w_0()
             .gap(px(6.0))
-            .children(filtered.into_iter().map(|(proto, address, name, pid)| {
-                let proto_ink = palette.accent_ink(palette.bg_2.blend(palette.accent_soft));
-                ops_row(&palette)
-                    .child(
-                        h_flex()
-                            .w_full()
-                            .min_w_0()
-                            .items_center()
-                            .gap(px(6.0))
-                            .child(
-                                div()
-                                    .flex_shrink_0()
-                                    .px(px(5.0))
-                                    .py(px(1.0))
-                                    .rounded(palette.radius_badge())
-                                    .bg(palette.accent_soft)
-                                    .text_size(palette.font_micro())
-                                    .font_family(crate::actions::ui_mono_font())
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(proto_ink)
-                                    .child(proto),
-                            )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .overflow_hidden()
-                                    .whitespace_nowrap()
-                                    .truncate()
-                                    .font_family(crate::actions::ui_mono_font())
-                                    .text_size(palette.font_caption())
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(palette.text_primary)
-                                    .child(address),
-                            ),
-                    )
-                    .child(
-                        h_flex()
-                            .w_full()
-                            .min_w_0()
-                            .items_center()
-                            .justify_between()
-                            .gap(px(6.0))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .overflow_hidden()
-                                    .whitespace_nowrap()
-                                    .truncate()
-                                    .text_size(palette.font_micro())
-                                    .text_color(palette.text_secondary)
-                                    .child(name),
-                            )
-                            .when(!pid.is_empty(), |row| {
-                                row.child(
+            .children(filtered.into_iter().enumerate().map(
+                |(index, (proto, address, name, pid))| {
+                    let proto_ink = palette.accent_ink(palette.bg_2.blend(palette.accent_soft));
+                    let copy_address = address.clone();
+                    ops_row(&palette)
+                        .child(
+                            h_flex()
+                                .w_full()
+                                .min_w_0()
+                                .items_center()
+                                .gap(px(6.0))
+                                .child(
                                     div()
                                         .flex_shrink_0()
-                                        .font_family(crate::actions::ui_mono_font())
+                                        .px(px(5.0))
+                                        .py(px(1.0))
+                                        .rounded(palette.radius_badge())
+                                        .bg(palette.accent_soft)
                                         .text_size(palette.font_micro())
-                                        .text_color(palette.text_muted)
-                                        .child(pid),
+                                        .font_family(crate::actions::ui_mono_font())
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(proto_ink)
+                                        .child(proto),
                                 )
-                            }),
-                    )
-            }))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .overflow_hidden()
+                                        .whitespace_nowrap()
+                                        .truncate()
+                                        .font_family(crate::actions::ui_mono_font())
+                                        .text_size(palette.font_caption())
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(palette.text_primary)
+                                        .child(address),
+                                )
+                                .child(
+                                    Button::new(("remote-port-copy", index))
+                                        .ghost()
+                                        .xsmall()
+                                        .icon(IconName::Copy)
+                                        .tooltip(tr(lang, "Copy address", "复制地址"))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.copy_remote_text(copy_address.clone(), cx);
+                                        })),
+                                ),
+                        )
+                        .child(
+                            h_flex()
+                                .w_full()
+                                .min_w_0()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(6.0))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .overflow_hidden()
+                                        .whitespace_nowrap()
+                                        .truncate()
+                                        .text_size(palette.font_micro())
+                                        .text_color(palette.text_secondary)
+                                        .child(name),
+                                )
+                                .when(!pid.is_empty(), |row| {
+                                    row.child(
+                                        div()
+                                            .flex_shrink_0()
+                                            .font_family(crate::actions::ui_mono_font())
+                                            .text_size(palette.font_micro())
+                                            .text_color(palette.text_muted)
+                                            .child(pid),
+                                    )
+                                }),
+                        )
+                },
+            ))
+            .when(truncated, |list| {
+                list.child(
+                    div()
+                        .w_full()
+                        .text_center()
+                        .text_size(palette.font_micro())
+                        .text_color(palette.text_muted)
+                        .child(tr(
+                            lang,
+                            "Showing the first 300 ports. Refine the search to see more.",
+                            "仅显示前 300 个端口，请缩小搜索范围查看其他结果。",
+                        )),
+                )
+            })
             .into_any_element()
     }
 
@@ -1209,16 +1393,13 @@ impl AppShell {
                 .into_any_element();
         };
         let engine = *engine;
-        let active = self.remote_views.container_tab.min(1);
+        let active = self.remote_views.container_tab.min(2);
 
         let tabs = segmented_shell(&palette).w_full().children(
             [
-                format!(
-                    "{} {}",
-                    tr(lang, "Containers", "容器"),
-                    inventory.containers.len()
-                ),
-                format!("{} {}", tr(lang, "Images", "镜像"), inventory.images.len()),
+                tr(lang, "Containers", "容器").to_owned(),
+                tr(lang, "Images", "镜像").to_owned(),
+                "Compose".to_owned(),
             ]
             .into_iter()
             .enumerate()
@@ -1229,13 +1410,16 @@ impl AppShell {
                     active == index,
                     &palette,
                 )
+                .test_support()
                 .flex_1()
                 .justify_center()
                 .on_click(cx.listener(move |this, _, window, cx| {
                     if this.remote_views.container_tab != index {
                         this.remote_views.container_tab = index;
                         this.remote_views.selected = None;
-                        this.remote_views.filter.update(cx, |input, cx| input.set_value("", window, cx));
+                        this.remote_views
+                            .filter
+                            .update(cx, |input, cx| input.set_value("", window, cx));
                         cx.notify();
                     }
                 }))
@@ -1244,7 +1428,12 @@ impl AppShell {
 
         let mut out = v_flex().w_full().min_w_0().gap(px(SPACE_2)).child(tabs);
 
-        if active != 0 {
+        if active == 2 {
+            return out
+                .child(self.render_compose_projects(engine, inventory, query, cx))
+                .into_any_element();
+        }
+        if active == 1 {
             let items = &inventory.images;
             let mut prune_bar = h_flex().w_full().flex_wrap().gap(px(SPACE_1)).child({
                 let verb = ContainerAction::Prune;
@@ -1284,8 +1473,8 @@ impl AppShell {
             let filtered: Vec<_> = items
                 .iter()
                 .filter(|text| text.to_lowercase().contains(query))
-                .take(300)
                 .collect();
+            let truncated = filtered.len() > 300;
             if filtered.is_empty() {
                 return out
                     .child(
@@ -1303,7 +1492,7 @@ impl AppShell {
                     .into_any_element();
             }
             return out
-                .children(filtered.into_iter().map(|row| {
+                .children(filtered.into_iter().take(300).map(|row| {
                     ops_row(&palette).child(
                         truncate_text(row.clone())
                             .w_full()
@@ -1312,6 +1501,18 @@ impl AppShell {
                             .text_color(palette.text_primary),
                     )
                 }))
+                .when(truncated, |list| {
+                    list.child(
+                        div()
+                            .text_size(palette.font_micro())
+                            .text_color(palette.text_muted)
+                            .child(tr(
+                                lang,
+                                "Showing 300 results. Search to find other images.",
+                                "当前显示 300 项，可搜索其他镜像。",
+                            )),
+                    )
+                })
                 .into_any_element();
         }
 
@@ -1357,7 +1558,7 @@ impl AppShell {
         } else {
             ContainerGroupFilter::All
         };
-        if group_options.len() > 2 {
+        if group_options.len() > 1 {
             out = out.child(
                 h_flex().w_full().flex_wrap().gap(px(4.0)).children(
                     group_options
@@ -1408,8 +1609,7 @@ impl AppShell {
             );
         }
 
-        let mut previous = None::<&str>;
-        for (index, item) in inventory
+        let filtered: Vec<_> = inventory
             .containers
             .iter()
             .filter(|item| match &active_group {
@@ -1431,9 +1631,10 @@ impl AppShell {
                 .to_lowercase()
                 .contains(query)
             })
-            .take(300)
-            .enumerate()
-        {
+            .collect();
+        let truncated = filtered.len() > 300;
+        let mut previous = None::<&str>;
+        for item in filtered.into_iter().take(300) {
             let project =
                 item.project
                     .as_deref()
@@ -1455,10 +1656,7 @@ impl AppShell {
             let log_title = item.name.clone();
             let terminal = item.clone();
             let (state_label, state_tone) = container_state(&item.state, lang);
-            let is_running = matches!(
-                item.state.trim().to_ascii_lowercase().as_str(),
-                "running" | "up"
-            );
+            let is_running = is_running_container_state(&item.state);
             let lifecycle_ops: [ContainerAction; 3] = if is_running {
                 [
                     ContainerAction::Stop,
@@ -1495,18 +1693,23 @@ impl AppShell {
                         .gap(px(2.0))
                         .items_center()
                         .child(
-                            Button::new(("container-details", index))
-                                .ghost()
-                                .xsmall()
-                                .selected(is_selected_details)
-                                .icon(IconName::Eye)
-                                .tooltip(tr(lang, "Inspect", "详情"))
-                                .on_click(cx.listener(move |this, _, _, cx| {
+                            Button::new(SharedString::from(format!(
+                                "container-details-{}",
+                                item.id
+                            )))
+                            .ghost()
+                            .xsmall()
+                            .selected(is_selected_details)
+                            .icon(IconName::Eye)
+                            .tooltip(tr(lang, "Inspect", "详情"))
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
                                     this.inspect_container(engine, inspect.clone(), cx)
-                                })),
+                                },
+                            )),
                         )
                         .child(
-                            Button::new(("container-logs", index))
+                            Button::new(SharedString::from(format!("container-logs-{}", item.id)))
                                 .ghost()
                                 .xsmall()
                                 .selected(is_selected_logs)
@@ -1525,20 +1728,25 @@ impl AppShell {
                                 })),
                         )
                         .child(
-                            Button::new(("container-terminal", index))
-                                .ghost()
-                                .xsmall()
-                                .icon(IconName::SquareTerminal)
-                                .tooltip(tr(lang, "Terminal", "进入终端"))
-                                .disabled(!is_running)
-                                .on_click(cx.listener(move |this, _, window, cx| {
+                            Button::new(SharedString::from(format!(
+                                "container-terminal-{}",
+                                item.id
+                            )))
+                            .ghost()
+                            .xsmall()
+                            .icon(IconName::SquareTerminal)
+                            .tooltip(tr(lang, "Terminal", "进入终端"))
+                            .disabled(!is_running)
+                            .on_click(cx.listener(
+                                move |this, _, window, cx| {
                                     this.open_container_terminal(
                                         engine,
                                         terminal.clone(),
                                         window,
                                         cx,
                                     )
-                                })),
+                                },
+                            )),
                         ),
                 )
                 .child(h_flex().gap(px(2.0)).items_center().children(
@@ -1552,19 +1760,22 @@ impl AppShell {
                             ContainerAction::Remove => IconName::Delete,
                             _ => IconName::Ellipsis,
                         };
-                        let btn = Button::new(("container-action", index * 4 + op))
-                            .xsmall()
-                            .icon(icon)
-                            .tooltip(tr(lang, verb.label(), verb.label_zh()))
-                            .disabled(self.remote_views.action_in_flight)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.confirm_remote_action(
-                                    name.clone(),
-                                    id.clone(),
-                                    ActionKind::Container(engine, Some(id.clone()), verb),
-                                    cx,
-                                );
-                            }));
+                        let btn = Button::new(SharedString::from(format!(
+                            "container-action-{}-{op}",
+                            item.id
+                        )))
+                        .xsmall()
+                        .icon(icon)
+                        .tooltip(tr(lang, verb.label(), verb.label_zh()))
+                        .disabled(self.remote_views.action_in_flight)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.confirm_remote_action(
+                                name.clone(),
+                                id.clone(),
+                                ActionKind::Container(engine, Some(id.clone()), verb),
+                                cx,
+                            );
+                        }));
                         if matches!(verb, ContainerAction::Remove) {
                             btn.danger()
                         } else {
@@ -1622,11 +1833,6 @@ impl AppShell {
                     })
                     .child(actions),
             );
-            if is_selected_details || is_selected_logs {
-                if let Some(detail_panel) = self.render_remote_detail(query, cx) {
-                    out = out.child(detail_panel);
-                }
-            }
         }
         if previous.is_none() {
             out = out.child(
@@ -1642,7 +1848,195 @@ impl AppShell {
                     .child(tr(lang, "No matching containers.", "没有匹配的容器。")),
             );
         }
-        out.into_any_element()
+        out.when(truncated, |list| {
+            list.child(
+                div()
+                    .text_size(palette.font_micro())
+                    .text_color(palette.text_muted)
+                    .child(tr(
+                        lang,
+                        "Showing 300 results. Search to find other containers.",
+                        "当前显示 300 项，可搜索其他容器。",
+                    )),
+            )
+        })
+        .into_any_element()
+    }
+
+    fn render_compose_projects(
+        &self,
+        engine: Engine,
+        inventory: &Inventory,
+        query: &str,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let palette = UiSemanticPalette::current(cx);
+        let lang = self.lang();
+        let mut projects: BTreeMap<&str, Vec<&Container>> = BTreeMap::new();
+        for container in &inventory.containers {
+            if let Some(project) = container.project.as_deref() {
+                projects.entry(project).or_default().push(container);
+            }
+        }
+        let mut list = v_flex().w_full().min_w_0().gap(px(SPACE_2));
+        let mut visible = 0;
+        for (project, containers) in projects {
+            if !project.to_lowercase().contains(query)
+                && !containers.iter().any(|container| {
+                    format!(
+                        "{} {} {}",
+                        container.name,
+                        container.image,
+                        container.service.as_deref().unwrap_or_default()
+                    )
+                    .to_lowercase()
+                    .contains(query)
+                })
+            {
+                continue;
+            }
+            visible += 1;
+            let running = containers
+                .iter()
+                .filter(|container| is_running_container_state(&container.state))
+                .count();
+            let project_name = project.to_owned();
+            let services = containers
+                .iter()
+                .map(|container| container.service.as_deref().unwrap_or(&container.name))
+                .collect::<Vec<_>>()
+                .join(" · ");
+            list =
+                list.child(
+                    surface_card(&palette)
+                        .w_full()
+                        .min_w_0()
+                        .p(px(10.0))
+                        .gap(px(SPACE_2))
+                        .child(
+                            h_flex()
+                                .w_full()
+                                .min_w_0()
+                                .items_center()
+                                .gap(px(SPACE_2))
+                                .child(
+                                    Icon::new(gpui_kit::assets::IconName::Layers)
+                                        .small()
+                                        .text_color(palette.accent_ink(palette.card)),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_size(palette.font_item())
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(palette.text_primary)
+                                        .child(project.to_owned()),
+                                )
+                                .child(status_chip(
+                                    format!("{running}/{}", containers.len()),
+                                    if running == containers.len() {
+                                        StatusChip::Ok
+                                    } else {
+                                        StatusChip::Warn
+                                    },
+                                    &palette,
+                                )),
+                        )
+                        .child(
+                            div()
+                                .text_size(palette.font_micro())
+                                .text_color(palette.text_muted)
+                                .child(services),
+                        )
+                        .child(
+                            Button::new(SharedString::from(format!("compose-open-{project}")))
+                                .outline()
+                                .small()
+                                .w_full()
+                                .label(tr(lang, "View containers", "查看项目容器"))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.remote_views.container_tab = 0;
+                                    this.remote_views.container_group_filter =
+                                        ContainerGroupFilter::Project(project_name.clone());
+                                    this.remote_views
+                                        .filter
+                                        .update(cx, |input, cx| input.set_value("", window, cx));
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            h_flex().w_full().flex_wrap().gap(px(SPACE_1)).children(
+                                [
+                                    ContainerAction::Start,
+                                    ContainerAction::Stop,
+                                    ContainerAction::Restart,
+                                ]
+                                .into_iter()
+                                .enumerate()
+                                .map(|(index, verb)| {
+                                    let ids: Vec<_> = containers
+                                        .iter()
+                                        .filter(|container| match verb {
+                                            ContainerAction::Start => {
+                                                !is_running_container_state(&container.state)
+                                            }
+                                            ContainerAction::Stop | ContainerAction::Restart => {
+                                                is_running_container_state(&container.state)
+                                            }
+                                            _ => false,
+                                        })
+                                        .map(|container| container.id.clone())
+                                        .collect();
+                                    let target = containers
+                                        .iter()
+                                        .filter(|container| ids.contains(&container.id))
+                                        .map(|container| container.name.as_str())
+                                        .collect::<Vec<_>>()
+                                        .join(", ");
+                                    let title = format!(
+                                        "{project} · {} {}",
+                                        ids.len(),
+                                        tr(lang, "containers", "个容器")
+                                    );
+                                    Button::new(SharedString::from(format!(
+                                        "compose-action-{project}-{index}"
+                                    )))
+                                    .ghost()
+                                    .xsmall()
+                                    .flex_1()
+                                    .label(tr(lang, verb.label(), verb.label_zh()))
+                                    .disabled(ids.is_empty() || self.remote_views.action_in_flight)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.confirm_remote_action(
+                                            title.clone(),
+                                            target.clone(),
+                                            ActionKind::ContainerGroup(engine, ids.clone(), verb),
+                                            cx,
+                                        );
+                                    }))
+                                }),
+                            ),
+                        ),
+                );
+        }
+        if visible == 0 {
+            list = list.child(
+                div()
+                    .w_full()
+                    .py(px(24.0))
+                    .text_center()
+                    .text_size(palette.font_caption())
+                    .text_color(palette.text_muted)
+                    .child(tr(
+                        lang,
+                        "No matching Compose projects.",
+                        "没有匹配的 Compose 项目。",
+                    )),
+            );
+        }
+        list.into_any_element()
     }
 
     fn render_process_list(
@@ -1716,11 +2110,13 @@ impl AppShell {
                 .into_any_element();
         }
 
+        let truncated = rows.len() > 300;
         list = list.children(rows.into_iter().take(300).map(|process| {
             let details = process.clone();
             let hot = process.cpu >= 50.;
             ops_row(&palette)
-                .gap(px(4.0))
+                .bg(palette.card)
+                .border_color(palette.border_hairline)
                 .child(
                     h_flex()
                         .w_full()
@@ -1728,60 +2124,51 @@ impl AppShell {
                         .items_center()
                         .gap(px(6.0))
                         .child(
-                            div()
+                            v_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .gap(px(SPACE_1))
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_size(palette.font_caption())
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(palette.text_primary)
+                                        .child(process.name.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .truncate()
+                                        .font_family(crate::actions::ui_mono_font())
+                                        .text_size(palette.font_micro())
+                                        .text_color(palette.text_muted)
+                                        .child(format!("{} · {}", process.pid, process.user)),
+                                ),
+                        )
+                        .child(
+                            v_flex()
                                 .flex_shrink_0()
-                                .px(px(5.))
-                                .py(px(1.))
-                                .rounded(palette.radius_badge())
-                                .bg(palette.bg_4)
-                                .text_size(palette.font_micro())
-                                .font_family(crate::actions::ui_mono_font())
-                                .text_color(palette.text_muted)
-                                .child(format!("{}", process.pid)),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .overflow_hidden()
-                                .whitespace_nowrap()
-                                .truncate()
-                                .text_size(palette.font_caption())
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(palette.text_primary)
-                                .child(process.name.clone()),
-                        )
-                        .when(hot, |row| {
-                            row.child(status_chip(
-                                tr(lang, "Hot", "高负载"),
-                                StatusChip::Warn,
-                                &palette,
-                            ))
-                        }),
-                )
-                .child(
-                    h_flex()
-                        .w_full()
-                        .min_w_0()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(6.0))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .overflow_hidden()
-                                .whitespace_nowrap()
-                                .truncate()
+                                .items_end()
+                                .gap(px(SPACE_1))
                                 .font_family(crate::actions::ui_mono_font())
                                 .text_size(palette.font_micro())
-                                .text_color(palette.text_secondary)
-                                .child(format!(
-                                    "CPU {:.1}% · {} MiB · {}",
-                                    process.cpu,
-                                    process.rss_kib / 1024,
-                                    process.user
-                                )),
+                                .child(
+                                    div()
+                                        .text_color(if hot {
+                                            palette.danger_fg
+                                        } else {
+                                            palette.text_primary
+                                        })
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .child(format!("{:.1}% CPU", process.cpu)),
+                                )
+                                .child(
+                                    div()
+                                        .text_color(palette.text_muted)
+                                        .child(format!("{} MiB", process.rss_kib / 1024)),
+                                ),
                         )
                         .child(
                             Button::new(("remote-process-detail", process.pid))
@@ -1795,6 +2182,21 @@ impl AppShell {
                         ),
                 )
         }));
+        if truncated {
+            list = list.child(
+                div()
+                    .w_full()
+                    .py(px(SPACE_2))
+                    .text_center()
+                    .text_size(palette.font_micro())
+                    .text_color(palette.text_muted)
+                    .child(tr(
+                        lang,
+                        "Showing 300 results. Search to find other processes.",
+                        "当前显示 300 项，可搜索其他进程。",
+                    )),
+            );
+        }
         list.into_any_element()
     }
 
@@ -2345,7 +2747,7 @@ impl AppShell {
         let palette = UiSemanticPalette::current(cx);
         let lang = self.lang();
         let (verb, dangerous, confirm_prompt) = match pending.kind {
-            ActionKind::Container(_, _, verb) => {
+            ActionKind::Container(_, _, verb) | ActionKind::ContainerGroup(_, _, verb) => {
                 let label = tr(lang, verb.label(), verb.label_zh());
                 let prompt = if tr(lang, "en", "zh") == "zh" {
                     format!("确认要对「{}」执行「{}」操作吗？", pending.title, label)
@@ -2539,8 +2941,10 @@ fn ops_row(palette: &UiSemanticPalette) -> Div {
 
 /// Map a container lifecycle state to a localized semantic chip label and tone.
 fn container_state(state: &str, lang: pipit_core::ResolvedLanguage) -> (&'static str, StatusChip) {
+    if is_running_container_state(state) {
+        return (tr(lang, "Running", "运行中"), StatusChip::Ok);
+    }
     match state.trim().to_ascii_lowercase().as_str() {
-        "running" | "up" => (tr(lang, "Running", "运行中"), StatusChip::Ok),
         "exited" | "stopped" | "created" => (tr(lang, "Stopped", "已停止"), StatusChip::Neutral),
         "restarting" | "starting" => (tr(lang, "Restarting", "重启中"), StatusChip::Warn),
         "paused" => (tr(lang, "Paused", "已暂停"), StatusChip::Warn),
@@ -2549,47 +2953,95 @@ fn container_state(state: &str, lang: pipit_core::ResolvedLanguage) -> (&'static
     }
 }
 
+fn is_running_container_state(state: &str) -> bool {
+    let state = state.trim().to_ascii_lowercase();
+    state == "running" || state == "up" || state.starts_with("up ")
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{AppShell, RightRailTool};
-    use gpui_kit::{AppContext, TestAppContext, WindowOptions};
+    use super::{AppShell, RightRailTool, is_running_container_state};
     use gpui_kit::test::TestWindowExt;
+    use gpui_kit::{AppContext, TestAppContext, WindowOptions};
     use parking_lot::RwLock;
     use pipit_core::{SessionRegistry, SettingsStore};
     use pipit_vault::VaultService;
     use std::sync::Arc;
+
+    #[test]
+    fn recognizes_docker_up_duration_as_running() {
+        assert!(is_running_container_state("running"));
+        assert!(is_running_container_state(" Up 3 hours (healthy) "));
+        assert!(!is_running_container_state("Exited (0) 2 minutes ago"));
+    }
+
+    #[test]
+    fn transfer_center_is_available_from_hosts_home() {
+        assert!(RightRailTool::Transfers.available_on_hosts());
+    }
 
     #[gpui_kit::test]
     fn switching_remote_tools_clears_the_filter_before_the_next_frame(cx: &mut TestAppContext) {
         cx.background_executor.allow_parking();
         cx.update(gpui_kit::init);
         let directory = tempfile::tempdir().unwrap();
-        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
         let (handle, shell) = cx.update(|cx| {
             gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-                cx.new(|cx| AppShell::new(
-                    Arc::new(SessionRegistry::new()),
-                    Arc::new(VaultService::open(&directory.path().join("vault.db")).unwrap()),
-                    Arc::new(SettingsStore::open(directory.path().join("settings.json"))),
-                    Arc::new(RwLock::new(crate::themes::ThemeRegistry::new())),
-                    runtime.handle().clone(), window, cx,
-                ))
-            }).unwrap()
+                cx.new(|cx| {
+                    AppShell::new(
+                        Arc::new(SessionRegistry::new()),
+                        Arc::new(VaultService::open(&directory.path().join("vault.db")).unwrap()),
+                        Arc::new(SettingsStore::open(directory.path().join("settings.json"))),
+                        Arc::new(RwLock::new(crate::themes::ThemeRegistry::new())),
+                        runtime.handle().clone(),
+                        window,
+                        cx,
+                    )
+                })
+            })
+            .unwrap()
         });
         cx.update_window(handle, |_, window, cx| {
             shell.update(cx, |shell, cx| {
-                shell.remote_views.filter.update(cx, |input, cx| input.set_value("nginx", window, cx));
+                shell
+                    .remote_views
+                    .filter
+                    .update(cx, |input, cx| input.set_value("nginx", window, cx));
                 shell.toggle_right_tool(Some(RightRailTool::Containers), cx);
             });
             window.render_frame(cx);
-            assert!(shell.read(cx).remote_views.filter.read(cx).value().is_empty());
+            assert!(
+                shell
+                    .read(cx)
+                    .remote_views
+                    .filter
+                    .read(cx)
+                    .value()
+                    .is_empty()
+            );
             shell.update(cx, |shell, cx| {
-                shell.remote_views.filter.update(cx, |input, cx| input.set_value("redis", window, cx));
+                shell
+                    .remote_views
+                    .filter
+                    .update(cx, |input, cx| input.set_value("redis", window, cx));
                 shell.toggle_right_tool(Some(RightRailTool::Processes), cx);
             });
             window.render_frame(cx);
-            assert!(shell.read(cx).remote_views.filter.read(cx).value().is_empty());
+            assert!(
+                shell
+                    .read(cx)
+                    .remote_views
+                    .filter
+                    .read(cx)
+                    .value()
+                    .is_empty()
+            );
             window.remove_window();
-        }).unwrap();
+        })
+        .unwrap();
     }
 }

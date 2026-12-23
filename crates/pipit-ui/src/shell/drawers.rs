@@ -5,7 +5,6 @@ use std::time::Duration;
 use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::base::Disableable;
 use gpui_kit::component::button::ButtonVariants;
-use pipit_ui_controls::Button;
 use gpui_kit::component::{Icon, IconName, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -13,18 +12,25 @@ use pipit_core::{
     SessionId, SessionKind, TunnelDirection, TunnelRule, VaultRecordMeta, VaultStatus,
 };
 use pipit_terminal::TerminalSession;
-use pipit_transport::{MonitorStatus, SftpEntry, SftpService, SshConnectionHandle, TunnelManager};
+use pipit_transport::{
+    MonitorStatus, RemoteFileOperation, SftpEntry, SftpService, SshConnectionHandle,
+    TransferOperation, TransferState, TunnelManager,
+};
+use pipit_ui_controls::Button;
 use uuid::Uuid;
 
+use super::file_transfers::{TransferFilter, transfer_matches_query};
 use super::sftp_browser::SftpBrowser;
-use super::{ActiveContextMenu, ActiveWorkspaceView, AppShell, DragPreview, ShellAsyncMessage};
+use super::{
+    ActiveContextMenu, ActiveModal, ActiveWorkspaceView, AppShell, DragPreview, ShellAsyncMessage,
+};
 use crate::design_tokens::{
     RIGHT_INSPECTOR_DEFAULT_WIDTH_PX, RIGHT_UTILITY_RAIL_WIDTH_PX, SPACE_1, SPACE_2, SPACE_3,
 };
 use crate::i18n::tr;
 use crate::ui_kit::{
-    ConfirmAction, ConfirmTone, ProgressTone, StatusChip, progress_bar, small_input, small_switch,
-    status_chip, surface_card,
+    ConfirmAction, ConfirmTone, ProgressTone, StatusChip, progress_bar, segmented_option,
+    segmented_shell, small_input, small_switch, status_chip, surface_card,
 };
 use crate::ui_theme::UiSemanticPalette;
 
@@ -47,11 +53,23 @@ pub(crate) enum RightRailTool {
     Notes,
     Snippets,
     Credentials,
+    Transfers,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum TunnelFormMode {
+    #[default]
+    Local,
+    Remote,
+    Dynamic,
 }
 
 impl RightRailTool {
     pub(super) fn available_on_hosts(self) -> bool {
-        matches!(self, Self::Sessions | Self::Snippets | Self::Credentials)
+        matches!(
+            self,
+            Self::Sessions | Self::Snippets | Self::Credentials | Self::Transfers
+        )
     }
 
     pub fn id_key(self) -> &'static str {
@@ -68,6 +86,7 @@ impl RightRailTool {
             Self::Notes => "notes",
             Self::Snippets => "snippets",
             Self::Credentials => "credentials",
+            Self::Transfers => "transfers",
         }
     }
 
@@ -85,6 +104,7 @@ impl RightRailTool {
             Self::Notes => tr(lang, "Notes", "笔记"),
             Self::Snippets => tr(lang, "Snippets", "快捷片段"),
             Self::Credentials => tr(lang, "Credentials", "凭据"),
+            Self::Transfers => tr(lang, "Transfers", "传输记录"),
         }
     }
 
@@ -102,6 +122,7 @@ impl RightRailTool {
             Self::Notes => LucideIcon::FileText,
             Self::Snippets => LucideIcon::Code,
             Self::Credentials => LucideIcon::KeyRound,
+            Self::Transfers => LucideIcon::Download,
         }
     }
 
@@ -706,11 +727,14 @@ impl AppShell {
         let lang = self.lang();
         let width = self.settings.clamped_sftp_width();
         let is_resizing = self.sftp_resizing.is_some();
-        let protocol = self.contextual_session()
+        let protocol = self
+            .contextual_session()
             .map(|id| self.sftp_drawer_session(id))
             .and_then(|id| self.session_drawers.get(&id))
             .and_then(|state| state.sftp.as_ref())
-            .map_or(tr(lang, "Auto", "自动"), |service| service.protocol_label());
+            .map_or(tr(lang, "Auto", "自动"), |service| {
+                service.protocol_label()
+            });
 
         v_flex()
             .id("left-sftp-panel")
@@ -884,6 +908,7 @@ impl AppShell {
             RightRailTool::Processes => self.render_processes_drawer(cx),
             RightRailTool::Snippets => self.render_snippets_sidebar(cx).into_any_element(),
             RightRailTool::Credentials => self.render_credentials_sidebar(cx).into_any_element(),
+            RightRailTool::Transfers => self.render_transfer_center(cx),
         };
 
         let width = self.clamped_right_inspector_width();
@@ -892,6 +917,7 @@ impl AppShell {
             tool,
             RightRailTool::Assistant
                 | RightRailTool::CommandJobs
+                | RightRailTool::Transfers
                 | RightRailTool::Containers
                 | RightRailTool::Processes
         );
@@ -905,19 +931,7 @@ impl AppShell {
                 .overflow_hidden()
                 .p(px(SPACE_2))
                 .text_color(palette.text_primary)
-                .child(
-                    v_flex()
-                        .flex_1()
-                        .min_h_0()
-                        .min_w_0()
-                        .w_full()
-                        .overflow_hidden()
-                        .rounded(palette.radius_card())
-                        .bg(palette.card)
-                        .border_1()
-                        .border_color(palette.border_hairline)
-                        .child(body),
-                )
+                .child(body)
                 .into_any_element()
         } else {
             div()
@@ -931,11 +945,16 @@ impl AppShell {
                 .p(px(SPACE_2))
                 .text_color(palette.text_primary)
                 .child(
-                    surface_card(&palette)
-                        .w_full()
-                        .min_w_0()
-                        .p(px(SPACE_2))
-                        .child(body),
+                    if matches!(tool, RightRailTool::Monitor | RightRailTool::Tunnels) {
+                        body
+                    } else {
+                        surface_card(&palette)
+                            .w_full()
+                            .min_w_0()
+                            .p(px(SPACE_2))
+                            .child(body)
+                            .into_any_element()
+                    },
                 )
                 .test_support()
                 .into_any_element()
@@ -1092,6 +1111,16 @@ impl AppShell {
                 .and_then(|sid| self.session_drawers.get(&sid))
                 .is_some_and(|st| st.tunnel_manager.running_count() > 0)
                 .then_some(palette.success_dot),
+            RightRailTool::Transfers => {
+                let jobs = self.transfer_manager.list();
+                if jobs.iter().any(|job| job.state.is_active()) {
+                    Some(palette.info_dot)
+                } else {
+                    jobs.iter()
+                        .any(|job| TransferFilter::Attention.matches(&job.state))
+                        .then_some(palette.warning_dot)
+                }
+            }
             _ => None,
         }
     }
@@ -1191,7 +1220,8 @@ impl AppShell {
                                 this.restore_workspace_focus(window, cx);
                             }
                         }))
-                        .child(Icon::new(tool.icon()).xsmall()),
+                        .child(Icon::new(tool.icon()).xsmall())
+                        .test_support(),
                 )
                 .when_some(badge, |el, dot_color| {
                     el.child(
@@ -1229,6 +1259,7 @@ impl AppShell {
             .gap(px(SPACE_1))
             .items_center()
             .children(session_tools.into_iter().map(|t| rail_btn(t, cx)))
+            .child(rail_btn(RightRailTool::Transfers, cx))
             .test_support()
     }
 
@@ -1482,11 +1513,7 @@ impl AppShell {
                 div()
                     .text_size(palette.font_caption())
                     .text_color(muted)
-                    .child(tr(
-                        lang,
-                        "Loading remote directory…",
-                        "正在加载远程目录…",
-                    )),
+                    .child(tr(lang, "Loading remote directory…", "正在加载远程目录…")),
             );
         } else if let Some(ref err) = st.sftp_error {
             list = list.child(
@@ -1778,7 +1805,594 @@ impl AppShell {
     }
 
     // -----------------------------------------------------------------------
-    // Remote Host Monitor Drawer
+    fn render_transfer_center(&self, cx: &mut Context<Self>) -> AnyElement {
+        let palette = UiSemanticPalette::current(cx);
+        let lang = self.lang();
+        let jobs = self.transfer_manager.list();
+        let active_count = jobs.iter().filter(|job| job.state.is_active()).count();
+        let completed_count = jobs.iter().filter(|job| job.state.is_complete()).count();
+        let attention_count = jobs
+            .iter()
+            .filter(|job| {
+                matches!(
+                    &job.state,
+                    TransferState::Conflict
+                        | TransferState::Interrupted
+                        | TransferState::Paused
+                        | TransferState::Failed(_)
+                )
+            })
+            .count();
+        let has_completed = completed_count > 0;
+        let history_error = self.transfer_manager.history_error();
+        let bytes_per_second: u64 = jobs
+            .iter()
+            .filter(|job| job.state.is_active())
+            .map(|job| job.bytes_per_second)
+            .sum();
+        let query = self
+            .transfer_center
+            .search
+            .read(cx)
+            .value()
+            .trim()
+            .to_lowercase();
+        let mut visible_jobs: Vec<_> = jobs
+            .iter()
+            .filter(|job| {
+                self.transfer_center.filter.matches(&job.state)
+                    && transfer_matches_query(job, &query)
+            })
+            .collect();
+        visible_jobs.sort_by_key(|job| !job.state.is_active());
+        let visible_limit = self.transfer_center.visible_limit;
+        let remaining_count = visible_jobs.len().saturating_sub(visible_limit);
+
+        let summary = v_flex()
+            .w_full()
+            .min_w_0()
+            .flex_shrink_0()
+            .gap(px(SPACE_2))
+            .child(
+                h_flex()
+                    .w_full()
+                    .min_w_0()
+                    .items_center()
+                    .gap(px(SPACE_1))
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap(px(2.0))
+                            .child(
+                                div()
+                                    .font_family(crate::actions::ui_mono_font())
+                                    .text_size(palette.font_px(22.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(palette.text_primary)
+                                    .child(format!("{}/s", format_bytes(bytes_per_second))),
+                            )
+                            .child(
+                                div()
+                                    .text_size(palette.font_micro())
+                                    .text_color(palette.text_muted)
+                                    .child(format!(
+                                        "{} {}",
+                                        active_count,
+                                        tr(lang, "active transfers", "项传输进行中")
+                                    )),
+                            ),
+                    )
+                    .child(
+                        Button::new("transfer-clear-completed")
+                            .ghost()
+                            .xsmall()
+                            .disabled(!has_completed)
+                            .label(tr(lang, "Clear completed", "清除已完成"))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.transfer_manager.clear_completed();
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .child(
+                small_input(&self.transfer_center.search)
+                    .prefix(Icon::new(IconName::Search).xsmall())
+                    .cleanable(true),
+            )
+            .child(
+                segmented_shell(&palette).w_full().children(
+                    [
+                        (TransferFilter::All, jobs.len(), tr(lang, "All", "全部")),
+                        (
+                            TransferFilter::Active,
+                            active_count,
+                            tr(lang, "Active", "进行中"),
+                        ),
+                        (
+                            TransferFilter::Attention,
+                            attention_count,
+                            tr(lang, "Issues", "待处理"),
+                        ),
+                        (
+                            TransferFilter::History,
+                            jobs.len().saturating_sub(active_count),
+                            tr(lang, "History", "历史"),
+                        ),
+                    ]
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, (filter, count, label))| {
+                        segmented_option(
+                            SharedString::from(format!("transfer-filter-{index}")),
+                            label,
+                            self.transfer_center.filter == filter,
+                            &palette,
+                        )
+                        .flex_1()
+                        .px(px(4.0))
+                        .aria_label(format!("{label} {count}"))
+                        .test_support()
+                        .justify_center()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.transfer_center.filter = filter;
+                            this.transfer_center.visible_limit = 100;
+                            cx.notify();
+                        }))
+                    }),
+                ),
+            );
+
+        let mut list = v_flex().w_full().min_w_0().gap(px(SPACE_1));
+        if visible_jobs.is_empty() {
+            list = list.child(
+                v_flex()
+                    .w_full()
+                    .items_center()
+                    .justify_center()
+                    .py(px(28.0))
+                    .gap(px(SPACE_1))
+                    .child(
+                        Icon::new(IconName::ArrowDown)
+                            .size(px(20.0))
+                            .text_color(palette.text_faint),
+                    )
+                    .child(
+                        div()
+                            .text_size(palette.font_caption())
+                            .text_color(palette.text_muted)
+                            .child(if jobs.is_empty() { tr(
+                                lang,
+                                "Transfers started from SFTP or terminal sessions will appear here.",
+                                "从 SFTP 或终端会话发起的传输会显示在这里。",
+                            ) } else { tr(lang, "No matching transfers.", "没有匹配的传输记录。") }),
+                    ),
+            );
+        } else {
+            for job in visible_jobs.into_iter().take(visible_limit) {
+                let id = job.id;
+                let is_active = job.state.is_active();
+                let upload = job.operation.is_upload();
+                let direction_icon = if job.operation.is_file_operation() {
+                    IconName::FileText
+                } else if upload {
+                    IconName::ArrowUp
+                } else {
+                    IconName::ArrowDown
+                };
+                let direction_label = if job.operation.is_file_operation() {
+                    tr(lang, "Remote operation", "远程操作")
+                } else if upload {
+                    tr(lang, "Upload", "上传")
+                } else {
+                    tr(lang, "Download", "下载")
+                };
+                let filename = job.operation.filename();
+                let route = match &job.operation {
+                    TransferOperation::Upload { local, remote }
+                    | TransferOperation::UploadDirectory { local, remote } => {
+                        format!("{} → {remote}", local.display())
+                    }
+                    TransferOperation::Download { remote, local, .. }
+                    | TransferOperation::DownloadDirectory { remote, local } => {
+                        format!("↓ {remote} → {}", local.display())
+                    }
+                    TransferOperation::Stream { label, .. } => label.clone(),
+                    TransferOperation::File(action) => match action {
+                        RemoteFileOperation::CreateFile(path) => {
+                            format!("{} · {path}", tr(lang, "Create file", "新建文件"))
+                        }
+                        RemoteFileOperation::Mkdir(path) => {
+                            format!("{} · {path}", tr(lang, "Create folder", "新建文件夹"))
+                        }
+                        RemoteFileOperation::Rename { from, to } => {
+                            format!("{from} → {to}")
+                        }
+                        RemoteFileOperation::Permissions { path, mode } => {
+                            format!("{} · {path} · {mode:o}", tr(lang, "Permissions", "权限"))
+                        }
+                        RemoteFileOperation::Delete { path, .. } => {
+                            format!("{} · {path}", tr(lang, "Delete", "删除"))
+                        }
+                    },
+                };
+                let copy_route = route.clone();
+                let local_path = match &job.operation {
+                    TransferOperation::Download { local, .. }
+                    | TransferOperation::DownloadDirectory { local, .. }
+                        if job.state.is_complete() =>
+                    {
+                        Some(local.clone())
+                    }
+                    TransferOperation::Upload { local, .. }
+                    | TransferOperation::UploadDirectory { local, .. } => Some(local.clone()),
+                    _ => None,
+                };
+                let (state_label, state_tone, state_detail) = match &job.state {
+                    TransferState::Queued => (
+                        tr(lang, "Queued", "排队中"),
+                        StatusChip::Neutral,
+                        tr(
+                            lang,
+                            "Waiting for an available transfer slot.",
+                            "等待可用传输槽位。",
+                        )
+                        .to_owned(),
+                    ),
+                    TransferState::Running => (
+                        tr(lang, "In progress", "进行中"),
+                        StatusChip::Warn,
+                        String::new(),
+                    ),
+                    TransferState::Conflict => (
+                        tr(lang, "Conflict", "文件冲突"),
+                        StatusChip::Error,
+                        tr(lang, "Destination already exists.", "目标文件已存在。").to_owned(),
+                    ),
+                    TransferState::Completed { warning, .. } => (
+                        tr(lang, "Completed", "已完成"),
+                        if warning.is_some() {
+                            StatusChip::Warn
+                        } else {
+                            StatusChip::Ok
+                        },
+                        warning.clone().unwrap_or_default(),
+                    ),
+                    TransferState::Skipped => (
+                        tr(lang, "Skipped", "已跳过"),
+                        StatusChip::Neutral,
+                        tr(lang, "Skipped by conflict policy.", "根据冲突策略跳过。").to_owned(),
+                    ),
+                    TransferState::Paused => (
+                        tr(lang, "Paused", "已暂停"),
+                        StatusChip::Warn,
+                        tr(lang, "The transfer is paused.", "传输已暂停。").to_owned(),
+                    ),
+                    TransferState::Cancelled => (
+                        tr(lang, "Cancelled", "已取消"),
+                        StatusChip::Neutral,
+                        String::new(),
+                    ),
+                    TransferState::Interrupted => (
+                        tr(lang, "Interrupted", "已中断"),
+                        StatusChip::Error,
+                        tr(
+                            lang,
+                            "The previous session ended before completion.",
+                            "上次会话在传输完成前结束。",
+                        )
+                        .to_owned(),
+                    ),
+                    TransferState::Failed(error) => {
+                        (tr(lang, "Failed", "失败"), StatusChip::Error, error.clone())
+                    }
+                };
+                let target = format!("{} · {}", job.target.title, job.target.destination.address);
+                let can_retry = !is_active
+                    && !job.state.is_complete()
+                    && !job.operation.is_stream()
+                    && !job.operation.is_file_operation();
+                let is_conflict = job.state == TransferState::Conflict;
+                let can_resume = job.can_resume();
+                let retry_target = job.target.clone();
+                let conflict_job = job.clone();
+                let percent = if job.bytes_total > 0 {
+                    (job.bytes_done as f32 / job.bytes_total as f32).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                let mut card = surface_card(&palette)
+                    .w_full()
+                    .min_w_0()
+                    .p(px(SPACE_2))
+                    .gap(px(SPACE_1))
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .min_w_0()
+                            .items_center()
+                            .gap(px(SPACE_1))
+                            .child(Icon::new(direction_icon).xsmall().text_color(
+                                if job.operation.is_file_operation() {
+                                    palette.text_muted
+                                } else if upload {
+                                    palette.info_dot
+                                } else {
+                                    palette.success_dot
+                                },
+                            ))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .truncate()
+                                    .text_size(palette.font_caption())
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(palette.text_primary)
+                                    .child(filename),
+                            )
+                            .child(status_chip(state_label, state_tone, &palette)),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .truncate()
+                            .font_family(crate::actions::ui_mono_font())
+                            .text_size(palette.font_micro())
+                            .text_color(palette.text_muted)
+                            .child(if job.operation.is_file_operation() {
+                                route
+                            } else {
+                                format!("{direction_label} · {route}")
+                            }),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .truncate()
+                            .text_size(palette.font_micro())
+                            .text_color(palette.text_secondary)
+                            .child(target),
+                    );
+                if job.bytes_total > 0 && (is_active || can_retry || is_conflict) {
+                    card = card.child(progress_bar(percent, ProgressTone::Default, &palette));
+                }
+                let transfer_stats = if !is_active {
+                    format_bytes(job.bytes_done)
+                } else if job.bytes_total > 0 {
+                    format!(
+                        "{:.0}% · {} / {} · {}/s",
+                        percent * 100.0,
+                        format_bytes(job.bytes_done),
+                        format_bytes(job.bytes_total),
+                        format_bytes(job.bytes_per_second)
+                    )
+                } else {
+                    format!(
+                        "{} · {}/s",
+                        format_bytes(job.bytes_done),
+                        format_bytes(job.bytes_per_second)
+                    )
+                };
+                if is_active
+                    || job.bytes_done > 0
+                    || can_retry
+                    || is_conflict
+                    || local_path.is_some()
+                {
+                    card = card.child(
+                        h_flex()
+                            .w_full()
+                            .min_w_0()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(SPACE_1))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .font_family(crate::actions::ui_mono_font())
+                                    .text_size(palette.font_micro())
+                                    .text_color(palette.text_secondary)
+                                    .child(transfer_stats),
+                            )
+                            .child(Button::new(SharedString::from(format!("transfer-copy-path-{id}")))
+                                .ghost()
+                                .xsmall()
+                                .icon(IconName::Copy)
+                                .tooltip(tr(lang, "Copy paths", "复制传输路径"))
+                                .on_click(cx.listener(move |_, _, _, cx| {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(copy_route.clone()));
+                                })))
+                            .when_some(local_path, |row, path| {
+                                row.child(Button::new(SharedString::from(format!("transfer-show-file-{id}")))
+                                    .ghost()
+                                    .xsmall()
+                                    .icon(IconName::FolderOpen)
+                                    .tooltip(tr(lang, "Show in folder", "在文件夹中显示"))
+                                    .on_click(cx.listener(move |_, _, _, cx| {
+                                        cx.reveal_path(&path);
+                                    })))
+                            })
+                            .when(is_active && !(job.operation.is_file_operation() && job.state == TransferState::Running), |row| {
+                                row.child(
+                                    Button::new(SharedString::from(format!("transfer-cancel-{id}")))
+                                        .ghost()
+                                        .xsmall()
+                                        .label(tr(lang, "Cancel", "取消"))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.transfer_manager.cancel(id);
+                                            cx.notify();
+                                        })),
+                                )
+                            })
+                            .when(can_retry || is_conflict, |row| {
+                                row.child(
+                                    Button::new(SharedString::from(format!("transfer-retry-{id}")))
+                                        .ghost()
+                                        .xsmall()
+                                        .label(if is_conflict {
+                                            tr(lang, "Resolve", "处理冲突")
+                                        } else if can_resume {
+                                            tr(lang, "Resume", "继续")
+                                        } else {
+                                            tr(lang, "Retry", "重试")
+                                        })
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            if is_conflict {
+                                                this.active_modal = Some(ActiveModal::FileConflict {
+                                                    job: Box::new(conflict_job.clone()),
+                                                    all: false,
+                                                });
+                                                window.focus(&this.focus_handle, cx);
+                                                cx.notify();
+                                                return;
+                                            }
+                                            let Some((target, connection)) = this
+                                                .transfer_connection_for_target(&retry_target)
+                                            else {
+                                                this.toast_message = Some(
+                                                    tr(
+                                                        this.lang(),
+                                                        "Open a matching SSH session to continue this transfer.",
+                                                        "请打开对应的 SSH 会话后继续此传输。",
+                                                    )
+                                                    .into(),
+                                                );
+                                                cx.notify();
+                                                return;
+                                            };
+                                            if !this.transfer_manager.restart(
+                                                id,
+                                                &target,
+                                                connection,
+                                                None,
+                                                false,
+                                            ) {
+                                                this.toast_message = Some(
+                                                    tr(
+                                                        this.lang(),
+                                                        "Could not restart transfer.",
+                                                        "无法重新开始传输。",
+                                                    )
+                                                    .into(),
+                                                );
+                                            }
+                                            cx.notify();
+                                        })),
+                                )
+                            }),
+                    );
+                }
+                if !state_detail.is_empty() {
+                    card = card.child(
+                        div()
+                            .w_full()
+                            .min_w_0()
+                            .text_size(palette.font_micro())
+                            .text_color(if matches!(state_tone, StatusChip::Error) {
+                                palette.danger_fg
+                            } else {
+                                palette.text_muted
+                            })
+                            .child(state_detail),
+                    );
+                }
+                list = list.child(card);
+            }
+            if remaining_count > 0 {
+                list = list.child(
+                    Button::new("transfer-load-older")
+                        .outline()
+                        .small()
+                        .w_full()
+                        .label(format!(
+                            "{} · {remaining_count}",
+                            tr(lang, "Load older transfers", "加载更早的记录")
+                        ))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.transfer_center.visible_limit =
+                                this.transfer_center.visible_limit.saturating_add(100);
+                            cx.notify();
+                        })),
+                );
+            }
+        }
+
+        let mut content = v_flex()
+            .size_full()
+            .min_h_0()
+            .min_w_0()
+            .p(px(SPACE_2))
+            .gap(px(SPACE_2))
+            .child(summary);
+        if let Some(error) = history_error {
+            content = content.child(
+                surface_card(&palette)
+                    .w_full()
+                    .min_w_0()
+                    .gap(px(SPACE_1))
+                    .p(px(SPACE_2))
+                    .border_color(palette.danger_fg.opacity(0.5))
+                    .bg(palette.danger_bg)
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .min_w_0()
+                            .items_center()
+                            .gap(px(SPACE_1))
+                            .child(
+                                Icon::new(IconName::TriangleAlert)
+                                    .xsmall()
+                                    .text_color(palette.danger_fg),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_size(palette.font_caption())
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(palette.danger_fg)
+                                    .child(tr(
+                                        lang,
+                                        "Transfer history unavailable",
+                                        "传输历史不可用",
+                                    )),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .min_w_0()
+                            .text_size(palette.font_micro())
+                            .text_color(palette.danger_fg)
+                            .child(error),
+                    ),
+            );
+        }
+        content
+            .child(
+                div()
+                    .id("transfer-center-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .overflow_y_scroll()
+                    .overflow_x_hidden()
+                    .child(list)
+                    .test_support(),
+            )
+            .into_any_element()
+    }
+
     // -----------------------------------------------------------------------
     fn render_monitor_drawer(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = UiSemanticPalette::current(cx);
@@ -1811,13 +2425,29 @@ impl AppShell {
                     )),
             );
         };
-
         let (status_label, status_tone) = match &mon.status {
             MonitorStatus::Unsupported => (tr(lang, "Unsupported", "不支持"), StatusChip::Neutral),
             MonitorStatus::Error(_) => (tr(lang, "Error", "错误"), StatusChip::Error),
+            MonitorStatus::Idle => (tr(lang, "Paused", "已暂停"), StatusChip::Neutral),
             _ if mon.samples.is_empty() => (tr(lang, "Waiting", "采样中"), StatusChip::Neutral),
+            _ if mon.last_sample.is_some_and(|sample| {
+                sample.elapsed()
+                    > self.settings.remote_monitoring.metrics_interval() * 3
+                        + Duration::from_secs(5)
+            }) =>
+            {
+                (tr(lang, "Delayed", "更新延迟"), StatusChip::Warn)
+            }
             _ => (tr(lang, "Live", "实时"), StatusChip::Ok),
         };
+        let freshness = mon.last_sample.map(|sampled| {
+            let seconds = sampled.elapsed().as_secs();
+            if seconds < 2 {
+                tr(lang, "Updated just now", "刚刚更新").to_owned()
+            } else {
+                format!("{} {seconds}s", tr(lang, "Updated", "更新于"))
+            }
+        });
 
         let status_bar = h_flex()
             .w_full()
@@ -1826,6 +2456,17 @@ impl AppShell {
             .justify_between()
             .gap(px(SPACE_1))
             .child(status_chip(status_label, status_tone, &palette))
+            .when_some(freshness, |row, label| {
+                row.child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(palette.font_micro())
+                        .text_color(muted)
+                        .child(label),
+                )
+            })
             .child(
                 Button::new("monitor-refresh-btn")
                     .ghost()
@@ -1866,7 +2507,20 @@ impl AppShell {
             _ => {
                 let samples = &mon.samples;
                 let latest = samples.last();
-                let (cpu, mem_used, mem_total, disk, load, rx, tx) = match latest {
+                let (
+                    cpu,
+                    mem_used,
+                    mem_total,
+                    disk,
+                    load,
+                    rx,
+                    tx,
+                    cpu_available,
+                    memory_available,
+                    disk_available,
+                    load_available,
+                    network_available,
+                ) = match latest {
                     Some(m) => (
                         m.cpu_percent,
                         m.mem_used_mib,
@@ -1875,68 +2529,71 @@ impl AppShell {
                         m.load_1m,
                         m.net_rx_bytes_per_sec,
                         m.net_tx_bytes_per_sec,
+                        m.available.cpu,
+                        m.available.memory,
+                        m.available.disk,
+                        m.available.load,
+                        m.available.network,
                     ),
-                    None => (0.0, 0, 0, 0.0, 0.0, 0, 0),
+                    None => (0.0, 0, 0, 0.0, 0.0, 0, 0, false, false, false, false, false),
                 };
-                let mem_pct = if mem_total > 0 {
+                let mem_pct = if memory_available && mem_total > 0 {
                     (mem_used as f32 / mem_total as f32 * 100.0).clamp(0.0, 100.0)
                 } else {
                     0.0
                 };
 
-                // Unified recessed sub-card style for all 4 telemetry blocks (no nested shadows).
                 let sub_card = || {
                     v_flex()
-                        .w_full()
                         .min_w_0()
                         .overflow_hidden()
-                        .p(px(SPACE_2))
-                        .rounded(palette.radius_control())
-                        .bg(palette.bg_2)
+                        .p(px(12.0))
+                        .rounded(palette.radius_card())
+                        .bg(palette.card)
                         .border_1()
                         .border_color(palette.border_hairline)
                 };
-                let gauge = |label: &str, value_str: String, pct: f32| {
-                    let tone = if pct >= 90.0 {
-                        ProgressTone::Error
-                    } else {
-                        ProgressTone::Default
-                    };
-                    sub_card()
-                        .gap(px(SPACE_1))
+                let gauge = |label: &str, value_str: String, pct: Option<f32>| {
+                    let mut card = sub_card()
+                        .flex_1()
+                        .gap(px(SPACE_2))
                         .child(
-                            h_flex()
-                                .w_full()
+                            div()
                                 .min_w_0()
-                                .gap(px(SPACE_2))
-                                .justify_between()
-                                .items_center()
-                                .child(
-                                    div()
-                                        .min_w_0()
-                                        .overflow_hidden()
-                                        .whitespace_nowrap()
-                                        .truncate()
-                                        .text_size(palette.font_caption())
-                                        .text_color(palette.text_secondary)
-                                        .child(label.to_string()),
-                                )
-                                .child(
-                                    div()
-                                        .flex_shrink_0()
-                                        .whitespace_nowrap()
-                                        .font_family(crate::actions::ui_mono_font())
-                                        .text_size(palette.font_caption())
-                                        .text_color(palette.text_primary)
-                                        .child(value_str),
-                                ),
+                                .truncate()
+                                .text_size(palette.font_micro())
+                                .text_color(palette.text_secondary)
+                                .child(label.to_string()),
                         )
-                        .child(progress_bar(pct / 100.0, tone, &palette))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .font_family(crate::actions::ui_mono_font())
+                                .text_size(palette.font_px(26.0))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(palette.text_primary)
+                                .child(value_str),
+                        );
+                    if let Some(pct) = pct {
+                        let tone = if pct >= 90.0 {
+                            ProgressTone::Error
+                        } else {
+                            ProgressTone::Default
+                        };
+                        card = card.child(progress_bar(pct / 100.0, tone, &palette));
+                    }
+                    card
                 };
 
-                let sparkline: AnyElement = if samples.is_empty() {
+                let cpu_samples: Vec<_> = samples
+                    .iter()
+                    .filter(|sample| sample.available.cpu)
+                    .collect();
+                let cpu_sample_count = cpu_samples.len().min(60);
+                let sparkline: AnyElement = if cpu_samples.is_empty() {
                     h_flex()
-                        .h(px(38.0))
+                        .h(px(64.0))
                         .w_full()
                         .items_center()
                         .justify_center()
@@ -1955,23 +2612,27 @@ impl AppShell {
                         .into_any_element()
                 } else {
                     h_flex()
-                        .h(px(38.0))
+                        .h(px(64.0))
                         .w_full()
                         .overflow_hidden()
                         .items_end()
                         .gap(px(2.0))
                         .p(px(SPACE_1))
-                        .rounded(palette.radius_control())
-                        .bg(palette.bg_2)
-                        .border_1()
-                        .border_color(palette.border_hairline)
-                        .children(samples.iter().rev().take(30).rev().map(|s| {
-                            let h = (s.cpu_percent / 100.0).clamp(0.08, 1.0);
+                        .children(
+                            (cpu_sample_count..60)
+                                .map(|_| div().flex_1().h(px(1.0)).bg(palette.border_hairline)),
+                        )
+                        .children(cpu_samples.into_iter().rev().take(60).rev().map(|s| {
+                            let h = (s.cpu_percent / 100.0).clamp(0.01, 1.0);
                             div()
                                 .flex_1()
                                 .h(relative(h))
                                 .rounded(palette.radius_indicator())
-                                .bg(palette.info_dot)
+                                .bg(if s.cpu_percent >= 90.0 {
+                                    palette.danger_dot
+                                } else {
+                                    palette.info_dot
+                                })
                         }))
                         .into_any_element()
                 };
@@ -1980,56 +2641,150 @@ impl AppShell {
                     .w_full()
                     .min_w_0()
                     .gap(px(SPACE_2))
-                    .child(gauge(
-                        &format!("CPU · {}", tr(lang, "load", "负载")),
-                        format!("{cpu:.1}% · {load:.2}"),
-                        cpu,
-                    ))
-                    .child(sparkline)
-                    .child(self.render_accelerators(&mon.accelerators, cx))
-                    .child(gauge(
-                        tr(lang, "Memory", "内存"),
-                        format!("{mem_used} / {mem_total} MiB · {mem_pct:.0}%"),
-                        mem_pct,
-                    ))
-                    .child(gauge(
-                        tr(lang, "Root Disk (/)", "根磁盘 (/)"),
-                        format!("{disk:.0}%"),
-                        disk,
-                    ))
                     .child(
-                        sub_card().child(
+                        gauge(
+                            "CPU",
+                            if cpu_available {
+                                format!("{cpu:.1}%")
+                            } else {
+                                "—".to_owned()
+                            },
+                            cpu_available.then_some(cpu),
+                        )
+                        .w_full()
+                        .flex_shrink_0()
+                        .child(sparkline)
+                        .child(
                             h_flex()
                                 .w_full()
                                 .min_w_0()
-                                .gap(px(SPACE_2))
                                 .justify_between()
-                                .items_center()
+                                .gap(px(SPACE_1))
                                 .child(
                                     div()
-                                        .flex_shrink_0()
-                                        .whitespace_nowrap()
-                                        .text_size(palette.font_caption())
-                                        .text_color(palette.text_secondary)
-                                        .child(tr(lang, "Network", "网络")),
+                                        .text_size(palette.font_micro())
+                                        .text_color(muted)
+                                        .child(if load_available {
+                                            format!(
+                                                "{} {load:.2}",
+                                                tr(lang, "Load 1m", "1 分钟负载")
+                                            )
+                                        } else {
+                                            tr(lang, "Load unavailable", "负载不可用").to_owned()
+                                        }),
                                 )
                                 .child(
                                     div()
-                                        .min_w_0()
-                                        .overflow_hidden()
-                                        .whitespace_nowrap()
-                                        .truncate()
-                                        .font_family(crate::actions::ui_mono_font())
-                                        .text_size(palette.font_caption())
-                                        .text_color(fg)
+                                        .text_size(palette.font_micro())
+                                        .text_color(muted)
                                         .child(format!(
-                                            "↑ {}/s ↓ {}/s",
-                                            format_bytes(tx),
-                                            format_bytes(rx)
+                                            "{} {}",
+                                            cpu_sample_count,
+                                            tr(lang, "samples", "次采样")
                                         )),
                                 ),
                         ),
                     )
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .min_w_0()
+                            .gap(px(SPACE_2))
+                            .child(
+                                gauge(
+                                    tr(lang, "Memory", "内存"),
+                                    if memory_available {
+                                        format!("{mem_pct:.0}%")
+                                    } else {
+                                        "—".to_owned()
+                                    },
+                                    memory_available.then_some(mem_pct),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(palette.font_micro())
+                                        .text_color(muted)
+                                        .child(if memory_available {
+                                            format!("{mem_used} / {mem_total} MiB")
+                                        } else {
+                                            tr(lang, "Unavailable", "不可用").to_owned()
+                                        }),
+                                ),
+                            )
+                            .child(
+                                gauge(
+                                    tr(lang, "Root Disk (/)", "根磁盘 (/)"),
+                                    if disk_available {
+                                        format!("{disk:.0}%")
+                                    } else {
+                                        "—".to_owned()
+                                    },
+                                    disk_available.then_some(disk),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(palette.font_micro())
+                                        .text_color(muted)
+                                        .child(tr(lang, "Space used", "已用空间")),
+                                ),
+                            ),
+                    )
+                    .child(
+                        sub_card()
+                            .w_full()
+                            .gap(px(SPACE_2))
+                            .child(
+                                h_flex()
+                                    .w_full()
+                                    .min_w_0()
+                                    .gap(px(SPACE_2))
+                                    .justify_between()
+                                    .items_center()
+                                    .child(
+                                        div()
+                                            .flex_shrink_0()
+                                            .whitespace_nowrap()
+                                            .text_size(palette.font_caption())
+                                            .text_color(palette.text_secondary)
+                                            .child(tr(lang, "Network", "网络")),
+                                    ),
+                            )
+                            .child(
+                                h_flex().w_full().min_w_0().gap(px(SPACE_2)).children(
+                                    [
+                                        (tr(lang, "↓ Download", "↓ 接收"), rx),
+                                        (tr(lang, "↑ Upload", "↑ 发送"), tx),
+                                    ]
+                                    .into_iter()
+                                    .map(|(label, bytes)| {
+                                        v_flex()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .gap(px(SPACE_1))
+                                            .child(
+                                                div()
+                                                    .text_size(palette.font_micro())
+                                                    .text_color(muted)
+                                                    .child(label),
+                                            )
+                                            .child(
+                                                div()
+                                                    .min_w_0()
+                                                    .truncate()
+                                                    .font_family(crate::actions::ui_mono_font())
+                                                    .text_size(palette.font_item())
+                                                    .text_color(fg)
+                                                    .child(if network_available {
+                                                        format!("{}/s", format_bytes(bytes))
+                                                    } else {
+                                                        "—".to_owned()
+                                                    }),
+                                            )
+                                    }),
+                                ),
+                            ),
+                    )
+                    .child(self.render_accelerators(&mon.accelerators, cx))
             }
         };
 
@@ -2044,6 +2799,63 @@ impl AppShell {
     // -----------------------------------------------------------------------
     // Port Forwarding Tunnels Drawer
     // -----------------------------------------------------------------------
+    fn start_inspector_tunnel(
+        &mut self,
+        session: SessionId,
+        rule: TunnelRule,
+        connection: SshConnectionHandle,
+        cx: &mut Context<Self>,
+    ) {
+        let key = (session, rule.meta.id);
+        if self.starting_tunnels.contains(&key) {
+            return;
+        }
+        let Some(drawer) = self.session_drawers.get(&session) else {
+            return;
+        };
+        let manager = Arc::clone(&drawer.tunnel_manager);
+        let cleanup = Arc::clone(&manager);
+        let original_connection = connection.clone();
+        self.starting_tunnels.insert(key);
+        let runtime = self.tokio_handle.clone();
+        let task = self
+            .tokio_handle
+            .spawn(async move { manager.start_tunnel(&rule, connection, &runtime).await });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| {
+                this.starting_tunnels.remove(&key);
+                let connected = this.registry.get(session).is_some_and(|session| {
+                    session.metadata().state == pipit_core::SessionState::Running
+                }) && this
+                    .session_drawers
+                    .get(&session)
+                    .and_then(|drawer| drawer.ssh_conn.as_ref())
+                    .is_some_and(|connection| connection.same_connection(&original_connection));
+                let saved = this
+                    .vault
+                    .list_tunnels()
+                    .map(|rules| rules.iter().any(|rule| rule.meta.id == key.1))
+                    .unwrap_or(true);
+                if !connected || !saved {
+                    cleanup.stop_tunnel(key.1);
+                }
+                if let Err(error) = result
+                    .map_err(|error| error.to_string())
+                    .and_then(|result| result.map_err(|error| error.to_string()))
+                {
+                    this.toast_message = Some(format!(
+                        "{} · {error}",
+                        tr(this.lang(), "Tunnel failed", "隧道启动失败")
+                    ));
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
     pub(super) fn render_tunnels_drawer(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = UiSemanticPalette::current(cx);
         let lang = self.lang();
@@ -2135,15 +2947,105 @@ impl AppShell {
         }
 
         let rules = self.vault.list_tunnels().unwrap_or_default();
+        let has_rules = !rules.is_empty();
+        let show_form = self.tunnel_form_open || !has_rules;
+        let running_count = sid
+            .and_then(|sid| self.session_drawers.get(&sid))
+            .map(|state| {
+                rules
+                    .iter()
+                    .filter(|rule| state.tunnel_manager.stats(rule.meta.id).running)
+                    .count()
+            })
+            .unwrap_or_default();
+        let selected_host = sid
+            .and_then(|id| self.registry.get(id))
+            .map(|handle| {
+                let metadata = handle.metadata();
+                metadata
+                    .destination
+                    .map_or(metadata.title, |target| target.address)
+            })
+            .unwrap_or_else(|| tr(lang, "No SSH session selected", "未选择 SSH 会话").into());
 
         let mut list =
             v_flex()
                 .w_full()
                 .min_w_0()
-                .gap(px(6.0))
+                .gap(px(SPACE_2))
+                .child(
+                    surface_card(&palette)
+                        .w_full()
+                        .min_w_0()
+                        .p(px(SPACE_2))
+                        .gap(px(SPACE_1))
+                        .child(
+                            h_flex()
+                                .w_full()
+                                .min_w_0()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(SPACE_1))
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .overflow_hidden()
+                                        .whitespace_nowrap()
+                                        .truncate()
+                                        .font_family(crate::actions::ui_mono_font())
+                                        .text_size(palette.font_caption())
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(fg)
+                                        .child(selected_host),
+                                )
+                                .child(status_chip(
+                                    format!("{} / {}", running_count, rules.len()),
+                                    if running_count == 0 {
+                                        StatusChip::Neutral
+                                    } else {
+                                        StatusChip::Ok
+                                    },
+                                    &palette,
+                                )),
+                        )
+                        .child(
+                            div()
+                                .text_size(palette.font_micro())
+                                .text_color(muted)
+                                .child(tr(
+                                    lang,
+                                    "Running tunnels / saved rules",
+                                    "运行中隧道 / 已保存规则",
+                                )),
+                        )
+                        .when(conn_opt.is_none(), |card| {
+                            card.child(
+                                div()
+                                    .text_size(palette.font_micro())
+                                    .line_height(palette.style.line_height(16.0))
+                                    .text_color(palette.text_secondary)
+                                    .child(tr(
+                                        lang,
+                                        "Connect an SSH session to start a tunnel. Saved rules remain available here.",
+                                        "连接 SSH 会话后即可启动隧道。已保存规则仍可在此管理。",
+                                    )),
+                            )
+                        }),
+                )
                 .when(in_hub && !live_ssh.is_empty(), |list| {
                     list.child(
-                        h_flex()
+                        v_flex()
+                            .w_full()
+                            .min_w_0()
+                            .gap(px(SPACE_1))
+                            .child(
+                                div()
+                                    .text_size(palette.font_micro())
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(muted)
+                                    .child(tr(lang, "SSH session", "SSH 会话")),
+                            )
+                            .child(h_flex()
                             .flex_wrap()
                             .gap_1()
                             .children(live_ssh.into_iter().map(|meta| {
@@ -2152,7 +3054,10 @@ impl AppShell {
                                     "hub-tunnel-session-{id}"
                                 )))
                                 .small()
-                                .label(meta.title)
+                                .label(meta.destination.as_ref().map_or_else(
+                                    || meta.title.clone(),
+                                    |destination| format!("{} · {}", meta.title, destination.address),
+                                ))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.home_tunnel_session = Some(id);
                                     cx.notify();
@@ -2162,9 +3067,23 @@ impl AppShell {
                                 } else {
                                     button.ghost()
                                 }
-                            })),
+                            }))),
                     )
                 });
+        list = list.when(!show_form, |list| {
+            list.child(
+                Button::new("tunnel-create-rule")
+                    .outline()
+                    .small()
+                    .w_full()
+                    .icon(IconName::Plus)
+                    .label(tr(lang, "New tunnel", "新建转发规则"))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.tunnel_form_open = !this.tunnel_form_open;
+                        cx.notify();
+                    })),
+            )
+        });
         if rules.is_empty() {
             list = list.child(
                 div()
@@ -2172,8 +3091,8 @@ impl AppShell {
                     .text_color(muted)
                     .child(tr(
                         lang,
-                        "No saved tunnel rules yet. Create a Local (-L) forward below.",
-                        "暂无已保存隧道规则，可在下方创建本地转发 (-L)。",
+                        "Saved rules will appear here after creating a port forward or SOCKS5 proxy.",
+                        "创建端口转发或 SOCKS5 代理后，规则会保存在这里。",
                     )),
             );
         } else {
@@ -2183,26 +3102,46 @@ impl AppShell {
                     .and_then(|sid| self.session_drawers.get(&sid))
                     .map(|st| st.tunnel_manager.stats(rid));
                 let running = stats.as_ref().is_some_and(|s| s.running);
+                let starting =
+                    sid.is_some_and(|session| self.starting_tunnels.contains(&(session, rid)));
+                let deleting_disabled = self.starting_tunnels.iter().any(|(_, id)| *id == rid);
+                let direction_label = match &rule.direction {
+                    TunnelDirection::Local { .. } => tr(lang, "LOCAL · -L", "本地 · -L"),
+                    TunnelDirection::Remote { .. } => tr(lang, "REMOTE · -R", "远程 · -R"),
+                    TunnelDirection::Dynamic { .. } => tr(lang, "SOCKS · -D", "SOCKS · -D"),
+                };
                 let summary = match &rule.direction {
                     TunnelDirection::Local {
                         bind_host,
                         bind_port,
                         remote_host,
                         remote_port,
-                    } => format!("-L {bind_host}:{bind_port} → {remote_host}:{remote_port}"),
+                    } => format!(
+                        "-L {} → {}",
+                        format_tunnel_endpoint(bind_host, *bind_port),
+                        format_tunnel_endpoint(remote_host, *remote_port)
+                    ),
                     TunnelDirection::Remote {
                         bind_host,
                         bind_port,
                         local_host,
                         local_port,
-                    } => format!("-R {bind_host}:{bind_port} → {local_host}:{local_port}"),
+                    } => format!(
+                        "-R {} → {}",
+                        format_tunnel_endpoint(bind_host, *bind_port),
+                        format_tunnel_endpoint(local_host, *local_port)
+                    ),
                     TunnelDirection::Dynamic {
                         bind_host,
                         bind_port,
-                    } => format!("-D {bind_host}:{bind_port} (SOCKS5)"),
+                    } => format!(
+                        "-D {} (SOCKS5)",
+                        format_tunnel_endpoint(bind_host, *bind_port)
+                    ),
                 };
                 let rule_clone = rule.clone();
                 let conn_c = conn_opt.clone();
+                let can_toggle = running || conn_c.is_some();
 
                 let rule_name_prompt = rule.name.clone();
                 let danger_fg = palette.danger_fg;
@@ -2237,6 +3176,7 @@ impl AppShell {
                                         .text_color(fg)
                                         .child(rule.name.clone()),
                                 )
+                                .child(status_chip(direction_label, StatusChip::Neutral, &palette))
                                 .child(
                                     h_flex()
                                         .flex_shrink_0()
@@ -2247,6 +3187,7 @@ impl AppShell {
                                                 "tun-sw-{rid}"
                                             )))
                                             .checked(running)
+                                            .disabled(!can_toggle || starting)
                                             .on_click(cx.listener(
                                                 move |this, checked: &bool, _, cx| {
                                                     if *checked {
@@ -2262,32 +3203,8 @@ impl AppShell {
                                                             cx.notify();
                                                             return;
                                                         };
-                                                        if let Some(st) =
-                                                            sid.and_then(|sid| this.session_drawers.get(&sid))
-                                                        {
-                                                            let tm = Arc::clone(&st.tunnel_manager);
-                                                            let r = rule_clone.clone();
-                                                            let rt = this.tokio_handle.clone();
-                                                            let task = this.tokio_handle.spawn(async move {
-                                                                tm.start_tunnel(&r, conn, &rt).await
-                                                            });
-                                                            cx.spawn(async move |this, cx| {
-                                                                let res = task.await;
-                                                                let _ = this.update(cx, |this, cx| {
-                                                                    if let Ok(Err(e)) = res {
-                                                                        this.toast_message = Some(format!(
-                                                                            "{}: {e}",
-                                                                            tr(
-                                                                                this.lang(),
-                                                                                "Tunnel failed",
-                                                                                "隧道启动失败"
-                                                                            )
-                                                                        ));
-                                                                    }
-                                                                    cx.notify();
-                                                                });
-                                                            })
-                                                            .detach();
+                                                        if let Some(session) = sid {
+                                                            this.start_inspector_tunnel(session, rule_clone.clone(), conn, cx);
                                                         }
                                                     } else if let Some(st) =
                                                         sid.and_then(|sid| this.session_drawers.get(&sid))
@@ -2314,6 +3231,7 @@ impl AppShell {
                                                             .text_color(danger_fg),
                                                     )
                                                     .tooltip(tr(lang, "Delete Rule", "删除规则"))
+                                                    .disabled(deleting_disabled)
                                                     .on_click(cx.listener(
                                                         move |this, _, _, cx| {
                                                             let lang = this.lang();
@@ -2335,23 +3253,22 @@ impl AppShell {
                                                                     return;
                                                                 }
                                                                 let _ = this.update(cx, |this, cx| {
-                                                                    if let Some(st) = sid.and_then(|sid| {
-                                                                        this.session_drawers.get(&sid)
-                                                                    }) {
-                                                                        st.tunnel_manager
-                                                                            .stop_tunnel(rid);
-                                                                    }
-                                                                    if let Err(e) =
-                                                                        this.vault.delete_tunnel(rid)
-                                                                    {
-                                                                        this.toast_message = Some(format!(
-                                                                            "{}: {e}",
-                                                                            tr(
-                                                                                this.lang(),
-                                                                                "Failed to delete tunnel",
-                                                                                "删除隧道失败"
-                                                                            )
-                                                                        ));
+                                                                    match this.vault.delete_tunnel(rid) {
+                                                                        Ok(()) => {
+                                                                            for state in this.session_drawers.values() {
+                                                                                state.tunnel_manager.stop_tunnel(rid);
+                                                                            }
+                                                                        }
+                                                                        Err(error) => {
+                                                                            this.toast_message = Some(format!(
+                                                                                "{}: {error}",
+                                                                                tr(
+                                                                                    this.lang(),
+                                                                                    "Failed to delete tunnel",
+                                                                                    "删除隧道失败"
+                                                                                )
+                                                                            ));
+                                                                        }
                                                                     }
                                                                     cx.notify();
                                                                 });
@@ -2374,6 +3291,8 @@ impl AppShell {
                                 .text_color(muted)
                                 .child(summary),
                         )
+                        .when(starting, |card| card.child(status_chip(
+                            tr(lang, "Starting…", "正在启动…"), StatusChip::Warn, &palette)))
                         .when_some(stats.filter(|s| s.running), |el, s| {
                             el.child(
                                 h_flex()
@@ -2409,9 +3328,44 @@ impl AppShell {
             }
         }
 
-        v_flex().w_full().min_w_0().gap(px(10.0)).child(list).when(
-            self.vault.status() == VaultStatus::Unlocked,
-            |el| {
+        let form_mode = self.tunnel_form_mode;
+        let mode_description = match form_mode {
+            TunnelFormMode::Local => tr(
+                lang,
+                "Expose a port on this device and reach a service through the SSH host.",
+                "在本机开放端口，通过 SSH 主机访问远端服务。",
+            ),
+            TunnelFormMode::Remote => tr(
+                lang,
+                "Expose a port on the SSH host and forward it back to a service on this device.",
+                "在 SSH 主机开放端口，并转发回本机服务。",
+            ),
+            TunnelFormMode::Dynamic => tr(
+                lang,
+                "Create a local SOCKS5 proxy routed through the selected SSH host.",
+                "创建经由所选 SSH 主机转发的本地 SOCKS5 代理。",
+            ),
+        };
+        let port_label = match form_mode {
+            TunnelFormMode::Local => tr(lang, "Local Port", "本地端口"),
+            TunnelFormMode::Remote => tr(lang, "Remote Port", "远端端口"),
+            TunnelFormMode::Dynamic => tr(lang, "SOCKS5 Port", "SOCKS5 端口"),
+        };
+        let endpoint_label = match form_mode {
+            TunnelFormMode::Local => tr(lang, "Remote Endpoint", "远端服务地址"),
+            TunnelFormMode::Remote => tr(lang, "Local Endpoint", "本机服务地址"),
+            TunnelFormMode::Dynamic => tr(lang, "Endpoint", "服务地址"),
+        };
+        let save_label = match form_mode {
+            TunnelFormMode::Local => tr(lang, "Save Local Forward", "保存本地转发"),
+            TunnelFormMode::Remote => tr(lang, "Save Remote Forward", "保存远程转发"),
+            TunnelFormMode::Dynamic => tr(lang, "Save SOCKS5 Proxy", "保存 SOCKS5 代理"),
+        };
+        v_flex()
+            .w_full()
+            .min_w_0()
+            .gap(px(10.0))
+            .when(show_form, |el| {
                 el.child(
                     v_flex()
                         .w_full()
@@ -2421,11 +3375,82 @@ impl AppShell {
                         .border_color(border)
                         .gap(px(6.0))
                         .child(
+                            h_flex()
+                                .w_full()
+                                .items_center()
+                                .justify_between()
+                                .child(
+                                    div()
+                                        .text_size(palette.font_item())
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(fg)
+                                        .child(tr(lang, "Create a tunnel", "创建转发规则")),
+                                )
+                                .when(has_rules, |header| {
+                                    header.child(
+                                        Button::new("tunnel-close-form")
+                                            .ghost()
+                                            .xsmall()
+                                            .icon(IconName::Close)
+                                            .tooltip(tr(lang, "Close form", "收起表单"))
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.tunnel_form_open = false;
+                                                cx.notify();
+                                            })),
+                                    )
+                                }),
+                        )
+                        .child(
+                            segmented_shell(&palette)
+                                .child(
+                                    segmented_option(
+                                        "tunnel-mode-local",
+                                        tr(lang, "Local · -L", "本地 · -L"),
+                                        form_mode == TunnelFormMode::Local,
+                                        &palette,
+                                    )
+                                    .on_click(cx.listener(
+                                        |this, _, _, cx| {
+                                            this.tunnel_form_mode = TunnelFormMode::Local;
+                                            cx.notify();
+                                        },
+                                    )),
+                                )
+                                .child(
+                                    segmented_option(
+                                        "tunnel-mode-remote",
+                                        tr(lang, "Remote · -R", "远程 · -R"),
+                                        form_mode == TunnelFormMode::Remote,
+                                        &palette,
+                                    )
+                                    .on_click(cx.listener(
+                                        |this, _, _, cx| {
+                                            this.tunnel_form_mode = TunnelFormMode::Remote;
+                                            cx.notify();
+                                        },
+                                    )),
+                                )
+                                .child(
+                                    segmented_option(
+                                        "tunnel-mode-dynamic",
+                                        tr(lang, "SOCKS · -D", "SOCKS · -D"),
+                                        form_mode == TunnelFormMode::Dynamic,
+                                        &palette,
+                                    )
+                                    .on_click(cx.listener(
+                                        |this, _, _, cx| {
+                                            this.tunnel_form_mode = TunnelFormMode::Dynamic;
+                                            cx.notify();
+                                        },
+                                    )),
+                                ),
+                        )
+                        .child(
                             div()
-                                .text_size(palette.font_caption())
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(muted)
-                                .child(tr(lang, "Quick Local Forward (-L)", "快速本地转发 (-L)")),
+                                .text_size(palette.font_micro())
+                                .line_height(palette.style.line_height(16.0))
+                                .text_color(palette.text_muted)
+                                .child(mode_description),
                         )
                         .child(
                             v_flex()
@@ -2447,113 +3472,139 @@ impl AppShell {
                                 .gap(px(6.0))
                                 .child(
                                     v_flex()
-                                        .w(px(84.0))
+                                        .w(px(88.0))
                                         .flex_shrink_0()
                                         .gap(px(2.0))
                                         .child(
                                             div()
                                                 .text_size(palette.font_micro())
                                                 .text_color(muted)
-                                                .child(tr(lang, "Local Port", "本地端口")),
+                                                .child(port_label),
                                         )
                                         .child(small_input(&self.tunnel_local_port_input)),
                                 )
-                                .child(
-                                    v_flex()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .gap(px(2.0))
-                                        .child(
-                                            div()
-                                                .text_size(palette.font_micro())
-                                                .text_color(muted)
-                                                .child(tr(lang, "Remote Address", "远程地址")),
-                                        )
-                                        .child(small_input(&self.tunnel_remote_addr_input)),
-                                ),
+                                .when(form_mode != TunnelFormMode::Dynamic, |row| {
+                                    row.child(
+                                        v_flex()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .gap(px(2.0))
+                                            .child(
+                                                div()
+                                                    .text_size(palette.font_micro())
+                                                    .text_color(muted)
+                                                    .child(endpoint_label),
+                                            )
+                                            .child(small_input(&self.tunnel_remote_addr_input)),
+                                    )
+                                }),
                         )
                         .child(
                             Button::new("tun-add-btn")
                                 .primary()
                                 .small()
                                 .w_full()
-                                .label(tr(lang, "Save Tunnel Rule", "保存规则"))
+                                .label(save_label)
                                 .on_click(cx.listener(|this, _, window, cx| {
+                                    let lang = this.lang();
                                     let name =
                                         this.tunnel_name_input.read(cx).value().trim().to_string();
-                                    let lport: u16 = this
+                                    let bind_port = this
                                         .tunnel_local_port_input
                                         .read(cx)
                                         .value()
                                         .trim()
-                                        .parse()
-                                        .unwrap_or(0);
-                                    let remote = this
-                                        .tunnel_remote_addr_input
-                                        .read(cx)
-                                        .value()
-                                        .trim()
-                                        .to_string();
-                                    let (rhost, rport) = match remote.rsplit_once(':') {
-                                        Some((h, p)) => {
-                                            (h.to_string(), p.parse::<u16>().unwrap_or(0))
-                                        }
-                                        None => (remote, 0),
+                                        .parse::<u16>()
+                                        .ok()
+                                        .filter(|port| *port != 0);
+                                    let mode = this.tunnel_form_mode;
+                                    let endpoint = if mode == TunnelFormMode::Dynamic {
+                                        Some((String::new(), 0))
+                                    } else {
+                                        parse_tunnel_endpoint(
+                                            &this.tunnel_remote_addr_input.read(cx).value(),
+                                        )
                                     };
-                                    if name.is_empty()
-                                        || lport == 0
-                                        || rhost.is_empty()
-                                        || rport == 0
-                                    {
+                                    let Some(bind_port) = bind_port else {
                                         this.toast_message = Some(
                                             tr(
-                                                this.lang(),
-                                                "Enter name, local port, and remote host:port.",
-                                                "请输入名称、本地端口与远程 host:port。",
+                                                lang,
+                                                "Enter a valid port from 1 to 65535.",
+                                                "请输入 1 到 65535 之间的有效端口。",
                                             )
-                                            .to_string(),
+                                            .into(),
+                                        );
+                                        cx.notify();
+                                        return;
+                                    };
+                                    let Some((host, port)) = endpoint else {
+                                        this.toast_message = Some(
+                                            tr(
+                                                lang,
+                                                "Enter an endpoint in host:port format.",
+                                                "请输入 host:port 格式的服务地址。",
+                                            )
+                                            .into(),
+                                        );
+                                        cx.notify();
+                                        return;
+                                    };
+                                    if name.is_empty() {
+                                        this.toast_message = Some(
+                                            tr(lang, "Enter a rule name.", "请输入规则名称。")
+                                                .into(),
                                         );
                                         cx.notify();
                                         return;
                                     }
+                                    let direction = match mode {
+                                        TunnelFormMode::Local => TunnelDirection::Local {
+                                            bind_host: "127.0.0.1".to_string(),
+                                            bind_port,
+                                            remote_host: host,
+                                            remote_port: port,
+                                        },
+                                        TunnelFormMode::Remote => TunnelDirection::Remote {
+                                            bind_host: "127.0.0.1".to_string(),
+                                            bind_port,
+                                            local_host: host,
+                                            local_port: port,
+                                        },
+                                        TunnelFormMode::Dynamic => TunnelDirection::Dynamic {
+                                            bind_host: "127.0.0.1".to_string(),
+                                            bind_port,
+                                        },
+                                    };
                                     let rule = TunnelRule {
                                         meta: VaultRecordMeta::new(Uuid::nil()),
                                         name,
                                         host_id: Uuid::nil(),
-                                        direction: TunnelDirection::Local {
-                                            bind_host: "127.0.0.1".to_string(),
-                                            bind_port: lport,
-                                            remote_host: rhost,
-                                            remote_port: rport,
-                                        },
+                                        direction,
                                         auto_start: false,
                                     };
-                                    if let Err(e) = this.vault.save_tunnel(rule) {
+                                    if let Err(error) = this.vault.save_tunnel(rule) {
                                         this.toast_message = Some(format!(
-                                            "{}: {e}",
-                                            tr(
-                                                this.lang(),
-                                                "Failed to save tunnel",
-                                                "保存隧道失败"
-                                            )
+                                            "{}: {error}",
+                                            tr(lang, "Failed to save tunnel", "保存隧道失败")
                                         ));
                                     } else {
-                                        this.tunnel_name_input.update(cx, |s, cx| {
-                                            s.set_value(String::new(), window, cx)
+                                        this.tunnel_form_open = false;
+                                        this.tunnel_name_input.update(cx, |input, cx| {
+                                            input.set_value(String::new(), window, cx)
                                         });
-                                        this.tunnel_local_port_input.update(cx, |s, cx| {
-                                            s.set_value(String::new(), window, cx)
+                                        this.tunnel_local_port_input.update(cx, |input, cx| {
+                                            input.set_value(String::new(), window, cx)
                                         });
-                                        this.tunnel_remote_addr_input.update(cx, |s, cx| {
-                                            s.set_value(String::new(), window, cx)
+                                        this.tunnel_remote_addr_input.update(cx, |input, cx| {
+                                            input.set_value(String::new(), window, cx)
                                         });
                                     }
                                     cx.notify();
                                 })),
                         ),
                 )
-            },
-        )
+            })
+            .child(list)
     }
 
     // -----------------------------------------------------------------------
@@ -2763,9 +3814,15 @@ impl AppShell {
                         IconName::Play
                     })
                     .label(if recording {
-                        format!("{} ({rec_shortcut})", tr(lang, "Stop Recording", "停止录制"))
+                        format!(
+                            "{} ({rec_shortcut})",
+                            tr(lang, "Stop Recording", "停止录制")
+                        )
                     } else {
-                        format!("{} ({rec_shortcut})", tr(lang, "Start Recording", "开始录制"))
+                        format!(
+                            "{} ({rec_shortcut})",
+                            tr(lang, "Start Recording", "开始录制")
+                        )
                     })
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.toggle_recording_for(recording_target, cx);
@@ -2816,6 +3873,37 @@ fn normalize_remote_path(raw: &str, remote_home: Option<&str>) -> Option<String>
     } else {
         cleaned.to_owned()
     })
+}
+
+fn format_tunnel_endpoint(host: &str, port: u16) -> String {
+    if host.contains(':') {
+        format!("[{host}]:{port}")
+    } else {
+        format!("{host}:{port}")
+    }
+}
+
+fn parse_tunnel_endpoint(raw: &str) -> Option<(String, u16)> {
+    let (host, port) = raw.trim().rsplit_once(':')?;
+    let host = host.trim();
+    let host = if let Some(host) = host.strip_prefix('[') {
+        host.strip_suffix(']')?
+    } else {
+        host
+    };
+    let port = port.trim().parse::<u16>().ok()?;
+    if host.is_empty()
+        || host.chars().any(char::is_whitespace)
+        || host.chars().any(char::is_control)
+        || host.contains('[')
+        || host.contains(']')
+        || host.contains('/')
+        || host.contains(':') && host.parse::<std::net::Ipv6Addr>().is_err()
+        || port == 0
+    {
+        return None;
+    }
+    Some((host.to_owned(), port))
 }
 
 fn extract_cwd_from_title(title: &str, remote_home: Option<&str>) -> Option<String> {
@@ -2901,7 +3989,28 @@ fn extract_cwd_from_terminal_prompt(
 
 #[cfg(test)]
 mod cwd_tracking_tests {
-    use super::{extract_cwd_from_prompt_line, extract_cwd_from_title, normalize_remote_path};
+    use super::{
+        extract_cwd_from_prompt_line, extract_cwd_from_title, format_tunnel_endpoint,
+        normalize_remote_path, parse_tunnel_endpoint,
+    };
+
+    #[test]
+    fn parses_tunnel_endpoints_and_rejects_invalid_ports() {
+        assert_eq!(
+            parse_tunnel_endpoint("db.internal:5432"),
+            Some(("db.internal".to_owned(), 5432))
+        );
+        assert_eq!(
+            parse_tunnel_endpoint("[::1]:8080"),
+            Some(("::1".to_owned(), 8080))
+        );
+        assert_eq!(parse_tunnel_endpoint("localhost:0"), None);
+        assert_eq!(parse_tunnel_endpoint("localhost:65536"), None);
+        assert_eq!(parse_tunnel_endpoint("bad host:80"), None);
+        assert_eq!(parse_tunnel_endpoint("https://host:443"), None);
+        assert_eq!(parse_tunnel_endpoint("a:b:80"), None);
+        assert_eq!(format_tunnel_endpoint("::1", 8080), "[::1]:8080");
+    }
 
     #[test]
     fn parses_osc2_titles_and_expands_tilde() {
