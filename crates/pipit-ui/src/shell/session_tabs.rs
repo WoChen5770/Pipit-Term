@@ -1120,7 +1120,9 @@ impl AppShell {
                 self.restore_workspace_focus(window, cx);
             }
             SessionTabAction::Color => {
-                self.active_modal = Some(ActiveModal::TabColor { session_id })
+                if self.active_modal.is_none() {
+                    self.active_modal = Some(ActiveModal::TabColor { session_id });
+                }
             }
             SessionTabAction::SplitRight | SessionTabAction::SplitDown => {
                 let placement = if matches!(action, SessionTabAction::SplitRight) {

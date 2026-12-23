@@ -97,9 +97,35 @@ impl HighlightMatcher {
         if self.rules.is_empty() || row_cells.is_empty() {
             return;
         }
-
         let mut row_text = String::with_capacity(row_cells.len());
         let mut byte_to_col = Vec::with_capacity(row_cells.len());
+        self.apply_to_row_with_scratch(row_cells, &mut row_text, &mut byte_to_col);
+    }
+
+    /// Apply highlight color/style overlays onto all visible viewport rows while
+    /// reusing scratch buffers across rows.
+    pub fn apply_to_rows(&self, rows: &mut [Vec<RenderCell>]) {
+        if self.rules.is_empty() || rows.is_empty() {
+            return;
+        }
+        let cap = rows.first().map_or(0, Vec::len);
+        let mut row_text = String::with_capacity(cap);
+        let mut byte_to_col = Vec::with_capacity(cap);
+        for row in rows {
+            if !row.is_empty() {
+                self.apply_to_row_with_scratch(row, &mut row_text, &mut byte_to_col);
+            }
+        }
+    }
+
+    fn apply_to_row_with_scratch(
+        &self,
+        row_cells: &mut [RenderCell],
+        row_text: &mut String,
+        byte_to_col: &mut Vec<usize>,
+    ) {
+        row_text.clear();
+        byte_to_col.clear();
         for (col, cell) in row_cells.iter().enumerate() {
             if cell.flags.wide_char_spacer {
                 continue;
@@ -111,7 +137,7 @@ impl HighlightMatcher {
             }
         }
 
-        let matches = self.set.matches(&row_text);
+        let matches = self.set.matches(row_text.as_str());
         if !matches.matched_any() {
             return;
         }
@@ -121,19 +147,42 @@ impl HighlightMatcher {
         for &idx in matched_indices.iter().rev() {
             let rule = &self.rules[idx];
             let re = &self.compiled[idx];
-            for m in re.find_iter(&row_text) {
+            let mut cached_fg: Option<(RgbColor, RgbColor, RgbColor)> = None;
+            for m in re.find_iter(row_text.as_str()) {
                 if m.start() < byte_to_col.len() && m.end() > m.start() {
                     let start_col = byte_to_col[m.start()];
-                    let end_col = byte_to_col[(m.end() - 1).min(byte_to_col.len() - 1)];
+                    let mut end_col = byte_to_col[(m.end() - 1).min(byte_to_col.len() - 1)];
+                    if row_cells[end_col].flags.wide_char
+                        && end_col + 1 < row_cells.len()
+                        && row_cells[end_col + 1].flags.wide_char_spacer
+                    {
+                        end_col += 1;
+                    }
                     for cell in &mut row_cells[start_col..=end_col] {
                         if let Some(bg) = rule.bg {
                             cell.bg = bg;
                             if rule.fg.is_none() {
-                                cell.fg = readable_highlight_fg(cell.fg, cell.bg);
+                                let key = (cell.fg, cell.bg);
+                                cell.fg = match cached_fg {
+                                    Some((k_fg, k_bg, resolved)) if (k_fg, k_bg) == key => resolved,
+                                    _ => {
+                                        let resolved = readable_highlight_fg(cell.fg, cell.bg);
+                                        cached_fg = Some((key.0, key.1, resolved));
+                                        resolved
+                                    }
+                                };
                             }
                         }
                         if let Some(fg) = rule.fg {
-                            cell.fg = readable_highlight_fg(fg, cell.bg);
+                            let key = (fg, cell.bg);
+                            cell.fg = match cached_fg {
+                                Some((k_fg, k_bg, resolved)) if (k_fg, k_bg) == key => resolved,
+                                _ => {
+                                    let resolved = readable_highlight_fg(fg, cell.bg);
+                                    cached_fg = Some((key.0, key.1, resolved));
+                                    resolved
+                                }
+                            };
                         }
                         if rule.bold {
                             cell.flags.bold = true;
@@ -416,5 +465,41 @@ mod tests {
         let adapted = readable_highlight_fg(yellow, light);
         assert_ne!(adapted, yellow);
         assert!(contrast_ratio(adapted, light) >= MIN_HIGHLIGHT_CONTRAST);
+    }
+
+    #[test]
+    fn highlight_and_search_cover_trailing_wide_char_spacer() {
+        let bg = RgbColor::from_hex(0x7F1D1D);
+        let rule = HighlightRule {
+            id: Uuid::new_v4(),
+            name: "CJK Error".to_string(),
+            pattern: "错误".to_string(),
+            fg: Some(RgbColor::from_hex(0xFFFFFF)),
+            bg: Some(bg),
+            bold: true,
+            underline: false,
+            enabled: true,
+        };
+        let matcher = HighlightMatcher::compile(vec![rule]).unwrap();
+        let engine =
+            TerminalEngine::new(TerminalSize::new(20, 1), 100, TerminalPalette::default());
+        engine.feed_bytes("日志错误结束".as_bytes());
+        engine.set_highlighter(Some(std::sync::Arc::new(matcher)));
+
+        let snap = engine.snapshot(true);
+        assert_eq!(snap.cells[0][4].c, '错');
+        assert_eq!(snap.cells[0][4].bg, bg);
+        assert_eq!(snap.cells[0][5].bg, bg);
+        assert_eq!(snap.cells[0][6].c, '误');
+        assert_eq!(snap.cells[0][6].bg, bg);
+        assert_eq!(snap.cells[0][7].bg, bg);
+        assert!(snap.cells[0][7].flags.wide_char_spacer);
+
+        let (total, active) = engine.search("错误", true, false);
+        assert_eq!(total, 1);
+        assert_eq!(active, Some(0));
+        let (_, _, matches) = engine.search_results();
+        assert_eq!(matches[0].start_col, 4);
+        assert_eq!(matches[0].end_col, 7);
     }
 }

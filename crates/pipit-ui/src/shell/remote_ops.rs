@@ -214,7 +214,7 @@ impl AppShell {
             .flatten()
     }
 
-    fn ops_target(&self) -> Option<(SessionId, SshConnectionHandle)> {
+    pub(super) fn ops_target(&self) -> Option<(SessionId, SshConnectionHandle)> {
         let session = self.contextual_session()?;
         Some((session, self.remote_connection(session)?))
     }
@@ -582,11 +582,13 @@ impl AppShell {
         {
             return;
         }
-        let Some((_, connection)) = self.ops_target() else {
+        let Some((session, connection)) = self.ops_target() else {
             return;
         };
+        let target_connection = connection.clone();
         let current_user = self.remote_views.current_user.clone();
-        if let Some(user) = current_user.as_ref()
+        if !process.user.is_empty()
+            && let Some(user) = current_user.as_ref()
             && !user.can_signal(&process.user)
         {
             self.toast_message = Some(
@@ -608,6 +610,13 @@ impl AppShell {
         cx.spawn(async move |this, cx| {
             let outcome = task.await;
             let _ = this.update(cx, |this, cx| {
+                if this.workspace_ui_locked()
+                    || !this.ops_target().is_some_and(|(active_sid, active_conn)| {
+                        active_sid == session && active_conn.same_connection(&target_connection)
+                    })
+                {
+                    return;
+                }
                 let lang = this.lang();
                 match outcome {
                     Ok(Ok(detail)) => {
@@ -1354,16 +1363,18 @@ impl AppShell {
                 };
                 let name = port.process.as_deref().unwrap_or("—");
                 let pid = port.pid.map(|pid| format!("PID {pid}")).unwrap_or_default();
-                let hay = format!("{} {address} {name} {pid}", port.protocol).to_lowercase();
-                hay.contains(query).then(|| {
-                    (
-                        port.protocol.to_uppercase(),
-                        address,
-                        name.to_owned(),
-                        pid,
-                        port.pid,
-                    )
-                })
+                format!("{} {address} {name} {pid}", port.protocol)
+                    .to_lowercase()
+                    .contains(query)
+                    .then(|| {
+                        (
+                            port.protocol.to_uppercase(),
+                            address,
+                            name.to_owned(),
+                            pid,
+                            port.pid,
+                        )
+                    })
             })
             .collect();
         filtered.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
@@ -1717,26 +1728,26 @@ impl AppShell {
             ContainerGroupFilter::All,
             format!("{} {}", tr(lang, "All", "全部"), inventory.containers.len()),
         )];
-        let mut seen_projects: Vec<String> = Vec::new();
+        let mut project_counts: Vec<(&str, usize)> = Vec::new();
+        let mut project_indices: std::collections::HashMap<&str, usize> =
+            std::collections::HashMap::new();
         let mut standalone_count = 0usize;
         for item in &inventory.containers {
-            match &item.project {
+            match item.project.as_deref() {
                 Some(project) => {
-                    if !seen_projects.contains(project) {
-                        seen_projects.push(project.clone());
+                    if let Some(&idx) = project_indices.get(project) {
+                        project_counts[idx].1 += 1;
+                    } else {
+                        project_indices.insert(project, project_counts.len());
+                        project_counts.push((project, 1));
                     }
                 }
                 None => standalone_count += 1,
             }
         }
-        for project in seen_projects {
-            let count = inventory
-                .containers
-                .iter()
-                .filter(|item| item.project.as_deref() == Some(project.as_str()))
-                .count();
+        for (project, count) in project_counts {
             group_options.push((
-                ContainerGroupFilter::Project(project.clone()),
+                ContainerGroupFilter::Project(project.to_owned()),
                 format!("{project} {count}"),
             ));
         }

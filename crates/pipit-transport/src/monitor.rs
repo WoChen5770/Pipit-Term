@@ -438,7 +438,7 @@ pub struct HostMonitorService {
     ring: Arc<Mutex<MonitorRingBuffer>>,
     status: Arc<Mutex<MonitorStatus>>,
     paused: Arc<AtomicBool>,
-    stopped: Arc<AtomicBool>,
+    cancel: CancellationToken,
 }
 
 impl HostMonitorService {
@@ -451,13 +451,13 @@ impl HostMonitorService {
         let ring = Arc::new(Mutex::new(MonitorRingBuffer::default()));
         let status = Arc::new(Mutex::new(MonitorStatus::Polling));
         let paused = Arc::new(AtomicBool::new(false));
-        let stopped = Arc::new(AtomicBool::new(false));
+        let cancel = CancellationToken::new();
 
         let svc = Arc::new(Self {
             ring: Arc::clone(&ring),
             status: Arc::clone(&status),
             paused: Arc::clone(&paused),
-            stopped: Arc::clone(&stopped),
+            cancel: cancel.clone(),
         });
 
         let poll_interval = interval.max(Duration::from_millis(500));
@@ -465,12 +465,14 @@ impl HostMonitorService {
             let mut last_tick = Instant::now();
             let mut consecutive_unparseable: u8 = 0;
 
-            while !stopped.load(Ordering::Acquire) {
+            while !cancel.is_cancelled() {
                 if !paused.load(Ordering::Acquire) {
-                    match connection
-                        .exec_stdout_capped(LINUX_MONITOR_EXEC_CMD, 512 * 1024)
-                        .await
-                    {
+                    let result = tokio::select! {
+                        biased;
+                        _ = cancel.cancelled() => break,
+                        res = connection.exec_stdout_capped(LINUX_MONITOR_EXEC_CMD, 512 * 1024) => res,
+                    };
+                    match result {
                         Ok(out) => {
                             let elapsed = last_tick.elapsed().as_secs_f64();
                             last_tick = Instant::now();
@@ -491,7 +493,11 @@ impl HostMonitorService {
                         }
                     }
                 }
-                tokio::time::sleep(poll_interval).await;
+                tokio::select! {
+                    biased;
+                    _ = cancel.cancelled() => break,
+                    _ = tokio::time::sleep(poll_interval) => {}
+                }
             }
         });
 
@@ -509,7 +515,7 @@ impl HostMonitorService {
     }
 
     pub fn stop(&self) {
-        self.stopped.store(true, Ordering::Release);
+        self.cancel.cancel();
     }
 
     pub fn status(&self) -> MonitorStatus {

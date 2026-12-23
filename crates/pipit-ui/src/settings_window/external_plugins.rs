@@ -123,6 +123,7 @@ pub(crate) struct ExternalPluginsPanel {
     local_list_loading: bool,
     error: Option<PluginError>,
     registry_loading: bool,
+    registry_generation: u64,
     registry_cache: Option<OnlinePluginCatalog>,
     registry_error: Option<String>,
     tool_tasks: HashMap<ToolId, ToolTaskState>,
@@ -159,6 +160,7 @@ impl ExternalPluginsPanel {
             local_list_loading: false,
             error: None,
             registry_loading: false,
+            registry_generation: 0,
             registry_cache: None,
             registry_error: None,
             tool_tasks: HashMap::new(),
@@ -245,14 +247,19 @@ impl ExternalPluginsPanel {
     }
 
     fn fetch_registry(&mut self, cx: &mut Context<Self>) {
-        if self.registry_loading {
+        self.fetch_registry_with_force(false, cx);
+    }
+
+    fn fetch_registry_with_force(&mut self, force: bool, cx: &mut Context<Self>) {
+        if self.registry_loading && !force {
             return;
         }
         let Some(online_service) = self.online_service.clone() else {
             return;
         };
         let mirror = self.settings.snapshot().plugin_github_mirror.clone();
-        let lang = self.settings.snapshot().language.resolve();
+        self.registry_generation = self.registry_generation.wrapping_add(1);
+        let generation = self.registry_generation;
         self.registry_loading = true;
         self.registry_error = None;
         let task = self
@@ -263,6 +270,10 @@ impl ExternalPluginsPanel {
                 .await
                 .unwrap_or_else(|err| Err(OnlinePluginError::Network(err.to_string())));
             let _ = panel.update(cx, |panel, cx| {
+                if panel.registry_generation != generation {
+                    return;
+                }
+                let lang = panel.settings.snapshot().language.resolve();
                 panel.registry_loading = false;
                 match result {
                     Ok(catalog) => {
@@ -302,7 +313,7 @@ impl ExternalPluginsPanel {
                     let display = normalized.unwrap_or_default();
                     input.update(cx, |state, cx| state.set_value(display, window, cx));
                 }
-                self.fetch_registry(cx);
+                self.fetch_registry_with_force(true, cx);
             }
             Err(err) => {
                 self.mirror_error = Some(online_error_label(&err, lang));
@@ -324,7 +335,7 @@ impl ExternalPluginsPanel {
         if let Some(input) = &self.mirror_input {
             input.update(cx, |state, cx| state.set_value("", window, cx));
         }
-        self.fetch_registry(cx);
+        self.fetch_registry_with_force(true, cx);
     }
 
     fn start_online_install(

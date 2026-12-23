@@ -108,7 +108,16 @@ impl HttpServer {
                     _ = accept_state.cancel.cancelled() => break,
                     res = listener.accept() => res,
                 };
-                let Ok((stream, _)) = conn else { break };
+                let (stream, _) = match conn {
+                    Ok(pair) => pair,
+                    Err(err) => {
+                        tracing::warn!("MCP HTTP listener accept error: {err}");
+                        tokio::select! {
+                            _ = accept_state.cancel.cancelled() => break,
+                            _ = tokio::time::sleep(Duration::from_millis(50)) => continue,
+                        }
+                    }
+                };
                 let s = Arc::clone(&accept_state);
                 tokio::spawn(async move {
                     let Ok(permit) = s.request_slots.try_acquire() else {

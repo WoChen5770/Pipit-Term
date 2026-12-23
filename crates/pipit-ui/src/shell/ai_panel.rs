@@ -826,18 +826,31 @@ impl AppShell {
             }];
             tokio_handle.spawn(async move {
                 let mut title = String::new();
+                let mut truncated = false;
                 let outcome = tokio::select! {
                     _ = title_cancel.cancelled() => Err(AiError::Cancelled),
                     result = title_client.stream(&messages, |delta| {
                         if let Delta::Text(text) = delta {
                             let remaining = 512usize.saturating_sub(title.len());
-                            let end = text.floor_char_boundary(remaining.min(text.len()));
-                            title.push_str(&text[..end]);
+                            if remaining > 0 {
+                                let end = text.floor_char_boundary(remaining.min(text.len()));
+                                title.push_str(&text[..end]);
+                            }
+                            if title.len() >= 512 {
+                                truncated = true;
+                                return false;
+                            }
                         }
                         !title_cancel.is_cancelled()
                     }) => result,
                 };
-                let title = outcome.ok().map(|_| title);
+                let title = match outcome {
+                    Ok(()) => Some(title),
+                    Err(AiError::Cancelled) if truncated && !title_cancel.is_cancelled() => {
+                        Some(title)
+                    }
+                    Err(_) => None,
+                };
                 let _ = title_tx
                     .send(ShellAsyncMessage::AiTitle(TitleFrame {
                         id: title_id,
@@ -894,7 +907,11 @@ impl AppShell {
         if finished && tab_id != active_tab {
             tab.unread = true;
         }
-        cx.notify();
+        if finished
+            || (tab_id == active_tab && self.active_right_tool == Some(RightRailTool::Assistant))
+        {
+            cx.notify();
+        }
     }
 
     pub(super) fn receive_ai_title(&mut self, frame: TitleFrame, cx: &mut Context<Self>) {

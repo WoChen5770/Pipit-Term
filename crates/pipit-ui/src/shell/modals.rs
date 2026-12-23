@@ -441,6 +441,17 @@ impl AppShell {
         action: ConfirmAction,
         cx: &mut Context<Self>,
     ) -> oneshot::Receiver<bool> {
+        if self.active_modal.is_some() {
+            if let Some(ActiveModal::ConfirmPrompt { reply, .. }) = self.active_modal.as_mut() {
+                if let Some(tx) = reply.take() {
+                    let _ = tx.send(false);
+                }
+            } else {
+                let (reply, receiver) = oneshot::channel();
+                let _ = reply.send(false);
+                return receiver;
+            }
+        }
         let (reply, receiver) = oneshot::channel();
         self.active_modal = Some(ActiveModal::ConfirmPrompt {
             action,
@@ -4189,6 +4200,27 @@ mod context_menu_tests {
         let answer = request(&mut visual);
         visual.update(|window, cx| window.press("escape", cx));
         assert_eq!(runtime.block_on(answer).unwrap(), false);
+
+        visual.update(|_, cx| {
+            shell.update(cx, |shell, _| {
+                shell.active_modal = Some(ActiveModal::Diagnostics("keep".into()));
+            });
+        });
+        let answer = visual.update(|_, cx| {
+            shell.update(cx, |shell, cx| {
+                shell.request_confirmation(
+                    ConfirmAction::new("Replace?", "Replace", ConfirmTone::Primary),
+                    cx,
+                )
+            })
+        });
+        assert_eq!(runtime.block_on(answer).unwrap(), false);
+        visual.update(|_, cx| {
+            assert!(matches!(
+                shell.read(cx).active_modal,
+                Some(ActiveModal::Diagnostics(_))
+            ));
+        });
     }
 
     #[gpui_kit::test]

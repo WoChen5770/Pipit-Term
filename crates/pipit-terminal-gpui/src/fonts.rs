@@ -1,8 +1,12 @@
 //! Application-local terminal font resources and the shared font catalog.
 use std::borrow::Cow;
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use gpui_kit::{App, FontFeatures, FontStyle, FontWeight, Global, Pixels, Window, font, px};
+use gpui_kit::{
+    App, FontFallbacks, FontFeatures, FontStyle, FontWeight, Global, Pixels, SharedString, Window,
+    font, px,
+};
 
 pub const BUNDLED_FONT_FAMILIES: [&str; 0] = [];
 pub const SYMBOL_FONT_FAMILY: &str = "JetBrainsMono Nerd Font Mono";
@@ -226,11 +230,15 @@ pub fn terminal_font_catalog(window: &Window, cx: &App) -> Vec<TerminalFontInfo>
     entries
 }
 
-pub(crate) fn font_for_private_use_glyph(family: &str, character: char, window: &Window) -> String {
+pub(crate) fn font_for_private_use_glyph(
+    family: &SharedString,
+    character: char,
+    window: &Window,
+) -> SharedString {
     let private_use =
         matches!(character as u32, 0xE000..=0xF8FF | 0xF0000..=0xFFFFD | 0x100000..=0x10FFFD);
     if !private_use {
-        return family.to_owned();
+        return family.clone();
     }
     let system = window.text_system();
     let has_glyph = |name: &str| {
@@ -242,43 +250,48 @@ pub(crate) fn font_for_private_use_glyph(family: &str, character: char, window: 
             )
             .is_ok()
     };
-    if has_glyph(family) {
-        return family.to_owned();
+    if has_glyph(family.as_ref()) {
+        return family.clone();
     }
     for fallback in [SYMBOL_FONT_FAMILY, "JetBrainsMono NFM"] {
         if has_glyph(fallback) {
-            return fallback.to_owned();
+            return SharedString::new_static(fallback);
         }
     }
-    family.to_owned()
+    family.clone()
 }
 
-pub(crate) fn platform_font_fallbacks() -> Vec<String> {
-    #[cfg(target_os = "macos")]
-    let families = [
-        SYMBOL_FONT_FAMILY,
-        "Menlo",
-        "PingFang SC",
-        "Hiragino Sans GB",
-        "Apple Color Emoji",
-    ];
-    #[cfg(target_os = "windows")]
-    let families = [
-        SYMBOL_FONT_FAMILY,
-        "Consolas",
-        "Microsoft YaHei UI",
-        "SimSun",
-        "Segoe UI Emoji",
-    ];
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    let families = [
-        SYMBOL_FONT_FAMILY,
-        "DejaVu Sans Mono",
-        "Noto Sans Mono CJK SC",
-        "Noto Sans CJK SC",
-        "Noto Color Emoji",
-    ];
-    families.into_iter().map(str::to_owned).collect()
+pub(crate) fn platform_font_fallbacks() -> FontFallbacks {
+    static FALLBACKS: OnceLock<FontFallbacks> = OnceLock::new();
+    FALLBACKS
+        .get_or_init(|| {
+            #[cfg(target_os = "macos")]
+            let families = [
+                SYMBOL_FONT_FAMILY,
+                "Menlo",
+                "PingFang SC",
+                "Hiragino Sans GB",
+                "Apple Color Emoji",
+            ];
+            #[cfg(target_os = "windows")]
+            let families = [
+                SYMBOL_FONT_FAMILY,
+                "Consolas",
+                "Microsoft YaHei UI",
+                "SimSun",
+                "Segoe UI Emoji",
+            ];
+            #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+            let families = [
+                SYMBOL_FONT_FAMILY,
+                "DejaVu Sans Mono",
+                "Noto Sans Mono CJK SC",
+                "Noto Sans CJK SC",
+                "Noto Color Emoji",
+            ];
+            FontFallbacks::from_fonts(families.into_iter().map(str::to_owned).collect())
+        })
+        .clone()
 }
 
 #[cfg(test)]

@@ -96,6 +96,9 @@ impl AuditEvent {
     ) -> Self {
         let redaction = redact(summary);
         let safe_summary: String = redaction.text.chars().take(128).collect();
+        let target_raw = target.into();
+        let target_redaction = redact(&target_raw);
+        let total_redactions = redaction.replacements + target_redaction.replacements;
         Self {
             version: 1,
             timestamp_ms: now_ms(),
@@ -107,10 +110,10 @@ impl AuditEvent {
             elapsed_ms: None,
             exit_code: None,
             client,
-            target: Some(target.into()),
+            target: Some(target_redaction.text),
             tool: Some(tool.into()),
-            redacted_count: if redaction.replacements > 0 {
-                Some(redaction.replacements)
+            redacted_count: if total_redactions > 0 {
+                Some(total_redactions)
             } else {
                 None
             },

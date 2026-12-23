@@ -430,6 +430,9 @@ impl HeadlessRuntime {
                             }));
                         }
                         Err(err) => {
+                            if matches!(err, CommandError::Failed) {
+                                self.pool.invalidate(host_id).await;
+                            }
                             results.push(json!({
                                 "host_id": host_id,
                                 "host_name": host.name,

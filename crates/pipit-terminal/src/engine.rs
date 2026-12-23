@@ -825,13 +825,6 @@ impl TerminalEngine {
             cells.push(row_cells);
         }
 
-        // Apply viewport-only keyword highlighting overlays (never mutates underlying Term cells).
-        if let Some(ref matcher) = *self.highlighter.lock() {
-            for row in &mut cells {
-                matcher.apply_to_row(row);
-            }
-        }
-
         // Cursor state
         let cursor_point = grid.cursor.point;
         let cursor_viewport_row = cursor_point.line.0 + display_offset as i32;
@@ -884,6 +877,15 @@ impl TerminalEngine {
                 (visible, images, ids)
             }
         };
+
+        // Release FairMutex before running regex highlighting on copied viewport cells
+        // so background PTY/SSH reader threads are not blocked by frame highlighting.
+        drop(term);
+
+        let matcher = self.highlighter.lock().clone();
+        if let Some(matcher) = matcher {
+            matcher.apply_to_rows(&mut cells);
+        }
 
         RenderSnapshot {
             cols,
@@ -1286,7 +1288,17 @@ impl TerminalEngine {
             for m in re.find_iter(&text) {
                 if m.start() < byte_to_col.len() && m.end() > m.start() {
                     let start_col = byte_to_col[m.start()];
-                    let end_col = byte_to_col[(m.end() - 1).min(byte_to_col.len() - 1)];
+                    let mut end_col = byte_to_col[(m.end() - 1).min(byte_to_col.len() - 1)];
+                    if row[Column(end_col)]
+                        .flags
+                        .contains(AlacrittyFlags::WIDE_CHAR)
+                        && end_col + 1 < cols
+                        && row[Column(end_col + 1)]
+                            .flags
+                            .contains(AlacrittyFlags::WIDE_CHAR_SPACER)
+                    {
+                        end_col += 1;
+                    }
                     matches.push(SearchMatch {
                         line: line_i,
                         start_col,

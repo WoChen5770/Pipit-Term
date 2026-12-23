@@ -667,8 +667,14 @@ impl Element for TerminalElement {
                 // -------------------------------------------------------------------
                 // Pass 3: Batched foreground text runs (with ligatures) + CJK 2-cell positioning
                 // -------------------------------------------------------------------
+                let timestamp_color = (metrics.gutter_width > px(0.0)).then(|| {
+                    rgb_to_hsla(
+                        snap.default_fg,
+                        readable_annotation_alpha(snap.default_fg, snap.default_bg, 0.56),
+                    )
+                });
                 for (row_idx, row_cells) in snap.cells.iter().enumerate() {
-                    if metrics.gutter_width > px(0.0)
+                    if let Some(ts_color) = timestamp_color
                         && let Some(Some(timestamp)) = snap.row_timestamps.get(row_idx)
                     {
                         let label = format_local_row_timestamp(*timestamp);
@@ -678,10 +684,7 @@ impl Element for TerminalElement {
                                 origin_x - metrics.gutter_width,
                                 origin_y + px(row_idx as f32 * line_h),
                             ),
-                            rgb_to_hsla(
-                                snap.default_fg,
-                                readable_annotation_alpha(snap.default_fg, snap.default_bg, 0.56),
-                            ),
+                            ts_color,
                             prepaint,
                             window,
                             cx,
@@ -985,7 +988,7 @@ fn paint_row_text(
             // In-memory fonts are not visible to CoreText's system cascade.
             // Resolve private-use symbols explicitly while keeping patched primary fonts.
             let glyph_family =
-                crate::fonts::font_for_private_use_glyph(font_family, cell.c, window).into();
+                crate::fonts::font_for_private_use_glyph(font_family, cell.c, window);
             let run = build_text_run(text.len(), cell, cell_fg, &glyph_family, font_ligatures);
             let span = if cell.flags.wide_char { 2 } else { 1 };
             let mut shaped = window.text_system().shape_line(
@@ -1108,9 +1111,7 @@ fn make_font(family: &SharedString, bold: bool, italic: bool, ligatures: bool) -
         } else {
             FontFeatures::disable_ligatures()
         },
-        fallbacks: Some(FontFallbacks::from_fonts(
-            crate::fonts::platform_font_fallbacks(),
-        )),
+        fallbacks: Some(crate::fonts::platform_font_fallbacks()),
         weight: if bold {
             FontWeight::BOLD
         } else {

@@ -310,7 +310,7 @@ impl ProviderClient {
         let mut saw_delta = false;
         let mut receive = |event: Vec<u8>| {
             let value: Value = serde_json::from_slice(&event).map_err(|_| AiError::Response)?;
-            if value.get("error").is_some()
+            if value.get("error").is_some_and(|error| !error.is_null())
                 || matches!(
                     value["type"].as_str(),
                     Some("error" | "response.failed" | "response.incomplete")
@@ -318,7 +318,7 @@ impl ProviderClient {
                 || value
                     .get("promptFeedback")
                     .and_then(|feedback| feedback.get("blockReason"))
-                    .is_some()
+                    .is_some_and(|reason| !reason.is_null())
             {
                 return Err(AiError::Response);
             }

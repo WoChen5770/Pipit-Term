@@ -34,7 +34,11 @@ pub fn redact(text: &str) -> Redaction {
                 if captures.name("assigned").is_some_and(|value| {
                     matches!(
                         value.as_str(),
-                        "[REDACTED_TOKEN]" | "[REDACTED_SECRET]" | "[REDACTED_KEY]"
+                        "[REDACTED_TOKEN]"
+                            | "[REDACTED_SECRET]"
+                            | "[REDACTED_KEY]"
+                            | "[REDACTED_PRIVATE_KEY]"
+                            | "[REDACTED_CREDENTIALS]"
                     )
                 }) {
                     matched.to_owned()
@@ -96,5 +100,13 @@ mod tests {
         assert!(result.text.ends_with("ready"));
         assert_eq!(context(source, 1, true).text, "ready");
         assert_eq!(context(source, 200, false).text, source);
+    }
+
+    #[test]
+    fn assigned_private_key_is_not_double_redacted() {
+        let source = "PRIVATE_KEY=-----BEGIN PRIVATE KEY-----\nsecret\n-----END PRIVATE KEY-----";
+        let result = redact(source);
+        assert_eq!(result.text, "PRIVATE_KEY=[REDACTED_PRIVATE_KEY]");
+        assert_eq!(result.replacements, 1);
     }
 }

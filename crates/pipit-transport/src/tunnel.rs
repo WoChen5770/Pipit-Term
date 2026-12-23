@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
@@ -37,10 +37,22 @@ struct RunningTunnel {
     bytes_rx: Arc<AtomicU64>,
 }
 
+struct StartingTunnel<'a> {
+    starting: &'a Mutex<HashSet<Uuid>>,
+    id: Uuid,
+}
+
+impl Drop for StartingTunnel<'_> {
+    fn drop(&mut self) {
+        self.starting.lock().remove(&self.id);
+    }
+}
+
 /// Manages Local (`-L`), Remote (`-R`), and Dynamic SOCKS5 (`-D`) SSH port forwards.
 #[derive(Default)]
 pub struct TunnelManager {
     running: Mutex<HashMap<Uuid, RunningTunnel>>,
+    starting: Mutex<HashSet<Uuid>>,
 }
 
 impl TunnelManager {
@@ -55,9 +67,16 @@ impl TunnelManager {
         conn: SshConnectionHandle,
         tokio_handle: &TokioHandle,
     ) -> CoreResult<()> {
-        if self.running.lock().contains_key(&rule.meta.id) {
-            return Ok(());
+        {
+            let mut starting = self.starting.lock();
+            if self.running.lock().contains_key(&rule.meta.id) || !starting.insert(rule.meta.id) {
+                return Ok(());
+            }
         }
+        let _starting = StartingTunnel {
+            starting: &self.starting,
+            id: rule.meta.id,
+        };
 
         let cancel = CancellationToken::new();
         let active = Arc::new(AtomicUsize::new(0));
@@ -90,7 +109,16 @@ impl TunnelManager {
                         tokio::select! {
                             _ = c_cancel.cancelled() => break,
                             accepted = listener.accept() => {
-                                let Ok((mut stream, peer)) = accepted else { break };
+                                let (mut stream, peer) = match accepted {
+                                    Ok(pair) => pair,
+                                    Err(err) => {
+                                        warn!("local tunnel accept error: {err}");
+                                        tokio::select! {
+                                            _ = c_cancel.cancelled() => break,
+                                            _ = tokio::time::sleep(Duration::from_millis(50)) => continue,
+                                        }
+                                    }
+                                };
                                 let Ok(_permit) = Arc::clone(&slots).try_acquire_owned() else {
                                     warn!("local tunnel connection limit reached; rejecting peer {peer}");
                                     continue;
@@ -156,7 +184,16 @@ impl TunnelManager {
                         tokio::select! {
                             _ = c_cancel.cancelled() => break,
                             accepted = listener.accept() => {
-                                let Ok((stream, peer)) = accepted else { break };
+                                let (stream, peer) = match accepted {
+                                    Ok(pair) => pair,
+                                    Err(err) => {
+                                        warn!("SOCKS5 tunnel accept error: {err}");
+                                        tokio::select! {
+                                            _ = c_cancel.cancelled() => break,
+                                            _ = tokio::time::sleep(Duration::from_millis(50)) => continue,
+                                        }
+                                    }
+                                };
                                 let Ok(_permit) = Arc::clone(&slots).try_acquire_owned() else {
                                     warn!("SOCKS5 tunnel connection limit reached; rejecting peer {peer}");
                                     continue;
@@ -195,19 +232,31 @@ impl TunnelManager {
                 } else {
                     u16::try_from(bound_port).unwrap_or(*bind_port)
                 };
+                {
+                    let mut guard = self.running.lock();
+                    guard.insert(
+                        rule.meta.id,
+                        RunningTunnel {
+                            cancel: cancel.clone(),
+                            active_connections: Arc::clone(&active),
+                            bytes_tx: Arc::clone(&tx),
+                            bytes_rx: Arc::clone(&rx),
+                        },
+                    );
+                }
                 conn.register_remote_forward(crate::ssh::RemoteForwardTarget {
                     bind_host: cancel_host.clone(),
                     bind_port: cancel_port,
                     local_host: local_host.clone(),
                     local_port: *local_port,
                     cancel: cancel.clone(),
-                    active_connections: Arc::clone(&active),
-                    bytes_tx: Arc::clone(&tx),
-                    bytes_rx: Arc::clone(&rx),
+                    active_connections: active,
+                    bytes_tx: tx,
+                    bytes_rx: rx,
                     slots: Arc::new(Semaphore::new(MAX_TUNNEL_CONNECTIONS)),
                 });
                 let cancel_conn = conn.clone();
-                let cancel_token = cancel.clone();
+                let cancel_token = cancel;
                 tokio_handle.spawn(async move {
                     cancel_token.cancelled().await;
                     cancel_conn.unregister_remote_forward(&cancel_host, cancel_port);
@@ -215,6 +264,7 @@ impl TunnelManager {
                         .cancel_tcpip_forward(&cancel_host, cancel_port)
                         .await;
                 });
+                return Ok(());
             }
         }
 

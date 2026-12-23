@@ -96,7 +96,16 @@ impl IpcServer {
                         _ = state.cancel.cancelled() => break,
                         connection = listener.accept() => connection.map(|(stream, _)| stream),
                     };
-                    let Ok(stream) = stream else { break };
+                    let stream = match stream {
+                        Ok(stream) => stream,
+                        Err(err) => {
+                            tracing::warn!("MCP IPC listener accept error: {err}");
+                            tokio::select! {
+                                _ = state.cancel.cancelled() => break,
+                                _ = tokio::time::sleep(Duration::from_millis(50)) => continue,
+                            }
+                        }
+                    };
                     accept(state.clone(), stream);
                 }
             }
