@@ -1749,6 +1749,7 @@ impl AppShell {
         });
         match self.vault.save_host(profile) {
             Ok(profile) => {
+                self.reconcile_home_inventory_selection();
                 if target_changed {
                     self.settings.detected_host_os.remove(&profile.meta.id);
                     self.settings.detected_host_os_versions.remove(&profile.meta.id);
@@ -3060,7 +3061,7 @@ impl AppShell {
                 ProxyJumpSpec::HostId(id) => saved_ssh_hosts
                     .iter()
                     .find(|host| host.meta.id == *id)
-                    .map(|host| host.name.clone())
+                    .map(jump_host_option_label)
                     .unwrap_or_else(|| tr(lang, "Missing host", "已删除主机").to_owned()),
                 ProxyJumpSpec::OpenSshAlias { alias, .. } => {
                     format!("{} ({alias})", tr(lang, "Legacy SSH alias", "旧 SSH 别名"))
@@ -3155,17 +3156,11 @@ impl AppShell {
                                 .proxy_jumps
                                 .iter()
                                 .any(|spec| *spec == ProxyJumpSpec::HostId(id));
-                            let subtitle = match &host.protocol {
-                                ProtocolConfig::Ssh(ssh) => {
-                                    Some(format!("{}@{}:{}", ssh.username, ssh.hostname, ssh.port))
-                                }
-                                _ => None,
-                            };
                             list = list.child(
                                 dropdown_option_row(
                                     SharedString::from(format!("host-editor-jump-opt-{id}")),
-                                    host.name.clone(),
-                                    subtitle,
+                                    jump_host_option_label(host),
+                                    None,
                                     selected,
                                     palette,
                                     cx.listener(move |this, _, _, cx| {
@@ -3752,6 +3747,23 @@ fn inline_tag_overflow_chip(count: usize, palette: &UiSemanticPalette) -> impl I
         .text_color(ink)
         .child(format!("+{count}"))
         .test_support()
+}
+
+fn jump_host_option_label(host: &HostProfile) -> String {
+    match &host.protocol {
+        ProtocolConfig::Ssh(ssh) => {
+            let name = host.name.trim();
+            let hostname = ssh.hostname.trim();
+            if hostname.is_empty() {
+                name.to_owned()
+            } else if name.is_empty() || name == hostname {
+                hostname.to_owned()
+            } else {
+                format!("{name}({hostname})")
+            }
+        }
+        _ => host.name.clone(),
+    }
 }
 
 pub(super) fn dropdown_option_row(
@@ -4554,6 +4566,15 @@ mod tests {
             window.click("host-editor-jump-trigger", cx);
             assert!(window.find("host-editor-jump-menu").visible());
             assert_eq!(
+                window
+                    .find(SharedString::from(format!(
+                        "host-editor-jump-opt-{}",
+                        jump_host.meta.id
+                    )))
+                    .label(),
+                Some("Jump server(192.0.2.1)")
+            );
+            assert_eq!(
                 window.find("host-editor-proxy-field").bounds().top(),
                 proxy_top
             );
@@ -5222,6 +5243,36 @@ mod tests {
         assert_eq!(
             EditorKeepalive::Custom.seconds("abc"),
             Err(EditorError::Keepalive)
+        );
+    }
+
+    #[::core::prelude::v1::test]
+    fn jump_host_option_label_formats_name_and_ip() {
+        let make_host = |name: &str, hostname: &str| HostProfile {
+            meta: VaultRecordMeta::new(Uuid::nil()),
+            name: name.into(),
+            group_id: None,
+            tags: Vec::new(),
+            protocol: ProtocolConfig::Ssh(SshHostConfig::new(hostname, 22, "root")),
+            notes: None,
+            appearance: HostAppearance::default(),
+        };
+
+        assert_eq!(
+            jump_host_option_label(&make_host("测试服务器", "1.2.3.4")),
+            "测试服务器(1.2.3.4)"
+        );
+        assert_eq!(
+            jump_host_option_label(&make_host("10.0.230.3", "10.0.230.3")),
+            "10.0.230.3"
+        );
+        assert_eq!(
+            jump_host_option_label(&make_host("  10.0.230.4  ", "10.0.230.4")),
+            "10.0.230.4"
+        );
+        assert_eq!(
+            jump_host_option_label(&make_host("", "10.0.230.5")),
+            "10.0.230.5"
         );
     }
 }

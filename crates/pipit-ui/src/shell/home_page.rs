@@ -1145,17 +1145,17 @@ impl AppShell {
     }
 
     pub(super) fn reconcile_home_inventory_selection(&mut self) {
-        let valid: HashSet<_> = if self.workspace_ui_unlocked() {
+        let hosts: Vec<_> = if self.workspace_ui_unlocked() {
             self.vault
                 .list_hosts()
                 .unwrap_or_default()
                 .into_iter()
                 .filter(|host| !host.meta.is_deleted() && !host.meta.id.is_nil())
-                .map(|host| host.meta.id)
                 .collect()
         } else {
-            HashSet::new()
+            Vec::new()
         };
+        let valid: HashSet<_> = hosts.iter().map(|host| host.meta.id).collect();
         self.home_selected_hosts.retain(|id| valid.contains(id));
         if self
             .home_focused_host
@@ -1163,6 +1163,7 @@ impl AppShell {
         {
             self.home_focused_host = None;
         }
+        self.inventory_filters.retain_existing_tag(&hosts);
     }
 
     fn toggle_home_content_group(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {

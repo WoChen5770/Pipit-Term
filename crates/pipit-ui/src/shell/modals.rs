@@ -2272,6 +2272,7 @@ impl AppShell {
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 match this.vault.delete_host(hid) {
                                     Ok(()) => {
+                                        this.reconcile_home_inventory_selection();
                                         this.dismiss_modal(window, cx);
                                     }
                                     Err(err) => {

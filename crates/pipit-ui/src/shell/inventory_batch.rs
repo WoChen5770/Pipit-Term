@@ -41,6 +41,18 @@ impl InventoryFilters {
     pub(super) fn is_active(&self) -> bool {
         self.protocol.is_some() || self.tag.is_some() || self.live_only
     }
+
+    pub(super) fn retain_existing_tag(&mut self, hosts: &[HostProfile]) -> bool {
+        if self
+            .tag
+            .as_ref()
+            .is_some_and(|tag| !hosts.iter().any(|host| host.tags.contains(tag)))
+        {
+            self.tag = None;
+            return true;
+        }
+        false
+    }
 }
 
 impl AppShell {
@@ -619,5 +631,42 @@ impl AppShell {
             });
         }
         cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::InventoryFilters;
+    use pipit_core::{HostAppearance, HostProfile, ProtocolConfig, SshHostConfig, VaultRecordMeta};
+    use uuid::Uuid;
+
+    fn host_with_tags(tags: &[&str]) -> HostProfile {
+        HostProfile {
+            meta: VaultRecordMeta::new(Uuid::nil()),
+            name: "host".into(),
+            group_id: None,
+            tags: tags.iter().map(|tag| (*tag).to_owned()).collect(),
+            protocol: ProtocolConfig::Ssh(SshHostConfig::new("10.0.0.1", 22, "root")),
+            notes: None,
+            appearance: HostAppearance::default(),
+        }
+    }
+
+    #[test]
+    fn retain_existing_tag_clears_orphan_filter() {
+        let mut filters = InventoryFilters {
+            protocol: None,
+            tag: Some("prod".into()),
+            live_only: false,
+        };
+        assert!(!filters.retain_existing_tag(&[host_with_tags(&["prod", "db"])]));
+        assert_eq!(filters.tag.as_deref(), Some("prod"));
+
+        assert!(filters.retain_existing_tag(&[host_with_tags(&["db"])]));
+        assert_eq!(filters.tag, None);
+
+        filters.tag = Some("staging".into());
+        assert!(filters.retain_existing_tag(&[]));
+        assert_eq!(filters.tag, None);
     }
 }
