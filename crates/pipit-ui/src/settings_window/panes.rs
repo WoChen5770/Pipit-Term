@@ -4543,8 +4543,10 @@ impl SettingsWindow {
                                 cx,
                             );
                             this.sync_inputs_from_settings(window, cx);
-                            crate::cloud_sync::CloudSyncRuntime::shared_or_detached(cx)
-                                .clear_for_removed_destination();
+                            let cloud_shared =
+                                crate::cloud_sync::CloudSyncRuntime::shared_or_detached(cx);
+                            cloud_shared.prune_destinations(&[]);
+                            cloud_shared.notify_wake();
                             let l = this.lang();
                             this.show_toast(
                                 BannerTone::Success,

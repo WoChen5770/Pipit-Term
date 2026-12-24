@@ -35,7 +35,6 @@ where
     if first_str == "serve" {
         let mut mode = McpHeadlessMode::ReadOnly;
         let mut host_filters = Vec::new();
-        let mut transfer_roots = Vec::new();
         let mut settings_path = default_settings_path();
         let mut vault_path = default_vault_path();
 
@@ -64,8 +63,8 @@ where
                     host_filters.push(val.to_string_lossy().into_owned());
                 }
                 "--transfer-root" => {
-                    let val = args.next().ok_or("Missing value for --transfer-root")?;
-                    transfer_roots.push(PathBuf::from(val));
+                    // Accepted for backwards compatibility; all local directories are now allowed.
+                    let _ = args.next().ok_or("Missing value for --transfer-root")?;
                 }
                 "--settings" => {
                     let val = args.next().ok_or("Missing value for --settings")?;
@@ -82,7 +81,6 @@ where
         return Ok(CliCommand::HeadlessServe(HeadlessConfig {
             mode,
             host_filters,
-            transfer_roots,
             settings_path,
             vault_path,
         }));
@@ -126,7 +124,6 @@ fn print_help() {
          SERVE OPTIONS:\n\
          \t--mode <read-only|low-risk|allow-all>         Requested ceiling (clamped by settings.json)\n\
          \t--host <uuid-or-name>                         Narrow authorized hosts (repeatable)\n\
-         \t--transfer-root <dir>                         Allow local transfer root (repeatable)\n\
          \t--settings <path>                             Override settings.json path\n\
          \t--vault <path>                                Override vault.db path"
     );

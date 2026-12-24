@@ -664,8 +664,14 @@ impl TransferManager {
     }
 
     pub fn clear_completed(&self) {
+        self.clear_completed_matching(|_| true);
+    }
+
+    pub fn clear_completed_matching(&self, predicate: impl Fn(&TransferTarget) -> bool) {
         let mut queue = self.queue.lock();
-        queue.jobs.retain(|job| !job.record.state.is_complete());
+        queue
+            .jobs
+            .retain(|job| !(job.record.state.is_complete() && predicate(&job.record.target)));
         let batches: std::collections::HashSet<_> =
             queue.jobs.iter().map(|job| job.record.batch).collect();
         queue

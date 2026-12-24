@@ -111,7 +111,7 @@ impl CloudSyncScope {
 
 #[cfg(test)]
 mod tests {
-    use super::CloudSyncScope;
+    use super::{CloudDestination, CloudProvider, CloudSyncMode, CloudSyncScope};
 
     #[test]
     fn older_scope_json_defaults_new_categories_to_enabled() {
@@ -124,6 +124,47 @@ mod tests {
         assert!(parsed.ai_keys);
         assert!(parsed.mcp_token);
         assert_eq!(parsed.enabled_count(), 5);
+    }
+
+    #[test]
+    fn older_destination_json_defaults_multi_sync_fields() {
+        let id = uuid::Uuid::new_v4();
+        let raw = serde_json::json!({
+            "id": id,
+            "provider": "WebDav",
+            "endpoint": "https://dav.example.com/pipit",
+            "filename": "vault.pipit",
+            "username": "alice",
+            "branch": "",
+            "region": "us-east-1",
+            "bucket": ""
+        });
+        let dest: CloudDestination = serde_json::from_value(raw).unwrap();
+        assert_eq!(dest.id, id);
+        assert!(dest.enabled);
+        assert_eq!(dest.mode, CloudSyncMode::Bidirectional);
+        assert!(dest.name.is_empty());
+        assert_eq!(dest.display_name(), CloudProvider::WebDav.label());
+        assert!(!dest.auto_sync.enabled);
+        assert_eq!(dest.auto_sync.interval_secs, 300);
+        assert!(dest.sync_scope.is_none());
+
+        let mut renamed = dest.clone();
+        renamed.name = "Work NAS".into();
+        renamed.mode = CloudSyncMode::MirrorPush;
+        renamed.enabled = false;
+        assert!(dest.same_location(&renamed));
+        assert_eq!(renamed.display_name(), "Work NAS");
+
+        let custom_scope = CloudSyncScope {
+            credentials: false,
+            ..Default::default()
+        };
+        renamed.sync_scope = Some(custom_scope);
+        assert_eq!(
+            renamed.effective_scope(CloudSyncScope::default()),
+            custom_scope
+        );
     }
 }
 
@@ -143,10 +184,48 @@ impl Default for CloudAutoSyncSettings {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CloudSyncMode {
+    /// Two-way three-way merge synchronization (pulls, merges, detects conflicts, pushes).
+    #[default]
+    Bidirectional,
+    /// Push-only mirror backup (never pulls remote changes or raises conflicts automatically).
+    MirrorPush,
+}
+
+impl CloudSyncMode {
+    pub const ALL: [Self; 2] = [Self::Bidirectional, Self::MirrorPush];
+
+    pub fn is_push_only(self) -> bool {
+        matches!(self, Self::MirrorPush)
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Bidirectional => "Two-Way Sync",
+            Self::MirrorPush => "Push-Only Backup",
+        }
+    }
+}
+
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CloudDestination {
     pub id: Uuid,
+    #[serde(default)]
+    pub name: String,
     pub provider: CloudProvider,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub mode: CloudSyncMode,
+    #[serde(default)]
+    pub auto_sync: CloudAutoSyncSettings,
+    #[serde(default)]
+    pub sync_scope: Option<CloudSyncScope>,
     pub endpoint: String,
     pub filename: String,
     pub username: String,
@@ -159,7 +238,12 @@ impl CloudDestination {
     pub fn for_provider(provider: CloudProvider) -> Self {
         Self {
             id: Uuid::new_v4(),
+            name: String::new(),
             provider,
+            enabled: true,
+            mode: CloudSyncMode::Bidirectional,
+            auto_sync: CloudAutoSyncSettings::default(),
+            sync_scope: None,
             endpoint: if provider == CloudProvider::Drive {
                 "https://www.googleapis.com".into()
             } else {
@@ -171,5 +255,28 @@ impl CloudDestination {
             region: "us-east-1".into(),
             bucket: String::new(),
         }
+    }
+
+    pub fn display_name(&self) -> &str {
+        let trimmed = self.name.trim();
+        if trimmed.is_empty() {
+            self.provider.label()
+        } else {
+            trimmed
+        }
+    }
+
+    pub fn effective_scope(&self, default_scope: CloudSyncScope) -> CloudSyncScope {
+        self.sync_scope.unwrap_or(default_scope)
+    }
+
+    pub fn same_location(&self, other: &Self) -> bool {
+        self.provider == other.provider
+            && self.endpoint == other.endpoint
+            && self.filename == other.filename
+            && self.username == other.username
+            && self.branch == other.branch
+            && self.region == other.region
+            && self.bucket == other.bucket
     }
 }

@@ -1317,6 +1317,7 @@ impl AppShell {
                                 shell.command_control_lock();
                                 let lang = shell.lang();
                                 shell.ai_panel.clear_private_context(lang, window, cx);
+                                shell.remote_views.clear_cache();
                                 shell.command_bar = input_tools::CommandBar::new(window, cx);
                                 let notes_open = shell.notes.library;
                                 let snippets_open = shell.snippets.library;
@@ -2834,9 +2835,9 @@ impl AppShell {
             };
         }
 
-        if prev.cloud_destination.is_some() != next.cloud_destination.is_some()
-            && next.cloud_destination.is_none()
-        {
+        let prev_any_enabled = prev.cloud_destinations.iter().any(|d| d.enabled);
+        let next_any_enabled = next.cloud_destinations.iter().any(|d| d.enabled);
+        if prev_any_enabled != next_any_enabled && !next_any_enabled {
             self.sync_status = SyncStatus::Disabled;
         }
 
@@ -4191,6 +4192,7 @@ impl AppShell {
         self.workspace_panes.remove(&id);
         self.cancel_session_jobs(id, window, cx);
         self.ai_panel.remove_session(id);
+        self.remote_views.remove_session(id);
         self.cancel_ssh_attempt(id, window, cx);
         self.ssh_sessions.remove(&id);
         self.adb_sessions.remove(&id);

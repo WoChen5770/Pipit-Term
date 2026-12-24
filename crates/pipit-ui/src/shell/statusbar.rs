@@ -66,6 +66,7 @@ impl AppShell {
             });
         let active_theme_name = self.themes.read().active().name.clone();
 
+        let cloud_snapshot = crate::cloud_sync::CloudSyncRuntime::shared_or_detached(cx).snapshot();
         let status_bar_h = p.style.row_height(TERMINAL_STATUS_BAR_HEIGHT_PX, 24.0);
         let item_h = px((20.0 * p.style.font_scale).round());
         let sync_color = match &self.sync_status {
@@ -78,8 +79,63 @@ impl AppShell {
         } else {
             sync_color
         };
-        let sync_label = sync_status_label(lang, &self.sync_status);
-        let sync_tooltip = tr(lang, "Open Cloud Sync Settings", "打开云同步设置");
+        let sync_label: SharedString = if cloud_snapshot.enabled_count > 1 {
+            match &self.sync_status {
+                SyncStatus::Conflict(count) => {
+                    if lang.is_zh() {
+                        format!("同步冲突 ({count})")
+                    } else {
+                        format!("Conflict ({count})")
+                    }
+                    .into()
+                }
+                SyncStatus::Offline(_) => {
+                    let ok = cloud_snapshot.synced_count;
+                    let total = cloud_snapshot.enabled_count;
+                    if lang.is_zh() {
+                        format!("部分异常 ({ok}/{total})")
+                    } else {
+                        format!("Sync Error ({ok}/{total})")
+                    }
+                    .into()
+                }
+                SyncStatus::Synced => {
+                    let total = cloud_snapshot.enabled_count;
+                    if lang.is_zh() {
+                        format!("已同步 ({total})")
+                    } else {
+                        format!("Synced ({total})")
+                    }
+                    .into()
+                }
+                SyncStatus::Syncing => sync_status_label(lang, &self.sync_status).into(),
+                SyncStatus::Disabled => {
+                    let total = cloud_snapshot.enabled_count;
+                    if lang.is_zh() {
+                        format!("云同步 ({total})")
+                    } else {
+                        format!("Sync ({total})")
+                    }
+                    .into()
+                }
+            }
+        } else {
+            sync_status_label(lang, &self.sync_status).into()
+        };
+        let sync_tooltip: SharedString = if cloud_snapshot.enabled_count > 0 {
+            let mut lines = Vec::with_capacity(cloud_snapshot.enabled_count + 1);
+            for state in cloud_snapshot.destinations.values() {
+                if !state.destination.enabled {
+                    continue;
+                }
+                let st_label = sync_status_label(lang, &state.status);
+                lines.push(format!("{}: {}", state.destination.display_name(), st_label));
+            }
+            lines.push(tr(lang, "Open Cloud Sync Settings", "打开云同步设置").to_owned());
+            lines.join("\n").into()
+        } else {
+            tr(lang, "Open Cloud Sync Settings", "打开云同步设置").into()
+        };
         let theme_tooltip = tr(lang, "Switch Theme", "切换主题");
         let font_tooltip = tr(lang, "Change Font Size", "切换字体大小");
         let encoding_tooltip = tr(lang, "Change Character Encoding", "切换字符编码");
@@ -159,8 +215,8 @@ impl AppShell {
             )
             .child(status_sep(&p))
             .child(
-                status_button("status-sync-indicator", item_h, &p, sync_tooltip)
-                    .max_w(px(120.0))
+                status_button_dyn("status-sync-indicator", item_h, &p, sync_tooltip)
+                    .max_w(px(148.0))
                     .text_color(sync_color)
                     .hover(move |s| s.bg(p.hover).text_color(sync_hover_fg))
                     .on_click(cx.listener(|this, _, window, cx| {
@@ -213,10 +269,19 @@ fn status_button(
     p: &UiSemanticPalette,
     tooltip: &'static str,
 ) -> Stateful<Div> {
+    status_button_dyn(id, height, p, tooltip.into())
+}
+
+fn status_button_dyn(
+    id: &'static str,
+    height: Pixels,
+    p: &UiSemanticPalette,
+    tooltip: SharedString,
+) -> Stateful<Div> {
     h_flex()
         .id(id)
         .role(Role::Button)
-        .aria_label(tooltip)
+        .aria_label(tooltip.clone())
         .flex_shrink_0()
         .h(height)
         .px(px(6.0))
@@ -225,7 +290,7 @@ fn status_button(
         .overflow_hidden()
         .rounded(p.radius_badge())
         .cursor_pointer()
-        .tooltip(move |window, cx| Tooltip::new(tooltip).build(window, cx))
+        .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
 }
 
 fn status_sep(p: &UiSemanticPalette) -> Div {

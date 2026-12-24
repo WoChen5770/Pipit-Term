@@ -353,7 +353,6 @@ impl McpHeadlessMode {
 pub struct McpHeadlessSettings {
     pub enabled: bool,
     pub max_mode: McpHeadlessMode,
-    pub transfer_roots: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -498,7 +497,6 @@ pub struct McpSettings {
     pub approval_timeout_secs: u64,
     pub allowed_hosts: BTreeSet<Uuid>,
     pub allowed_host_groups: BTreeSet<Uuid>,
-    pub transfer_roots: Vec<String>,
     pub headless: McpHeadlessSettings,
     pub export_client: McpClientExport,
     pub export_transport: McpExportTransport,
@@ -519,7 +517,6 @@ impl Default for McpSettings {
             approval_timeout_secs: DEFAULT_MCP_APPROVAL_TIMEOUT_SECS,
             allowed_hosts: BTreeSet::new(),
             allowed_host_groups: BTreeSet::new(),
-            transfer_roots: Vec::new(),
             headless: McpHeadlessSettings::default(),
             export_client: McpClientExport::ClaudeCode,
             export_transport: McpExportTransport::Http,

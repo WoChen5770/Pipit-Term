@@ -789,68 +789,78 @@ impl AppShell {
             .overflow_hidden()
             .bg(palette.canvas)
             .when(unlocked, |page| page.child(header).child(toolbar))
-            .when(
-                mode == HostsViewMode::CompactList && !hosts.is_empty() && unlocked,
-                |page| {
-                    page.child(
-                        div()
-                            .px(px(padding))
-                            .child(self.render_host_list_header(width, &hosts, cx)),
-                    )
-                },
-            )
             .child(
-                div()
-                    .relative()
+                v_flex()
+                    .id("home-list-region")
+                    .group(HOME_LIST_HOVER_GROUP)
                     .flex_1()
+                    .min_w_0()
                     .min_h_0()
                     .w_full()
                     .overflow_hidden()
-                    .when_some(previous, |container, previous| {
-                        container.child(
-                            div()
-                                .id("home-gallery-outgoing")
-                                .absolute()
-                                .inset_0()
-                                .overflow_hidden()
-                                .px(px(padding))
-                                .opacity(1.0 - surface.opacity)
-                                .child(previous)
-                                .child(motion::exiting_shield()),
-                        )
-                    })
+                    .when(
+                        mode == HostsViewMode::CompactList && !hosts.is_empty() && unlocked,
+                        |region| {
+                            region.child(
+                                div()
+                                    .px(px(padding))
+                                    .child(self.render_host_list_header(width, &hosts, cx)),
+                            )
+                        },
+                    )
                     .child(
                         div()
-                            .id("home-gallery-scroll")
                             .relative()
-                            .size_full()
-                            .overflow_y_scroll()
-                            .overflow_x_hidden()
-                            .restrict_scroll_to_axis()
-                            .track_scroll(&self.home_gallery_scroll)
-                            .px(px(padding))
-                            .pb(px(if selection_dock.is_some() {
-                                88.0
-                            } else {
-                                SPACE_8
-                            }))
-                            .top(px(4.0 * (1.0 - surface.opacity)))
-                            .opacity(surface.opacity)
-                            .child(current)
-                            .test_support(),
-                    )
-                    .when_some(selection_dock, |container, dock| {
-                        container.child(
-                            h_flex()
-                                .absolute()
-                                .bottom(px(18.0))
-                                .left_0()
-                                .right_0()
-                                .px(px(SPACE_3))
-                                .justify_center()
-                                .child(dock),
-                        )
-                    }),
+                            .flex_1()
+                            .min_h_0()
+                            .w_full()
+                            .overflow_hidden()
+                            .when_some(previous, |container, previous| {
+                                container.child(
+                                    div()
+                                        .id("home-gallery-outgoing")
+                                        .absolute()
+                                        .inset_0()
+                                        .overflow_hidden()
+                                        .px(px(padding))
+                                        .opacity(1.0 - surface.opacity)
+                                        .child(previous)
+                                        .child(motion::exiting_shield()),
+                                )
+                            })
+                            .child(
+                                div()
+                                    .id("home-gallery-scroll")
+                                    .relative()
+                                    .size_full()
+                                    .overflow_y_scroll()
+                                    .overflow_x_hidden()
+                                    .restrict_scroll_to_axis()
+                                    .track_scroll(&self.home_gallery_scroll)
+                                    .px(px(padding))
+                                    .pb(px(if selection_dock.is_some() {
+                                        88.0
+                                    } else {
+                                        SPACE_8
+                                    }))
+                                    .top(px(4.0 * (1.0 - surface.opacity)))
+                                    .opacity(surface.opacity)
+                                    .child(current)
+                                    .test_support(),
+                            )
+                            .when_some(selection_dock, |container, dock| {
+                                container.child(
+                                    h_flex()
+                                        .absolute()
+                                        .bottom(px(18.0))
+                                        .left_0()
+                                        .right_0()
+                                        .px(px(SPACE_3))
+                                        .justify_center()
+                                        .child(dock),
+                                )
+                            }),
+                    ),
             )
     }
 
@@ -1975,6 +1985,7 @@ impl AppShell {
         &self,
         id: SharedString,
         hosts: &[HostProfile],
+        hover_reveal: Option<SharedString>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         self.render_inventory_checkbox(
@@ -1985,7 +1996,7 @@ impl AppShell {
                 .map(|host| host.meta.id)
                 .collect(),
             tr(self.lang(), "Select all hosts", "选择所有主机").into(),
-            None,
+            hover_reveal,
             cx,
         )
     }
@@ -2474,6 +2485,8 @@ pub(super) fn group_path_labels(path: Option<&Vec<Uuid>>, groups: &[HostGroup]) 
         .collect()
 }
 
+const HOME_LIST_HOVER_GROUP: &str = "home-list-hover";
+
 impl AppShell {
     pub(super) fn home_host_display_name(&self, host: &HostProfile) -> String {
         host.name.clone()
@@ -2600,13 +2613,13 @@ impl AppShell {
                             div()
                                 .w(px(HOST_LIST_CHECK_TRACK_PX))
                                 .flex_shrink_0()
-                                .when(hosts.iter().any(|host| self.host_is_selected(host)), |slot| {
-                                    slot.child(self.render_home_select_all(
-                                        "home-header-select-all".into(),
-                                        hosts,
-                                        cx,
-                                    ))
-                                }),
+                                .child(self.render_home_select_all(
+                                    "home-header-select-all".into(),
+                                    hosts,
+                                    (!hosts.iter().any(|host| self.host_is_selected(host)))
+                                        .then_some(HOME_LIST_HOVER_GROUP.into()),
+                                    cx,
+                                )),
                         )
                         .child(
                             self.render_host_column_header(

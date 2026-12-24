@@ -131,7 +131,7 @@ settings! {
     // MCP Bridge
     McpEnableBridge => Mcp, "Enable Local MCP Bridge", "启用本地 MCP 桥接", "mcp server tool bridge 桥接",
     McpAllowAllSessions => Mcp, "Host Authorization Scope", "主机授权范围", "mcp authorize hosts connected selected 授权 允许所有主机 指定主机",
-    McpAuthorizedSessions => Mcp, "Authorized Scope", "授权范围", "mcp host scope transfer root 目录",
+    McpAuthorizedSessions => Mcp, "Authorized Scope", "授权范围", "mcp host scope",
 
     // Plugins
     PluginManagement => ExternalTools, "Plugin Management", "插件管理", "plugin management plugins external tools xshell putty winscp filezilla xftp bastion import upgrade online registry mirror 插件管理 插件 外部工具 导入 升级 启用 停用 卸载 在线列表 加速源 镜像",

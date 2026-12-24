@@ -1517,7 +1517,7 @@ impl AppShell {
                 } else {
                     String::new()
                 },
-                tr(lang, "5 seconds or more", "不少于 5 秒"),
+                tr(lang, "≥ 5 s", "≥ 5 秒"),
                 false,
             ),
             serial_device: input(
@@ -3209,21 +3209,87 @@ impl AppShell {
             EditorKeepalive::Interval(seconds) => format!("{seconds} {}", tr(lang, "sec", "秒")),
             EditorKeepalive::Custom => tr(lang, "Custom", "自行输入").to_owned(),
         };
-        let keepalive_picker = v_flex()
+        let keepalive_trigger = if editor.keepalive == EditorKeepalive::Custom {
+            let accent = palette.accent;
+            h_flex()
+                .id("host-editor-keepalive-trigger")
+                .w_full()
+                .h(palette.style.control_h_sm())
+                .pl(px(10.0))
+                .pr(px(4.0))
+                .gap(px(4.0))
+                .items_center()
+                .rounded(palette.radius_control())
+                .bg(palette.card)
+                .border_1()
+                .border_color(if keepalive_open {
+                    accent
+                } else {
+                    palette.border_subtle
+                })
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                            // Keep clicks inside the input focused on editing
+                            // instead of toggling the preset menu.
+                            cx.stop_propagation();
+                        })
+                        .child(
+                            Input::new(&editor.custom_keepalive)
+                                .appearance(false)
+                                .bordered(false)
+                                .w_full()
+                                .h_full()
+                                .px_0()
+                                .py_0()
+                                .text_size(palette.font_item())
+                                .text_color(palette.text_primary),
+                        ),
+                )
+                .child(
+                    h_flex()
+                        .id("host-editor-keepalive-toggle")
+                        .flex_shrink_0()
+                        .size(px(20.0))
+                        .items_center()
+                        .justify_center()
+                        .cursor_pointer()
+                        .rounded(palette.radius_badge())
+                        .hover(|el| el.bg(palette.hover))
+                        .child(
+                            Icon::new(if keepalive_open {
+                                IconName::ChevronUp
+                            } else {
+                                IconName::ChevronDown
+                            })
+                            .xsmall()
+                            .text_color(palette.text_muted),
+                        )
+                        .test_support(),
+                )
+                .test_support()
+                .into_any_element()
+        } else {
+            dropdown_trigger(
+                "host-editor-keepalive-trigger",
+                keepalive_label,
+                keepalive_open,
+                palette,
+                |_, _, _| {},
+            )
+            .h(palette.style.control_h_sm())
+            .test_support()
+            .into_any_element()
+        };
+        let keepalive_picker = div()
             .w(px(96.0))
             .flex_shrink_0()
-            .gap(px(4.0))
             .child(
                 editor_dropdown(
                     "host-editor-keepalive-popover",
-                    dropdown_trigger(
-                        "host-editor-keepalive-trigger",
-                        keepalive_label,
-                        keepalive_open,
-                        palette,
-                        |_, _, _| {},
-                    )
-                    .test_support(),
+                    keepalive_trigger,
                     keepalive_open,
                     EditorDropdown::Keepalive,
                     cx,
@@ -3288,15 +3354,7 @@ impl AppShell {
                         );
                     el.content(move |_, _, _| menu)
                 }),
-            )
-            .when(editor.keepalive == EditorKeepalive::Custom, |el| {
-                el.child(
-                    div()
-                        .id("host-editor-custom-keepalive")
-                        .child(editor_input(&editor.custom_keepalive, palette))
-                        .test_support(),
-                )
-            });
+            );
 
         inset_group_card(palette)
             .p(px(SPACE_3))
@@ -3345,7 +3403,9 @@ impl AppShell {
             )
             .child(
                 h_flex()
-                    .items_start()
+                    .w_full()
+                    .items_center()
+                    .justify_center()
                     .flex_wrap()
                     .pt(px(SPACE_1))
                     .gap_x(px(SPACE_3))
@@ -3354,11 +3414,11 @@ impl AppShell {
                         h_flex()
                             .id("host-editor-keepalive-setting")
                             .flex_shrink_0()
-                            .items_start()
+                            .h(palette.style.control_h_sm())
+                            .items_center()
                             .gap(px(6.0))
                             .child(
                                 div()
-                                    .pt(px(6.0))
                                     .text_size(palette.font_item())
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(palette.text_primary)
@@ -4040,6 +4100,12 @@ mod tests {
                         assert!(pair[0].right() <= pair[1].left());
                     }
                     assert!(settings[3].right() <= advanced.right());
+                    let left_gap = settings[0].left() - advanced.left();
+                    let right_gap = advanced.right() - settings[3].right();
+                    assert!(
+                        (left_gap - right_gap).abs() <= px(2.0),
+                        "expected advanced toggles to be centered: left_gap={left_gap:?}, right_gap={right_gap:?}, settings={settings:?}, advanced={advanced:?}"
+                    );
                 } else {
                     assert!(window.try_find("host-editor-advanced-section").is_none());
                     assert!(window.try_find("host-editor-totp-field").is_none());
@@ -4843,8 +4909,47 @@ mod tests {
                 ScrollDelta::Pixels(point(px(0.0), px(-1200.0))),
                 cx,
             );
+            let keepalive_top = window.find("host-editor-keepalive-setting").bounds().top();
+            let keepalive_height = window
+                .find("host-editor-keepalive-setting")
+                .bounds()
+                .size
+                .height;
             window.click("host-editor-keepalive-custom", cx);
-            assert!(window.find("host-editor-custom-keepalive").visible());
+            assert!(window.try_find("host-editor-custom-keepalive").is_none());
+            assert_eq!(
+                window.find("host-editor-keepalive-setting").bounds().top(),
+                keepalive_top
+            );
+            assert_eq!(
+                window
+                    .find("host-editor-keepalive-setting")
+                    .bounds()
+                    .size
+                    .height,
+                keepalive_height
+            );
+            window
+                .within("host-editor-keepalive-setting")
+                .click("input-state", cx);
+            assert!(window.try_find("host-editor-keepalive-0").is_none());
+            window.input("45", cx);
+            shell.update(cx, |shell, cx| {
+                let Some(ActiveModal::HostEditor(editor)) = shell.active_modal.as_ref() else {
+                    panic!("expected host editor");
+                };
+                assert_eq!(editor.keepalive, EditorKeepalive::Custom);
+                assert!(editor.custom_keepalive.read(cx).value().contains("45"));
+            });
+            window.click("host-editor-keepalive-toggle", cx);
+            assert!(window.find("host-editor-keepalive-30").visible());
+            window.click("host-editor-keepalive-30", cx);
+            shell.update(cx, |shell, _| {
+                let Some(ActiveModal::HostEditor(editor)) = shell.active_modal.as_ref() else {
+                    panic!("expected host editor");
+                };
+                assert_eq!(editor.keepalive, EditorKeepalive::Interval(30));
+            });
             window.scroll(
                 "host-editor-workspace",
                 ScrollDelta::Pixels(point(px(0.0), px(1200.0))),

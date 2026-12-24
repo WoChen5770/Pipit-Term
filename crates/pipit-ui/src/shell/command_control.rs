@@ -2436,11 +2436,7 @@ impl AppShell {
                     send_reply(Some(tx), Err("Missing remote_path".into()));
                     return;
                 }
-                let local_path = match validate_local_transfer_path(
-                    local_str,
-                    &config.transfer_roots,
-                    is_upload,
-                ) {
+                let local_path = match validate_local_transfer_path(local_str, is_upload) {
                     Ok(p) => p,
                     Err(e) => {
                         send_reply(Some(tx), Err(e));

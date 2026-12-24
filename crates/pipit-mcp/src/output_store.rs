@@ -200,22 +200,11 @@ fn hash_value(value: &Value) -> [u8; 32] {
     hasher.finalize().into()
 }
 
-/// Validate that a local transfer path is absolute, inside one of the user-approved
-/// transfer root directories, and does not traverse or point to a symlink or directory.
-pub fn validate_local_transfer_path(
-    raw_path: &str,
-    allowed_roots: &[String],
-    for_upload: bool,
-) -> Result<PathBuf, String> {
+/// Validate that a local transfer path is absolute and does not traverse or point to a symlink or directory.
+pub fn validate_local_transfer_path(raw_path: &str, for_upload: bool) -> Result<PathBuf, String> {
     let path = Path::new(raw_path);
     if !path.is_absolute() {
         return Err("invalid_local_path: local_path must be an absolute file path".to_owned());
-    }
-    if allowed_roots.is_empty() {
-        return Err(
-            "transfer_root_required: configure at least one allowed local transfer directory in MCP settings"
-                .to_owned(),
-        );
     }
     let parent = path
         .parent()
@@ -228,26 +217,6 @@ pub fn validate_local_transfer_path(
     }
     let canon_parent = std::fs::canonicalize(parent)
         .map_err(|_| "invalid_local_path: cannot resolve parent directory".to_owned())?;
-
-    let mut permitted = false;
-    for root in allowed_roots {
-        let root_path = Path::new(root);
-        if !root_path.is_absolute() {
-            continue;
-        }
-        if let Ok(canon_root) = std::fs::canonicalize(root_path) {
-            if canon_parent == canon_root || canon_parent.starts_with(&canon_root) {
-                permitted = true;
-                break;
-            }
-        }
-    }
-    if !permitted {
-        return Err(
-            "local_path_not_allowed: path is outside the configured allowed transfer roots"
-                .to_owned(),
-        );
-    }
 
     let resolved = canon_parent.join(file_name);
     if for_upload {
@@ -312,18 +281,17 @@ mod tests {
     }
 
     #[test]
-    fn local_transfer_path_blocks_outside_roots_and_symlinks() {
+    fn local_transfer_path_allows_any_directory_and_blocks_relative_and_symlinks() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("ok.txt");
         std::fs::write(&file, b"hello").unwrap();
-        let roots = vec![dir.path().to_string_lossy().into_owned()];
-        assert!(validate_local_transfer_path(&file.to_string_lossy(), &roots, true).is_ok());
-        assert!(validate_local_transfer_path("/etc/passwd", &roots, true).is_err());
+        assert!(validate_local_transfer_path(&file.to_string_lossy(), true).is_ok());
+        assert!(validate_local_transfer_path("relative/ok.txt", true).is_err());
         #[cfg(unix)]
         {
             let link = dir.path().join("sym.txt");
             std::os::unix::fs::symlink(&file, &link).unwrap();
-            assert!(validate_local_transfer_path(&link.to_string_lossy(), &roots, true).is_err());
+            assert!(validate_local_transfer_path(&link.to_string_lossy(), true).is_err());
         }
     }
 }

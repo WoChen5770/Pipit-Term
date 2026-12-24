@@ -40,6 +40,7 @@ pub(super) struct AssistantState {
     composer_height: f32,
     composer_resizing: Option<(f32, f32)>,
     model_picker_open: bool,
+    tab_list_open: bool,
 }
 
 struct ConversationTab {
@@ -321,6 +322,7 @@ impl AssistantState {
             composer_height: COMPOSER_DEFAULT_HEIGHT,
             composer_resizing: None,
             model_picker_open: false,
+            tab_list_open: false,
         };
         state.create_tab(None, lang, window, cx);
         state
@@ -377,6 +379,8 @@ impl AssistantState {
             conversation: Conversation::default(),
         });
         self.active_tab = id;
+        self.model_picker_open = false;
+        self.tab_list_open = false;
         id
     }
 
@@ -402,6 +406,14 @@ impl AssistantState {
         &self.active_tab().prompt
     }
 
+    fn is_tab_visible_for_scope(
+        &self,
+        tab: &ConversationTab,
+        current_scope: Option<SessionId>,
+    ) -> bool {
+        tab.id == self.active_tab || tab.scope == current_scope
+    }
+
     fn activate(&mut self, id: Uuid) -> bool {
         if !self.tabs.iter().any(|tab| tab.id == id) {
             return false;
@@ -410,6 +422,7 @@ impl AssistantState {
         let used = self.next_used;
         self.active_tab = id;
         self.model_picker_open = false;
+        self.tab_list_open = false;
         if let Some(tab) = self.tab_mut(id) {
             tab.last_used = used;
             tab.unread = false;
@@ -486,6 +499,7 @@ impl AssistantState {
         let was_active = self.active_tab == id;
         self.tabs.remove(index);
         self.model_picker_open = false;
+        self.tab_list_open = false;
         if self.tabs.is_empty() {
             self.active_tab = Uuid::nil();
         } else if was_active {
@@ -513,6 +527,7 @@ impl AssistantState {
         self.active_tab = Uuid::nil();
         self.next_used = 0;
         self.model_picker_open = false;
+        self.tab_list_open = false;
         self.create_tab(None, lang, window, cx);
     }
 
@@ -743,6 +758,7 @@ impl AppShell {
             }
         };
         self.ai_panel.model_picker_open = false;
+        self.ai_panel.tab_list_open = false;
         let client = Arc::new(client);
         let tx = self.async_tx.clone();
         let tokio_handle = self.tokio_handle.clone();
@@ -1648,6 +1664,11 @@ impl AppShell {
         });
 
         let can_close = self.ai_panel.tabs.len() > 1;
+        let current_scope = self.contextual_session();
+        let tab_list_open = self.ai_panel.tab_list_open;
+        let mut hidden_count = 0usize;
+        let mut hidden_busy = false;
+        let mut hidden_unread = false;
         let mut tab_strip = h_flex()
             .id("ai-tab-strip")
             .flex_1()
@@ -1658,6 +1679,14 @@ impl AppShell {
         for tab in self.ai_panel.tabs() {
             let id = tab.id;
             let is_active = id == tab_id;
+            let busy_tab = tab.conversation.request.is_some();
+            let unread = tab.unread && !is_active;
+            if !self.ai_panel.is_tab_visible_for_scope(tab, current_scope) {
+                hidden_count += 1;
+                hidden_busy |= busy_tab;
+                hidden_unread |= unread;
+                continue;
+            }
             let title = self.assistant_tab_title(tab, lang);
             let tab_scope = tab
                 .attached
@@ -1674,8 +1703,6 @@ impl AppShell {
                 .into(),
                 None => title.clone(),
             };
-            let busy_tab = tab.conversation.request.is_some();
-            let unread = tab.unread && !is_active;
             let hover_bg = palette.hover;
             let active_bg = palette.active_pill;
             let active_fg = palette.active_pill_fg;
@@ -1765,6 +1792,277 @@ impl AppShell {
             }
             tab_strip = tab_strip.child(item);
         }
+
+        let tab_list_tooltip: SharedString = if hidden_count > 0 {
+            if lang.is_zh() {
+                format!("全部对话（{hidden_count} 个已隐藏）").into()
+            } else {
+                format!("All chats ({hidden_count} hidden)").into()
+            }
+        } else {
+            tr(lang, "All chats", "全部对话").into()
+        };
+        let tab_list_hover = palette.hover;
+        let tab_list_fg = if tab_list_open {
+            palette.text_primary
+        } else {
+            palette.text_secondary
+        };
+        let tab_list_trigger = h_flex()
+            .id("ai-tab-list-trigger")
+            .test_support()
+            .relative()
+            .aria_label(tr(lang, "All chats", "全部对话"))
+            .aria_expanded(tab_list_open)
+            .flex_shrink_0()
+            .size(px(24.0))
+            .items_center()
+            .justify_center()
+            .rounded(palette.radius_control())
+            .cursor_pointer()
+            .text_color(tab_list_fg)
+            .when(tab_list_open, |el| el.bg(tab_list_hover))
+            .hover(move |st| st.bg(tab_list_hover).text_color(palette.text_primary))
+            .tooltip(move |window, cx| Tooltip::new(tab_list_tooltip.clone()).build(window, cx))
+            .child(Icon::new(IconName::Ellipsis).size(px(14.0)))
+            .when(hidden_busy || hidden_unread, |el| {
+                el.child(
+                    div()
+                        .absolute()
+                        .top(px(3.0))
+                        .right(px(3.0))
+                        .size(px(5.0))
+                        .rounded_full()
+                        .bg(if hidden_busy {
+                            palette.info_dot
+                        } else {
+                            palette.accent
+                        }),
+                )
+            });
+
+        let mut tab_list_popover = Popover::new("ai-tab-list-popover")
+            .anchor(Anchor::TopLeft)
+            .offset(px(6.0))
+            .open(tab_list_open)
+            .trigger_with(move |_, _, _| tab_list_trigger.into_any_element())
+            .on_open_change(cx.listener(|this, open: &bool, _, cx| {
+                this.ai_panel.tab_list_open = *open;
+                if *open {
+                    this.ai_panel.model_picker_open = false;
+                }
+                cx.notify();
+            }));
+
+        if tab_list_open {
+            let mut current_items = Vec::new();
+            let mut other_items = Vec::new();
+            for tab in self.ai_panel.tabs() {
+                let id = tab.id;
+                let is_active = id == tab_id;
+                let title = self.assistant_tab_title(tab, lang);
+                let tab_scope = tab
+                    .attached
+                    .as_ref()
+                    .map(|(session, _)| *session)
+                    .or(tab.scope);
+                let host = tab_scope.and_then(|scope| self.linked_terminal_address(scope));
+                let busy_tab = tab.conversation.request.is_some();
+                let unread = tab.unread && !is_active;
+                let entry = (id, title, host, is_active, busy_tab, unread);
+                if tab.scope == current_scope {
+                    current_items.push(entry);
+                } else {
+                    other_items.push(entry);
+                }
+            }
+
+            let show_headers = !current_items.is_empty() && !other_items.is_empty();
+            let hover_bg = palette.hover;
+            let active_bg = palette.active_pill;
+            let active_fg = palette.active_pill_fg;
+
+            let render_group =
+                |items: Vec<(Uuid, SharedString, Option<String>, bool, bool, bool)>,
+                 header: Option<&'static str>,
+                 show_host_fallback: bool,
+                 list: Stateful<Div>,
+                 cx: &mut Context<Self>|
+                 -> Stateful<Div> {
+                    let mut list = list;
+                    if let Some(header) = header {
+                        list = list.child(
+                            div()
+                                .w_full()
+                                .px(px(8.0))
+                                .pt(px(4.0))
+                                .pb(px(2.0))
+                                .text_size(palette.font_micro())
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(palette.text_muted)
+                                .child(header),
+                        );
+                    }
+                    for (id, title, host, is_active, busy_tab, unread) in items {
+                        let subtitle: Option<SharedString> = host.map(SharedString::from).or_else(
+                            || {
+                                show_host_fallback
+                                    .then(|| tr(lang, "Unlinked", "未关联终端").into())
+                            },
+                        );
+                        let mut row = h_flex()
+                            .id(SharedString::from(format!("ai-tab-menu-item-{id}")))
+                            .test_support()
+                            .aria_label(title.clone())
+                            .w_full()
+                            .min_w_0()
+                            .px(px(8.0))
+                            .py(px(5.0))
+                            .gap(px(6.0))
+                            .items_center()
+                            .rounded(palette.radius_control_inner())
+                            .cursor_pointer()
+                            .bg(if is_active {
+                                active_bg
+                            } else {
+                                Hsla::transparent_black()
+                            })
+                            .text_color(if is_active {
+                                active_fg
+                            } else {
+                                palette.text_primary
+                            })
+                            .hover(move |st| if is_active { st } else { st.bg(hover_bg) })
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.ai_panel.tab_list_open = false;
+                                if this.ai_panel.activate(id) {
+                                    cx.notify();
+                                }
+                            }))
+                            .when(busy_tab || unread, |el| {
+                                el.child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .size(px(6.0))
+                                        .rounded_full()
+                                        .bg(if busy_tab {
+                                            palette.info_dot
+                                        } else {
+                                            palette.accent
+                                        }),
+                                )
+                            })
+                            .child(
+                                v_flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .gap(px(1.0))
+                                    .child(
+                                        div()
+                                            .w_full()
+                                            .min_w_0()
+                                            .overflow_hidden()
+                                            .whitespace_nowrap()
+                                            .truncate()
+                                            .text_size(palette.font_caption())
+                                            .font_weight(if is_active {
+                                                FontWeight::SEMIBOLD
+                                            } else {
+                                                FontWeight::NORMAL
+                                            })
+                                            .child(title),
+                                    )
+                                    .when_some(subtitle, |col, subtitle| {
+                                        col.child(
+                                            div()
+                                                .w_full()
+                                                .min_w_0()
+                                                .overflow_hidden()
+                                                .whitespace_nowrap()
+                                                .truncate()
+                                                .font_family(crate::actions::ui_mono_font())
+                                                .text_size(palette.font_micro())
+                                                .text_color(palette.text_muted)
+                                                .child(subtitle),
+                                        )
+                                    }),
+                            )
+                            .when(is_active, |el| {
+                                el.child(
+                                    Icon::new(IconName::Check)
+                                        .xsmall()
+                                        .flex_shrink_0()
+                                        .text_color(palette.accent),
+                                )
+                            });
+                        if can_close {
+                            row = row.child(
+                                Button::new(SharedString::from(format!("ai-tab-menu-close-{id}")))
+                                    .ghost()
+                                    .xsmall()
+                                    .size(px(18.0))
+                                    .flex_shrink_0()
+                                    .p_0()
+                                    .rounded(palette.radius_badge())
+                                    .tab_stop(false)
+                                    .icon(Icon::new(IconName::Close).size(px(10.0)))
+                                    .accessibility_label(tr(lang, "Close chat", "关闭对话"))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        this.close_ai_tab(id, cx);
+                                    })),
+                            );
+                        }
+                        list = list.child(row);
+                    }
+                    list
+                };
+
+            let mut list = v_flex()
+                .id("ai-tab-list-scroll")
+                .w_full()
+                .min_w_0()
+                .max_h(px(320.0))
+                .overflow_y_scroll()
+                .gap(px(2.0));
+
+            if !current_items.is_empty() {
+                let header = show_headers.then_some(if current_scope.is_some() {
+                    tr(lang, "Current terminal", "当前终端")
+                } else {
+                    tr(lang, "Unlinked", "未关联终端")
+                });
+                list = render_group(current_items, header, false, list, cx);
+            }
+            if show_headers {
+                list = list.child(
+                    div()
+                        .w_full()
+                        .h(px(1.0))
+                        .my(px(3.0))
+                        .bg(palette.border_hairline),
+                );
+            }
+            if !other_items.is_empty() {
+                let header = show_headers.then_some(tr(lang, "Other chats", "其他对话"));
+                list = render_group(other_items, header, true, list, cx);
+            }
+
+            let menu = v_flex()
+                .id("ai-tab-list-menu")
+                .test_support()
+                .w(px(248.0))
+                .p(px(6.0))
+                .rounded(palette.radius_control())
+                .bg(palette.popover)
+                .border_1()
+                .border_color(palette.border_strong)
+                .shadow_md()
+                .child(list);
+
+            tab_list_popover = tab_list_popover.content(move |_, _, _| menu);
+        }
+
         let tab_bar = h_flex()
             .id("ai-tab-bar")
             .test_support()
@@ -1777,6 +2075,7 @@ impl AppShell {
             .items_center()
             .border_b_1()
             .border_color(palette.border_hairline)
+            .child(tab_list_popover)
             .child(tab_strip)
             .child(
                 h_flex()
@@ -2075,6 +2374,9 @@ impl AppShell {
                                             .on_open_change(cx.listener(
                                                 |this, open: &bool, _, cx| {
                                                     this.ai_panel.model_picker_open = *open;
+                                                    if *open {
+                                                        this.ai_panel.tab_list_open = false;
+                                                    }
                                                     cx.notify();
                                                 },
                                             ));
@@ -2372,7 +2674,7 @@ impl AppShell {
             });
         let id = self
             .ai_panel
-            .create_tab_with_model(None, initial, lang, window, cx);
+            .create_tab_with_model(self.contextual_session(), initial, lang, window, cx);
         if let Some(tab) = self.ai_panel.tab(id) {
             window.focus(&tab.prompt.focus_handle(cx), cx);
         }
@@ -3285,7 +3587,14 @@ mod tests {
                 assert_eq!(shell.ai_panel.active_tab().scope, Some(first));
 
                 shell.new_ai_tab(window, cx);
-                let unlinked_tab = shell.ai_panel.active_tab;
+                let scoped_tab = shell.ai_panel.active_tab;
+                assert_eq!(shell.ai_panel.active_tab().scope, Some(first));
+                shell.close_ai_tab(scoped_tab, cx);
+                assert_eq!(shell.ai_panel.active_tab, first_tab);
+
+                let unlinked_tab = shell
+                    .ai_panel
+                    .create_tab(None, pipit_core::ResolvedLanguage::En, window, cx);
                 assert_eq!(shell.ai_panel.active_tab().scope, None);
                 let prompt = shell.ai_panel.active_tab().prompt.clone();
                 prompt.update(cx, |prompt, cx| {
@@ -3319,6 +3628,139 @@ mod tests {
             });
         });
         cx.update(|window, cx| {
+            shell.update(cx, |shell, _| shell.close_workspace_sessions());
+            window.remove_window();
+        });
+    }
+
+    #[gpui_kit::test]
+    fn assistant_hides_other_host_tabs_and_lists_all_in_overflow_menu(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let directory = tempfile::tempdir().unwrap();
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        let vault =
+            Arc::new(pipit_vault::VaultService::open(&directory.path().join("vault.db")).unwrap());
+        vault.initialize("assistant fixture").unwrap();
+        let settings = Arc::new(pipit_core::SettingsStore::open(
+            directory.path().join("settings.json"),
+        ));
+        settings
+            .update(|settings| {
+                settings.reduce_motion = true;
+                settings.language = pipit_core::AppLanguage::En;
+                settings.auto_open_sftp_on_ssh = false;
+            })
+            .unwrap();
+        let (shell, cx) = cx.add_window_view(|window, cx| {
+            AppShell::new(
+                Arc::new(pipit_core::SessionRegistry::new()),
+                vault,
+                settings,
+                Arc::new(RwLock::new(crate::ThemeRegistry::new())),
+                runtime.handle().clone(),
+                window,
+                cx,
+            )
+        });
+        cx.simulate_resize(size(px(1260.), px(900.)));
+
+        let (first, second, unlinked_tab, first_tab, second_tab) = cx.update(|window, cx| {
+            shell.update(cx, |shell, cx| {
+                let unlinked_tab = shell.ai_panel.active_tab;
+                let unlinked = shell.ai_panel.tab_mut(unlinked_tab).unwrap();
+                unlinked.conversation.title = Some("hi".into());
+                unlinked.conversation.messages.push(ChatMessage {
+                    role: Role::User,
+                    text: "hi".into(),
+                });
+
+                shell.mount_terminal_transport(
+                    "host-a".into(),
+                    None,
+                    None,
+                    Arc::new(IdleTerminal),
+                    pipit_core::TerminalSize::default(),
+                    None,
+                    window,
+                    cx,
+                );
+                let first = shell.active_session.unwrap();
+                let first_tab = shell.ai_panel.active_tab;
+                assert_ne!(first_tab, unlinked_tab);
+
+                shell.mount_terminal_transport(
+                    "host-b".into(),
+                    None,
+                    None,
+                    Arc::new(IdleTerminal),
+                    pipit_core::TerminalSize::default(),
+                    None,
+                    window,
+                    cx,
+                );
+                let second = shell.active_session.unwrap();
+                let second_tab = shell.ai_panel.active_tab;
+                shell.active_right_tool = Some(RightRailTool::Assistant);
+                cx.notify();
+                (first, second, unlinked_tab, first_tab, second_tab)
+            })
+        });
+
+        // On host-b, only host-b's AI tab is visible in the strip.
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            assert!(window.find("ai-tab-list-trigger").visible());
+            assert!(window.find(format!("ai-tab-{second_tab}")).visible());
+            assert!(window.try_find(format!("ai-tab-{first_tab}")).is_none());
+            assert!(window.try_find(format!("ai-tab-{unlinked_tab}")).is_none());
+        });
+
+        // Switching top tab to host-a switches AI tab and hides host-b and unlinked tabs.
+        cx.update(|window, cx| {
+            shell.update(cx, |shell, cx| {
+                shell.select_session_tab(first, window, cx);
+            });
+            window.draw(cx).clear(cx);
+            assert_eq!(shell.read(cx).ai_panel.active_tab, first_tab);
+            assert!(window.find(format!("ai-tab-{first_tab}")).visible());
+            assert!(window.try_find(format!("ai-tab-{second_tab}")).is_none());
+            assert!(window.try_find(format!("ai-tab-{unlinked_tab}")).is_none());
+        });
+
+        // Opening the top-left three-dots menu lists all three tabs.
+        cx.update(|window, cx| {
+            window.click("ai-tab-list-trigger", cx);
+            window.draw(cx).clear(cx);
+            assert!(window.find("ai-tab-list-menu").visible());
+            assert!(window.find(format!("ai-tab-menu-item-{first_tab}")).visible());
+            assert!(window.find(format!("ai-tab-menu-item-{second_tab}")).visible());
+            assert!(window.find(format!("ai-tab-menu-item-{unlinked_tab}")).visible());
+
+            // Selecting the hidden unlinked tab activates it and reveals it while active.
+            window.click(format!("ai-tab-menu-item-{unlinked_tab}"), cx);
+            window.draw(cx).clear(cx);
+            assert_eq!(shell.read(cx).ai_panel.active_tab, unlinked_tab);
+            assert!(window.try_find("ai-tab-list-menu").is_none());
+            assert!(window.find(format!("ai-tab-{unlinked_tab}")).visible());
+            assert!(window.find(format!("ai-tab-{first_tab}")).visible());
+            assert!(window.try_find(format!("ai-tab-{second_tab}")).is_none());
+        });
+
+        // Switching back to host-b hides both host-a and unlinked again.
+        cx.update(|window, cx| {
+            shell.update(cx, |shell, cx| {
+                shell.select_session_tab(second, window, cx);
+            });
+            window.draw(cx).clear(cx);
+            assert_eq!(shell.read(cx).ai_panel.active_tab, second_tab);
+            assert!(window.find(format!("ai-tab-{second_tab}")).visible());
+            assert!(window.try_find(format!("ai-tab-{first_tab}")).is_none());
+            assert!(window.try_find(format!("ai-tab-{unlinked_tab}")).is_none());
+
             shell.update(cx, |shell, _| shell.close_workspace_sessions());
             window.remove_window();
         });

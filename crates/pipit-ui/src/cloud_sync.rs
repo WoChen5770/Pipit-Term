@@ -1,12 +1,13 @@
-//! Shared background periodic Cloud Sync scheduler and manual/auto coordination state.
+//! Shared background periodic Cloud Sync scheduler and per-destination coordination state.
 
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use async_channel::Sender;
 use gpui_kit::{App, Global};
 use parking_lot::RwLock;
-use pipit_core::cloud::{CloudDestination, CloudSyncScope};
+use pipit_core::cloud::{CloudDestination, CloudSyncMode, CloudSyncScope};
 use pipit_core::{
     ResolvedLanguage, SecretText, SettingsEvent, SettingsStore, SyncStatus, VaultEvent, VaultStatus,
 };
@@ -17,30 +18,128 @@ use pipit_vault::VaultService;
 use tokio::runtime::Handle as TokioHandle;
 use tokio::sync::{Mutex as TokioMutex, Notify};
 use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
 
 use crate::shell::ShellAsyncMessage;
 
-/// Shared observable snapshot of Cloud Sync activity for both `AppShell` and `SettingsWindow`.
+/// Live runtime status for a single configured `CloudDestination`.
 #[derive(Debug, Clone)]
-pub(crate) struct CloudSyncSnapshot {
+pub(crate) struct DestinationSyncState {
     pub status: SyncStatus,
     pub last_sync_ms: Option<u64>,
     pub last_error: Option<String>,
     pub pending_conflicts: Option<SyncReport>,
-    generation: u64,
-    destination: Option<CloudDestination>,
+    pub generation: u64,
+    pub destination: CloudDestination,
+    pub consecutive_failures: u32,
 }
 
-impl Default for CloudSyncSnapshot {
-    fn default() -> Self {
-        Self {
-            status: SyncStatus::Disabled,
-            last_sync_ms: None,
-            last_error: None,
-            pending_conflicts: None,
-            generation: 0,
-            destination: None,
+/// Shared observable snapshot of Cloud Sync activity for both `AppShell` and `SettingsWindow`.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct CloudSyncSnapshot {
+    /// Aggregated status across all enabled destinations.
+    pub status: SyncStatus,
+    /// Per-destination live states keyed by destination UUID.
+    pub destinations: BTreeMap<Uuid, DestinationSyncState>,
+    pub enabled_count: usize,
+    pub synced_count: usize,
+    pub error_count: usize,
+    pub conflict_count: usize,
+    pub syncing_count: usize,
+}
+
+impl CloudSyncSnapshot {
+    pub(crate) fn for_destination(&self, id: Uuid) -> Option<&DestinationSyncState> {
+        self.destinations.get(&id)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn first_conflict_destination(&self) -> Option<Uuid> {
+        self.destinations
+            .values()
+            .find(|state| {
+                state.destination.enabled
+                    && state
+                        .pending_conflicts
+                        .as_ref()
+                        .is_some_and(|report| !report.conflicts.is_empty())
+            })
+            .map(|state| state.destination.id)
+    }
+
+    pub(crate) fn conflicting_destinations(&self) -> Vec<(Uuid, SyncReport)> {
+        self.destinations
+            .values()
+            .filter_map(|state| {
+                if !state.destination.enabled {
+                    return None;
+                }
+                let report = state.pending_conflicts.clone()?;
+                (!report.conflicts.is_empty()).then_some((state.destination.id, report))
+            })
+            .collect()
+    }
+}
+
+fn recompute_snapshot(snapshot: &mut CloudSyncSnapshot) {
+    let mut enabled_count = 0usize;
+    let mut synced_count = 0usize;
+    let mut error_count = 0usize;
+    let mut conflict_destinations = 0usize;
+    let mut total_conflict_items = 0usize;
+    let mut syncing_count = 0usize;
+    let mut first_error: Option<String> = None;
+
+    for state in snapshot.destinations.values() {
+        if !state.destination.enabled {
+            continue;
         }
+        enabled_count += 1;
+        match &state.status {
+            SyncStatus::Synced => synced_count += 1,
+            SyncStatus::Syncing => syncing_count += 1,
+            SyncStatus::Conflict(count) => {
+                conflict_destinations += 1;
+                total_conflict_items += (*count).max(1);
+            }
+            SyncStatus::Offline(err) => {
+                error_count += 1;
+                if first_error.is_none() {
+                    first_error = Some(err.clone());
+                }
+            }
+            SyncStatus::Disabled => {}
+        }
+    }
+
+    snapshot.enabled_count = enabled_count;
+    snapshot.synced_count = synced_count;
+    snapshot.error_count = error_count;
+    snapshot.conflict_count = conflict_destinations;
+    snapshot.syncing_count = syncing_count;
+    snapshot.status = if enabled_count == 0 {
+        SyncStatus::Disabled
+    } else if conflict_destinations > 0 {
+        SyncStatus::Conflict(total_conflict_items)
+    } else if syncing_count > 0 {
+        SyncStatus::Syncing
+    } else if error_count > 0 {
+        SyncStatus::Offline(first_error.unwrap_or_default())
+    } else if synced_count == enabled_count {
+        SyncStatus::Synced
+    } else {
+        SyncStatus::Disabled
+    };
+}
+
+/// Compute failure backoff duration so broken remotes do not hammer the network.
+pub(crate) fn failure_backoff(consecutive_failures: u32) -> Duration {
+    match consecutive_failures {
+        0 => Duration::ZERO,
+        1 => Duration::from_secs(60),
+        2 => Duration::from_secs(120),
+        3 => Duration::from_secs(300),
+        _ => Duration::from_secs(900),
     }
 }
 
@@ -49,6 +148,7 @@ pub(crate) struct CloudSyncShared {
     pub sync_lock: TokioMutex<()>,
     wake: Notify,
     snapshot: RwLock<CloudSyncSnapshot>,
+    next_generation: RwLock<u64>,
     shell_tx: RwLock<Option<Sender<ShellAsyncMessage>>>,
     updates: tokio::sync::watch::Sender<u64>,
 }
@@ -59,9 +159,17 @@ impl CloudSyncShared {
             sync_lock: TokioMutex::new(()),
             wake: Notify::new(),
             snapshot: RwLock::new(CloudSyncSnapshot::default()),
+            next_generation: RwLock::new(1),
             shell_tx: RwLock::new(shell_tx),
             updates: tokio::sync::watch::channel(0).0,
         }
+    }
+
+    fn alloc_generation(&self) -> u64 {
+        let mut next = self.next_generation.write();
+        let current = *next;
+        *next = next.wrapping_add(1).max(1);
+        current
     }
 
     pub(crate) fn snapshot(&self) -> CloudSyncSnapshot {
@@ -77,98 +185,191 @@ impl CloudSyncShared {
     }
 
     fn is_current_destination(&self, destination: &CloudDestination, generation: u64) -> bool {
-        let snapshot = self.snapshot.read();
-        snapshot.generation == generation && snapshot.destination.as_ref() == Some(destination)
+        self.snapshot
+            .read()
+            .destinations
+            .get(&destination.id)
+            .is_some_and(|state| {
+                state.generation == generation && state.destination.same_location(destination)
+            })
     }
 
     pub(crate) fn activate_destination(&self, destination: &CloudDestination) -> u64 {
         let mut snap = self.snapshot.write();
-        if snap.destination.as_ref() != Some(destination) {
-            let generation = snap.generation.wrapping_add(1);
-            *snap = CloudSyncSnapshot {
-                generation,
-                destination: Some(destination.clone()),
-                ..Default::default()
-            };
-            self.emit_shell_status(SyncStatus::Disabled);
+        let mut changed = false;
+        let generation = if let Some(existing) = snap.destinations.get_mut(&destination.id) {
+            let location_changed = !existing.destination.same_location(destination);
+            let mode_to_push = !existing.destination.mode.is_push_only()
+                && destination.mode.is_push_only();
+            let disabled = existing.destination.enabled && !destination.enabled;
+            let enabled_toggled = existing.destination.enabled != destination.enabled;
+
+            if location_changed || disabled {
+                let next_gen = self.alloc_generation();
+                *existing = DestinationSyncState {
+                    status: SyncStatus::Disabled,
+                    last_sync_ms: None,
+                    last_error: None,
+                    pending_conflicts: None,
+                    generation: next_gen,
+                    destination: destination.clone(),
+                    consecutive_failures: 0,
+                };
+                changed = true;
+                next_gen
+            } else {
+                existing.destination = destination.clone();
+                if mode_to_push && existing.pending_conflicts.is_some() {
+                    existing.pending_conflicts = None;
+                    if matches!(existing.status, SyncStatus::Conflict(_)) {
+                        existing.status = SyncStatus::Disabled;
+                    }
+                    changed = true;
+                }
+                if enabled_toggled {
+                    changed = true;
+                }
+                existing.generation
+            }
+        } else {
+            let next_gen = self.alloc_generation();
+            snap.destinations.insert(
+                destination.id,
+                DestinationSyncState {
+                    status: SyncStatus::Disabled,
+                    last_sync_ms: None,
+                    last_error: None,
+                    pending_conflicts: None,
+                    generation: next_gen,
+                    destination: destination.clone(),
+                    consecutive_failures: 0,
+                },
+            );
+            changed = true;
+            next_gen
+        };
+        if changed {
+            recompute_snapshot(&mut snap);
+            let overall = snap.status.clone();
+            drop(snap);
+            self.emit_shell_status(overall);
         }
-        snap.generation
+        generation
     }
 
-    pub(crate) fn set_status(&self, generation: u64, status: SyncStatus) {
+    pub(crate) fn prune_destinations(&self, active: &[CloudDestination]) {
         let mut snap = self.snapshot.write();
-        if snap.generation != generation {
-            return;
+        let before = snap.destinations.len();
+        let keep: std::collections::HashSet<Uuid> = active.iter().map(|d| d.id).collect();
+        snap.destinations.retain(|id, _| keep.contains(id));
+        if snap.destinations.len() != before {
+            recompute_snapshot(&mut snap);
+            let overall = snap.status.clone();
+            drop(snap);
+            self.emit_shell_status(overall);
         }
-        snap.status = status.clone();
-        self.emit_shell_status(status);
     }
 
-    pub(crate) fn record_sync_report(&self, generation: u64, report: Option<SyncReport>) {
+    pub(crate) fn set_status(&self, id: Uuid, generation: u64, status: SyncStatus) {
         let mut snap = self.snapshot.write();
-        if snap.generation != generation {
+        let Some(state) = snap.destinations.get_mut(&id) else {
+            return;
+        };
+        if state.generation != generation {
             return;
         }
+        state.status = status;
+        recompute_snapshot(&mut snap);
+        let overall = snap.status.clone();
+        drop(snap);
+        self.emit_shell_status(overall);
+    }
+
+    pub(crate) fn record_sync_report(
+        &self,
+        id: Uuid,
+        generation: u64,
+        report: Option<SyncReport>,
+    ) {
+        let mut snap = self.snapshot.write();
+        let Some(state) = snap.destinations.get_mut(&id) else {
+            return;
+        };
+        if state.generation != generation {
+            return;
+        }
+        state.consecutive_failures = 0;
         if let Some(report) = report.filter(|r| !r.conflicts.is_empty()) {
             let count = report.conflicts.len();
-            snap.pending_conflicts = Some(report);
-            snap.last_error = None;
-            let status = SyncStatus::Conflict(count);
-            snap.status = status.clone();
-            drop(snap);
-            self.emit_shell_status(status);
+            state.pending_conflicts = Some(report);
+            state.last_error = None;
+            state.status = SyncStatus::Conflict(count);
         } else {
-            snap.pending_conflicts = None;
-            snap.last_error = None;
-            snap.last_sync_ms = Some(now_epoch_ms());
-            snap.status = SyncStatus::Synced;
-            drop(snap);
-            self.emit_shell_status(SyncStatus::Synced);
+            state.pending_conflicts = None;
+            state.last_error = None;
+            state.last_sync_ms = Some(now_epoch_ms());
+            state.status = SyncStatus::Synced;
         }
+        recompute_snapshot(&mut snap);
+        let overall = snap.status.clone();
+        drop(snap);
+        self.emit_shell_status(overall);
     }
 
-    pub(crate) fn record_sync_error(&self, generation: u64, message: String) {
+    pub(crate) fn record_sync_error(&self, id: Uuid, generation: u64, message: String) {
         let mut snap = self.snapshot.write();
-        if snap.generation != generation {
+        let Some(state) = snap.destinations.get_mut(&id) else {
+            return;
+        };
+        if state.generation != generation {
             return;
         }
-        snap.last_error = Some(message.clone());
-        let status = SyncStatus::Offline(message);
-        snap.status = status.clone();
+        state.consecutive_failures = state.consecutive_failures.saturating_add(1);
+        state.last_error = Some(message.clone());
+        state.status = SyncStatus::Offline(message);
+        recompute_snapshot(&mut snap);
+        let overall = snap.status.clone();
         drop(snap);
-        self.emit_shell_status(status);
+        self.emit_shell_status(overall);
     }
 
-    pub(crate) fn clear_for_removed_destination(&self) {
+    pub(crate) fn remove_destination(&self, id: Uuid) {
         let mut snap = self.snapshot.write();
-        let generation = snap.generation.wrapping_add(1);
-        *snap = CloudSyncSnapshot {
-            generation,
-            ..Default::default()
-        };
-        drop(snap);
-        self.emit_shell_status(SyncStatus::Disabled);
-        self.wake.notify_one();
+        if snap.destinations.remove(&id).is_some() {
+            recompute_snapshot(&mut snap);
+            let overall = snap.status.clone();
+            drop(snap);
+            self.emit_shell_status(overall);
+            self.wake.notify_one();
+        }
     }
 
     pub(crate) fn clear_for_locked_vault(&self) {
         let mut snap = self.snapshot.write();
-        if snap.destination.is_none()
-            && snap.status == SyncStatus::Disabled
-            && snap.pending_conflicts.is_none()
-            && snap.last_error.is_none()
-        {
+        let mut any_dirty = false;
+        for state in snap.destinations.values_mut() {
+            if state.status != SyncStatus::Disabled
+                || state.pending_conflicts.is_some()
+                || state.last_error.is_some()
+                || state.last_sync_ms.is_some()
+                || state.consecutive_failures > 0
+            {
+                any_dirty = true;
+            }
+            state.generation = self.alloc_generation();
+            state.status = SyncStatus::Disabled;
+            state.pending_conflicts = None;
+            state.last_error = None;
+            state.last_sync_ms = None;
+            state.consecutive_failures = 0;
+        }
+        if !any_dirty && snap.status == SyncStatus::Disabled {
             return;
         }
-        let generation = snap.generation.wrapping_add(1);
-        let destination = snap.destination.clone();
-        *snap = CloudSyncSnapshot {
-            generation,
-            destination,
-            ..Default::default()
-        };
+        recompute_snapshot(&mut snap);
+        let overall = snap.status.clone();
         drop(snap);
-        self.emit_shell_status(SyncStatus::Disabled);
+        self.emit_shell_status(overall);
         self.wake.notify_one();
     }
 
@@ -206,6 +407,11 @@ impl CloudSyncRuntime {
     ) -> Arc<CloudSyncShared> {
         let shared = Arc::new(CloudSyncShared::new(Some(shell_tx)));
         let cancel = CancellationToken::new();
+
+        // Seed initial destinations so SettingsWindow / statusbar see them right away.
+        for dest in &settings_store.snapshot().cloud_destinations {
+            shared.activate_destination(dest);
+        }
 
         let mut events = vault.subscribe();
         let lock_shared = Arc::clone(&shared);
@@ -295,6 +501,13 @@ pub(crate) enum CloudOperationKind {
     Rotate,
 }
 
+#[derive(Debug, Clone, Default)]
+pub(crate) struct SyncAllSummary {
+    pub succeeded: usize,
+    pub failed: usize,
+    pub conflicts: usize,
+}
+
 /// Localize user-facing cloud sync error messages produced by `cloud_sync` without altering
 /// internal/API English strings checked by unit tests.
 pub(crate) fn localize_cloud_sync_error(message: &str, lang: ResolvedLanguage) -> String {
@@ -324,9 +537,16 @@ pub(crate) async fn run_cloud_operation(
     operation: CloudOperation,
 ) -> Result<(CloudOperationKind, Option<SyncReport>), SyncError> {
     let _guard = shared.sync_lock.lock().await;
-    if settings_store.snapshot().cloud_destination.as_ref() != Some(&config)
-        || !shared.is_current_destination(&config, generation)
-    {
+    let current_settings = settings_store.snapshot();
+    let Some(current_dest) = current_settings
+        .cloud_destinations
+        .iter()
+        .find(|d| d.id == config.id)
+        .cloned()
+    else {
+        return Err(SyncError::Config("The cloud destination changed".into()));
+    };
+    if !current_dest.same_location(&config) || !shared.is_current_destination(&config, generation) {
         return Err(SyncError::Config("The cloud destination changed".into()));
     }
     if vault.status() != VaultStatus::Unlocked {
@@ -344,14 +564,14 @@ pub(crate) async fn run_cloud_operation(
             | CloudOperation::Resolve(_, _)
     );
     if is_sync {
-        shared.set_status(generation, SyncStatus::Syncing);
+        shared.set_status(config.id, generation, SyncStatus::Syncing);
     }
-    let sync_scope = settings_store.snapshot().cloud_sync_scope;
+    let sync_scope = current_dest.effective_scope(current_settings.cloud_sync_scope);
     let result: Result<(CloudOperationKind, Option<SyncReport>), SyncError> = async {
         let engine = build_cloud_engine(
             Arc::clone(&vault),
             Arc::clone(&settings_store),
-            &config,
+            &current_dest,
             sync_scope,
         )?;
         Ok(match operation {
@@ -359,7 +579,14 @@ pub(crate) async fn run_cloud_operation(
                 engine.test_connection().await?;
                 (CloudOperationKind::Test, None)
             }
-            CloudOperation::Sync => (CloudOperationKind::Sync, Some(engine.sync_once().await?)),
+            CloudOperation::Sync => {
+                let report = if current_dest.mode == CloudSyncMode::MirrorPush {
+                    engine.push_to_remote().await?
+                } else {
+                    engine.sync_once().await?
+                };
+                (CloudOperationKind::Sync, Some(report))
+            }
             CloudOperation::Push => (
                 CloudOperationKind::Push,
                 Some(engine.push_to_remote().await?),
@@ -379,12 +606,19 @@ pub(crate) async fn run_cloud_operation(
         })
     }
     .await;
-    if vault.status() == VaultStatus::Unlocked
-        && settings_store.snapshot().cloud_destination.as_ref() == Some(&config)
-    {
+    let still_exists = settings_store
+        .snapshot()
+        .cloud_destinations
+        .iter()
+        .any(|d| d.id == config.id && d.same_location(&config));
+    if vault.status() == VaultStatus::Unlocked && still_exists {
         match &result {
-            Ok((_, report)) if is_sync => shared.record_sync_report(generation, report.clone()),
-            Err(error) if !is_test => shared.record_sync_error(generation, error.to_string()),
+            Ok((_, report)) if is_sync => {
+                shared.record_sync_report(config.id, generation, report.clone())
+            }
+            Err(error) if !is_test => {
+                shared.record_sync_error(config.id, generation, error.to_string())
+            }
             _ => {}
         }
     } else if vault.status() != VaultStatus::Unlocked {
@@ -392,6 +626,53 @@ pub(crate) async fn run_cloud_operation(
     }
     shared.notify_wake();
     result
+}
+
+/// Synchronize all enabled destinations sequentially (failures are isolated per destination).
+pub(crate) async fn run_sync_all_enabled(
+    shared: Arc<CloudSyncShared>,
+    settings_store: Arc<SettingsStore>,
+    vault: Arc<VaultService>,
+) -> SyncAllSummary {
+    let destinations: Vec<CloudDestination> = settings_store
+        .snapshot()
+        .cloud_destinations
+        .iter()
+        .filter(|d| d.enabled)
+        .cloned()
+        .collect();
+    let mut summary = SyncAllSummary::default();
+    for dest in destinations {
+        if vault.status() != VaultStatus::Unlocked {
+            shared.clear_for_locked_vault();
+            break;
+        }
+        let generation = shared.activate_destination(&dest);
+        match run_cloud_operation(
+            Arc::clone(&shared),
+            Arc::clone(&settings_store),
+            Arc::clone(&vault),
+            dest,
+            generation,
+            CloudOperation::Sync,
+        )
+        .await
+        {
+            Ok((_, Some(report))) if !report.conflicts.is_empty() => summary.conflicts += 1,
+            Ok(_) => summary.succeeded += 1,
+            Err(_) => summary.failed += 1,
+        }
+    }
+    summary
+}
+
+struct DestinationSchedule {
+    last_attempt: Option<Instant>,
+    last_download_at: Option<Instant>,
+    last_config: CloudDestination,
+    last_effective_scope: CloudSyncScope,
+    was_auto_enabled: bool,
+    dirty_since: Option<Instant>,
 }
 
 fn spawn_auto_sync_loop(
@@ -404,15 +685,10 @@ fn spawn_auto_sync_loop(
     tokio_handle.spawn(async move {
         let mut settings_rx = settings_store.subscribe();
         let mut vault_rx = vault.subscribe();
-        let initial = settings_store.snapshot();
-        let mut last_attempt: Option<Instant> = None;
-        let mut dirty_since: Option<Instant> = None;
-        let mut was_auto_enabled = false;
-        let mut last_destination = None;
-        let mut last_auto_sync = initial.cloud_auto_sync.clone();
-        let mut last_sync_scope = initial.cloud_sync_scope;
+        let mut schedules: HashMap<Uuid, DestinationSchedule> = HashMap::new();
 
         const DEBOUNCE: Duration = Duration::from_secs(3);
+        const SELF_DOWNLOAD_GRACE: Duration = Duration::from_secs(2);
 
         loop {
             if cancel.is_cancelled() {
@@ -420,112 +696,213 @@ fn spawn_auto_sync_loop(
             }
 
             let settings = settings_store.snapshot();
-            let dest = settings.cloud_destination.clone();
-            let auto = settings.cloud_auto_sync.clone();
+            let destinations = settings.cloud_destinations.clone();
+            let default_scope = settings.cloud_sync_scope;
+            let keep_ids: std::collections::HashSet<Uuid> =
+                destinations.iter().map(|d| d.id).collect();
+            schedules.retain(|id, _| keep_ids.contains(id));
+            shared.prune_destinations(&destinations);
 
-            if dest.is_none() {
-                was_auto_enabled = false;
-                last_destination = None;
-                last_attempt = None;
-                dirty_since = None;
-                if shared.snapshot().status != SyncStatus::Disabled {
-                    shared.clear_for_removed_destination();
+            let vault_unlocked = vault.status() == VaultStatus::Unlocked;
+            let mut ran_download_from: Option<Uuid> = None;
+
+            for config in &destinations {
+                let generation = shared.activate_destination(config);
+                let effective_scope = config.effective_scope(default_scope);
+                let entry = schedules
+                    .entry(config.id)
+                    .or_insert_with(|| DestinationSchedule {
+                        last_attempt: None,
+                        last_download_at: None,
+                        last_config: config.clone(),
+                        last_effective_scope: effective_scope,
+                        was_auto_enabled: false,
+                        dirty_since: None,
+                    });
+
+                let config_changed = !entry.last_config.same_location(config)
+                    || entry.last_config.mode != config.mode
+                    || entry.last_config.auto_sync != config.auto_sync
+                    || entry.last_effective_scope != effective_scope;
+                if config_changed {
+                    entry.last_config = config.clone();
+                    entry.last_effective_scope = effective_scope;
+                    entry.last_attempt = None;
                 }
-            } else if let Some(config) = dest {
-                let generation = shared.activate_destination(&config);
-                if last_destination.as_ref() != Some(&config) {
-                    last_destination = Some(config.clone());
-                    last_attempt = None;
-                    dirty_since = None;
+
+                if !config.enabled || !config.auto_sync.enabled {
+                    entry.was_auto_enabled = false;
+                    entry.dirty_since = None;
+                    continue;
                 }
 
-                if auto.enabled {
-                    let just_enabled = !was_auto_enabled;
-                    was_auto_enabled = true;
+                let just_enabled = !entry.was_auto_enabled;
+                entry.was_auto_enabled = true;
 
-                    let interval = Duration::from_secs(auto.interval_secs.clamp(60, 86_400));
-                    let has_unresolved_conflicts = shared.snapshot().pending_conflicts.is_some();
-                    let vault_unlocked = vault.status() == VaultStatus::Unlocked;
+                let failures = shared
+                    .snapshot()
+                    .for_destination(config.id)
+                    .map(|s| s.consecutive_failures)
+                    .unwrap_or(0);
+                let backoff = failure_backoff(failures);
+                let interval = Duration::from_secs(config.auto_sync.interval_secs.clamp(60, 86_400));
+                let has_unresolved_conflicts = config.mode == CloudSyncMode::Bidirectional
+                    && shared
+                        .snapshot()
+                        .for_destination(config.id)
+                        .is_some_and(|s| s.pending_conflicts.is_some());
 
-                    let interval_due = last_attempt
-                        .map(|t| t.elapsed() >= interval)
-                        .unwrap_or(true);
-                    let dirty_due = dirty_since.is_some_and(|t| t.elapsed() >= DEBOUNCE);
+                let backoff_elapsed = entry
+                    .last_attempt
+                    .map(|t| t.elapsed() >= backoff)
+                    .unwrap_or(true);
+                let interval_due = entry
+                    .last_attempt
+                    .map(|t| t.elapsed() >= interval.max(backoff))
+                    .unwrap_or(true);
+                let dirty_due =
+                    backoff_elapsed && entry.dirty_since.is_some_and(|t| t.elapsed() >= DEBOUNCE);
 
-                    if vault_unlocked
-                        && !has_unresolved_conflicts
-                        && (just_enabled || interval_due || dirty_due)
-                    {
-                        if let Ok(_guard) = shared.sync_lock.try_lock() {
-                            let current = settings_store.snapshot();
-                            if current.cloud_destination.as_ref() != Some(&config)
-                                || !current.cloud_auto_sync.enabled
-                                || vault.status() != VaultStatus::Unlocked
-                                || !shared.is_current_destination(&config, generation)
-                                || shared.snapshot().pending_conflicts.is_some()
-                            {
-                                continue;
-                            }
-                            dirty_since = None;
-                            last_attempt = Some(Instant::now());
-                            let result = match build_cloud_engine(
-                                Arc::clone(&vault),
-                                Arc::clone(&settings_store),
-                                &config,
-                                current.cloud_sync_scope,
-                            ) {
-                                Ok(engine) => {
-                                    shared.set_status(generation, SyncStatus::Syncing);
-                                    engine.sync_once().await
-                                }
-                                Err(error) => Err(error),
-                            };
-                            if vault.status() == VaultStatus::Unlocked
-                                && settings_store.snapshot().cloud_destination.as_ref()
-                                    == Some(&config)
-                            {
-                                match result {
-                                    Ok(report) => {
-                                        shared.record_sync_report(generation, Some(report))
-                                    }
-                                    Err(error) => {
-                                        shared.record_sync_error(generation, error.to_string())
-                                    }
-                                }
-                            } else if vault.status() != VaultStatus::Unlocked {
-                                shared.clear_for_locked_vault();
-                            }
+                if !vault_unlocked
+                    || has_unresolved_conflicts
+                    || !(just_enabled || interval_due || dirty_due)
+                {
+                    continue;
+                }
+
+                let Ok(_guard) = shared.sync_lock.try_lock() else {
+                    break;
+                };
+
+                let current = settings_store.snapshot();
+                let Some(current_config) = current
+                    .cloud_destinations
+                    .iter()
+                    .find(|d| d.id == config.id)
+                    .cloned()
+                else {
+                    continue;
+                };
+                if !current_config.enabled
+                    || !current_config.auto_sync.enabled
+                    || !current_config.same_location(config)
+                    || vault.status() != VaultStatus::Unlocked
+                    || !shared.is_current_destination(&current_config, generation)
+                    || (current_config.mode == CloudSyncMode::Bidirectional
+                        && shared
+                            .snapshot()
+                            .for_destination(config.id)
+                            .is_some_and(|s| s.pending_conflicts.is_some()))
+                {
+                    continue;
+                }
+
+                entry.dirty_since = None;
+                entry.last_attempt = Some(Instant::now());
+                let scope = current_config.effective_scope(current.cloud_sync_scope);
+                let result = match build_cloud_engine(
+                    Arc::clone(&vault),
+                    Arc::clone(&settings_store),
+                    &current_config,
+                    scope,
+                ) {
+                    Ok(engine) => {
+                        shared.set_status(current_config.id, generation, SyncStatus::Syncing);
+                        if current_config.mode == CloudSyncMode::MirrorPush {
+                            engine.push_to_remote().await
+                        } else {
+                            engine.sync_once().await
                         }
                     }
-                } else {
-                    was_auto_enabled = false;
-                    dirty_since = None;
+                    Err(error) => Err(error),
+                };
+
+                if vault.status() == VaultStatus::Unlocked
+                    && settings_store
+                        .snapshot()
+                        .cloud_destinations
+                        .iter()
+                        .any(|d| d.id == current_config.id && d.same_location(&current_config))
+                {
+                    match result {
+                        Ok(report) => {
+                            if report.downloaded {
+                                entry.last_download_at = Some(Instant::now());
+                                ran_download_from = Some(current_config.id);
+                            }
+                            shared.record_sync_report(current_config.id, generation, Some(report));
+                        }
+                        Err(error) => {
+                            shared.record_sync_error(
+                                current_config.id,
+                                generation,
+                                error.to_string(),
+                            );
+                        }
+                    }
+                } else if vault.status() != VaultStatus::Unlocked {
+                    shared.clear_for_locked_vault();
+                    break;
                 }
             }
 
-            // Compute next wake duration cleanly.
+            // If one destination pulled new records into the local Vault, mark other enabled
+            // auto-sync destinations dirty so they cascade cleanly.
+            if let Some(source_id) = ran_download_from {
+                for (id, sched) in &mut schedules {
+                    if *id != source_id && sched.was_auto_enabled && sched.dirty_since.is_none() {
+                        sched.dirty_since = Some(Instant::now());
+                    }
+                }
+            }
+
             let sleep_for = {
                 let settings = settings_store.snapshot();
-                if settings.cloud_destination.is_some()
-                    && settings.cloud_auto_sync.enabled
-                    && vault.status() == VaultStatus::Unlocked
-                    && shared.snapshot().pending_conflicts.is_none()
-                {
-                    let interval = Duration::from_secs(
-                        settings.cloud_auto_sync.interval_secs.clamp(60, 86_400),
-                    );
-                    let next_interval = last_attempt
-                        .map(|t| interval.saturating_sub(t.elapsed()))
-                        .unwrap_or(Duration::from_secs(1));
-                    let next_dirty = dirty_since
-                        .map(|t| DEBOUNCE.saturating_sub(t.elapsed()))
-                        .unwrap_or(next_interval);
-                    next_interval
-                        .min(next_dirty)
-                        .max(Duration::from_millis(250))
-                } else {
-                    Duration::from_secs(30)
+                let live = shared.snapshot();
+                let unlocked = vault.status() == VaultStatus::Unlocked;
+                let mut soonest: Option<Duration> = None;
+                if unlocked {
+                    for dest in &settings.cloud_destinations {
+                        if !dest.enabled || !dest.auto_sync.enabled {
+                            continue;
+                        }
+                        let state = live.for_destination(dest.id);
+                        if dest.mode == CloudSyncMode::Bidirectional
+                            && state.is_some_and(|s| s.pending_conflicts.is_some())
+                        {
+                            continue;
+                        }
+                        let backoff = failure_backoff(
+                            state.map(|s| s.consecutive_failures).unwrap_or(0),
+                        );
+                        let interval =
+                            Duration::from_secs(dest.auto_sync.interval_secs.clamp(60, 86_400));
+                        let sched = schedules.get(&dest.id);
+                        let next_interval = sched
+                            .and_then(|s| s.last_attempt)
+                            .map(|t| interval.max(backoff).saturating_sub(t.elapsed()))
+                            .unwrap_or(Duration::from_secs(1));
+                        let next_dirty = sched
+                            .and_then(|s| s.dirty_since)
+                            .map(|d| {
+                                let base = DEBOUNCE.saturating_sub(d.elapsed());
+                                let bo = sched
+                                    .and_then(|s| s.last_attempt)
+                                    .map(|t| backoff.saturating_sub(t.elapsed()))
+                                    .unwrap_or(Duration::ZERO);
+                                base.max(bo)
+                            })
+                            .unwrap_or(next_interval);
+                        let candidate = next_interval.min(next_dirty);
+                        soonest = Some(match soonest {
+                            Some(cur) => cur.min(candidate),
+                            None => candidate,
+                        });
+                    }
                 }
+                soonest
+                    .map(|d| d.max(Duration::from_millis(250)))
+                    .unwrap_or(Duration::from_secs(30))
             };
 
             tokio::select! {
@@ -534,19 +911,11 @@ fn spawn_auto_sync_loop(
                 _ = shared.wake.notified() => {}
                 ev = settings_rx.recv() => {
                     match ev {
-                        Ok(SettingsEvent::Updated(_)) => {
-                            let next = settings_store.snapshot();
-                            if next.cloud_destination != last_destination
-                                || next.cloud_auto_sync != last_auto_sync
-                                || next.cloud_sync_scope != last_sync_scope
-                            {
-                                last_auto_sync = next.cloud_auto_sync.clone();
-                                last_sync_scope = next.cloud_sync_scope;
-                                last_attempt = None;
-                            }
-                        }
+                        Ok(SettingsEvent::Updated(_)) => {}
                         Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
-                            last_attempt = None;
+                            for sched in schedules.values_mut() {
+                                sched.last_attempt = None;
+                            }
                         }
                         Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                     }
@@ -554,18 +923,31 @@ fn spawn_auto_sync_loop(
                 ev = vault_rx.recv() => {
                     match ev {
                         Ok(VaultEvent::Unlocked) => {
-                            last_attempt = None;
+                            for sched in schedules.values_mut() {
+                                sched.last_attempt = None;
+                            }
                         }
                         Ok(VaultEvent::RecordsChanged) => {
-                            if dirty_since.is_none() {
-                                dirty_since = Some(Instant::now());
+                            let now = Instant::now();
+                            for sched in schedules.values_mut() {
+                                if !sched.was_auto_enabled {
+                                    continue;
+                                }
+                                let recently_downloaded = sched
+                                    .last_download_at
+                                    .is_some_and(|t| t.elapsed() < SELF_DOWNLOAD_GRACE);
+                                if !recently_downloaded && sched.dirty_since.is_none() {
+                                    sched.dirty_since = Some(now);
+                                }
                             }
                         }
                         Ok(VaultEvent::Locked | VaultEvent::PasswordChanged) => {
                             shared.clear_for_locked_vault();
                         }
                         Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
-                            last_attempt = None;
+                            for sched in schedules.values_mut() {
+                                sched.last_attempt = None;
+                            }
                             if vault.status() != VaultStatus::Unlocked {
                                 shared.clear_for_locked_vault();
                             }
@@ -590,7 +972,6 @@ mod tests {
     use super::*;
     use pipit_core::{VaultRecordKind, cloud::CloudProvider};
     use pipit_sync::{FieldDiff, SyncConflict};
-    use uuid::Uuid;
 
     fn conflict_report() -> SyncReport {
         SyncReport {
@@ -621,21 +1002,107 @@ mod tests {
         let mut destination = CloudDestination::for_provider(CloudProvider::WebDav);
         destination.endpoint = "https://dav.example.com/pipit".into();
         let old_generation = shared.activate_destination(&destination);
-        shared.record_sync_report(old_generation, Some(conflict_report()));
-        assert!(shared.snapshot().pending_conflicts.is_some());
+        shared.record_sync_report(destination.id, old_generation, Some(conflict_report()));
+        assert!(
+            shared
+                .snapshot()
+                .for_destination(destination.id)
+                .unwrap()
+                .pending_conflicts
+                .is_some()
+        );
         destination.filename = "another.pipit".into();
         let generation = shared.activate_destination(&destination);
-        assert!(shared.snapshot().pending_conflicts.is_none());
-        shared.record_sync_report(old_generation, Some(conflict_report()));
-        assert!(shared.snapshot().pending_conflicts.is_none());
-        shared.record_sync_report(generation, Some(conflict_report()));
+        assert!(
+            shared
+                .snapshot()
+                .for_destination(destination.id)
+                .unwrap()
+                .pending_conflicts
+                .is_none()
+        );
+        shared.record_sync_report(destination.id, old_generation, Some(conflict_report()));
+        assert!(
+            shared
+                .snapshot()
+                .for_destination(destination.id)
+                .unwrap()
+                .pending_conflicts
+                .is_none()
+        );
+        shared.record_sync_report(destination.id, generation, Some(conflict_report()));
         shared.clear_for_locked_vault();
-        shared.record_sync_report(generation, Some(conflict_report()));
-        shared.record_sync_error(generation, "late error".into());
+        shared.record_sync_report(destination.id, generation, Some(conflict_report()));
+        shared.record_sync_error(destination.id, generation, "late error".into());
         let snapshot = shared.snapshot();
-        assert!(snapshot.pending_conflicts.is_none());
-        assert!(snapshot.last_error.is_none());
+        let state = snapshot.for_destination(destination.id).unwrap();
+        assert!(state.pending_conflicts.is_none());
+        assert!(state.last_error.is_none());
         assert_eq!(snapshot.status, SyncStatus::Disabled);
+    }
+
+    #[test]
+    fn multiple_destinations_isolate_states_and_aggregate_status_priority() {
+        let shared = CloudSyncShared::new(None);
+        let mut a = CloudDestination::for_provider(CloudProvider::WebDav);
+        a.name = "Primary".into();
+        a.endpoint = "https://dav.example.com/a".into();
+        let mut b = CloudDestination::for_provider(CloudProvider::S3);
+        b.name = "Backup".into();
+        b.endpoint = "https://s3.example.com".into();
+        b.bucket = "bucket".into();
+
+        let gen_a = shared.activate_destination(&a);
+        let gen_b = shared.activate_destination(&b);
+
+        shared.record_sync_report(a.id, gen_a, None);
+        // Only A is synced, B has not synced yet -> overall not fully Synced yet.
+        assert_eq!(shared.snapshot().synced_count, 1);
+        assert_eq!(shared.snapshot().enabled_count, 2);
+
+        shared.record_sync_report(b.id, gen_b, None);
+        assert_eq!(shared.snapshot().status, SyncStatus::Synced);
+
+        // B errors, A stays synced.
+        shared.record_sync_error(b.id, gen_b, "timeout".into());
+        assert!(matches!(shared.snapshot().status, SyncStatus::Offline(_)));
+        assert_eq!(
+            shared.snapshot().for_destination(a.id).unwrap().status,
+            SyncStatus::Synced
+        );
+        assert_eq!(
+            shared
+                .snapshot()
+                .for_destination(b.id)
+                .unwrap()
+                .consecutive_failures,
+            1
+        );
+
+        // A conflict overrides B error in aggregate status.
+        shared.record_sync_report(a.id, gen_a, Some(conflict_report()));
+        assert_eq!(shared.snapshot().status, SyncStatus::Conflict(1));
+        assert_eq!(shared.snapshot().first_conflict_destination(), Some(a.id));
+
+        // Disabling A removes its conflict from aggregate status; B error surfaces again.
+        a.enabled = false;
+        shared.activate_destination(&a);
+        assert!(matches!(shared.snapshot().status, SyncStatus::Offline(_)));
+        assert_eq!(shared.snapshot().enabled_count, 1);
+
+        // Removing B leaves zero enabled destinations -> Disabled.
+        shared.remove_destination(b.id);
+        assert_eq!(shared.snapshot().status, SyncStatus::Disabled);
+        assert_eq!(shared.snapshot().enabled_count, 0);
+    }
+
+    #[test]
+    fn failure_backoff_steps_up_and_caps() {
+        assert_eq!(failure_backoff(0), Duration::ZERO);
+        assert_eq!(failure_backoff(1), Duration::from_secs(60));
+        assert_eq!(failure_backoff(2), Duration::from_secs(120));
+        assert_eq!(failure_backoff(3), Duration::from_secs(300));
+        assert_eq!(failure_backoff(8), Duration::from_secs(900));
     }
 
     fn unconfigured_vault() -> (
@@ -651,7 +1118,7 @@ mod tests {
         let mut destination = CloudDestination::for_provider(CloudProvider::WebDav);
         destination.endpoint = "https://dav.example.com/pipit".into();
         settings
-            .update(|s| s.cloud_destination = Some(destination.clone()))
+            .update(|s| s.cloud_destinations.push(destination.clone()))
             .unwrap();
         (directory, settings, vault, destination)
     }
@@ -665,7 +1132,7 @@ mod tests {
             Arc::clone(&shared),
             settings,
             vault,
-            destination,
+            destination.clone(),
             generation,
             CloudOperation::Sync,
         )
@@ -673,7 +1140,15 @@ mod tests {
         assert!(result.is_err());
         let snapshot = shared.snapshot();
         assert!(matches!(snapshot.status, SyncStatus::Offline(_)));
-        assert!(snapshot.last_error.unwrap().contains("passphrase"));
+        assert!(
+            snapshot
+                .for_destination(destination.id)
+                .unwrap()
+                .last_error
+                .as_ref()
+                .unwrap()
+                .contains("passphrase")
+        );
     }
 
     #[tokio::test]
@@ -686,7 +1161,7 @@ mod tests {
             Arc::clone(&shared),
             settings,
             vault,
-            destination,
+            destination.clone(),
             generation,
             CloudOperation::Sync,
         ));
@@ -697,14 +1172,21 @@ mod tests {
             matches!(result, Err(SyncError::Config(message)) if message.contains("destination changed"))
         );
         assert_eq!(shared.snapshot().status, SyncStatus::Disabled);
-        assert!(shared.snapshot().last_error.is_none());
+        assert!(
+            shared
+                .snapshot()
+                .for_destination(destination.id)
+                .unwrap()
+                .last_error
+                .is_none()
+        );
     }
 
     #[tokio::test]
     async fn automatic_sync_publishes_initialization_failure() {
-        let (_directory, settings, vault, _destination) = unconfigured_vault();
+        let (_directory, settings, vault, destination) = unconfigured_vault();
         settings
-            .update(|s| s.cloud_auto_sync.enabled = true)
+            .update(|s| s.cloud_destinations[0].auto_sync.enabled = true)
             .unwrap();
         let shared = Arc::new(CloudSyncShared::new(None));
         let mut changes = shared.subscribe();
@@ -724,6 +1206,15 @@ mod tests {
         .await
         .unwrap();
         cancel.cancel();
-        assert!(shared.snapshot().last_error.unwrap().contains("passphrase"));
+        assert!(
+            shared
+                .snapshot()
+                .for_destination(destination.id)
+                .unwrap()
+                .last_error
+                .as_ref()
+                .unwrap()
+                .contains("passphrase")
+        );
     }
 }

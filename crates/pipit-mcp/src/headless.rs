@@ -39,7 +39,6 @@ const MAX_CAPTURE_BYTES: usize = 256 * 1024;
 pub struct HeadlessConfig {
     pub mode: McpHeadlessMode,
     pub host_filters: Vec<String>,
-    pub transfer_roots: Vec<PathBuf>,
     pub settings_path: PathBuf,
     pub vault_path: PathBuf,
 }
@@ -72,7 +71,6 @@ struct HeadlessRuntime {
     audit_retention_days: u32,
     effective_mode: McpHeadlessMode,
     allowed_host_ids: HashSet<Uuid>,
-    transfer_roots: Vec<String>,
     outputs: OutputStore,
     idempotency: IdempotencyCache,
     jobs: Arc<Mutex<HashMap<Uuid, BackgroundJob>>>,
@@ -757,8 +755,7 @@ impl HeadlessRuntime {
             "download" => false,
             other => return Err(format!("Unsupported transfer direction '{other}'")),
         };
-        let validated_local =
-            validate_local_transfer_path(local_path, &self.transfer_roots, is_upload)?;
+        let validated_local = validate_local_transfer_path(local_path, is_upload)?;
 
         self.check_and_audit(
             "file_transfer_start",
@@ -1422,20 +1419,6 @@ pub async fn run_headless(config: HeadlessConfig) -> Result<(), String> {
 
     let effective_mode = config.mode.clamp(settings.mcp.headless.max_mode);
     let allowed_host_ids = resolve_allowed_hosts(&vault, &settings.mcp, &config.host_filters)?;
-    let mut transfer_roots: Vec<String> = settings
-        .mcp
-        .headless
-        .transfer_roots
-        .iter()
-        .chain(settings.mcp.transfer_roots.iter())
-        .cloned()
-        .collect();
-    for cli_root in &config.transfer_roots {
-        let s = cli_root.to_string_lossy().into_owned();
-        if !transfer_roots.contains(&s) {
-            transfer_roots.push(s);
-        }
-    }
 
     let runtime = Arc::new(HeadlessRuntime {
         pool: HostPool::new(Arc::clone(&vault)),
@@ -1444,7 +1427,6 @@ pub async fn run_headless(config: HeadlessConfig) -> Result<(), String> {
         audit_retention_days: settings.ai.audit_retention_days,
         effective_mode,
         allowed_host_ids,
-        transfer_roots,
         outputs: OutputStore::new(),
         idempotency: IdempotencyCache::new(),
         jobs: Arc::new(Mutex::new(HashMap::new())),

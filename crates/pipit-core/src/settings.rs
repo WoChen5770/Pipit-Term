@@ -839,6 +839,11 @@ pub struct AppSettings {
     pub ai: crate::ai_settings::AiSettings,
     pub mcp: crate::ai_settings::McpSettings,
     pub remote_monitoring: RemoteMonitoringSettings,
+    /// Configured cloud sync destinations (supports multiple services simultaneously).
+    #[serde(default)]
+    pub cloud_destinations: Vec<crate::cloud::CloudDestination>,
+    /// Legacy single-destination field migrated into `cloud_destinations` on load.
+    #[serde(default, skip_serializing)]
     pub cloud_destination: Option<crate::cloud::CloudDestination>,
     #[serde(default)]
     pub cloud_auto_sync: crate::cloud::CloudAutoSyncSettings,
@@ -918,6 +923,7 @@ impl Default for AppSettings {
             ai: crate::ai_settings::AiSettings::default(),
             mcp: crate::ai_settings::McpSettings::default(),
             remote_monitoring: RemoteMonitoringSettings::default(),
+            cloud_destinations: Vec::new(),
             cloud_destination: None,
             cloud_auto_sync: crate::cloud::CloudAutoSyncSettings::default(),
             cloud_sync_scope: crate::cloud::CloudSyncScope::default(),
@@ -1127,6 +1133,30 @@ fn sanitize_settings(settings: &mut AppSettings) -> bool {
         settings.session_history.recording_max_mib.clamp(64, 65_536);
     settings.cloud_auto_sync.interval_secs =
         settings.cloud_auto_sync.interval_secs.clamp(60, 86_400);
+    let mut cloud_migrated = false;
+    if let Some(mut legacy) = settings.cloud_destination.take() {
+        cloud_migrated = true;
+        if settings.cloud_destinations.is_empty() {
+            legacy.auto_sync = settings.cloud_auto_sync.clone();
+            settings.cloud_destinations.push(legacy);
+        } else if !settings.cloud_destinations.iter().any(|d| d.id == legacy.id) {
+            legacy.auto_sync = settings.cloud_auto_sync.clone();
+            settings.cloud_destinations.push(legacy);
+        }
+    }
+    let mut seen_cloud_ids = std::collections::HashSet::new();
+    let before_len = settings.cloud_destinations.len();
+    settings.cloud_destinations.retain_mut(|dest| {
+        if !seen_cloud_ids.insert(dest.id) {
+            return false;
+        }
+        dest.name = dest.name.trim().to_owned();
+        dest.auto_sync.interval_secs = dest.auto_sync.interval_secs.clamp(60, 86_400);
+        true
+    });
+    if settings.cloud_destinations.len() != before_len {
+        cloud_migrated = true;
+    }
     settings.ssh_defaults.sftp_max_concurrent_uploads =
         settings.ssh_defaults.clamped_max_concurrent_uploads();
     settings.plugin_github_mirror = settings
@@ -1135,7 +1165,7 @@ fn sanitize_settings(settings: &mut AppSettings) -> bool {
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .map(str::to_owned);
-    highlight_rules_migrated
+    highlight_rules_migrated || cloud_migrated
 }
 
 impl SettingsStore {
@@ -1481,6 +1511,46 @@ mod tests {
         assert!(reloaded.cloud_auto_sync.enabled);
         assert_eq!(reloaded.cloud_auto_sync.interval_secs, 60);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn legacy_single_cloud_destination_migrates_to_list_and_sanitizes() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let id = uuid::Uuid::new_v4();
+        let legacy_json = serde_json::json!({
+            "cloud_destination": {
+                "id": id,
+                "provider": "WebDav",
+                "endpoint": "https://dav.example.com/pipit",
+                "filename": "vault.pipit",
+                "username": "alice",
+                "branch": "",
+                "region": "us-east-1",
+                "bucket": ""
+            },
+            "cloud_auto_sync": {
+                "enabled": true,
+                "interval_secs": 15
+            }
+        });
+        std::fs::write(&path, serde_json::to_string(&legacy_json).unwrap()).unwrap();
+
+        let store = SettingsStore::open(&path);
+        let loaded = store.snapshot();
+        assert!(loaded.cloud_destination.is_none());
+        assert_eq!(loaded.cloud_destinations.len(), 1);
+        let dest = &loaded.cloud_destinations[0];
+        assert_eq!(dest.id, id);
+        assert!(dest.enabled);
+        assert!(dest.auto_sync.enabled);
+        assert_eq!(dest.auto_sync.interval_secs, 60);
+
+        // Migration should have persisted `cloud_destinations` and removed legacy key.
+        let disk_raw: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert!(disk_raw.get("cloud_destination").is_none());
+        assert_eq!(disk_raw["cloud_destinations"].as_array().unwrap().len(), 1);
     }
 
     #[test]

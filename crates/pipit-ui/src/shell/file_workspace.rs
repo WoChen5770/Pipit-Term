@@ -716,22 +716,32 @@ impl AppShell {
             return;
         }
         let session = self.visible_transfer_session();
-        let jobs = session
-            .map(|_| self.transfer_manager.list())
-            .unwrap_or_default();
-        let mut conflicts = jobs.into_iter().filter(|job| {
-            Some(job.target.session) == session
-                && job.state == TransferState::Conflict
-                && !job.operation.is_stream()
-                && !job.operation.is_file_operation()
-        });
+        if session.is_none()
+            && !matches!(self.active_modal, Some(ActiveModal::FileConflict { .. }))
+        {
+            self.files.deferred_conflict = None;
+            return;
+        }
+        let jobs = self.transfer_manager.list();
         if let Some(ActiveModal::FileConflict { job, .. }) = &self.active_modal {
-            if conflicts.clone().any(|other| other.id == job.id) {
+            if jobs.iter().any(|other| {
+                other.id == job.id
+                    && other.state == TransferState::Conflict
+                    && !other.operation.is_stream()
+                    && !other.operation.is_file_operation()
+            }) {
                 return;
             }
             self.active_modal = None;
         }
-        let Some(job) = conflicts.next() else {
+        let Some(job) = session.and_then(|session| {
+            jobs.into_iter().find(|job| {
+                job.target.session == session
+                    && job.state == TransferState::Conflict
+                    && !job.operation.is_stream()
+                    && !job.operation.is_file_operation()
+            })
+        }) else {
             self.files.deferred_conflict = None;
             return;
         };

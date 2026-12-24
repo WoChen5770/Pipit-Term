@@ -333,7 +333,8 @@ pub(crate) fn confirm_dialog_shell(
                 .text_size(palette.font_caption())
                 .line_height(palette.style.line_height(17.5))
                 .text_color(palette.text_primary)
-                .child(code.clone()),
+                .child(code.clone())
+                .test_support(),
         );
     }
 

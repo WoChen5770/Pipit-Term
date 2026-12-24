@@ -13,8 +13,8 @@ use pipit_core::{
 };
 use pipit_terminal::TerminalSession;
 use pipit_transport::{
-    MonitorStatus, RemoteFileOperation, SftpEntry, SftpService, SshConnectionHandle, TransferMode,
-    TransferOperation, TransferState, TunnelManager,
+    ConflictPolicy, MonitorStatus, RemoteFileOperation, SftpEntry, SftpService,
+    SshConnectionHandle, TransferMode, TransferOperation, TransferState, TunnelManager,
 };
 use pipit_ui_controls::Button;
 use uuid::Uuid;
@@ -22,7 +22,7 @@ use uuid::Uuid;
 use super::file_transfers::TransferFilter;
 use super::sftp_browser::SftpBrowser;
 use super::{
-    ActiveContextMenu, ActiveModal, ActiveWorkspaceView, AppShell, DragPreview, ShellAsyncMessage,
+    ActiveContextMenu, ActiveWorkspaceView, AppShell, DragPreview, ShellAsyncMessage,
 };
 use crate::design_tokens::{
     RIGHT_INSPECTOR_DEFAULT_WIDTH_PX, RIGHT_UTILITY_RAIL_WIDTH_PX, SPACE_1, SPACE_2, SPACE_3,
@@ -312,6 +312,17 @@ mod navigation_tests {
         assert!(!navigation.complete(stale, Some("/wrong".to_owned())));
         assert!(navigation.complete(current, Some("/etc".to_owned())));
         assert_eq!(navigation.cwd, "/etc");
+    }
+}
+
+pub(super) fn target_matches_host_scope(
+    target: &pipit_transport::TransferTarget,
+    scope: Option<&(SessionId, Option<pipit_core::SessionDestination>)>,
+) -> bool {
+    match scope {
+        Some((session, Some(destination))) => target.matches(*session, destination),
+        Some((session, None)) => target.session == *session,
+        None => true,
     }
 }
 
@@ -812,17 +823,21 @@ impl AppShell {
         let lang = self.lang();
         let width = self.settings.clamped_sftp_width();
         let is_resizing = self.sftp_resizing.is_some();
-        let protocol = self
+        let drawer_session = self
             .contextual_session()
-            .map(|id| self.sftp_drawer_session(id))
+            .map(|id| self.sftp_drawer_session(id));
+        let protocol = drawer_session
             .and_then(|id| self.session_drawers.get(&id))
             .and_then(|state| state.sftp.as_ref())
             .map_or(tr(lang, "Auto", "自动"), |service| {
                 service.protocol_label()
             });
+        let drop_target = drawer_session
+            .and_then(|sid| self.ready_sftp_directory(sid).map(|cwd| (sid, cwd)));
 
         v_flex()
             .id("left-sftp-panel")
+            .group("left-sftp-panel")
             .test_support()
             .relative()
             .w(px(width))
@@ -833,6 +848,11 @@ impl AppShell {
             .bg(palette.sidebar)
             .border_r_1()
             .border_color(palette.border_subtle)
+            .when_some(drop_target.clone(), |panel, (sid, drop_directory)| {
+                panel.on_drop(cx.listener(move |this, paths: &ExternalPaths, _, cx| {
+                    this.drop_sftp_upload(sid, &drop_directory, paths.paths().to_vec(), cx);
+                }))
+            })
             .hover_listener_mode(HoverListenerMode::InputModalityIndependent)
             .on_hover(cx.listener(|shell, hovered, _, cx| {
                 shell.set_sftp_auto_refresh_hover(
@@ -935,6 +955,67 @@ impl AppShell {
                     )
                     .child(self.render_sftp_drawer(cx)),
             )
+            .when(cx.has_active_drag(), |panel| {
+                panel.when_some(drop_target, |panel, (_, drop_directory)| {
+                    let accent = palette.accent;
+                    let accent_bg = palette.accent.opacity(0.08);
+                    panel.child(
+                        div()
+                            .id("left-sftp-drop-overlay")
+                            .absolute()
+                            .inset_0()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .p(px(12.0))
+                            .opacity(0.0)
+                            .border_2()
+                            .border_dashed()
+                            .border_color(transparent_black())
+                            .bg(transparent_black())
+                            .group_drag_over::<ExternalPaths>("left-sftp-panel", move |style| {
+                                style.opacity(1.0).border_color(accent).bg(accent_bg)
+                            })
+                            .child(
+                                v_flex()
+                                    .max_w_full()
+                                    .gap(px(4.0))
+                                    .items_center()
+                                    .px(px(14.0))
+                                    .py(px(10.0))
+                                    .rounded(palette.radius_control())
+                                    .bg(palette.popover)
+                                    .border_1()
+                                    .border_color(palette.border_strong)
+                                    .shadow_md()
+                                    .child(
+                                        h_flex()
+                                            .gap(px(6.0))
+                                            .items_center()
+                                            .text_color(palette.accent_ink(palette.popover))
+                                            .text_size(palette.font_body())
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .child(Icon::new(IconName::ArrowUp).small())
+                                            .child(tr(
+                                                lang,
+                                                "Drop here to upload",
+                                                "拖动到此处上传",
+                                            )),
+                                    )
+                                    .child(
+                                        div()
+                                            .max_w_full()
+                                            .truncate()
+                                            .font_family(crate::actions::ui_mono_font())
+                                            .text_size(palette.font_caption())
+                                            .text_color(palette.text_muted)
+                                            .child(drop_directory),
+                                    ),
+                            )
+                            .test_support(),
+                    )
+                })
+            })
             .child({
                 let accent_line = palette.accent_line;
                 let line_bg = if is_resizing {
@@ -1493,7 +1574,8 @@ impl AppShell {
     // -----------------------------------------------------------------------
     fn render_sftp_drawer(&self, cx: &mut Context<Self>) -> AnyElement {
         self.render_sftp_drawer_with_width(
-            self.active_session.map(|sid| self.sftp_drawer_session(sid)),
+            self.contextual_session()
+                .map(|sid| self.sftp_drawer_session(sid)),
             self.settings.clamped_sftp_width(),
             false,
             cx,
@@ -1868,21 +1950,17 @@ impl AppShell {
         }
 
         let drop_directory = cwd.clone();
-        let accent_line = palette.accent_line;
         v_flex()
             .id("sftp-transfer-drop")
             .w_full()
             .min_w_0()
+            .when(!workspace, |element| element.min_h_full())
             .gap(px(6.0))
             .rounded(palette.radius_control())
             .when(can_transfer && !workspace, |element| {
-                element
-                    .drag_over::<ExternalPaths>(move |style, _, _, _| {
-                        style.bg(hover_bg).border_1().border_color(accent_line)
-                    })
-                    .on_drop(cx.listener(move |this, paths: &ExternalPaths, _, cx| {
-                        this.drop_sftp_upload(sid, &drop_directory, paths.paths().to_vec(), cx);
-                    }))
+                element.on_drop(cx.listener(move |this, paths: &ExternalPaths, _, cx| {
+                    this.drop_sftp_upload(sid, &drop_directory, paths.paths().to_vec(), cx);
+                }))
             })
             .child(self.render_sftp_controls(sid, st, can_transfer, workspace, cx))
             .child(self.render_sftp_table_header(sid, &st.browser, columns, panel_width, cx))
@@ -1891,10 +1969,29 @@ impl AppShell {
     }
 
     // -----------------------------------------------------------------------
+    fn transfer_center_host_scope(
+        &self,
+    ) -> Option<(SessionId, Option<pipit_core::SessionDestination>)> {
+        let session = self.contextual_session()?;
+        let destination = self
+            .registry
+            .get(session)
+            .and_then(|handle| handle.metadata().destination);
+        Some((session, destination))
+    }
+
     fn render_transfer_center(&self, cx: &mut Context<Self>) -> AnyElement {
         let palette = UiSemanticPalette::current(cx);
         let lang = self.lang();
-        let jobs = self.transfer_manager.list();
+        let host_scope = self.transfer_center_host_scope();
+        let jobs: Vec<_> = self
+            .transfer_manager
+            .list()
+            .into_iter()
+            .filter(|job| target_matches_host_scope(&job.target, host_scope.as_ref()))
+            .collect();
+        let has_host_scope = host_scope.is_some();
+        let clear_scope = host_scope;
         let active_count = jobs.iter().filter(|job| job.state.is_active()).count();
         let completed_count = jobs.iter().filter(|job| job.state.is_complete()).count();
         let attention_count = jobs
@@ -1965,8 +2062,11 @@ impl AppShell {
                             .xsmall()
                             .disabled(!has_completed)
                             .label(tr(lang, "Clear completed", "清除已完成"))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.transfer_manager.clear_completed();
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.transfer_manager
+                                    .clear_completed_matching(|target| {
+                                        target_matches_host_scope(target, clear_scope.as_ref())
+                                    });
                                 cx.notify();
                             })),
                     ),
@@ -2032,11 +2132,23 @@ impl AppShell {
                         div()
                             .text_size(palette.font_caption())
                             .text_color(palette.text_muted)
-                            .child(if jobs.is_empty() { tr(
-                                lang,
-                                "Transfers started from SFTP or terminal sessions will appear here.",
-                                "从 SFTP 或终端会话发起的传输会显示在这里。",
-                            ) } else { tr(lang, "No matching transfers.", "没有匹配的传输记录。") }),
+                            .child(if jobs.is_empty() {
+                                if has_host_scope {
+                                    tr(
+                                        lang,
+                                        "No transfers for this host.",
+                                        "当前主机暂无传输记录。",
+                                    )
+                                } else {
+                                    tr(
+                                        lang,
+                                        "Transfers started from SFTP or terminal sessions will appear here.",
+                                        "从 SFTP 或终端会话发起的传输会显示在这里。",
+                                    )
+                                }
+                            } else {
+                                tr(lang, "No matching transfers.", "没有匹配的传输记录。")
+                            }),
                     ),
             );
         } else {
@@ -2185,7 +2297,7 @@ impl AppShell {
                     && !job.operation.is_stream();
                 let cancel_target = job.target.clone();
                 let retry_target = job.target.clone();
-                let conflict_job = job.clone();
+                let overwrite_target = job.target.clone();
                 let percent = if job.bytes_total > 0 {
                     (job.bytes_done as f32 / job.bytes_total as f32).clamp(0.0, 1.0)
                 } else {
@@ -2369,28 +2481,70 @@ impl AppShell {
                                         })),
                                 )
                             })
-                            .when(can_retry || is_conflict, |row| {
+                            .when(is_conflict, |row| {
+                                row.child(
+                                    Button::new(SharedString::from(format!("transfer-skip-{id}")))
+                                        .outline()
+                                        .xsmall()
+                                        .label(tr(lang, "Skip", "跳过"))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.transfer_manager.skip_conflict(id, false);
+                                            cx.notify();
+                                        })),
+                                )
+                                .child(
+                                    Button::new(SharedString::from(format!(
+                                        "transfer-overwrite-{id}"
+                                    )))
+                                    .danger()
+                                    .xsmall()
+                                    .label(tr(lang, "Overwrite", "覆盖"))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        let Some((target, connection)) = this
+                                            .transfer_connection_for_target(&overwrite_target)
+                                        else {
+                                            this.toast_message = Some(
+                                                tr(
+                                                    this.lang(),
+                                                    "Open a matching SSH session to continue this transfer.",
+                                                    "请打开对应的 SSH 会话后继续此传输。",
+                                                )
+                                                .into(),
+                                            );
+                                            cx.notify();
+                                            return;
+                                        };
+                                        if !this.transfer_manager.restart(
+                                            id,
+                                            &target,
+                                            connection,
+                                            Some(ConflictPolicy::Overwrite),
+                                            false,
+                                        ) {
+                                            this.toast_message = Some(
+                                                tr(
+                                                    this.lang(),
+                                                    "Could not restart transfer.",
+                                                    "无法重新开始传输。",
+                                                )
+                                                .into(),
+                                            );
+                                        }
+                                        cx.notify();
+                                    })),
+                                )
+                            })
+                            .when(can_retry && !is_conflict, |row| {
                                 row.child(
                                     Button::new(SharedString::from(format!("transfer-retry-{id}")))
                                         .ghost()
                                         .xsmall()
-                                        .label(if is_conflict {
-                                            tr(lang, "Resolve", "处理冲突")
-                                        } else if can_resume {
+                                        .label(if can_resume {
                                             tr(lang, "Resume", "继续")
                                         } else {
                                             tr(lang, "Retry", "重试")
                                         })
-                                        .on_click(cx.listener(move |this, _, window, cx| {
-                                            if is_conflict {
-                                                this.active_modal = Some(ActiveModal::FileConflict {
-                                                    job: Box::new(conflict_job.clone()),
-                                                    all: false,
-                                                });
-                                                window.focus(&this.focus_handle, cx);
-                                                cx.notify();
-                                                return;
-                                            }
+                                        .on_click(cx.listener(move |this, _, _, cx| {
                                             let Some((target, connection)) = this
                                                 .transfer_connection_for_target(&retry_target)
                                             else {

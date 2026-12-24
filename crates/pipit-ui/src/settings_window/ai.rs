@@ -2,6 +2,7 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 
 use chrono::{Local, TimeZone};
+use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::base::{Disableable, Popover};
 use gpui_kit::component::button::ButtonVariants;
 use pipit_ui_controls::Button;
@@ -981,31 +982,29 @@ impl SettingsWindow {
                 let is_fetching = self.ai_preferences.fetching_providers.contains(&id);
                 let is_dropdown_open = self.ai_preferences.open_model_dropdown == Some(id);
 
-                let dropdown_label = if enabled_count > 0 {
+                let dropdown_label = if total_count > 0 {
                     if lang.is_zh() {
-                        format!("已选模型 ({enabled_count}/{total_count})")
+                        format!("模型 {enabled_count}/{total_count}")
                     } else {
-                        format!("Models ({enabled_count}/{total_count})")
-                    }
-                } else if total_count > 0 {
-                    if lang.is_zh() {
-                        format!("选择启用模型 (0/{total_count})")
-                    } else {
-                        format!("Select Models (0/{total_count})")
+                        format!("Models {enabled_count}/{total_count}")
                     }
                 } else {
-                    tr(lang, "Select Models", "选择启用模型").to_owned()
+                    tr(lang, "Select Models", "选择模型").to_owned()
                 };
 
                 let mut models_popover = Popover::new(SharedString::from(format!(
                     "ai-row-models-popover-{id}"
                 )))
-                .anchor(Anchor::TopLeft)
+                .anchor(if is_narrow {
+                    Anchor::TopLeft
+                } else {
+                    Anchor::TopRight
+                })
                 .offset(px(6.0))
                 .open(is_dropdown_open)
                 .trigger(
                     Button::new(SharedString::from(format!("ai-row-models-trigger-{id}")))
-                        .small()
+                        .xsmall()
                         .outline()
                         .label(dropdown_label)
                         .dropdown_caret(true)
@@ -1270,91 +1269,218 @@ impl SettingsWindow {
                     models_popover = models_popover.content(move |_, _, _| panel);
                 }
 
+                let danger_bg = palette.danger_bg;
+                let danger_fg = palette.danger_fg;
+                let refresh_label = if all_models.is_empty() {
+                    tr(lang, "Fetch Models", "获取模型")
+                } else {
+                    tr(lang, "Refresh Models", "刷新模型")
+                };
+                let edit_label = tr(lang, "Edit", "编辑");
+                let remove_label = tr(lang, "Remove", "移除");
+
+                let actions = h_flex()
+                    .flex_shrink_0()
+                    .items_center()
+                    .gap(px(4.0))
+                    .child(models_popover)
+                    .child(
+                        Button::new(SharedString::from(format!("test-ai-{id}")))
+                            .xsmall()
+                            .ghost()
+                            .icon(SettingsIcon::Refresh.icon())
+                            .loading(is_fetching)
+                            .disabled(is_fetching)
+                            .accessibility_label(refresh_label)
+                            .tooltip(refresh_label)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.fetch_provider_models(fetch_clone.clone(), cx)
+                            })),
+                    )
+                    .child(
+                        Button::new(SharedString::from(format!("edit-ai-{id}")))
+                            .xsmall()
+                            .ghost()
+                            .icon(LucideIcon::Pencil)
+                            .accessibility_label(edit_label)
+                            .tooltip(edit_label)
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                let l = this.lang();
+                                let should_auto_fetch = edit.models.is_empty()
+                                    && (!edit.requires_credentials
+                                        || (this.vault.status() == VaultStatus::Unlocked
+                                            && this
+                                                .vault
+                                                .load_ai_provider_secret(edit.id)
+                                                .ok()
+                                                .flatten()
+                                                .is_some()));
+                                this.ai_preferences.open_model_dropdown = None;
+                                this.ai_preferences.add_provider_menu_open = false;
+                                this.ai_preferences.editor = Some(ProviderEditor::new(
+                                    edit.clone(),
+                                    false,
+                                    l,
+                                    window,
+                                    cx,
+                                ));
+                                if should_auto_fetch {
+                                    this.fetch_editor_models(cx);
+                                }
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .rounded(palette.radius_control_inner())
+                            .hover(move |s| s.bg(danger_bg))
+                            .child(
+                                Button::new(SharedString::from(format!("remove-ai-{id}")))
+                                    .xsmall()
+                                    .ghost()
+                                    .icon(Icon::new(IconName::Delete).xsmall().text_color(danger_fg))
+                                    .accessibility_label(remove_label)
+                                    .tooltip(remove_label)
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        let l = this.lang();
+                                        let prompt_title = if l.is_zh() {
+                                            format!("移除模型服务「{provider_name}」？")
+                                        } else {
+                                            format!("Remove provider \"{provider_name}\"?")
+                                        };
+                                        let answer = this.request_confirmation(
+                                            ConfirmAction::new(
+                                                prompt_title,
+                                                tr(l, "Remove", "移除"),
+                                                ConfirmTone::Danger,
+                                            )
+                                            .message(tr(
+                                                l,
+                                                "Saved API keys and custom headers for this provider will also be removed from the workspace.",
+                                                "此模型服务已保存在工作台中的 API Key 与自定义请求头也将一并删除。",
+                                            )),
+                                            cx,
+                                        );
+                                        cx.spawn_in(window, async move |this, cx| {
+                                            if answer.await.ok() != Some(true) {
+                                                return;
+                                            }
+                                            let _ = this.update_in(cx, |this, window, cx| {
+                                                if !this.mutate_settings(cx, |settings| {
+                                                    settings
+                                                        .ai
+                                                        .providers
+                                                        .retain(|item| item.id != id);
+                                                    settings.ai.sync_active_selection();
+                                                }) {
+                                                    return;
+                                                }
+                                                if this.vault.status() == VaultStatus::Unlocked {
+                                                    let _ = this
+                                                        .vault
+                                                        .store_ai_provider_secret(id, &[]);
+                                                }
+                                                if this.ai_preferences.open_model_dropdown
+                                                    == Some(id)
+                                                {
+                                                    this.ai_preferences.open_model_dropdown = None;
+                                                }
+                                                if this
+                                                    .ai_preferences
+                                                    .editor
+                                                    .as_ref()
+                                                    .is_some_and(|editor| editor.original.id == id)
+                                                {
+                                                    this.close_ai_editor(window, cx);
+                                                }
+                                            });
+                                        })
+                                        .detach();
+                                    })),
+                            ),
+                    );
+
+                let identity = h_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .size(px(7.0))
+                            .rounded_full()
+                            .bg(if enabled_count > 0 {
+                                palette.success_dot
+                            } else {
+                                palette.border_strong
+                            }),
+                    )
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .max_w(px(200.0))
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .truncate()
+                            .text_size(palette.font_body())
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(palette.text_primary)
+                            .child(provider.name.clone()),
+                    )
+                    .child(
+                        div().flex_shrink_0().child(status_chip(
+                            ai_protocol_tag(provider.protocol),
+                            StatusChip::Accent,
+                            &palette,
+                        )),
+                    )
+                    .when(!is_narrow, |el| {
+                        el.child(
+                            truncate_text(provider.endpoint.clone())
+                                .font_family(ui_mono_font())
+                                .text_size(palette.font_micro())
+                                .text_color(palette.text_muted),
+                        )
+                    });
+
                 providers_card = providers_card.child(inset_group_divider(&palette)).child(
                     v_flex()
                         .w_full()
                         .min_w_0()
                         .px(palette.style.inset_row_px())
-                        .py(palette.style.inset_row_py())
-                        .gap(px(10.0))
+                        .py(px(if palette.style.is_compact() { 7.0 } else { 9.0 }))
+                        .gap(px(5.0))
                         .child(
                             h_flex()
                                 .w_full()
                                 .min_w_0()
                                 .items_center()
                                 .justify_between()
+                                .when(is_narrow, |el| el.flex_wrap())
                                 .gap(px(SPACE_2))
-                                .child(
-                                    h_flex()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .items_center()
-                                        .gap(px(10.0))
-                                        .child(
-                                            div()
-                                                .flex_shrink_0()
-                                                .size(px(8.0))
-                                                .rounded_full()
-                                                .bg(if enabled_count > 0 {
-                                                    palette.success_dot
-                                                } else {
-                                                    palette.border_strong
-                                                }),
-                                        )
-                                        .child(
-                                            v_flex()
-                                                .flex_1()
-                                                .min_w_0()
-                                                .gap(px(3.0))
-                                                .child(
-                                                    h_flex()
-                                                        .items_center()
-                                                        .gap(px(6.0))
-                                                        .child(
-                                                            truncate_text(provider.name.clone())
-                                                                .text_size(palette.font_body())
-                                                                .font_weight(FontWeight::SEMIBOLD)
-                                                                .text_color(palette.text_primary),
-                                                        )
-                                                        .child(status_chip(
-                                                            ai_protocol_tag(provider.protocol),
-                                                            StatusChip::Accent,
-                                                            &palette,
-                                                        )),
-                                                )
-                                                .child(
-                                                    truncate_text(provider.endpoint.clone())
-                                                        .font_family(ui_mono_font())
-                                                        .text_size(palette.font_caption())
-                                                        .text_color(palette.text_muted),
-                                                ),
-                                        ),
-                                )
-                                .child(status_chip(
-                                    if enabled_count > 0 {
-                                        if lang.is_zh() {
-                                            format!("已启用 {enabled_count} 个模型")
-                                        } else {
-                                            format!("{enabled_count} enabled")
-                                        }
-                                    } else {
-                                        tr(lang, "No models enabled", "未启用模型").to_owned()
-                                    },
-                                    if enabled_count > 0 {
-                                        StatusChip::Ok
-                                    } else {
-                                        StatusChip::Neutral
-                                    },
-                                    &palette,
-                                )),
+                                .child(identity)
+                                .child(actions),
                         )
+                        .when(is_narrow, |row| {
+                            row.child(
+                                div().w_full().min_w_0().pl(px(15.0)).child(
+                                    truncate_text(provider.endpoint.clone())
+                                        .font_family(ui_mono_font())
+                                        .text_size(palette.font_micro())
+                                        .text_color(palette.text_muted),
+                                ),
+                            )
+                        })
                         .when(!enabled.is_empty(), |row| {
                             let extra = enabled.len().saturating_sub(6);
                             row.child(
                                 h_flex()
                                     .w_full()
+                                    .pl(px(15.0))
                                     .flex_wrap()
-                                    .gap(px(5.0))
+                                    .gap(px(4.0))
                                     .children(enabled.iter().take(6).map(|model| {
                                         div()
                                             .px(px(6.0))
@@ -1379,148 +1505,7 @@ impl SettingsWindow {
                                         )
                                     }),
                             )
-                        })
-                        .child(
-                            h_flex()
-                                .w_full()
-                                .items_center()
-                                .justify_between()
-                                .flex_wrap()
-                                .gap(px(SPACE_2))
-                                .child(
-                                    h_flex()
-                                        .flex_wrap()
-                                        .items_center()
-                                        .gap(px(SPACE_2))
-                                        .child(models_popover)
-                                        .child(
-                                            Button::new(SharedString::from(format!(
-                                                "test-ai-{id}"
-                                            )))
-                                            .small()
-                                            .outline()
-                                            .loading(is_fetching)
-                                            .disabled(is_fetching)
-                                            .label(if all_models.is_empty() {
-                                                tr(lang, "Fetch Models", "获取模型")
-                                            } else {
-                                                tr(lang, "Refresh Models", "刷新模型")
-                                            })
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.fetch_provider_models(
-                                                    fetch_clone.clone(),
-                                                    cx,
-                                                )
-                                            })),
-                                        )
-                                        .child(
-                                            Button::new(SharedString::from(format!(
-                                                "edit-ai-{id}"
-                                            )))
-                                            .small()
-                                            .outline()
-                                            .label(tr(lang, "Edit", "编辑"))
-                                            .on_click(cx.listener(move |this, _, window, cx| {
-                                                let l = this.lang();
-                                                let should_auto_fetch = edit.models.is_empty()
-                                                    && (!edit.requires_credentials
-                                                        || (this.vault.status()
-                                                            == VaultStatus::Unlocked
-                                                            && this
-                                                                .vault
-                                                                .load_ai_provider_secret(edit.id)
-                                                                .ok()
-                                                                .flatten()
-                                                                .is_some()));
-                                                this.ai_preferences.open_model_dropdown = None;
-                                                this.ai_preferences.add_provider_menu_open = false;
-                                                this.ai_preferences.editor = Some(
-                                                    ProviderEditor::new(
-                                                        edit.clone(),
-                                                        false,
-                                                        l,
-                                                        window,
-                                                        cx,
-                                                    ),
-                                                );
-                                                if should_auto_fetch {
-                                                    this.fetch_editor_models(cx);
-                                                }
-                                                cx.notify();
-                                            })),
-                                        ),
-                                )
-                                .child(
-                                    Button::new(SharedString::from(format!("remove-ai-{id}")))
-                                        .small()
-                                        .danger()
-                                        .label(tr(lang, "Remove", "移除"))
-                                        .on_click(cx.listener(move |this, _, window, cx| {
-                                            let l = this.lang();
-                                            let prompt_title = if l.is_zh() {
-                                                format!("移除模型服务「{provider_name}」？")
-                                            } else {
-                                                format!("Remove provider \"{provider_name}\"?")
-                                            };
-                                            let answer = this.request_confirmation(
-                                                ConfirmAction::new(
-                                                    prompt_title,
-                                                    tr(l, "Remove", "移除"),
-                                                    ConfirmTone::Danger,
-                                                )
-                                                .message(tr(
-                                                    l,
-                                                    "Saved API keys and custom headers for this provider will also be removed from the workspace.",
-                                                    "此模型服务已保存在工作台中的 API Key 与自定义请求头也将一并删除。",
-                                                )),
-                                                cx,
-                                            );
-                                            cx.spawn_in(window, async move |this, cx| {
-                                                if answer.await.ok() != Some(true) {
-                                                    return;
-                                                }
-                                                let _ = this.update_in(
-                                                    cx,
-                                                    |this, window, cx| {
-                                                        if !this.mutate_settings(cx, |settings| {
-                                                            settings
-                                                                .ai
-                                                                .providers
-                                                                .retain(|item| item.id != id);
-                                                            settings.ai.sync_active_selection();
-                                                        }) {
-                                                            return;
-                                                        }
-                                                        if this.vault.status()
-                                                            == VaultStatus::Unlocked
-                                                        {
-                                                            let _ = this
-                                                                .vault
-                                                                .store_ai_provider_secret(id, &[]);
-                                                        }
-                                                        if this.ai_preferences.open_model_dropdown
-                                                            == Some(id)
-                                                        {
-                                                            this.ai_preferences
-                                                                .open_model_dropdown = None;
-                                                        }
-                                                        if this
-                                                            .ai_preferences
-                                                            .editor
-                                                            .as_ref()
-                                                            .is_some_and(|editor| {
-                                                                editor.original.id == id
-                                                            })
-                                                        {
-                                                            this.close_ai_editor(window, cx);
-                                                        }
-                                                    },
-                                                );
-                                            })
-                                            .detach();
-                                        })),
-                                ),
-                        ),
+                        }),
                 );
             }
         }
@@ -1822,93 +1807,6 @@ impl SettingsWindow {
                             }),
                     ),
             )
-    }
-
-    fn choose_mcp_transfer_root(&self, window: &mut Window, cx: &mut Context<Self>) {
-        let lang = self.lang();
-        let choice = cx.prompt_for_paths(PathPromptOptions {
-            files: false,
-            directories: true,
-            multiple: true,
-            prompt: Some(
-                tr(
-                    lang,
-                    "Choose Local File Transfer Directory",
-                    "选择本地文件传输根目录",
-                )
-                .into(),
-            ),
-        });
-        cx.spawn_in(window, async move |this, cx| {
-            let Some(paths) = choice.await.ok().and_then(Result::ok).flatten() else {
-                return;
-            };
-            if paths.is_empty() {
-                return;
-            }
-            let _ = this.update_in(cx, |this, _, cx| {
-                let mut added = 0usize;
-                let mut invalid = false;
-                let mut to_add = Vec::new();
-                for path in paths {
-                    let normalized = std::fs::canonicalize(&path).unwrap_or(path);
-                    if !normalized.is_absolute() || !normalized.is_dir() {
-                        invalid = true;
-                        continue;
-                    }
-                    let s = normalized.to_string_lossy().into_owned();
-                    // Strip Windows extended-length prefix \\?\ for clean display/storage.
-                    let clean = s.strip_prefix(r"\\?\").unwrap_or(&s).to_owned();
-                    if !this.settings.mcp.transfer_roots.contains(&clean)
-                        && !to_add.contains(&clean)
-                    {
-                        to_add.push(clean);
-                        added += 1;
-                    }
-                }
-                let l = this.lang();
-                if added > 0 {
-                    this.mutate_settings(cx, move |s| {
-                        for p in to_add {
-                            if !s.mcp.transfer_roots.contains(&p) {
-                                s.mcp.transfer_roots.push(p);
-                            }
-                        }
-                    });
-                    this.show_toast(
-                        BannerTone::Success,
-                        if l.is_zh() {
-                            "已添加目录".to_owned()
-                        } else {
-                            "Folders added".to_owned()
-                        },
-                        cx,
-                    );
-                } else if invalid {
-                    this.show_toast(
-                        BannerTone::Warning,
-                        tr(
-                            l,
-                            "Invalid path",
-                            "路径无效",
-                        ),
-                        cx,
-                    );
-                } else {
-                    this.show_toast(
-                        BannerTone::Info,
-                        tr(
-                            l,
-                            "Already added",
-                            "目录已存在",
-                        ),
-                        cx,
-                    );
-                }
-                cx.notify();
-            });
-        })
-        .detach();
     }
 
     pub(super) fn render_mcp_settings(
@@ -2426,7 +2324,7 @@ impl SettingsWindow {
                     ),
             );
 
-        // --- Card 2: Authorized Scope (3 Radio Cards + Selected Hosts Multi-Select Dropdown + Transfer Roots Folder Picker + Headless) ---
+        // --- Card 2: Authorized Scope (3 Radio Cards + Selected Hosts Multi-Select Dropdown + Headless) ---
         let current_scope = mcp.authorization_scope();
         let selected_count = saved_hosts
             .iter()
@@ -2776,91 +2674,8 @@ impl SettingsWindow {
                 .child(scope_body),
         );
 
-        // Local File Transfer Roots (Native directory picker dialog — Item 12)
+        // Headless CLI direct-connect toggle
         scope_card = scope_card
-            .child(inset_group_divider(&palette))
-            .child(
-                v_flex()
-                    .w_full()
-                    .min_w_0()
-                    .px(palette.style.inset_row_px())
-                    .py(palette.style.inset_row_py())
-                    .gap(px(10.0))
-                    .child(setting_row(
-                        tr(lang, "Local Transfer Roots", "本地文件传输根目录"),
-                        "",
-                        &palette,
-                        is_narrow,
-                        Button::new("mcp-choose-transfer-root")
-                            .small()
-                            .outline()
-                            .label(tr(lang, "Choose Folder…", "选择目录"))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.choose_mcp_transfer_root(window, cx);
-                            })),
-                    ))
-                    .child(if mcp.transfer_roots.is_empty() {
-                        div()
-                            .w_full()
-                            .px(px(10.0))
-                            .py(px(8.0))
-                            .rounded(palette.radius_control())
-                            .bg(palette.bg_2)
-                            .border_1()
-                            .border_color(palette.border_hairline)
-                            .text_size(palette.font_caption())
-                            .text_color(palette.text_muted)
-                            .child(tr(
-                                lang,
-                                "No local transfer folders selected. Click \"Choose Folder…\" to authorize a directory.",
-                                "尚未添加本地传输目录，点击「选择目录…」从系统弹窗中选择授权文件夹。",
-                            ))
-                            .into_any_element()
-                    } else {
-                        v_flex()
-                            .w_full()
-                            .min_w_0()
-                            .gap(px(6.0))
-                            .children(mcp.transfer_roots.iter().enumerate().map(|(idx, root)| {
-                                let root_clone = root.clone();
-                                h_flex()
-                                    .w_full()
-                                    .min_w_0()
-                                    .px(px(10.0))
-                                    .py(px(6.0))
-                                    .gap(px(SPACE_2))
-                                    .items_center()
-                                    .justify_between()
-                                    .rounded(palette.radius_control())
-                                    .bg(palette.bg_2)
-                                    .border_1()
-                                    .border_color(palette.border_subtle)
-                                    .child(
-                                        truncate_text(root.clone())
-                                            .font_family(ui_mono_font())
-                                            .text_size(palette.font_caption())
-                                            .text_color(palette.text_primary),
-                                    )
-                                    .child(
-                                        Button::new(SharedString::from(format!(
-                                            "mcp-rm-root-{idx}"
-                                        )))
-                                        .ghost()
-                                        .xsmall()
-                                        .icon(SettingsIcon::Close.icon())
-                                        .accessibility_label(tr(lang, "Remove folder", "移除目录"))
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            let target = root_clone.clone();
-                                            this.mutate_settings(cx, |s| {
-                                                s.mcp.transfer_roots.retain(|r| r != &target);
-                                            });
-                                        })),
-                                    )
-                            }))
-                            .into_any_element()
-                    }),
-            )
-            // Headless CLI direct-connect toggle
             .child(inset_group_divider(&palette))
             .child(
                 div()

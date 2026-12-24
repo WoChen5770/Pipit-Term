@@ -12,6 +12,7 @@ use super::home_page::HostSortColumn;
 use crate::actions::ui_mono_font;
 use crate::design_tokens::{SPACE_1, SPACE_2};
 use crate::i18n::tr;
+use crate::ui_kit::{ConfirmAction, ConfirmTone};
 use crate::ui_theme::UiSemanticPalette;
 
 const PROTOCOLS: [&str; 7] = ["SSH", "ADB", "Serial", "Telnet", "Mosh", "RDP", "VNC"];
@@ -262,6 +263,7 @@ impl AppShell {
         }
         let selected_count = selected.len();
         let selected_for_move = selected.clone();
+        let selected_for_delete = selected.clone();
         let selected_addresses: Vec<String> = visible
             .iter()
             .filter(|host| selected.contains(&host.meta.id))
@@ -450,6 +452,39 @@ impl AppShell {
                             })),
                     )
                 })
+                .child(
+                    Button::new("inventory-delete-selected")
+                        .preserve_layout()
+                        .ghost()
+                        .small()
+                        .h(btn_h)
+                        .px(px(if ultra_narrow { 6.0 } else { SPACE_2 }))
+                        .rounded(palette.radius_control())
+                        .text_color(palette.danger_fg)
+                        .icon(
+                            Icon::new(LucideIcon::Trash)
+                                .xsmall()
+                                .text_color(palette.danger_fg),
+                        )
+                        .when(!ultra_narrow, |btn| {
+                            btn.label(if narrow {
+                                tr(lang, "Delete", "删除")
+                            } else {
+                                tr(lang, "Delete All", "删除全部")
+                            })
+                        })
+                        .accessibility_label(format!(
+                            "{} ({selected_count})",
+                            tr(lang, "Delete All", "删除全部")
+                        ))
+                        .tooltip(format!(
+                            "{} ({selected_count})",
+                            tr(lang, "Delete All", "删除全部")
+                        ))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.confirm_delete_selected_hosts(&selected_for_delete, cx);
+                        })),
+                )
                 .child(div().w(px(1.0)).h(px(18.0)).bg(palette.border_subtle))
                 .child(
                     Button::new("inventory-clear-selection")
@@ -478,5 +513,111 @@ impl AppShell {
                 .test_support()
                 .into_any_element(),
         )
+    }
+
+    fn confirm_delete_selected_hosts(&mut self, ids: &[uuid::Uuid], cx: &mut Context<Self>) {
+        let ids = ids.to_vec();
+        let mut names = Vec::new();
+        for &id in &ids {
+            if let Ok(host) = self.vault.get_host(id) {
+                names.push(host.name);
+            }
+        }
+        let count = names.len();
+        if count == 0 {
+            return;
+        }
+        let lang = self.lang();
+        let mut preview: Vec<_> = names.into_iter().take(5).collect();
+        if count > preview.len() {
+            preview.push(if lang.is_zh() {
+                format!("…等共 {count} 台")
+            } else {
+                format!("…and {} more", count - preview.len())
+            });
+        }
+        let message = if lang.is_zh() {
+            format!("确定要删除选中的 {count} 台主机吗？此操作无法撤销，但不会断开已建立的会话。")
+        } else if count == 1 {
+            "Are you sure you want to delete the selected host? This action cannot be undone. Active sessions will stay open.".to_owned()
+        } else {
+            format!(
+                "Are you sure you want to delete the {count} selected hosts? This action cannot be undone. Active sessions will stay open."
+            )
+        };
+        let answer = self.request_confirmation(
+            ConfirmAction::new(
+                tr(lang, "Delete Selected Hosts", "删除所选主机"),
+                tr(lang, "Delete All", "删除全部"),
+                ConfirmTone::Danger,
+            )
+            .message(message)
+            .code(preview.join("\n")),
+            cx,
+        );
+        cx.spawn(async move |this, cx| {
+            if answer.await.ok() != Some(true) {
+                return;
+            }
+            let _ = this.update(cx, |shell, cx| {
+                shell.delete_selected_hosts(&ids, cx);
+            });
+        })
+        .detach();
+    }
+
+    fn delete_selected_hosts(&mut self, ids: &[uuid::Uuid], cx: &mut Context<Self>) {
+        let existing = match self.vault.list_hosts() {
+            Ok(hosts) => hosts
+                .into_iter()
+                .map(|host| host.meta.id)
+                .collect::<std::collections::HashSet<_>>(),
+            Err(error) => {
+                self.toast_message = Some(format!(
+                    "{}: {error}",
+                    tr(self.lang(), "Failed to delete host", "删除主机失败")
+                ));
+                cx.notify();
+                return;
+            }
+        };
+        let mut deleted = 0usize;
+        let mut failed = 0usize;
+        let mut first_error = None;
+        for &id in ids {
+            if !existing.contains(&id) {
+                continue;
+            }
+            match self.vault.delete_host(id) {
+                Ok(()) => deleted += 1,
+                Err(error) => {
+                    failed += 1;
+                    if first_error.is_none() {
+                        first_error = Some(error.to_string());
+                    }
+                }
+            }
+        }
+        self.reconcile_home_inventory_selection();
+        if failed > 0 {
+            let detail = first_error.unwrap_or_default();
+            self.toast_message = Some(match self.lang() {
+                pipit_core::ResolvedLanguage::ZhCn => {
+                    format!("已删除 {deleted} 台，{failed} 台删除失败：{detail}")
+                }
+                pipit_core::ResolvedLanguage::En => {
+                    format!("Deleted {deleted}; {failed} failed: {detail}")
+                }
+            });
+        } else if deleted > 0 {
+            self.toast_message = Some(match self.lang() {
+                pipit_core::ResolvedLanguage::ZhCn => format!("已删除 {deleted} 台主机"),
+                pipit_core::ResolvedLanguage::En => {
+                    let noun = if deleted == 1 { "host" } else { "hosts" };
+                    format!("Deleted {deleted} {noun}")
+                }
+            });
+        }
+        cx.notify();
     }
 }

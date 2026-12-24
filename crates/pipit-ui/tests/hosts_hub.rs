@@ -1065,16 +1065,31 @@ fn list_header_select_all_follows_selection_without_shifting_name(cx: &mut TestA
     harness.update(cx, |fixture, _, window, cx| {
         let header = "home-header-select-all";
         let name_left = window.find("home-sort-name").bounds().left();
-        assert!(window.try_find(header).is_none());
+        window.pointer_move(point(px(2.0), px(2.0)), None, cx);
+        window.render_frame(cx);
+        assert!(!window.find(header).visible());
+        let first_row = host_id(HostsViewMode::CompactList, fixture.host(0));
+        reveal(window, first_row.clone(), "home-gallery-scroll", cx);
+        window.hover(first_row, cx);
+        window.render_frame(cx);
+        assert!(window.find(header).visible());
+        assert_check(window, header, CheckState::Empty);
+        assert_eq!(window.find("home-sort-name").bounds().left(), name_left);
         click_content(window, id("host-select", fixture.host(0)), cx);
         assert_check(window, header, CheckState::Mixed);
         assert_eq!(window.find("home-sort-name").bounds().left(), name_left);
+        window.pointer_move(point(px(2.0), px(2.0)), None, cx);
+        window.render_frame(cx);
+        assert!(window.find(header).visible());
         window.click(header, cx);
         window.render_frame(cx);
         assert_check(window, header, CheckState::Checked);
         window.click(header, cx);
         window.render_frame(cx);
-        assert!(window.try_find(header).is_none());
+        assert!(window.find(header).visible());
+        window.pointer_move(point(px(2.0), px(2.0)), None, cx);
+        window.render_frame(cx);
+        assert!(!window.find(header).visible());
         assert_batch(window, 0);
         assert_eq!(window.find("home-sort-name").bounds().left(), name_left);
     });
@@ -1188,7 +1203,12 @@ fn selection_toolbar_moves_hosts_without_batch_editor(cx: &mut TestAppContext) {
         assert!(clear.visible());
         assert!(dock.top() > window.find("home-toolbar").bounds().bottom());
         assert!(move_button.bounds().left() < copy_button.bounds().left());
-        assert!(copy_button.bounds().left() < clear.bounds().left());
+        let delete_button = window.find("inventory-delete-selected");
+        assert!(delete_button.visible());
+        assert_eq!(delete_button.label(), Some("Delete All (1)"));
+        assert!(copy_button.bounds().left() < delete_button.bounds().left());
+        assert!(delete_button.bounds().left() < clear.bounds().left());
+        assert!(dock.right() <= window.viewport_size().width - px(12.0));
         let search = window.find("home-search-field").bounds();
         let protocol = window.find("inventory-protocol-filter").bounds();
         let tag = window.find("inventory-tag-filter").bounds();
@@ -1232,6 +1252,117 @@ fn selection_toolbar_moves_hosts_without_batch_editor(cx: &mut TestAppContext) {
             window.find("home-search-field").bounds().left(),
             window.find("home-list-header").bounds().left()
         );
+    });
+    harness.close(cx);
+}
+
+#[gpui_kit::test]
+fn inventory_batch_delete_all_confirms_and_deletes_exact_selection(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    for mode in MODES {
+        let fixture = InventoryFixture::mixed();
+        let (session, transport) = fixture.register_fixture_session(3);
+        let harness = InventoryHarness::open(cx, fixture, mode, 1280.0, 820.0);
+        harness.settle(cx);
+        harness.update(cx, |fixture, _, window, cx| {
+            click_nav(window, fixture.group("prod"), cx);
+            let direct_select = id("home-direct-select", fixture.group("prod"));
+            window.hover(id("home-direct-heading", fixture.group("prod")), cx);
+            window.render_frame(cx);
+            window.click(direct_select, cx);
+            assert_batch(window, 3);
+
+            window.click("inventory-delete-selected", cx);
+            window.render_frame(cx);
+            assert!(window.find("confirm-prompt-accept").visible());
+            assert!(window.find("confirm-dialog-code-scroll").visible());
+        });
+        assert_eq!(harness.fixture.vault.list_hosts().unwrap().len(), 28);
+
+        harness.click(cx, "confirm-prompt-cancel");
+        harness.update(cx, |_, _, window, _| {
+            assert!(window.try_find("confirm-prompt-accept").is_none());
+            assert_batch(window, 3);
+        });
+
+        harness.click(cx, "inventory-delete-selected");
+        harness.press(cx, "escape");
+        assert_eq!(harness.fixture.vault.list_hosts().unwrap().len(), 28);
+        harness.update(cx, |_, _, window, _| assert_batch(window, 3));
+
+        harness.click(cx, "inventory-delete-selected");
+        harness.press(cx, "enter");
+        cx.run_until_parked();
+        harness.update(cx, |fixture, _, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(fixture.vault.list_hosts().unwrap().len(), 25);
+            for id in fixture.direct("prod") {
+                assert!(fixture.vault.get_host(id).is_err());
+            }
+            assert_batch(window, 0);
+            assert!(window.try_find("inventory-delete-selected").is_none());
+            assert!(fixture.registry.get(session).is_some());
+            assert!(!transport.is_closed());
+            assert!(window.find("pipit-toast").visible());
+            window.click("pipit-toast-close", cx);
+        });
+
+        set_theme(&harness.fixture, "cloud", AppLanguage::ZhCn);
+        harness.settle(cx);
+        harness.update(cx, |fixture, _, window, cx| {
+            window.click("home-src-all", cx);
+            click_content(window, id("host-select", fixture.host(0)), cx);
+            click_content(window, id("host-select", fixture.host(1)), cx);
+            let button = window.find("inventory-delete-selected");
+            assert!(button.visible());
+            assert_eq!(button.label(), Some("删除全部 (2)"));
+            window.click("inventory-delete-selected", cx);
+            window.render_frame(cx);
+            window.click("confirm-prompt-accept", cx);
+        });
+        cx.run_until_parked();
+        harness.update(cx, |fixture, _, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(fixture.vault.list_hosts().unwrap().len(), 23);
+            assert_batch(window, 0);
+            assert!(window.try_find("inventory-batch-dock").is_none());
+        });
+        harness.close(cx);
+    }
+
+    let fixture = InventoryFixture::mixed();
+    let harness = InventoryHarness::open(cx, fixture, HostsViewMode::CompactList, 900.0, 640.0);
+    harness.settle(cx);
+    let mut short_label_width = px(0.0);
+    harness.update(cx, |fixture, _, window, cx| {
+        click_content(window, id("host-select", fixture.host(0)), cx);
+        click_content(window, id("host-select", fixture.host(1)), cx);
+        let dock = window.find("inventory-batch-dock").bounds();
+        let delete = window.find("inventory-delete-selected");
+        assert_eq!(delete.label(), Some("Delete All (2)"));
+        assert!(delete.visible());
+        assert!(window.find("inventory-move-to-group").visible());
+        assert!(window.find("inventory-clear-selection").visible());
+        short_label_width = delete.bounds().size.width;
+        assert!(
+            dock.left() >= px(0.0),
+            "dock overflowed left at narrow width: {dock:?}"
+        );
+        assert!(
+            dock.right() <= window.viewport_size().width,
+            "dock overflowed right at narrow width: dock={dock:?} viewport={:?}",
+            window.viewport_size()
+        );
+    });
+    harness.resize(cx, 560.0, 640.0);
+    harness.update(cx, |_, _, window, _| {
+        let delete = window.find("inventory-delete-selected");
+        assert_eq!(delete.label(), Some("Delete All (2)"));
+        assert!(delete.visible());
+        assert!(delete.bounds().size.width < short_label_width);
+        let dock = window.find("inventory-batch-dock").bounds();
+        assert!(dock.left() >= px(0.0));
+        assert!(dock.right() <= window.viewport_size().width);
     });
     harness.close(cx);
 }

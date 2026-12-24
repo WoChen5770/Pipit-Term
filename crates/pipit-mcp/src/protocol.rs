@@ -314,7 +314,7 @@ pub const ALL_TOOLS: &[ToolSpec] = &[
         destructive_hint: false,
         idempotent_hint: false,
         open_world_hint: true,
-        description: "Start a host-side streaming file upload or download over SFTP (local path must stay inside configured transfer roots). For uploads pass direction='upload', an absolute local_path, and remote_path; set overwrite=true to replace an existing remote file. Poll with file_transfer_control.",
+        description: "Start a host-side streaming file upload or download over SFTP. For uploads pass direction='upload', an absolute local_path, and remote_path; set overwrite=true to replace an existing remote file. Poll with file_transfer_control.",
     },
     ToolSpec {
         name: "file_transfer_control",
@@ -676,7 +676,7 @@ fn tool_schema(name: &str) -> Value {
                 },
                 "local_path": {
                     "type": "string",
-                    "description": "Absolute local file path. Uploads must stay inside a configured local transfer root."
+                    "description": "Absolute local file path."
                 },
                 "remote_path": {
                     "type": "string",

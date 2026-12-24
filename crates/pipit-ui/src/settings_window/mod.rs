@@ -286,7 +286,7 @@ impl SettingsSection {
                 "ai assistant provider openai anthropic gemini deepseek ollama model api key proxy context approval redact audit 助手 审批 模型 脱敏 审计"
             }
             Self::Mcp => {
-                "mcp service port http stdio token policy approve headless scope hosts transfer root 服务 端口 审批 策略 授权 主机 目录"
+                "mcp service port http stdio token policy approve headless scope hosts 服务 端口 审批 策略 授权 主机"
             }
             Self::Keybindings => "keybindings keyboard shortcuts hotkeys 快捷键 键盘快捷键",
             Self::About => {

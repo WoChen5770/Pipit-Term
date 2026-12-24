@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -28,7 +28,7 @@ use crate::ui_kit::{
 };
 use crate::ui_theme::UiSemanticPalette;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum OpsKind {
     Containers,
     Processes,
@@ -137,6 +137,9 @@ pub(super) struct RemoteViews {
     data: Option<Data>,
     last_updated: Option<Instant>,
     current_user: Option<RemoteUser>,
+    cache: HashMap<(OpsKind, SessionId, bool), (Data, Instant)>,
+    user_cache: HashMap<SessionId, RemoteUser>,
+    force_refresh: bool,
     selected: Option<Selection>,
     pending: Option<Action>,
     process_order: ProcessOrder,
@@ -169,6 +172,9 @@ impl RemoteViews {
             data: None,
             last_updated: None,
             current_user: None,
+            cache: HashMap::new(),
+            user_cache: HashMap::new(),
+            force_refresh: false,
             selected: None,
             pending: None,
             process_order: ProcessOrder::Cpu,
@@ -179,16 +185,54 @@ impl RemoteViews {
         }
     }
 
-    pub fn reset_ops_view(&mut self) {
-        self.reset_filter = true;
-        self.polling = None;
-        self.data_target = None;
+    fn park_current_data(&mut self) {
+        if let Some(target) = self.data_target.take() {
+            if let Some(user) = self.current_user.take() {
+                self.user_cache.insert(target.1, user);
+            }
+            if let (Some(data), Some(updated)) = (self.data.take(), self.last_updated.take())
+                && !matches!(data, Data::Error(_))
+            {
+                self.cache.insert(target, (data, updated));
+            }
+        }
         self.data = None;
         self.last_updated = None;
         self.current_user = None;
+    }
+
+    pub fn reset_ops_view(&mut self) {
+        self.reset_filter = true;
+        self.polling = None;
+        self.park_current_data();
+        self.force_refresh = false;
         self.selected = None;
         self.pending = None;
         self.container_group_filter = ContainerGroupFilter::All;
+    }
+
+    pub fn remove_session(&mut self, session: SessionId) {
+        if self
+            .data_target
+            .is_some_and(|(_, prior_session, _)| prior_session == session)
+        {
+            self.polling = None;
+            self.data_target = None;
+            self.data = None;
+            self.last_updated = None;
+            self.current_user = None;
+            self.force_refresh = false;
+            self.selected = None;
+            self.pending = None;
+        }
+        self.cache.retain(|(_, cached_session, _), _| *cached_session != session);
+        self.user_cache.remove(&session);
+    }
+
+    pub fn clear_cache(&mut self) {
+        self.reset_ops_view();
+        self.cache.clear();
+        self.user_cache.clear();
     }
 
     // Tool switches do not always have a Window; clear the input before its next frame.
@@ -291,10 +335,8 @@ impl AppShell {
         });
         let Some((kind, session, connection)) = context else {
             self.remote_views.polling = None;
-            self.remote_views.data_target = None;
-            self.remote_views.data = None;
-            self.remote_views.last_updated = None;
-            self.remote_views.current_user = None;
+            self.remote_views.park_current_data();
+            self.remote_views.force_refresh = false;
             self.remote_views.selected = None;
             return;
         };
@@ -303,7 +345,7 @@ impl AppShell {
         } else {
             settings.processes_interval()
         };
-        let ports = self.remote_views.ports;
+        let ports = kind == OpsKind::Processes && self.remote_views.ports;
         if self.remote_views.polling.as_ref().is_some_and(|poll| {
             poll.kind == kind
                 && poll.session == session
@@ -315,22 +357,25 @@ impl AppShell {
         }
         let target_key = (kind, session, ports);
         let same_target = self.remote_views.data_target == Some(target_key);
-        let same_session = self
-            .remote_views
-            .data_target
-            .is_some_and(|(_, prior_session, _)| prior_session == session);
         if !same_target {
-            self.remote_views.data = None;
-            self.remote_views.last_updated = None;
+            self.remote_views.park_current_data();
             self.remote_views.selected = None;
             self.remote_views.container_group_filter = ContainerGroupFilter::All;
+            if let Some((cached, updated)) = self.remote_views.cache.remove(&target_key) {
+                self.remote_views.data = Some(cached);
+                self.remote_views.last_updated = Some(updated);
+            }
+            self.remote_views.current_user = self.remote_views.user_cache.get(&session).cloned();
+            self.remote_views.data_target = Some(target_key);
         }
-        if !same_session {
-            self.remote_views.current_user = None;
-        }
-        self.remote_views.data_target = Some(target_key);
+        let force_refresh = std::mem::take(&mut self.remote_views.force_refresh);
         let known_user = self.remote_views.current_user.clone();
-        let has_existing_data = same_target && self.remote_views.data.is_some();
+        let has_existing_data = self
+            .remote_views
+            .data
+            .as_ref()
+            .is_some_and(|data| !matches!(data, Data::Error(_)));
+        let skip_initial_fetch = has_existing_data && !force_refresh;
         let key = Uuid::new_v4();
         let stop = CancellationToken::new();
         self.remote_views.polling = Some(Poll {
@@ -348,6 +393,12 @@ impl AppShell {
             let mut engine = None;
             let mut user_cache = known_user;
             let mut sent_initial_containers = has_existing_data;
+            if skip_initial_fetch {
+                tokio::select! {
+                    _ = stop.cancelled() => return,
+                    _ = tokio::time::sleep(interval) => {},
+                }
+            }
             while !stop.is_cancelled() {
                 if kind == OpsKind::Processes && user_cache.is_none() {
                     user_cache = host.current_user(&stop).await.ok();
@@ -928,6 +979,7 @@ impl AppShell {
                     .into(),
                 });
                 this.remote_views.polling = None;
+                this.remote_views.force_refresh = true;
                 this.sync_remote_ops(window.is_visible(), cx);
                 cx.notify();
             });
@@ -1024,6 +1076,7 @@ impl AppShell {
         .on_click(cx.listener(|this, _, window, cx| {
             this.remote_views.polling = None;
             this.remote_views.last_updated = None;
+            this.remote_views.force_refresh = true;
             this.sync_remote_ops(window.is_visible(), cx);
             cx.notify();
         }));
@@ -3359,11 +3412,11 @@ fn is_running_container_state(state: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{AppShell, RightRailTool, is_running_container_state};
+    use super::{AppShell, Data, Instant, OpsKind, RemoteUser, RightRailTool, is_running_container_state};
     use gpui_kit::test::TestWindowExt;
     use gpui_kit::{AppContext, TestAppContext, WindowOptions};
     use parking_lot::RwLock;
-    use pipit_core::{SessionRegistry, SettingsStore};
+    use pipit_core::{SessionId, SessionRegistry, SettingsStore};
     use pipit_vault::VaultService;
     use std::sync::Arc;
 
@@ -3439,6 +3492,95 @@ mod tests {
                     .value()
                     .is_empty()
             );
+            window.remove_window();
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn ops_view_caches_per_session_and_skips_error_entries(cx: &mut TestAppContext) {
+        cx.background_executor.allow_parking();
+        cx.update(gpui_kit::init);
+        let directory = tempfile::tempdir().unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let (handle, shell) = cx.update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                cx.new(|cx| {
+                    AppShell::new(
+                        Arc::new(SessionRegistry::new()),
+                        Arc::new(VaultService::open(&directory.path().join("vault.db")).unwrap()),
+                        Arc::new(SettingsStore::open(directory.path().join("settings.json"))),
+                        Arc::new(RwLock::new(crate::themes::ThemeRegistry::new())),
+                        runtime.handle().clone(),
+                        window,
+                        cx,
+                    )
+                })
+            })
+            .unwrap()
+        });
+        cx.update_window(handle, |_, window, cx| {
+            shell.update(cx, |shell, _| {
+                let s1 = SessionId::new();
+                let s2 = SessionId::new();
+                let k_containers = (OpsKind::Containers, s1, false);
+                let k_procs = (OpsKind::Processes, s1, false);
+                let k_error = (OpsKind::Processes, s2, true);
+
+                // Successful data is parked on reset_ops_view and preserved across switches.
+                shell.remote_views.data_target = Some(k_containers);
+                shell.remote_views.data = Some(Data::Processes(Vec::new()));
+                shell.remote_views.last_updated = Some(Instant::now());
+                shell.remote_views.current_user = Some(RemoteUser {
+                    name: "root".into(),
+                    uid: 0,
+                });
+                shell.remote_views.reset_ops_view();
+                assert!(shell.remote_views.data.is_none());
+                assert!(shell.remote_views.cache.contains_key(&k_containers));
+                assert_eq!(
+                    shell
+                        .remote_views
+                        .user_cache
+                        .get(&s1)
+                        .map(|user| user.name.as_str()),
+                    Some("root")
+                );
+
+                // Errors are never cached.
+                shell.remote_views.data_target = Some(k_error);
+                shell.remote_views.data = Some(Data::Error("boom".into()));
+                shell.remote_views.last_updated = Some(Instant::now());
+                shell.remote_views.reset_ops_view();
+                assert!(!shell.remote_views.cache.contains_key(&k_error));
+
+                // Multiple views coexist per session; remove_session drops only that session.
+                shell.remote_views.data_target = Some(k_procs);
+                shell.remote_views.data = Some(Data::Ports(Vec::new()));
+                shell.remote_views.last_updated = Some(Instant::now());
+                shell.remote_views.reset_ops_view();
+                shell.remote_views.cache.insert(
+                    (OpsKind::Containers, s2, false),
+                    (Data::Processes(Vec::new()), Instant::now()),
+                );
+                shell.remote_views.remove_session(s1);
+                assert!(!shell.remote_views.cache.contains_key(&k_containers));
+                assert!(!shell.remote_views.cache.contains_key(&k_procs));
+                assert!(!shell.remote_views.user_cache.contains_key(&s1));
+                assert!(
+                    shell
+                        .remote_views
+                        .cache
+                        .contains_key(&(OpsKind::Containers, s2, false))
+                );
+
+                shell.remote_views.clear_cache();
+                assert!(shell.remote_views.cache.is_empty());
+                assert!(shell.remote_views.user_cache.is_empty());
+            });
             window.remove_window();
         })
         .unwrap();

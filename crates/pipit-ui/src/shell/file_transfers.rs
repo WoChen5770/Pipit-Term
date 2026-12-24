@@ -548,4 +548,300 @@ mod tests {
         })
         .unwrap();
     }
+
+    #[gpui_kit::test]
+    fn transfer_conflict_card_shows_overwrite_and_skip_actions(cx: &mut TestAppContext) {
+        cx.background_executor.allow_parking();
+        cx.update(gpui_kit::init);
+        let directory = tempfile::tempdir().unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let vault = Arc::new(VaultService::open(&directory.path().join("vault.db")).unwrap());
+        vault.initialize("transfer conflict fixture").unwrap();
+        let settings = Arc::new(SettingsStore::open(directory.path().join("settings.json")));
+        settings
+            .update(|settings| {
+                settings.language = AppLanguage::ZhCn;
+                settings.reduce_motion = true;
+            })
+            .unwrap();
+        let target = TransferTarget {
+            session: SessionId::new(),
+            title: "root@ecm-65cc-0009:/data01/stdsv/jar".into(),
+            destination: SessionDestination {
+                host_profile_id: Some(Uuid::new_v4()),
+                address: "root@10.0.23.1".into(),
+                temporary_ssh: false,
+            },
+        };
+        let conflict_id = Uuid::new_v4();
+        let jobs = vec![serde_json::json!({
+            "id": conflict_id,
+            "batch": Uuid::new_v4(),
+            "target": target,
+            "operation": TransferOperation::Upload {
+                local: directory.path().join("trade-center.jar"),
+                remote: "/data01/stdsv/jar/trade-center.jar".into(),
+            },
+            "state": TransferState::Conflict,
+            "bytes_done": 0, "bytes_total": 0, "generation": 1,
+        })];
+        std::fs::write(
+            directory.path().join("transfers.json"),
+            serde_json::to_vec(&serde_json::json!({ "version": 1, "jobs": jobs })).unwrap(),
+        )
+        .unwrap();
+        let (handle, shell) = cx.update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                cx.new(|cx| {
+                    AppShell::new(
+                        Arc::new(SessionRegistry::new()),
+                        vault,
+                        settings,
+                        Arc::new(RwLock::new(crate::ThemeRegistry::new())),
+                        runtime.handle().clone(),
+                        window,
+                        cx,
+                    )
+                })
+            })
+            .unwrap()
+        });
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.click("right-rail-btn-transfers", cx);
+            window.render_frame(cx);
+            let skip_id: SharedString = format!("transfer-skip-{conflict_id}").into();
+            let overwrite_id: SharedString = format!("transfer-overwrite-{conflict_id}").into();
+            let retry_id: SharedString = format!("transfer-retry-{conflict_id}").into();
+            assert!(window.find(skip_id.clone()).visible());
+            assert!(window.find(overwrite_id.clone()).visible());
+            assert!(window.try_find(retry_id).is_none());
+
+            // Overwrite without an active SSH session reports a toast and leaves the conflict intact.
+            window.click(overwrite_id, cx);
+            window.render_frame(cx);
+            assert_eq!(
+                shell.read(cx).transfer_manager.list()[0].state,
+                TransferState::Conflict
+            );
+            assert_eq!(
+                shell.read(cx).toast_message.as_deref(),
+                Some("请打开对应的 SSH 会话后继续此传输。")
+            );
+
+            // Skip marks the conflict as skipped immediately even without an active SSH session.
+            window.click(skip_id, cx);
+            window.render_frame(cx);
+            assert_eq!(
+                shell.read(cx).transfer_manager.list()[0].state,
+                TransferState::Skipped
+            );
+            window.remove_window();
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn transfer_center_scopes_records_to_active_host_tab(cx: &mut TestAppContext) {
+        use pipit_core::{SessionMetadata, TerminalSize};
+
+        struct IdleTerminal;
+        impl pipit_core::TerminalTransport for IdleTerminal {
+            fn protocol_label(&self) -> &'static str {
+                "SSH"
+            }
+            fn write(&self, _: &[u8]) -> pipit_core::CoreResult<()> {
+                Ok(())
+            }
+            fn resize(&self, _: TerminalSize) -> pipit_core::CoreResult<()> {
+                Ok(())
+            }
+            fn take_output_rx(
+                &self,
+            ) -> Option<tokio::sync::mpsc::Receiver<pipit_core::TransportOutput>> {
+                None
+            }
+            fn close(&self) -> pipit_core::CoreResult<()> {
+                Ok(())
+            }
+        }
+
+        cx.background_executor.allow_parking();
+        cx.update(gpui_kit::init);
+        let directory = tempfile::tempdir().unwrap();
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        let vault = Arc::new(VaultService::open(&directory.path().join("vault.db")).unwrap());
+        vault.initialize("transfer scope fixture").unwrap();
+        let settings = Arc::new(SettingsStore::open(directory.path().join("settings.json")));
+        settings
+            .update(|settings| {
+                settings.language = AppLanguage::ZhCn;
+                settings.reduce_motion = true;
+                settings.auto_open_sftp_on_ssh = false;
+            })
+            .unwrap();
+        let registry = Arc::new(SessionRegistry::new());
+        let (handle, shell) = cx.update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                cx.new(|cx| {
+                    AppShell::new(
+                        registry.clone(),
+                        vault,
+                        settings,
+                        Arc::new(RwLock::new(crate::ThemeRegistry::new())),
+                        runtime.handle().clone(),
+                        window,
+                        cx,
+                    )
+                })
+            })
+            .unwrap()
+        });
+
+        let host_a_profile = Uuid::new_v4();
+        let host_b_profile = Uuid::new_v4();
+        let dest_a = SessionDestination {
+            host_profile_id: Some(host_a_profile),
+            address: "root@10.0.0.1:22".into(),
+            temporary_ssh: false,
+        };
+        let dest_b = SessionDestination {
+            host_profile_id: Some(host_b_profile),
+            address: "root@10.0.0.2:22".into(),
+            temporary_ssh: false,
+        };
+        let (session_a, session_b) = cx
+            .update_window(handle, |_, window, cx| {
+                shell.update(cx, |shell, cx| {
+                    shell.mount_terminal_transport(
+                        "host-a".into(),
+                        None,
+                        None,
+                        Arc::new(IdleTerminal),
+                        TerminalSize::default(),
+                        None,
+                        window,
+                        cx,
+                    );
+                    let session_a = shell.active_session.unwrap();
+                    shell.mount_terminal_transport(
+                        "host-b".into(),
+                        None,
+                        None,
+                        Arc::new(IdleTerminal),
+                        TerminalSize::default(),
+                        None,
+                        window,
+                        cx,
+                    );
+                    let session_b = shell.active_session.unwrap();
+                    (session_a, session_b)
+                })
+            })
+            .unwrap();
+        registry
+            .update_metadata(session_a, |meta: &mut SessionMetadata| {
+                meta.destination = Some(dest_a.clone());
+            })
+            .unwrap();
+        registry
+            .update_metadata(session_b, |meta: &mut SessionMetadata| {
+                meta.destination = Some(dest_b.clone());
+            })
+            .unwrap();
+
+        let job_a = Uuid::new_v4();
+        let job_b = Uuid::new_v4();
+        let saved_history = directory.path().join("host-scoped-transfers.json");
+        std::fs::write(
+            &saved_history,
+            serde_json::to_vec(&serde_json::json!({
+                "version": 1,
+                "jobs": [
+                    {
+                        "id": job_a,
+                        "batch": Uuid::new_v4(),
+                        "target": {
+                            "session": SessionId::new(),
+                            "title": "host-a",
+                            "destination": dest_a,
+                        },
+                        "operation": TransferOperation::Upload {
+                            local: directory.path().join("a.jar"),
+                            remote: "/data/a.jar".into(),
+                        },
+                        "state": TransferState::Completed { destination: String::new(), warning: None },
+                        "bytes_done": 1, "bytes_total": 1, "generation": 1,
+                    },
+                    {
+                        "id": job_b,
+                        "batch": Uuid::new_v4(),
+                        "target": {
+                            "session": session_b,
+                            "title": "host-b",
+                            "destination": dest_b,
+                        },
+                        "operation": TransferOperation::Upload {
+                            local: directory.path().join("b.jar"),
+                            remote: "/data/b.jar".into(),
+                        },
+                        "state": TransferState::Completed { destination: String::new(), warning: None },
+                        "bytes_done": 1, "bytes_total": 1, "generation": 1,
+                    }
+                ]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let manager = Arc::new(pipit_transport::TransferManager::open(
+            saved_history,
+            2,
+            runtime.handle().clone(),
+        ));
+
+        cx.update_window(handle, |_, window, cx| {
+            shell.update(cx, |shell, cx| {
+                shell.transfer_manager = manager;
+                shell.select_session_tab(session_a, window, cx);
+                shell.toggle_right_tool(Some(super::super::drawers::RightRailTool::Transfers), cx);
+            });
+            window.render_frame(cx);
+            assert!(window.find(SharedString::from(format!("transfer-copy-path-{job_a}"))).visible());
+            assert!(window.try_find(SharedString::from(format!("transfer-copy-path-{job_b}"))).is_none());
+
+            // Switching to host-b shows only host-b's transfer.
+            shell.update(cx, |shell, cx| {
+                shell.select_session_tab(session_b, window, cx);
+            });
+            window.render_frame(cx);
+            assert!(window.find(SharedString::from(format!("transfer-copy-path-{job_b}"))).visible());
+            assert!(window.try_find(SharedString::from(format!("transfer-copy-path-{job_a}"))).is_none());
+
+            // Clearing completed on host-b only removes host-b's record.
+            window.click("transfer-clear-completed", cx);
+            window.render_frame(cx);
+            let remaining = shell.read(cx).transfer_manager.list();
+            assert_eq!(remaining.len(), 1);
+            assert_eq!(remaining[0].id, job_a);
+
+            // On HostsHome (no active host tab), all remaining records are visible.
+            shell.update(cx, |shell, cx| {
+                shell.focus_hosts_home(window, cx);
+                shell.toggle_right_tool(Some(super::super::drawers::RightRailTool::Transfers), cx);
+            });
+            window.render_frame(cx);
+            assert!(window.find(SharedString::from(format!("transfer-copy-path-{job_a}"))).visible());
+
+            shell.update(cx, |shell, _| shell.close_workspace_sessions());
+            window.remove_window();
+        })
+        .unwrap();
+    }
 }
