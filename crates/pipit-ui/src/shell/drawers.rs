@@ -2,6 +2,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+use chrono::{Local, TimeZone};
 use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::base::Disableable;
 use gpui_kit::component::button::ButtonVariants;
@@ -14,7 +15,8 @@ use pipit_core::{
 use pipit_terminal::TerminalSession;
 use pipit_transport::{
     ConflictPolicy, MonitorStatus, RemoteFileOperation, SftpEntry, SftpService,
-    SshConnectionHandle, TransferMode, TransferOperation, TransferState, TunnelManager,
+    SshConnectionHandle, TransferJob, TransferMode, TransferOperation, TransferState,
+    TunnelManager,
 };
 use pipit_ui_controls::Button;
 use uuid::Uuid;
@@ -66,10 +68,7 @@ pub(super) enum TunnelFormMode {
 
 impl RightRailTool {
     pub(super) fn available_on_hosts(self) -> bool {
-        matches!(
-            self,
-            Self::Sessions | Self::Snippets | Self::Credentials | Self::Transfers
-        )
+        matches!(self, Self::Sessions | Self::Snippets | Self::Credentials)
     }
 
     pub fn id_key(self) -> &'static str {
@@ -338,6 +337,97 @@ pub(super) fn format_bytes(bytes: u64) -> String {
     }
 }
 
+pub(super) fn format_transfer_time(timestamp_ms: i64) -> Option<(String, String)> {
+    let dt = Local.timestamp_millis_opt(timestamp_ms).single()?;
+    let compact = if dt.date_naive() == Local::now().date_naive() {
+        dt.format("%H:%M:%S").to_string()
+    } else {
+        dt.format("%m-%d %H:%M").to_string()
+    };
+    let full = dt.format("%Y-%m-%d %H:%M:%S").to_string();
+    Some((compact, full))
+}
+
+pub(super) fn format_transfer_size_stats(job: &TransferJob, is_active: bool, percent: f32) -> String {
+    if is_active {
+        if job.bytes_total > 0 {
+            format!(
+                "{:.0}% · {} / {}",
+                percent * 100.0,
+                format_bytes(job.bytes_done),
+                format_bytes(job.bytes_total)
+            )
+        } else {
+            format_bytes(job.bytes_done)
+        }
+    } else if job.bytes_total > 0 {
+        if job.bytes_done == 0
+            || matches!(job.state, TransferState::Conflict | TransferState::Skipped)
+        {
+            format_bytes(job.bytes_total)
+        } else if job.bytes_done < job.bytes_total {
+            format!(
+                "{} / {}",
+                format_bytes(job.bytes_done),
+                format_bytes(job.bytes_total)
+            )
+        } else {
+            format_bytes(job.bytes_done)
+        }
+    } else {
+        format_bytes(job.bytes_done)
+    }
+}
+
+pub(super) fn format_transfer_route(
+    operation: &TransferOperation,
+    lang: pipit_core::ResolvedLanguage,
+) -> (String, Vec<String>) {
+    let route = match operation {
+        TransferOperation::Upload { local, remote }
+        | TransferOperation::UploadDirectory { local, remote } => {
+            format!("{} → {remote}", local.display())
+        }
+        TransferOperation::Download { remote, local, .. }
+        | TransferOperation::DownloadDirectory { remote, local } => {
+            format!("↓ {remote} → {}", local.display())
+        }
+        TransferOperation::Stream { label, .. } => label.clone(),
+        TransferOperation::File(action) => match action {
+            RemoteFileOperation::CreateFile(path) => {
+                format!("{} · {path}", tr(lang, "Create file", "新建文件"))
+            }
+            RemoteFileOperation::Mkdir(path) => {
+                format!("{} · {path}", tr(lang, "Create folder", "新建文件夹"))
+            }
+            RemoteFileOperation::Rename { from, to } => format!("{from} → {to}"),
+            RemoteFileOperation::Permissions { path, mode } => {
+                format!("{} · {path} · {mode:o}", tr(lang, "Permissions", "权限"))
+            }
+            RemoteFileOperation::Delete { path, .. } => {
+                format!("{} · {path}", tr(lang, "Delete", "删除"))
+            }
+        },
+    };
+    let tooltip_lines = match operation {
+        TransferOperation::Upload { local, remote }
+        | TransferOperation::UploadDirectory { local, remote } => vec![
+            format!("{}: {}", tr(lang, "Local", "本地"), local.display()),
+            format!("{}: {remote}", tr(lang, "Remote", "远端")),
+        ],
+        TransferOperation::Download { remote, local, .. }
+        | TransferOperation::DownloadDirectory { remote, local } => vec![
+            format!("{}: {remote}", tr(lang, "Remote", "远端")),
+            format!("{}: {}", tr(lang, "Local", "本地"), local.display()),
+        ],
+        TransferOperation::File(RemoteFileOperation::Rename { from, to }) => {
+            vec![from.clone(), format!("→ {to}")]
+        }
+        _ => vec![route.clone()],
+    };
+    (route, tooltip_lines)
+}
+
 pub(super) fn format_kib(kib: u64) -> String {
     format_bytes(kib.saturating_mul(1024))
 }
@@ -402,6 +492,13 @@ impl AppShell {
         self.right_drawer_open = false;
         self.remote_views.reset_ops_view();
         self.pause_all_monitors();
+    }
+
+    pub(crate) fn open_right_tool(&mut self, tool: RightRailTool, cx: &mut Context<Self>) {
+        if self.active_right_tool == Some(tool) && !self.notes.library && !self.snippets.library {
+            return;
+        }
+        self.toggle_right_tool(Some(tool), cx);
     }
 
     pub(crate) fn toggle_right_tool(
@@ -1279,7 +1376,13 @@ impl AppShell {
                 .is_some_and(|st| st.tunnel_manager.running_count() > 0)
                 .then_some(palette.success_dot),
             RightRailTool::Transfers => {
-                let jobs = self.transfer_manager.list();
+                let host_scope = self.transfer_center_host_scope();
+                let jobs: Vec<_> = self
+                    .transfer_manager
+                    .list()
+                    .into_iter()
+                    .filter(|job| target_matches_host_scope(&job.target, host_scope.as_ref()))
+                    .collect();
                 if jobs.iter().any(|job| job.state.is_active()) {
                     Some(palette.info_dot)
                 } else {
@@ -1303,6 +1406,7 @@ impl AppShell {
                         RightRailTool::Processes,
                         RightRailTool::Tunnels,
                         RightRailTool::Recordings,
+                        RightRailTool::Transfers,
                     ]);
                 } else if self
                     .registry
@@ -1314,16 +1418,19 @@ impl AppShell {
             }
             ActiveWorkspaceView::HostsHome | ActiveWorkspaceView::Settings => {}
         }
-        // Keep any currently-open session tool visible so it always has an active toggle.
-        for candidate in [
-            RightRailTool::Monitor,
-            RightRailTool::Containers,
-            RightRailTool::Processes,
-            RightRailTool::Tunnels,
-            RightRailTool::Recordings,
-        ] {
-            if self.is_right_tool_selected(candidate) && !session_tools.contains(&candidate) {
-                session_tools.push(candidate);
+        // Keep any currently-open session tool visible on active sessions so it always has an active toggle.
+        if matches!(self.active_view, ActiveWorkspaceView::Session(_)) {
+            for candidate in [
+                RightRailTool::Monitor,
+                RightRailTool::Containers,
+                RightRailTool::Processes,
+                RightRailTool::Tunnels,
+                RightRailTool::Recordings,
+                RightRailTool::Transfers,
+            ] {
+                if self.is_right_tool_selected(candidate) && !session_tools.contains(&candidate) {
+                    session_tools.push(candidate);
+                }
             }
         }
         session_tools
@@ -1426,7 +1533,6 @@ impl AppShell {
             .gap(px(SPACE_1))
             .items_center()
             .children(session_tools.into_iter().map(|t| rail_btn(t, cx)))
-            .child(rail_btn(RightRailTool::Transfers, cx))
             .test_support()
     }
 
@@ -2171,34 +2277,7 @@ impl AppShell {
                     tr(lang, "Download", "下载")
                 };
                 let filename = job.operation.filename();
-                let route = match &job.operation {
-                    TransferOperation::Upload { local, remote }
-                    | TransferOperation::UploadDirectory { local, remote } => {
-                        format!("{} → {remote}", local.display())
-                    }
-                    TransferOperation::Download { remote, local, .. }
-                    | TransferOperation::DownloadDirectory { remote, local } => {
-                        format!("↓ {remote} → {}", local.display())
-                    }
-                    TransferOperation::Stream { label, .. } => label.clone(),
-                    TransferOperation::File(action) => match action {
-                        RemoteFileOperation::CreateFile(path) => {
-                            format!("{} · {path}", tr(lang, "Create file", "新建文件"))
-                        }
-                        RemoteFileOperation::Mkdir(path) => {
-                            format!("{} · {path}", tr(lang, "Create folder", "新建文件夹"))
-                        }
-                        RemoteFileOperation::Rename { from, to } => {
-                            format!("{from} → {to}")
-                        }
-                        RemoteFileOperation::Permissions { path, mode } => {
-                            format!("{} · {path} · {mode:o}", tr(lang, "Permissions", "权限"))
-                        }
-                        RemoteFileOperation::Delete { path, .. } => {
-                            format!("{} · {path}", tr(lang, "Delete", "删除"))
-                        }
-                    },
-                };
+                let (route, route_tooltip_lines) = format_transfer_route(&job.operation, lang);
                 let copy_route = route.clone();
                 let local_path = match &job.operation {
                     TransferOperation::Download { local, .. }
@@ -2270,7 +2349,35 @@ impl AppShell {
                         (tr(lang, "Failed", "失败"), StatusChip::Error, error.clone())
                     }
                 };
-                let target = format!("{} · {}", job.target.title, job.target.destination.address);
+                let target_address = job.target.destination.address.trim();
+                let target_title = job.target.title.trim();
+                let host_display = if target_address.is_empty() {
+                    target_title.to_owned()
+                } else {
+                    target_address.to_owned()
+                };
+                let host_tooltip_lines: Vec<String> = if !target_address.is_empty()
+                    && !target_title.is_empty()
+                    && target_title != target_address
+                {
+                    vec![target_address.to_owned(), target_title.to_owned()]
+                } else {
+                    vec![host_display.clone()]
+                };
+                let host_tooltip_aria = host_tooltip_lines.join(" · ");
+                let time_display = job
+                    .updated_at_ms
+                    .or(job.created_at_ms)
+                    .and_then(format_transfer_time);
+                let route_display = if job.operation.is_file_operation() {
+                    route.clone()
+                } else {
+                    format!("{direction_label} · {route}")
+                };
+                let route_tooltip_aria = route_tooltip_lines.join(" | ");
+                let filename_tooltip = filename.clone();
+                let tooltip_mono_font = crate::actions::ui_mono_font();
+                let tooltip_text_size = palette.font_micro();
                 let can_retry = !is_active
                     && !job.state.is_complete()
                     && !job.operation.is_stream()
@@ -2325,6 +2432,7 @@ impl AppShell {
                             ))
                             .child(
                                 div()
+                                    .id(SharedString::from(format!("transfer-name-{id}")))
                                     .flex_1()
                                     .min_w_0()
                                     .overflow_hidden()
@@ -2333,6 +2441,12 @@ impl AppShell {
                                     .text_size(palette.font_caption())
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(palette.text_primary)
+                                    .tooltip(move |window, cx| {
+                                        gpui_kit::component::tooltip::Tooltip::new(
+                                            filename_tooltip.clone(),
+                                        )
+                                        .build(window, cx)
+                                    })
                                     .child(filename),
                             )
                             .when_some(mode_badge, |row, (label, tone)| {
@@ -2342,6 +2456,9 @@ impl AppShell {
                     )
                     .child(
                         div()
+                            .id(SharedString::from(format!("transfer-route-{id}")))
+                            .aria_label(route_tooltip_aria.clone())
+                            .test_support()
                             .w_full()
                             .min_w_0()
                             .overflow_hidden()
@@ -2350,38 +2467,96 @@ impl AppShell {
                             .font_family(crate::actions::ui_mono_font())
                             .text_size(palette.font_micro())
                             .text_color(palette.text_muted)
-                            .child(if job.operation.is_file_operation() {
-                                route
-                            } else {
-                                format!("{direction_label} · {route}")
-                            }),
+                            .tooltip(move |window, cx| {
+                                let lines = route_tooltip_lines.clone();
+                                let font = tooltip_mono_font;
+                                let aria = route_tooltip_aria.clone();
+                                gpui_kit::component::tooltip::Tooltip::element(move |_, _| {
+                                    v_flex()
+                                        .id(SharedString::from(format!(
+                                            "transfer-route-tooltip-{id}"
+                                        )))
+                                        .aria_label(aria.clone())
+                                        .max_w(px(520.0))
+                                        .gap(px(2.0))
+                                        .font_family(font)
+                                        .text_size(tooltip_text_size)
+                                        .children(lines.iter().cloned().map(|line| {
+                                            div().whitespace_normal().child(line)
+                                        }))
+                                        .test_support()
+                                })
+                                .build(window, cx)
+                            })
+                            .child(route_display),
                     )
                     .child(
-                        div()
+                        h_flex()
                             .w_full()
                             .min_w_0()
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .truncate()
-                            .text_size(palette.font_micro())
-                            .text_color(palette.text_secondary)
-                            .child(target),
+                            .items_center()
+                            .gap(px(SPACE_1))
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!("transfer-host-{id}")))
+                                    .aria_label(host_display.clone())
+                                    .test_support()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .truncate()
+                                    .font_family(crate::actions::ui_mono_font())
+                                    .text_size(palette.font_micro())
+                                    .text_color(palette.text_secondary)
+                                    .tooltip(move |window, cx| {
+                                        let lines = host_tooltip_lines.clone();
+                                        let aria = host_tooltip_aria.clone();
+                                        gpui_kit::component::tooltip::Tooltip::element(
+                                            move |_, _| {
+                                                v_flex()
+                                                    .id(SharedString::from(format!(
+                                                        "transfer-host-tooltip-{id}"
+                                                    )))
+                                                    .aria_label(aria.clone())
+                                                    .max_w(px(460.0))
+                                                    .gap(px(2.0))
+                                                    .text_size(tooltip_text_size)
+                                                    .children(lines.iter().cloned().map(|line| {
+                                                        div().whitespace_normal().child(line)
+                                                    }))
+                                                    .test_support()
+                                            },
+                                        )
+                                        .build(window, cx)
+                                    })
+                                    .child(host_display),
+                            )
+                            .when_some(time_display, |row, (compact_time, full_time)| {
+                                row.child(
+                                    div()
+                                        .id(SharedString::from(format!("transfer-time-{id}")))
+                                        .aria_label(full_time.clone())
+                                        .test_support()
+                                        .flex_shrink_0()
+                                        .whitespace_nowrap()
+                                        .font_family(crate::actions::ui_mono_font())
+                                        .text_size(palette.font_micro())
+                                        .text_color(palette.text_muted)
+                                        .tooltip(move |window, cx| {
+                                            gpui_kit::component::tooltip::Tooltip::new(
+                                                full_time.clone(),
+                                            )
+                                            .build(window, cx)
+                                        })
+                                        .child(compact_time),
+                                )
+                            }),
                     );
                 if job.bytes_total > 0 && (is_active || can_retry || is_conflict) {
                     card = card.child(progress_bar(percent, ProgressTone::Default, &palette));
                 }
-                let transfer_stats = if !is_active {
-                    format_bytes(job.bytes_done)
-                } else if job.bytes_total > 0 {
-                    format!(
-                        "{:.0}% · {} / {}",
-                        percent * 100.0,
-                        format_bytes(job.bytes_done),
-                        format_bytes(job.bytes_total)
-                    )
-                } else {
-                    format_bytes(job.bytes_done)
-                };
+                let transfer_stats = format_transfer_size_stats(job, is_active, percent);
                 if is_active {
                     card = card.child(
                         div()
@@ -2398,6 +2573,7 @@ impl AppShell {
                 }
                 if is_active
                     || job.bytes_done > 0
+                    || job.bytes_total > 0
                     || can_retry
                     || is_conflict
                     || local_path.is_some()
@@ -2411,6 +2587,13 @@ impl AppShell {
                             .gap(px(SPACE_1))
                             .child(
                                 div()
+                                    .id(SharedString::from(format!("transfer-stats-{id}")))
+                                    .aria_label(if is_active {
+                                        format!("{}/s", format_bytes(job.bytes_per_second))
+                                    } else {
+                                        transfer_stats.clone()
+                                    })
+                                    .test_support()
                                     .flex_1()
                                     .min_w_0()
                                     .font_family(crate::actions::ui_mono_font())

@@ -14,8 +14,11 @@ use gpui_kit::*;
 use pipit_core::{ResolvedLanguage, SessionId};
 use pipit_transport::{ConflictPolicy, SftpEntry, TransferOperation, TransferState};
 
-use super::drawers::format_bytes;
-use super::file_transfers::{SftpUploadKind, download_operation};
+use super::drawers::{
+    format_bytes, format_transfer_route, format_transfer_size_stats, format_transfer_time,
+    target_matches_host_scope,
+};
+use super::file_transfers::{SftpUploadKind, TransferFilter, download_operation};
 use super::session_tabs::session_host_address;
 use super::sftp_browser::{
     SFTP_COL_MODE_WIDTH, SFTP_COL_MTIME_WIDTH, SFTP_COL_SIZE_WIDTH, effective_sftp_columns,
@@ -26,7 +29,10 @@ use super::{ActiveContextMenu, ActiveModal, AppShell, DragPreview, ShellAsyncMes
 use crate::actions::ui_mono_font;
 use crate::design_tokens::{SPACE_1, SPACE_2, TERMINAL_STATUS_BAR_HEIGHT_PX};
 use crate::i18n::tr;
-use crate::ui_kit::{modal_shell, protocol_badge, small_input};
+use crate::ui_kit::{
+    ProgressTone, StatusChip, modal_shell, progress_bar, protocol_badge, segmented_option,
+    segmented_shell, small_input, status_chip,
+};
 use crate::ui_theme::UiSemanticPalette;
 use gpui_kit::component::checkbox::Checkbox;
 use pipit_transport::safe_download_name;
@@ -92,6 +98,10 @@ pub(super) struct FileWorkspace {
     request_id: u64,
     edit_revision: u64,
     pending_revision: Option<u64>,
+    pub(super) transfers_expanded: bool,
+    pub(super) transfers_filter: TransferFilter,
+    pub(super) transfers_current_host_only: bool,
+    pub(super) transfers_visible_limit: usize,
     _path_events: Subscription,
     _query_observer: Subscription,
     _create_events: Subscription,
@@ -147,6 +157,10 @@ impl FileWorkspace {
             request_id: 0,
             edit_revision: 0,
             pending_revision: None,
+            transfers_expanded: false,
+            transfers_filter: TransferFilter::All,
+            transfers_current_host_only: false,
+            transfers_visible_limit: 100,
             _path_events: path_events,
             _query_observer: query_observer,
             _create_events: create_events,
@@ -704,6 +718,7 @@ impl AppShell {
         }
         self.transfer_manager
             .enqueue(target, &connection, operations);
+        self.files.transfers_expanded = true;
         cx.notify();
     }
 
@@ -2169,9 +2184,7 @@ impl AppShell {
                     .child(controls)
                     .child(remote),
             )
-            .when_some(id, |view, id| {
-                view.child(self.render_sftp_transfer_summary(id, &p, cx))
-            })
+            .child(self.render_workspace_transfers_panel(id, &p, cx))
             .child(
                 h_flex()
                     .w_full()
@@ -2349,6 +2362,782 @@ fn local_header(
                     .child(tr(lang, "Modified", "修改时间")),
             )
         })
+}
+
+impl AppShell {
+    fn render_workspace_transfers_panel(
+        &self,
+        current_session: Option<SessionId>,
+        palette: &UiSemanticPalette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let lang = self.lang();
+        let current_scope = current_session.map(|session| {
+            let destination = self
+                .registry
+                .get(session)
+                .and_then(|handle| handle.metadata().destination);
+            (session, destination)
+        });
+        let scope_active = self.files.transfers_current_host_only && current_scope.is_some();
+        let filter_scope = if scope_active {
+            current_scope.clone()
+        } else {
+            None
+        };
+        let all_jobs = self.transfer_manager.list();
+        let scoped_jobs: Vec<_> = all_jobs
+            .into_iter()
+            .filter(|job| target_matches_host_scope(&job.target, filter_scope.as_ref()))
+            .collect();
+        let active_count = scoped_jobs.iter().filter(|job| job.state.is_active()).count();
+        let completed_count = scoped_jobs
+            .iter()
+            .filter(|job| job.state.is_complete())
+            .count();
+        let attention_count = scoped_jobs
+            .iter()
+            .filter(|job| TransferFilter::Attention.matches(&job.state))
+            .count();
+        let speed_bps: u64 = scoped_jobs
+            .iter()
+            .filter(|job| job.state.is_active())
+            .map(|job| job.bytes_per_second)
+            .sum();
+        let expanded = self.files.transfers_expanded;
+        let has_completed = completed_count > 0;
+        let clear_scope = filter_scope;
+
+        let mut visible_jobs: Vec<_> = scoped_jobs
+            .iter()
+            .filter(|job| self.files.transfers_filter.matches(&job.state))
+            .collect();
+        visible_jobs.sort_by_key(|job| !job.state.is_active());
+        let visible_limit = self.files.transfers_visible_limit;
+        let remaining_count = visible_jobs.len().saturating_sub(visible_limit);
+
+        let bar = h_flex()
+            .id("files-transfers-toggle")
+            .w_full()
+            .h(px(34.0))
+            .flex_shrink_0()
+            .px(px(12.0))
+            .gap(px(SPACE_2))
+            .items_center()
+            .bg(palette.bg_2)
+            .border_t_1()
+            .border_color(palette.border_hairline)
+            .cursor_pointer()
+            .hover(|s| s.bg(palette.hover))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.files.transfers_expanded = !this.files.transfers_expanded;
+                cx.notify();
+            }))
+            .test_support()
+            .child(
+                Icon::new(if expanded {
+                    IconName::ChevronDown
+                } else {
+                    IconName::ChevronUp
+                })
+                .xsmall()
+                .text_color(palette.text_muted),
+            )
+            .child(
+                h_flex()
+                    .flex_shrink_0()
+                    .items_center()
+                    .gap(px(SPACE_1))
+                    .text_size(palette.font_caption())
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(palette.text_primary)
+                    .child(
+                        Icon::new(LucideIcon::ArrowUpDown)
+                            .xsmall()
+                            .text_color(palette.accent_ink(palette.bg_2)),
+                    )
+                    .child(tr(lang, "Transfers", "传输记录")),
+            )
+            .child(status_chip(
+                format!("{} {active_count}", tr(lang, "Active", "进行中")),
+                if active_count > 0 {
+                    StatusChip::Accent
+                } else {
+                    StatusChip::Neutral
+                },
+                palette,
+            ))
+            .when(attention_count > 0, |row| {
+                row.child(status_chip(
+                    format!("{} {attention_count}", tr(lang, "Issues", "待处理")),
+                    StatusChip::Warn,
+                    palette,
+                ))
+            })
+            .when(active_count > 0, |row| {
+                row.child(
+                    div()
+                        .flex_shrink_0()
+                        .font_family(ui_mono_font())
+                        .font_features(tabular_features())
+                        .text_size(palette.font_micro())
+                        .text_color(palette.text_secondary)
+                        .child(format!("{}/s", format_bytes(speed_bps))),
+                )
+            })
+            .child(div().flex_1().min_w_0())
+            .when(!expanded, |row| {
+                row.child(
+                    h_flex()
+                        .flex_shrink_0()
+                        .items_center()
+                        .gap(px(SPACE_2))
+                        .text_size(palette.font_micro())
+                        .text_color(palette.text_muted)
+                        .child(format!(
+                            "{} {}",
+                            scoped_jobs.len(),
+                            tr(lang, "records", "条记录")
+                        ))
+                        .child(tr(lang, "Expand", "展开")),
+                )
+            })
+            .when(expanded, |row| {
+                row.child(
+                    h_flex()
+                        .id("files-transfers-toolbar-controls")
+                        .flex_shrink_0()
+                        .items_center()
+                        .gap(px(SPACE_2))
+                        .on_click(|_, _, cx| cx.stop_propagation())
+                        .child(
+                            segmented_shell(palette).children(
+                                [
+                                    (TransferFilter::All, tr(lang, "All", "全部")),
+                                    (TransferFilter::Active, tr(lang, "Active", "进行中")),
+                                    (TransferFilter::Attention, tr(lang, "Issues", "待处理")),
+                                    (TransferFilter::History, tr(lang, "History", "历史")),
+                                ]
+                                .into_iter()
+                                .enumerate()
+                                .map(|(index, (filter, label))| {
+                                    segmented_option(
+                                        SharedString::from(format!(
+                                            "files-transfers-filter-{index}"
+                                        )),
+                                        label,
+                                        self.files.transfers_filter == filter,
+                                        palette,
+                                    )
+                                    .px(px(6.0))
+                                    .test_support()
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.files.transfers_filter = filter;
+                                        this.files.transfers_visible_limit = 100;
+                                        cx.notify();
+                                    }))
+                                }),
+                            ),
+                        )
+                        .child(
+                            Checkbox::new("files-transfers-current-host-only")
+                                .small()
+                                .disabled(current_scope.is_none())
+                                .label(tr(lang, "Current host only", "仅当前主机"))
+                                .checked(self.files.transfers_current_host_only)
+                                .on_change(cx.listener(|this, checked: &bool, _, cx| {
+                                    this.files.transfers_current_host_only = *checked;
+                                    this.files.transfers_visible_limit = 100;
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            Button::new("files-transfers-clear-completed")
+                                .ghost()
+                                .xsmall()
+                                .disabled(!has_completed)
+                                .label(tr(lang, "Clear completed", "清除已完成"))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.transfer_manager.clear_completed_matching(|target| {
+                                        target_matches_host_scope(target, clear_scope.as_ref())
+                                    });
+                                    cx.notify();
+                                })),
+                        ),
+                )
+            });
+
+        if !expanded {
+            return bar.into_any_element();
+        }
+
+        let header_row = h_flex()
+            .w_full()
+            .h(px(26.0))
+            .flex_shrink_0()
+            .px(px(12.0))
+            .gap(px(8.0))
+            .items_center()
+            .bg(palette.bg_1)
+            .border_t_1()
+            .border_b_1()
+            .border_color(palette.border_hairline)
+            .text_size(palette.font_micro())
+            .text_color(palette.text_muted)
+            .child(div().w(px(180.0)).flex_shrink_0().child(tr(lang, "File", "文件")))
+            .child(div().flex_1().min_w_0().child(tr(lang, "Path", "路径")))
+            .child(div().w(px(150.0)).flex_shrink_0().child(tr(lang, "Host", "主机")))
+            .child(
+                div()
+                    .w(px(148.0))
+                    .flex_shrink_0()
+                    .child(tr(lang, "Size / Progress", "大小 / 进度")),
+            )
+            .child(div().w(px(86.0)).flex_shrink_0().child(tr(lang, "Time", "时间")))
+            .child(div().w(px(72.0)).flex_shrink_0().child(tr(lang, "Status", "状态")))
+            .child(
+                div()
+                    .w(px(164.0))
+                    .flex_shrink_0()
+                    .text_right()
+                    .child(tr(lang, "Actions", "操作")),
+            );
+
+        let mut rows = v_flex().w_full().min_w_0();
+        if visible_jobs.is_empty() {
+            rows = rows.child(
+                h_flex()
+                    .w_full()
+                    .py(px(24.0))
+                    .items_center()
+                    .justify_center()
+                    .text_size(palette.font_caption())
+                    .text_color(palette.text_muted)
+                    .child(if scoped_jobs.is_empty() {
+                        if scope_active {
+                            tr(
+                                lang,
+                                "No transfers for this host.",
+                                "当前主机暂无传输记录。",
+                            )
+                        } else {
+                            tr(
+                                lang,
+                                "No transfer records yet.",
+                                "暂无传输记录。",
+                            )
+                        }
+                    } else {
+                        tr(lang, "No matching transfers.", "没有匹配的传输记录。")
+                    }),
+            );
+        } else {
+            let mono_font = ui_mono_font();
+            let tooltip_text_size = palette.font_micro();
+            for job in visible_jobs.into_iter().take(visible_limit) {
+                let id = job.id;
+                let is_active = job.state.is_active();
+                let is_conflict = job.state == TransferState::Conflict;
+                let upload = job.operation.is_upload();
+                let can_retry = !is_active
+                    && !job.state.is_complete()
+                    && !job.operation.is_stream()
+                    && !job.operation.is_file_operation();
+                let can_resume = job.can_resume();
+                let can_pause_job = is_active
+                    && !job.operation.is_stream()
+                    && !job.operation.is_file_operation();
+                let can_cancel_saved = !is_active
+                    && can_resume
+                    && !job.state.is_complete()
+                    && !job.operation.is_stream();
+                let direction_icon = if job.operation.is_file_operation() {
+                    IconName::FileText
+                } else if upload {
+                    IconName::ArrowUp
+                } else {
+                    IconName::ArrowDown
+                };
+                let filename = job.operation.filename();
+                let filename_tooltip = filename.clone();
+                let (route, route_tooltip_lines) = format_transfer_route(&job.operation, lang);
+                let copy_route = route.clone();
+                let route_tooltip_aria = route_tooltip_lines.join(" | ");
+                let local_path = match &job.operation {
+                    TransferOperation::Download { local, .. }
+                    | TransferOperation::DownloadDirectory { local, .. }
+                        if job.state.is_complete() =>
+                    {
+                        Some(local.clone())
+                    }
+                    TransferOperation::Upload { local, .. }
+                    | TransferOperation::UploadDirectory { local, .. } => Some(local.clone()),
+                    _ => None,
+                };
+                let target_address = job.target.destination.address.trim();
+                let target_title = job.target.title.trim();
+                let host_display = if target_address.is_empty() {
+                    target_title.to_owned()
+                } else {
+                    target_address.to_owned()
+                };
+                let host_tooltip_lines = if !target_address.is_empty()
+                    && !target_title.is_empty()
+                    && target_title != target_address
+                {
+                    vec![target_address.to_owned(), target_title.to_owned()]
+                } else {
+                    vec![host_display.clone()]
+                };
+                let host_tooltip_aria = host_tooltip_lines.join(" · ");
+                let time_display = job
+                    .updated_at_ms
+                    .or(job.created_at_ms)
+                    .and_then(format_transfer_time);
+                let (state_label, state_tone) = match &job.state {
+                    TransferState::Queued => (tr(lang, "Queued", "排队中"), StatusChip::Neutral),
+                    TransferState::Running => (tr(lang, "In progress", "进行中"), StatusChip::Warn),
+                    TransferState::Conflict => (tr(lang, "Conflict", "文件冲突"), StatusChip::Error),
+                    TransferState::Completed { warning, .. } => (
+                        tr(lang, "Completed", "已完成"),
+                        if warning.is_some() {
+                            StatusChip::Warn
+                        } else {
+                            StatusChip::Ok
+                        },
+                    ),
+                    TransferState::Skipped => (tr(lang, "Skipped", "已跳过"), StatusChip::Neutral),
+                    TransferState::Paused => (tr(lang, "Paused", "已暂停"), StatusChip::Warn),
+                    TransferState::Cancelled => {
+                        (tr(lang, "Cancelled", "已取消"), StatusChip::Neutral)
+                    }
+                    TransferState::Interrupted => {
+                        (tr(lang, "Interrupted", "已中断"), StatusChip::Error)
+                    }
+                    TransferState::Failed(_) => (tr(lang, "Failed", "失败"), StatusChip::Error),
+                };
+                let percent = if job.bytes_total > 0 {
+                    (job.bytes_done as f32 / job.bytes_total as f32).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                let size_stats = format_transfer_size_stats(job, is_active, percent);
+                let cancel_target = job.target.clone();
+                let retry_target = job.target.clone();
+                let overwrite_target = job.target.clone();
+
+                let row = h_flex()
+                    .id(SharedString::from(format!("files-transfer-row-{id}")))
+                    .w_full()
+                    .min_h(px(32.0))
+                    .flex_shrink_0()
+                    .px(px(12.0))
+                    .py(px(3.0))
+                    .gap(px(8.0))
+                    .items_center()
+                    .border_b_1()
+                    .border_color(palette.border_hairline)
+                    .hover(|s| s.bg(palette.hover))
+                    .test_support()
+                    .child(
+                        h_flex()
+                            .id(SharedString::from(format!("files-transfer-name-{id}")))
+                            .w(px(180.0))
+                            .min_w_0()
+                            .flex_shrink_0()
+                            .items_center()
+                            .gap(px(4.0))
+                            .tooltip(move |window, cx| {
+                                gpui_kit::component::tooltip::Tooltip::new(
+                                    filename_tooltip.clone(),
+                                )
+                                .build(window, cx)
+                            })
+                            .child(Icon::new(direction_icon).xsmall().text_color(
+                                if job.operation.is_file_operation() {
+                                    palette.text_muted
+                                } else if upload {
+                                    palette.info_dot
+                                } else {
+                                    palette.success_dot
+                                },
+                            ))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .truncate()
+                                    .text_size(palette.font_caption())
+                                    .text_color(palette.text_primary)
+                                    .child(filename),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("files-transfer-route-{id}")))
+                            .aria_label(route_tooltip_aria.clone())
+                            .test_support()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .truncate()
+                            .font_family(mono_font)
+                            .text_size(palette.font_micro())
+                            .text_color(palette.text_muted)
+                            .tooltip(move |window, cx| {
+                                let lines = route_tooltip_lines.clone();
+                                let aria = route_tooltip_aria.clone();
+                                gpui_kit::component::tooltip::Tooltip::element(move |_, _| {
+                                    v_flex()
+                                        .id(SharedString::from(format!(
+                                            "files-transfer-route-tooltip-{id}"
+                                        )))
+                                        .aria_label(aria.clone())
+                                        .max_w(px(560.0))
+                                        .gap(px(2.0))
+                                        .font_family(mono_font)
+                                        .text_size(tooltip_text_size)
+                                        .children(
+                                            lines
+                                                .iter()
+                                                .cloned()
+                                                .map(|line| div().whitespace_normal().child(line)),
+                                        )
+                                        .test_support()
+                                })
+                                .build(window, cx)
+                            })
+                            .child(route),
+                    )
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("files-transfer-host-{id}")))
+                            .aria_label(host_display.clone())
+                            .test_support()
+                            .w(px(150.0))
+                            .flex_shrink_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .truncate()
+                            .font_family(mono_font)
+                            .text_size(palette.font_micro())
+                            .text_color(palette.text_secondary)
+                            .tooltip(move |window, cx| {
+                                let lines = host_tooltip_lines.clone();
+                                let aria = host_tooltip_aria.clone();
+                                gpui_kit::component::tooltip::Tooltip::element(move |_, _| {
+                                    v_flex()
+                                        .id(SharedString::from(format!(
+                                            "files-transfer-host-tooltip-{id}"
+                                        )))
+                                        .aria_label(aria.clone())
+                                        .max_w(px(460.0))
+                                        .gap(px(2.0))
+                                        .text_size(tooltip_text_size)
+                                        .children(
+                                            lines
+                                                .iter()
+                                                .cloned()
+                                                .map(|line| div().whitespace_normal().child(line)),
+                                        )
+                                        .test_support()
+                                })
+                                .build(window, cx)
+                            })
+                            .child(host_display),
+                    )
+                    .child(
+                        v_flex()
+                            .w(px(148.0))
+                            .flex_shrink_0()
+                            .gap(px(2.0))
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!("files-transfer-stats-{id}")))
+                                    .aria_label(size_stats.clone())
+                                    .test_support()
+                                    .font_family(mono_font)
+                                    .font_features(tabular_features())
+                                    .text_size(palette.font_micro())
+                                    .text_color(palette.text_secondary)
+                                    .child(if is_active && job.bytes_per_second > 0 {
+                                        format!(
+                                            "{size_stats} · {}/s",
+                                            format_bytes(job.bytes_per_second)
+                                        )
+                                    } else {
+                                        size_stats
+                                    }),
+                            )
+                            .when(job.bytes_total > 0 && is_active, |col| {
+                                col.child(progress_bar(percent, ProgressTone::Default, palette))
+                            }),
+                    )
+                    .child(match time_display {
+                        Some((compact_time, full_time)) => div()
+                            .id(SharedString::from(format!("files-transfer-time-{id}")))
+                            .aria_label(full_time.clone())
+                            .test_support()
+                            .w(px(86.0))
+                            .flex_shrink_0()
+                            .whitespace_nowrap()
+                            .font_family(mono_font)
+                            .font_features(tabular_features())
+                            .text_size(palette.font_micro())
+                            .text_color(palette.text_muted)
+                            .tooltip(move |window, cx| {
+                                gpui_kit::component::tooltip::Tooltip::new(full_time.clone())
+                                    .build(window, cx)
+                            })
+                            .child(compact_time)
+                            .into_any_element(),
+                        None => div()
+                            .w(px(86.0))
+                            .flex_shrink_0()
+                            .text_size(palette.font_micro())
+                            .text_color(palette.text_faint)
+                            .child("—")
+                            .into_any_element(),
+                    })
+                    .child(
+                        div()
+                            .w(px(72.0))
+                            .flex_shrink_0()
+                            .child(status_chip(state_label, state_tone, palette)),
+                    )
+                    .child(
+                        h_flex()
+                            .w(px(164.0))
+                            .flex_shrink_0()
+                            .justify_end()
+                            .items_center()
+                            .gap(px(2.0))
+                            .child(
+                                Button::new(SharedString::from(format!(
+                                    "files-transfer-copy-{id}"
+                                )))
+                                .ghost()
+                                .xsmall()
+                                .icon(IconName::Copy)
+                                .tooltip(tr(lang, "Copy paths", "复制传输路径"))
+                                .on_click(cx.listener(move |_, _, _, cx| {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(
+                                        copy_route.clone(),
+                                    ));
+                                })),
+                            )
+                            .when_some(local_path, |el, path| {
+                                el.child(
+                                    Button::new(SharedString::from(format!(
+                                        "files-transfer-show-{id}"
+                                    )))
+                                    .ghost()
+                                    .xsmall()
+                                    .icon(IconName::FolderOpen)
+                                    .tooltip(tr(lang, "Show in folder", "在文件夹中显示"))
+                                    .on_click(cx.listener(move |_, _, _, cx| {
+                                        cx.reveal_path(&path);
+                                    })),
+                                )
+                            })
+                            .when(can_pause_job, |el| {
+                                el.child(
+                                    Button::new(SharedString::from(format!(
+                                        "files-transfer-pause-{id}"
+                                    )))
+                                    .ghost()
+                                    .xsmall()
+                                    .label(tr(lang, "Pause", "暂停"))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.transfer_manager.pause_job(id);
+                                        cx.notify();
+                                    })),
+                                )
+                            })
+                            .when(
+                                is_active
+                                    && !(job.operation.is_file_operation()
+                                        && job.state == TransferState::Running),
+                                |el| {
+                                    el.child(
+                                        Button::new(SharedString::from(format!(
+                                            "files-transfer-cancel-{id}"
+                                        )))
+                                        .ghost()
+                                        .xsmall()
+                                        .label(tr(lang, "Cancel", "取消"))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.transfer_manager.cancel(id);
+                                            cx.notify();
+                                        })),
+                                    )
+                                },
+                            )
+                            .when(can_cancel_saved, |el| {
+                                let cancel_target = cancel_target.clone();
+                                el.child(
+                                    Button::new(SharedString::from(format!(
+                                        "files-transfer-cancel-saved-{id}"
+                                    )))
+                                    .ghost()
+                                    .xsmall()
+                                    .label(tr(lang, "Cancel", "取消"))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        let conn = this
+                                            .transfer_connection_for_target(&cancel_target)
+                                            .map(|(_, c)| c);
+                                        this.transfer_manager.cancel_with_connection(id, conn);
+                                        cx.notify();
+                                    })),
+                                )
+                            })
+                            .when(is_conflict, |el| {
+                                el.child(
+                                    Button::new(SharedString::from(format!(
+                                        "files-transfer-skip-{id}"
+                                    )))
+                                    .outline()
+                                    .xsmall()
+                                    .label(tr(lang, "Skip", "跳过"))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.transfer_manager.skip_conflict(id, false);
+                                        cx.notify();
+                                    })),
+                                )
+                                .child(
+                                    Button::new(SharedString::from(format!(
+                                        "files-transfer-overwrite-{id}"
+                                    )))
+                                    .danger()
+                                    .xsmall()
+                                    .label(tr(lang, "Overwrite", "覆盖"))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        let Some((target, connection)) = this
+                                            .transfer_connection_for_target(&overwrite_target)
+                                        else {
+                                            this.toast_message = Some(
+                                                tr(
+                                                    this.lang(),
+                                                    "Open a matching SSH session to continue this transfer.",
+                                                    "请打开对应的 SSH 会话后继续此传输。",
+                                                )
+                                                .into(),
+                                            );
+                                            cx.notify();
+                                            return;
+                                        };
+                                        if !this.transfer_manager.restart(
+                                            id,
+                                            &target,
+                                            connection,
+                                            Some(ConflictPolicy::Overwrite),
+                                            false,
+                                        ) {
+                                            this.toast_message = Some(
+                                                tr(
+                                                    this.lang(),
+                                                    "Could not restart transfer.",
+                                                    "无法重新开始传输。",
+                                                )
+                                                .into(),
+                                            );
+                                        }
+                                        cx.notify();
+                                    })),
+                                )
+                            })
+                            .when(can_retry && !is_conflict, |el| {
+                                el.child(
+                                    Button::new(SharedString::from(format!(
+                                        "files-transfer-retry-{id}"
+                                    )))
+                                    .ghost()
+                                    .xsmall()
+                                    .label(if can_resume {
+                                        tr(lang, "Resume", "继续")
+                                    } else {
+                                        tr(lang, "Retry", "重试")
+                                    })
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        let Some((target, connection)) =
+                                            this.transfer_connection_for_target(&retry_target)
+                                        else {
+                                            this.toast_message = Some(
+                                                tr(
+                                                    this.lang(),
+                                                    "Open a matching SSH session to continue this transfer.",
+                                                    "请打开对应的 SSH 会话后继续此传输。",
+                                                )
+                                                .into(),
+                                            );
+                                            cx.notify();
+                                            return;
+                                        };
+                                        if !this.transfer_manager.restart(
+                                            id,
+                                            &target,
+                                            connection,
+                                            None,
+                                            false,
+                                        ) {
+                                            this.toast_message = Some(
+                                                tr(
+                                                    this.lang(),
+                                                    "Could not restart transfer.",
+                                                    "无法重新开始传输。",
+                                                )
+                                                .into(),
+                                            );
+                                        }
+                                        cx.notify();
+                                    })),
+                                )
+                            }),
+                    );
+                rows = rows.child(row);
+            }
+            if remaining_count > 0 {
+                rows = rows.child(
+                    div().p(px(SPACE_2)).child(
+                        Button::new("files-transfers-load-older")
+                            .outline()
+                            .small()
+                            .w_full()
+                            .label(format!(
+                                "{} · {remaining_count}",
+                                tr(lang, "Load older transfers", "加载更早的记录")
+                            ))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.files.transfers_visible_limit =
+                                    this.files.transfers_visible_limit.saturating_add(100);
+                                cx.notify();
+                            })),
+                    ),
+                );
+            }
+        }
+
+        v_flex()
+            .w_full()
+            .flex_shrink_0()
+            .child(bar)
+            .child(header_row)
+            .child(
+                div()
+                    .id("files-transfers-scroll")
+                    .w_full()
+                    .h(px(196.0))
+                    .flex_shrink_0()
+                    .overflow_y_scroll()
+                    .bg(palette.bg_0)
+                    .child(rows)
+                    .test_support(),
+            )
+            .into_any_element()
+    }
 }
 
 #[cfg(test)]
@@ -2783,5 +3572,219 @@ mod tests {
         .unwrap();
         assert_eq!(conflicts.list()[0].state, TransferState::Cancelled);
         assert!(cx.update(|cx| shell.read(cx).active_modal.is_none()));
+    }
+
+    #[gpui_kit::test]
+    fn workspace_transfers_panel_starts_collapsed_and_supports_current_host_filter(
+        cx: &mut TestAppContext,
+    ) {
+        cx.background_executor.allow_parking();
+        cx.update(gpui_kit::init);
+        let dir = tempfile::tempdir().unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let vault = Arc::new(VaultService::open(&dir.path().join("vault.db")).unwrap());
+        vault.initialize("workspace transfer summary fixture").unwrap();
+        let settings = Arc::new(SettingsStore::open(dir.path().join("settings.json")));
+        settings
+            .update(|settings| {
+                settings.language = pipit_core::AppLanguage::ZhCn;
+                settings.reduce_motion = true;
+            })
+            .unwrap();
+        struct IdleTerminal;
+        impl pipit_core::TerminalTransport for IdleTerminal {
+            fn protocol_label(&self) -> &'static str {
+                "SSH"
+            }
+            fn write(&self, _: &[u8]) -> pipit_core::CoreResult<()> {
+                Ok(())
+            }
+            fn resize(&self, _: TerminalSize) -> pipit_core::CoreResult<()> {
+                Ok(())
+            }
+            fn take_output_rx(
+                &self,
+            ) -> Option<tokio::sync::mpsc::Receiver<pipit_core::TransportOutput>> {
+                None
+            }
+            fn close(&self) -> pipit_core::CoreResult<()> {
+                Ok(())
+            }
+        }
+
+        let registry = Arc::new(SessionRegistry::new());
+        let dest_a = SessionDestination {
+            host_profile_id: Some(Uuid::new_v4()),
+            address: "root@10.0.0.1:22".into(),
+            temporary_ssh: false,
+        };
+        let dest_b = SessionDestination {
+            host_profile_id: Some(Uuid::new_v4()),
+            address: "root@10.0.0.2:22".into(),
+            temporary_ssh: false,
+        };
+
+        let (handle, shell) = cx.update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                cx.new(|cx| {
+                    AppShell::new(
+                        registry.clone(),
+                        vault,
+                        settings,
+                        Arc::new(RwLock::new(ThemeRegistry::new())),
+                        runtime.handle().clone(),
+                        window,
+                        cx,
+                    )
+                })
+            })
+            .unwrap()
+        });
+        let (id_a, id_b) = cx
+            .update_window(handle, |_, window, cx| {
+                shell.update(cx, |shell, cx| {
+                    shell.mount_terminal_transport(
+                        "host-a".into(),
+                        None,
+                        None,
+                        Arc::new(IdleTerminal),
+                        TerminalSize::default(),
+                        None,
+                        window,
+                        cx,
+                    );
+                    let id_a = shell.active_session.unwrap();
+                    shell.mount_terminal_transport(
+                        "host-b".into(),
+                        None,
+                        None,
+                        Arc::new(IdleTerminal),
+                        TerminalSize::default(),
+                        None,
+                        window,
+                        cx,
+                    );
+                    let id_b = shell.active_session.unwrap();
+                    (id_a, id_b)
+                })
+            })
+            .unwrap();
+        registry
+            .update_metadata(id_a, |meta: &mut SessionMetadata| {
+                meta.destination = Some(dest_a.clone());
+            })
+            .unwrap();
+        registry
+            .update_metadata(id_b, |meta: &mut SessionMetadata| {
+                meta.destination = Some(dest_b.clone());
+            })
+            .unwrap();
+
+        let job_a = Uuid::new_v4();
+        let job_b = Uuid::new_v4();
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        let history = dir.path().join("workspace-transfers.json");
+        std::fs::write(
+            &history,
+            serde_json::to_vec(&serde_json::json!({
+                "version": 1,
+                "jobs": [
+                    {
+                        "id": job_a,
+                        "batch": Uuid::new_v4(),
+                        "target": {
+                            "session": id_a,
+                            "title": "host-a",
+                            "destination": dest_a,
+                        },
+                        "operation": TransferOperation::Upload {
+                            local: dir.path().join("alpha.jar"),
+                            remote: "/data/alpha.jar".into(),
+                        },
+                        "state": TransferState::Failed("network reset".into()),
+                        "bytes_done": 0,
+                        "bytes_total": 12_345_678,
+                        "created_at_ms": now_ms,
+                        "updated_at_ms": now_ms,
+                        "generation": 1,
+                    },
+                    {
+                        "id": job_b,
+                        "batch": Uuid::new_v4(),
+                        "target": {
+                            "session": id_b,
+                            "title": "host-b",
+                            "destination": dest_b,
+                        },
+                        "operation": TransferOperation::Download {
+                            remote: "/data/beta.log".into(),
+                            local: dir.path().join("beta.log"),
+                            size: 2048,
+                        },
+                        "state": TransferState::Completed { destination: String::new(), warning: None },
+                        "bytes_done": 2048,
+                        "bytes_total": 2048,
+                        "created_at_ms": now_ms,
+                        "updated_at_ms": now_ms,
+                        "generation": 1,
+                    }
+                ],
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let manager = Arc::new(TransferManager::open(history, 2, runtime.handle().clone()));
+        let row_a: SharedString = format!("files-transfer-row-{job_a}").into();
+        let row_b: SharedString = format!("files-transfer-row-{job_b}").into();
+        let host_a_id: SharedString = format!("files-transfer-host-{job_a}").into();
+        let stats_a_id: SharedString = format!("files-transfer-stats-{job_a}").into();
+        let time_a_id: SharedString = format!("files-transfer-time-{job_a}").into();
+
+        cx.update_window(handle, |_, window, cx| {
+            shell.update(cx, |shell, cx| {
+                shell.transfer_manager = manager;
+                shell.select_session_tab(id_a, window, cx);
+                shell.show_remote_files_workspace(id_a, cx);
+                cx.notify();
+            });
+            window.render_frame(cx);
+            // Starts collapsed as a compact summary bar.
+            assert!(window.find("files-transfers-toggle").visible());
+            assert!(window.try_find("files-transfers-scroll").is_none());
+
+            // Expanding shows records from ALL hosts by default.
+            window.click("files-transfers-toggle", cx);
+            window.render_frame(cx);
+            assert!(window.find("files-transfers-scroll").visible());
+            assert!(window.find(row_a.clone()).visible());
+            assert!(window.find(row_b.clone()).visible());
+            assert_eq!(window.find(host_a_id).label(), Some("root@10.0.0.1:22"));
+            assert_eq!(window.find(stats_a_id).label(), Some("11.8 MB"));
+            assert!(window.find(time_a_id).visible());
+
+            // Toggling "仅当前主机" filters strictly to host-a.
+            shell.update(cx, |shell, cx| {
+                shell.files.transfers_current_host_only = true;
+                cx.notify();
+            });
+            window.render_frame(cx);
+            assert!(window.find(row_a.clone()).visible());
+            assert!(window.try_find(row_b.clone()).is_none());
+
+            // Unchecking restores all hosts.
+            shell.update(cx, |shell, cx| {
+                shell.files.transfers_current_host_only = false;
+                cx.notify();
+            });
+            window.render_frame(cx);
+            assert!(window.find(row_a).visible());
+            assert!(window.find(row_b).visible());
+
+            window.remove_window();
+        })
+        .unwrap();
     }
 }

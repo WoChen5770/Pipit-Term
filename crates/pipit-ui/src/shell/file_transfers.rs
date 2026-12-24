@@ -146,7 +146,10 @@ impl AppShell {
                 manager.finish_stream(id, Err(TransferError::Cancelled));
                 return;
             }
-            let _ = shell.update(cx, |_, cx| cx.notify());
+            let _ = shell.update(cx, |shell, cx| {
+                shell.open_right_tool(super::drawers::RightRailTool::Transfers, cx);
+                cx.notify();
+            });
             let result = match offer.result.await {
                 Ok(Ok(())) => Ok(()),
                 Ok(Err(zmodem::Error::Cancelled)) => Err(TransferError::Cancelled),
@@ -320,6 +323,11 @@ impl AppShell {
         if !operations.is_empty() {
             self.transfer_manager
                 .enqueue(target, &connection, operations);
+            if self.file_workspace_visible() {
+                self.files.transfers_expanded = true;
+            } else {
+                self.open_right_tool(super::drawers::RightRailTool::Transfers, cx);
+            }
         }
         cx.notify();
     }
@@ -361,6 +369,11 @@ impl AppShell {
                         shell
                             .transfer_manager
                             .enqueue(target, &connection, [operation]);
+                        if shell.file_workspace_visible() {
+                            shell.files.transfers_expanded = true;
+                        } else {
+                            shell.open_right_tool(super::drawers::RightRailTool::Transfers, cx);
+                        }
                         cx.notify();
                     }
                 }
@@ -444,6 +457,27 @@ mod tests {
     use std::sync::Arc;
     use uuid::Uuid;
 
+    struct IdleTestTerminal;
+    impl pipit_core::TerminalTransport for IdleTestTerminal {
+        fn protocol_label(&self) -> &'static str {
+            "SSH"
+        }
+        fn write(&self, _: &[u8]) -> pipit_core::CoreResult<()> {
+            Ok(())
+        }
+        fn resize(&self, _: pipit_core::TerminalSize) -> pipit_core::CoreResult<()> {
+            Ok(())
+        }
+        fn take_output_rx(
+            &self,
+        ) -> Option<tokio::sync::mpsc::Receiver<pipit_core::TransportOutput>> {
+            None
+        }
+        fn close(&self) -> pipit_core::CoreResult<()> {
+            Ok(())
+        }
+    }
+
     #[gpui_kit::test]
     fn transfer_history_can_load_older_records_and_change_filters(cx: &mut TestAppContext) {
         cx.background_executor.allow_parking();
@@ -493,11 +527,12 @@ mod tests {
             serde_json::to_vec(&serde_json::json!({ "version": 1, "jobs": jobs })).unwrap(),
         )
         .unwrap();
+        let registry = Arc::new(SessionRegistry::new());
         let (handle, shell) = cx.update(|cx| {
             gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
                 cx.new(|cx| {
                     AppShell::new(
-                        Arc::new(SessionRegistry::new()),
+                        registry.clone(),
                         vault,
                         settings,
                         Arc::new(RwLock::new(crate::ThemeRegistry::new())),
@@ -511,7 +546,30 @@ mod tests {
         });
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
-            window.click("right-rail-btn-transfers", cx);
+            // Transfers tool is hidden on HostsHome when no host session is active.
+            assert!(window.try_find("right-rail-btn-transfers").is_none());
+            let session = shell.update(cx, |shell, cx| {
+                shell.mount_terminal_transport(
+                    "Fixture".into(),
+                    None,
+                    None,
+                    Arc::new(IdleTestTerminal),
+                    pipit_core::TerminalSize::default(),
+                    None,
+                    window,
+                    cx,
+                );
+                shell.active_session.unwrap()
+            });
+            registry
+                .update_metadata(session, |meta: &mut pipit_core::SessionMetadata| {
+                    meta.destination = Some(target.destination.clone());
+                })
+                .unwrap();
+            shell.update(cx, |shell, cx| {
+                shell.open_right_tool(super::super::drawers::RightRailTool::Transfers, cx);
+                shell.open_right_tool(super::super::drawers::RightRailTool::Transfers, cx);
+            });
             window.render_frame(cx);
             assert!(window.try_find("transfer-load-older").is_some());
             let oldest_copy: SharedString = format!("transfer-copy-path-{oldest}").into();
@@ -539,11 +597,12 @@ mod tests {
             window.render_frame(cx);
             assert!(window.try_find(oldest_copy).is_none());
             assert!(window.try_find("transfer-load-older").is_some());
-            shell.update(cx, |shell, cx| shell.open_remote_files(window, cx));
-            window.render_frame(cx);
-            window.click("right-rail-btn-transfers", cx);
+            shell.update(cx, |shell, cx| {
+                shell.open_right_tool(super::super::drawers::RightRailTool::Transfers, cx);
+            });
             window.render_frame(cx);
             assert!(window.try_find("transfer-center-scroll").is_some());
+            shell.update(cx, |shell, _| shell.close_workspace_sessions());
             window.remove_window();
         })
         .unwrap();
@@ -577,27 +636,32 @@ mod tests {
             },
         };
         let conflict_id = Uuid::new_v4();
+        let local_path = directory.path().join("very-long-subdir").join("trade-center.jar");
+        let timestamp_ms = chrono::Utc::now().timestamp_millis();
         let jobs = vec![serde_json::json!({
             "id": conflict_id,
             "batch": Uuid::new_v4(),
             "target": target,
             "operation": TransferOperation::Upload {
-                local: directory.path().join("trade-center.jar"),
+                local: local_path.clone(),
                 remote: "/data01/stdsv/jar/trade-center.jar".into(),
             },
             "state": TransferState::Conflict,
-            "bytes_done": 0, "bytes_total": 0, "generation": 1,
+            "bytes_done": 0, "bytes_total": 12_345_678, "generation": 1,
+            "created_at_ms": timestamp_ms,
+            "updated_at_ms": timestamp_ms,
         })];
         std::fs::write(
             directory.path().join("transfers.json"),
             serde_json::to_vec(&serde_json::json!({ "version": 1, "jobs": jobs })).unwrap(),
         )
         .unwrap();
+        let registry = Arc::new(SessionRegistry::new());
         let (handle, shell) = cx.update(|cx| {
             gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
                 cx.new(|cx| {
                     AppShell::new(
-                        Arc::new(SessionRegistry::new()),
+                        registry.clone(),
                         vault,
                         settings,
                         Arc::new(RwLock::new(crate::ThemeRegistry::new())),
@@ -611,14 +675,45 @@ mod tests {
         });
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
-            window.click("right-rail-btn-transfers", cx);
+            let session = shell.update(cx, |shell, cx| {
+                shell.mount_terminal_transport(
+                    "ecm-65cc-0009".into(),
+                    None,
+                    None,
+                    Arc::new(IdleTestTerminal),
+                    pipit_core::TerminalSize::default(),
+                    None,
+                    window,
+                    cx,
+                );
+                shell.active_session.unwrap()
+            });
+            registry
+                .update_metadata(session, |meta: &mut pipit_core::SessionMetadata| {
+                    meta.destination = Some(target.destination.clone());
+                })
+                .unwrap();
+            shell.update(cx, |shell, cx| {
+                shell.open_right_tool(super::super::drawers::RightRailTool::Transfers, cx);
+            });
             window.render_frame(cx);
             let skip_id: SharedString = format!("transfer-skip-{conflict_id}").into();
             let overwrite_id: SharedString = format!("transfer-overwrite-{conflict_id}").into();
             let retry_id: SharedString = format!("transfer-retry-{conflict_id}").into();
+            let stats_id: SharedString = format!("transfer-stats-{conflict_id}").into();
+            let host_id: SharedString = format!("transfer-host-{conflict_id}").into();
+            let time_id: SharedString = format!("transfer-time-{conflict_id}").into();
+            let route_id: SharedString = format!("transfer-route-{conflict_id}").into();
             assert!(window.find(skip_id.clone()).visible());
             assert!(window.find(overwrite_id.clone()).visible());
             assert!(window.try_find(retry_id).is_none());
+            assert_eq!(window.find(stats_id).label(), Some("11.8 MB"));
+            assert_eq!(window.find(host_id).label(), Some("root@10.0.23.1"));
+            assert!(window.find(time_id).visible());
+            let route = window.find(route_id);
+            let route_label = route.label().unwrap_or_default();
+            assert!(route_label.contains(&local_path.display().to_string()));
+            assert!(route_label.contains("/data01/stdsv/jar/trade-center.jar"));
 
             // Overwrite without an active SSH session reports a toast and leaves the conflict intact.
             window.click(overwrite_id, cx);
@@ -639,6 +734,7 @@ mod tests {
                 shell.read(cx).transfer_manager.list()[0].state,
                 TransferState::Skipped
             );
+            shell.update(cx, |shell, _| shell.close_workspace_sessions());
             window.remove_window();
         })
         .unwrap();
@@ -831,13 +927,13 @@ mod tests {
             assert_eq!(remaining.len(), 1);
             assert_eq!(remaining[0].id, job_a);
 
-            // On HostsHome (no active host tab), all remaining records are visible.
+            // On HostsHome (no active host tab), the Transfers rail button and drawer are hidden.
             shell.update(cx, |shell, cx| {
                 shell.focus_hosts_home(window, cx);
-                shell.toggle_right_tool(Some(super::super::drawers::RightRailTool::Transfers), cx);
             });
             window.render_frame(cx);
-            assert!(window.find(SharedString::from(format!("transfer-copy-path-{job_a}"))).visible());
+            assert!(window.try_find("right-rail-btn-transfers").is_none());
+            assert!(window.try_find("transfer-center-scroll").is_none());
 
             shell.update(cx, |shell, _| shell.close_workspace_sessions());
             window.remove_window();

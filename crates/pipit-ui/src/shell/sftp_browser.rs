@@ -13,9 +13,9 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use pipit_core::{ResolvedLanguage, SessionId, SftpColumnsSettings};
 use pipit_terminal::TerminalSession;
-use pipit_transport::{RemoteFileOperation, SftpEntry, TransferOperation, TransferState};
+use pipit_transport::{RemoteFileOperation, SftpEntry, TransferOperation};
 
-use super::drawers::{SessionDrawerState, format_bytes, shell_escape};
+use super::drawers::{SessionDrawerState, shell_escape};
 use super::file_transfers::SftpUploadKind;
 use super::sftp_auto_refresh::SftpAutoRefresh;
 use super::{ActiveModal, AppShell};
@@ -23,8 +23,7 @@ use crate::actions::ui_mono_font;
 use crate::design_tokens::{SPACE_1, SPACE_2};
 use crate::i18n::tr;
 use crate::ui_kit::{
-    ConfirmAction, ConfirmTone, ProgressTone, StatusChip, modal_header_title, modal_shell,
-    progress_bar, protocol_badge, small_input, status_chip,
+    ConfirmAction, ConfirmTone, modal_header_title, modal_shell, protocol_badge, small_input,
 };
 use crate::ui_theme::UiSemanticPalette;
 
@@ -1270,144 +1269,6 @@ impl AppShell {
         .into_any_element()
     }
 
-    /// Pinned bottom transfer summary bar for the current session (empty when idle).
-    pub(super) fn render_sftp_transfer_summary(
-        &self,
-        id: SessionId,
-        palette: &UiSemanticPalette,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        let lang = self.lang();
-        let jobs: Vec<_> = self
-            .transfer_manager
-            .list()
-            .into_iter()
-            .filter(|job| {
-                job.target.session == id
-                    && !matches!(job.state, TransferState::Skipped | TransferState::Cancelled)
-            })
-            .collect();
-        if jobs.is_empty() {
-            return div();
-        }
-        let active = jobs.iter().filter(|job| job.state.is_active()).count();
-        let failed = jobs
-            .iter()
-            .filter(|job| matches!(job.state, TransferState::Failed(_)))
-            .count();
-        let conflicts = jobs
-            .iter()
-            .filter(|job| job.state == TransferState::Conflict)
-            .count();
-        let completed = jobs.iter().filter(|job| job.state.is_complete()).count();
-        let transferred = jobs.iter();
-        let done: u64 = transferred.clone().map(|job| job.bytes_done).sum();
-        let total: u64 = transferred.map(|job| job.bytes_total).sum();
-        let fraction = if total > 0 {
-            done as f32 / total as f32
-        } else {
-            0.0
-        };
-        let tone = if failed > 0 || conflicts > 0 {
-            ProgressTone::Error
-        } else if active == 0 && completed == jobs.len() {
-            ProgressTone::Ok
-        } else {
-            ProgressTone::Default
-        };
-        v_flex()
-            .w_full()
-            .min_w_0()
-            .flex_shrink_0()
-            .gap(px(SPACE_1))
-            .px(px(SPACE_2))
-            .py(px(SPACE_1))
-            .mt(px(SPACE_1))
-            .rounded(palette.radius_control())
-            .bg(palette.bg_2)
-            .border_1()
-            .border_color(palette.border_hairline)
-            .child(
-                h_flex()
-                    .w_full()
-                    .min_w_0()
-                    .items_center()
-                    .gap(px(SPACE_2))
-                    .text_size(palette.font_caption())
-                    .text_color(palette.text_secondary)
-                    .child(
-                        h_flex()
-                            .flex_shrink_0()
-                            .items_center()
-                            .gap(px(SPACE_1))
-                            .child(
-                                Icon::new(LucideIcon::ArrowLeftRight)
-                                    .xsmall()
-                                    .text_color(palette.accent_ink(palette.bg_2)),
-                            )
-                            .child(tr(lang, "Transfers", "传输")),
-                    )
-                    .child(status_chip(
-                        format!("{} {active}", tr(lang, "Active", "进行中")),
-                        if active > 0 {
-                            StatusChip::Accent
-                        } else {
-                            StatusChip::Neutral
-                        },
-                        palette,
-                    ))
-                    .when(failed > 0, |el| {
-                        el.child(status_chip(
-                            format!("{} {failed}", tr(lang, "Failed", "失败")),
-                            StatusChip::Error,
-                            palette,
-                        ))
-                    })
-                    .when(conflicts > 0, |el| {
-                        el.child(status_chip(
-                            format!("{} {conflicts}", tr(lang, "Conflict", "冲突")),
-                            StatusChip::Warn,
-                            palette,
-                        ))
-                    })
-                    .when(conflicts > 0, |el| {
-                        el.child(
-                            Button::new("sftp-conflict-resolve")
-                                .xsmall()
-                                .outline()
-                                .label(tr(lang, "Resolve", "处理冲突"))
-                                .on_click(cx.listener(move |shell, _, window, cx| {
-                                    let Some(job) =
-                                        shell.transfer_manager.list().into_iter().find(|job| {
-                                            job.target.session == id
-                                                && job.state == TransferState::Conflict
-                                        })
-                                    else {
-                                        return;
-                                    };
-                                    shell.files.deferred_conflict = None;
-                                    shell.active_modal = Some(ActiveModal::FileConflict {
-                                        job: Box::new(job),
-                                        all: false,
-                                    });
-                                    window.focus(&shell.focus_handle, cx);
-                                    cx.notify();
-                                })),
-                        )
-                    })
-                    .child(div().flex_1().min_w_0())
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .font_family(ui_mono_font())
-                            .font_features(tabular_features())
-                            .text_size(palette.font_micro())
-                            .child(format!("{} / {}", format_bytes(done), format_bytes(total))),
-                    ),
-            )
-            .child(progress_bar(fraction, tone, palette))
-    }
-
     pub(super) fn render_sftp_controls(
         &self,
         id: SessionId,
@@ -1855,17 +1716,6 @@ impl AppShell {
                 );
             body = body.child(panel);
         }
-
-        body = body.when(!workspace, |body| {
-            body.child(self.render_sftp_transfer_summary(id, &palette, cx))
-                .child(
-                    div()
-                        .w_full()
-                        .h(px(1.0))
-                        .flex_shrink_0()
-                        .bg(palette.border_hairline),
-                )
-        });
 
         if let Some(action) = browser.editing {
             body = body.child(

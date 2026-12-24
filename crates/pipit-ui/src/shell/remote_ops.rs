@@ -3428,8 +3428,8 @@ mod tests {
     }
 
     #[test]
-    fn transfer_center_is_available_from_hosts_home() {
-        assert!(RightRailTool::Transfers.available_on_hosts());
+    fn transfer_center_is_scoped_to_connected_host_sessions() {
+        assert!(!RightRailTool::Transfers.available_on_hosts());
     }
 
     #[gpui_kit::test]

@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
+use chrono::Utc;
 use parking_lot::Mutex;
 use pipit_core::{DirectoryArchiveMode, SessionDestination, SessionId};
 use serde::{Deserialize, Serialize};
@@ -247,9 +248,17 @@ pub struct TransferJob {
     pub bytes_per_second: u64,
     #[serde(default)]
     pub mode: TransferMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_at_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_at_ms: Option<i64>,
     generation: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     checkpoint: Option<TransferCheckpoint>,
+}
+
+fn now_unix_ms() -> i64 {
+    Utc::now().timestamp_millis()
 }
 
 impl TransferJob {
@@ -412,10 +421,14 @@ impl TransferManager {
         operations: impl IntoIterator<Item = TransferOperation>,
     ) {
         let batch = Uuid::new_v4();
+        let now_ms = now_unix_ms();
         let mut queue = self.queue.lock();
         let paused = queue.paused;
         for operation in operations {
             let bytes_total = match &operation {
+                TransferOperation::Upload { local, .. } => {
+                    fs::metadata(local).ok().map(|data| data.len()).unwrap_or(0)
+                }
                 TransferOperation::Download { size, .. } => *size,
                 _ => 0,
             };
@@ -430,6 +443,8 @@ impl TransferManager {
                     bytes_total,
                     bytes_per_second: 0,
                     mode: TransferMode::Standard,
+                    created_at_ms: Some(now_ms),
+                    updated_at_ms: Some(now_ms),
                     generation: 0,
                     checkpoint: None,
                 },
@@ -456,6 +471,7 @@ impl TransferManager {
         cancel: CancellationToken,
     ) -> Uuid {
         let id = Uuid::new_v4();
+        let now_ms = now_unix_ms();
         let mut queue = self.queue.lock();
         queue.jobs.push(Job {
             record: TransferJob {
@@ -468,6 +484,8 @@ impl TransferManager {
                 bytes_total: 0,
                 bytes_per_second: 0,
                 mode: TransferMode::Standard,
+                created_at_ms: Some(now_ms),
+                updated_at_ms: Some(now_ms),
                 generation: 1,
                 checkpoint: None,
             },
@@ -574,11 +592,13 @@ impl TransferManager {
         if apply_to_batch {
             queue.batch_policies.insert(batch, ConflictPolicy::Skip);
         }
+        let now_ms = now_unix_ms();
         for job in &mut queue.jobs {
             if job.record.state == TransferState::Conflict
                 && (job.record.id == id || apply_to_batch && job.record.batch == batch)
             {
                 job.record.state = TransferState::Skipped;
+                job.record.updated_at_ms = Some(now_ms);
             }
         }
         self.persist(&mut queue);
@@ -628,6 +648,7 @@ impl TransferManager {
                         job.record.state = discard_local_checkpoint(&mut job.record)
                             .map_or_else(TransferState::Failed, |_| TransferState::Cancelled);
                     }
+                    job.record.updated_at_ms = Some(now_unix_ms());
                 }
             }
             self.persist(&mut queue);
@@ -789,6 +810,7 @@ impl TransferManager {
         job.record.bytes_done = 0;
         job.record.mode = TransferMode::Standard;
         job.record.state = TransferState::Queued;
+        job.record.updated_at_ms = Some(now_unix_ms());
         let reported_total = matches!(
             job.record.operation,
             TransferOperation::UploadDirectory { .. } | TransferOperation::DownloadDirectory { .. }
@@ -879,6 +901,7 @@ impl TransferManager {
             }
             job.record.bytes_total = size.unwrap_or(record.bytes_total);
             job.record.state = TransferState::Running;
+            job.record.updated_at_ms = Some(now_unix_ms());
             if let Some(attempt) = &mut job.attempt {
                 attempt.started = Some(Instant::now());
             }
@@ -970,6 +993,7 @@ impl TransferManager {
         if let Some(error) = cleanup_error {
             job.record.state = TransferState::Failed(error);
         }
+        job.record.updated_at_ms = Some(now_unix_ms());
         if let TransferState::Completed { destination, .. } = &job.record.state
             && (job.record.operation.is_upload() || job.record.operation.is_file_operation())
             && let Some((directory, _)) = destination.rsplit_once('/')
@@ -1258,6 +1282,8 @@ mod tests {
                 bytes_total: 4,
                 bytes_per_second: 0,
                 mode: TransferMode::Standard,
+                created_at_ms: None,
+                updated_at_ms: None,
                 generation: 1,
                 checkpoint: None,
             },
