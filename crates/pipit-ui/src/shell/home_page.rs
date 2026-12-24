@@ -3423,7 +3423,7 @@ impl HostListLayout {
         };
         let available = (gallery_width - 2.0 * padding - 2.0 * gap - actions).max(0.0);
         let minimum_band = (available - HOST_LIST_CHECK_TRACK_PX - 136.0)
-            .clamp(0.0, HOST_METRIC_COLUMN_WIDTHS_PX[0]);
+            .clamp(48.0, HOST_METRIC_COLUMN_WIDTHS_PX[0]);
         let band = (available - identity).clamp(minimum_band, HOST_LIST_BAND_WIDTH);
         let text = (available - band - HOST_LIST_CHECK_TRACK_PX).max(0.0);
         let address = (text * 0.35).round().clamp(112.0, 288.0);
