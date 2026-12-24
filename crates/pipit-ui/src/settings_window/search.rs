@@ -134,7 +134,7 @@ settings! {
     McpAuthorizedSessions => Mcp, "Authorized Scope", "授权范围", "mcp host scope",
 
     // Plugins
-    PluginManagement => ExternalTools, "Plugin Management", "插件管理", "plugin management plugins external tools xshell putty winscp filezilla xftp bastion import upgrade online registry mirror 插件管理 插件 外部工具 导入 升级 启用 停用 卸载 在线列表 加速源 镜像",
+    PluginManagement => ExternalTools, "Plugin Management", "插件管理", "plugin management plugins external tools xshell putty securecrt winscp filezilla xftp bastion import upgrade online registry mirror 插件管理 插件 外部工具 导入 升级 启用 停用 卸载 在线列表 加速源 镜像",
 
     // Keybindings
     KeyboardShortcuts => Keybindings, "Keyboard Shortcuts", "键盘快捷键", "keybindings hotkeys 快捷键",

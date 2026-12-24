@@ -272,7 +272,7 @@ impl SettingsSection {
             Self::SshNetwork => {
                 "ssh network keepalive reconnect sftp auto open auto upload editor remote monitor docker podman cpu memory disk processes ports gpu npu poll interval 网络 心跳 重连 编辑器 远程监控 采样 轮询 频率 SSH, SFTP & Monitoring SSH、SFTP 与监控"
             }
-            Self::ExternalTools => "plugin management plugins xshell putty winscp filezilla xftp bastion offline import upgrade enable disable remove path github 插件 管理 外部工具 导入 升级 启用 停用 删除 路径",
+            Self::ExternalTools => "plugin management plugins xshell putty securecrt winscp filezilla xftp bastion offline import upgrade enable disable remove path github 插件 管理 外部工具 导入 升级 启用 停用 删除 路径",
             Self::VaultSecurity => {
                 "vault security workspace lock auto lock timeout sleep wake biometric touch id windows hello master password known hosts fingerprint revoke 保险库 工作台与安全 工作台锁定 自动锁定 休眠 生物识别 主密码 指纹 主机密钥"
             }

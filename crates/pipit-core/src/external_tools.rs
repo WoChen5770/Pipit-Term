@@ -28,15 +28,17 @@ pub enum ToolId {
     Winscp,
     Filezilla,
     Xftp,
+    Securecrt,
 }
 
 impl ToolId {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Xshell,
         Self::Putty,
         Self::Winscp,
         Self::Filezilla,
         Self::Xftp,
+        Self::Securecrt,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -46,6 +48,7 @@ impl ToolId {
             Self::Winscp => "winscp",
             Self::Filezilla => "filezilla",
             Self::Xftp => "xftp",
+            Self::Securecrt => "securecrt",
         }
     }
 
@@ -56,12 +59,13 @@ impl ToolId {
             Self::Winscp => "WinSCP",
             Self::Filezilla => "FileZilla",
             Self::Xftp => "Xftp",
+            Self::Securecrt => "SecureCRT",
         }
     }
 
     pub const fn protocol(self) -> ToolProtocol {
         match self {
-            Self::Xshell | Self::Putty => ToolProtocol::Ssh,
+            Self::Xshell | Self::Putty | Self::Securecrt => ToolProtocol::Ssh,
             Self::Winscp | Self::Filezilla | Self::Xftp => ToolProtocol::Sftp,
         }
     }
@@ -75,6 +79,7 @@ impl ToolId {
                 Self::Winscp => "pipit-winscp.exe",
                 Self::Filezilla => "pipit-filezilla.exe",
                 Self::Xftp => "pipit-xftp.exe",
+                Self::Securecrt => "pipit-securecrt.exe",
             }
         }
         #[cfg(not(windows))]
@@ -85,6 +90,7 @@ impl ToolId {
                 Self::Winscp => "pipit-winscp",
                 Self::Filezilla => "pipit-filezilla",
                 Self::Xftp => "pipit-xftp",
+                Self::Securecrt => "pipit-securecrt",
             }
         }
     }
@@ -593,6 +599,7 @@ mod tests {
         assert!(ToolId::parse("putty.exe").is_none());
         assert!(serde_json::from_str::<ToolId>("\"Putty\"").is_err());
         assert_eq!(ToolId::Xshell.protocol(), ToolProtocol::Ssh);
+        assert_eq!(ToolId::Securecrt.protocol(), ToolProtocol::Ssh);
         assert_eq!(ToolId::Xftp.protocol(), ToolProtocol::Sftp);
     }
 

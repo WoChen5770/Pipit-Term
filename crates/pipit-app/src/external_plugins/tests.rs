@@ -101,7 +101,7 @@ fn status(manager: &PluginManager, tool: ToolId) -> PluginStatus {
 #[test]
 fn a_clean_install_has_no_launchers_and_never_downloads_them() {
     let (_directory, manager) = fixture();
-    assert_eq!(manager.list().len(), 5);
+    assert_eq!(manager.list().len(), 6);
     assert!(manager.list().iter().all(|info| info.status == PluginStatus::NotInstalled));
     assert!(
         ToolId::ALL

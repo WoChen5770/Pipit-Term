@@ -668,7 +668,7 @@ async fn panel_groups_tools_and_enables_only_applicable_actions(cx: &mut TestApp
         Ok(sample_catalog(true)),
     ));
     let fixture = open_settings(cx, AppLanguage::En, service.clone(), Some(online.clone()));
-    wait_rows(cx, fixture.window, 5).await;
+    wait_rows(cx, fixture.window, 6).await;
     wait_registry_done(cx, fixture.window).await;
 
     // Silent auto-fetch ran once on opening Plugin Management.
@@ -815,7 +815,7 @@ async fn plugin_action_menu_dismisses_without_moving_cards(cx: &mut TestAppConte
     rows[1] = row(ToolId::Putty, PluginStatus::Enabled, Some("1.0.0"));
     let service = Arc::new(MockService::new(rows));
     let fixture = open_settings(cx, AppLanguage::En, service.clone(), None);
-    wait_rows(cx, fixture.window, 5).await;
+    wait_rows(cx, fixture.window, 6).await;
 
     cx.update_window(fixture.window, |_, window, cx| {
         window.render_frame(cx);
@@ -871,7 +871,7 @@ async fn narrow_plugin_cards_stack_without_clipping_or_overlapping(cx: &mut Test
         Ok(sample_catalog(true)),
     ));
     let fixture = open_settings(cx, AppLanguage::En, service, Some(online));
-    wait_rows(cx, fixture.window, 5).await;
+    wait_rows(cx, fixture.window, 6).await;
     wait_registry_done(cx, fixture.window).await;
     cx.simulate_window_resize(fixture.window, size(px(720.0), px(1280.0)));
 
@@ -921,7 +921,7 @@ async fn empty_state_hides_unimported_tools_and_links_to_online_tab(cx: &mut Tes
         Ok(sample_catalog(false)),
     ));
     let fixture = open_settings(cx, AppLanguage::En, service.clone(), Some(online));
-    wait_rows(cx, fixture.window, 5).await;
+    wait_rows(cx, fixture.window, 6).await;
     wait_registry_done(cx, fixture.window).await;
 
     cx.update_window(fixture.window, |_, window, cx| {
@@ -995,7 +995,7 @@ async fn online_cards_use_single_state_action_button(cx: &mut TestAppContext) {
         Ok(sample_catalog(true)),
     ));
     let fixture = open_settings(cx, AppLanguage::ZhCn, service.clone(), Some(online));
-    wait_rows(cx, fixture.window, 5).await;
+    wait_rows(cx, fixture.window, 6).await;
     wait_registry_done(cx, fixture.window).await;
 
     cx.update_window(fixture.window, |_, window, cx| {
@@ -1065,7 +1065,7 @@ async fn concurrent_online_installs_show_progress_support_cancel_and_isolate_err
     ));
     online.set_hold_installs(true);
     let fixture = open_settings(cx, AppLanguage::En, service.clone(), Some(online.clone()));
-    wait_rows(cx, fixture.window, 5).await;
+    wait_rows(cx, fixture.window, 6).await;
     wait_registry_done(cx, fixture.window).await;
 
     // Switch to Online tab and start 3 concurrent installs at once (Xshell, PuTTY, WinSCP).
@@ -1202,7 +1202,7 @@ async fn mirror_validation_save_reset_and_offline_resilience_work(cx: &mut TestA
         Ok(sample_catalog(true)),
     ));
     let fixture = open_settings(cx, AppLanguage::ZhCn, service.clone(), Some(online.clone()));
-    wait_rows(cx, fixture.window, 5).await;
+    wait_rows(cx, fixture.window, 6).await;
     wait_registry_done(cx, fixture.window).await;
 
     // Switch to Online tab.
@@ -1349,7 +1349,7 @@ async fn import_confirmation_twice_upgraded_path_and_state_stay_consistent(
 ) {
     let service = Arc::new(MockService::new(all_not_installed()));
     let fixture = open_settings(cx, AppLanguage::En, service.clone(), None);
-    wait_rows(cx, fixture.window, 5).await;
+    wait_rows(cx, fixture.window, 6).await;
     let package = fixture.directory.path().join("putty.pipit-plugin");
     std::fs::write(&package, b"fixture package").unwrap();
 
@@ -1462,7 +1462,7 @@ async fn localized_errors_use_plugin_management_wording_without_legacy_actions(
     rows[1] = row(ToolId::Putty, PluginStatus::Enabled, Some("1.0.0"));
     let service = Arc::new(MockService::new(rows));
     let fixture = open_settings(cx, AppLanguage::ZhCn, service.clone(), None);
-    wait_rows(cx, fixture.window, 5).await;
+    wait_rows(cx, fixture.window, 6).await;
 
     cx.update_window(fixture.window, |_, window, cx| {
         window.render_frame(cx);
@@ -1558,7 +1558,7 @@ async fn plugin_cards_keep_fixed_height_through_progress_and_errors(cx: &mut Tes
         Ok(sample_catalog(true)),
     ));
     let fixture = open_settings(cx, AppLanguage::En, service, Some(online));
-    wait_rows(cx, fixture.window, 5).await;
+    wait_rows(cx, fixture.window, 6).await;
     wait_registry_done(cx, fixture.window).await;
 
     for width in [1400.0, 720.0] {

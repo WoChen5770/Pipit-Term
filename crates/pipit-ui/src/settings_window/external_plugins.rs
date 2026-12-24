@@ -2084,6 +2084,11 @@ fn default_tool_summary(tool: ToolId, lang: ResolvedLanguage) -> &'static str {
             "Forward bastion Xftp SFTP launches to Pipit Term.",
             "接管堡垒机 Xftp SFTP 启动参数并交由 Pipit Term 打开。",
         ),
+        ToolId::Securecrt => tr(
+            lang,
+            "Forward bastion SecureCRT SSH launches to Pipit Term.",
+            "接管堡垒机 SecureCRT SSH 启动参数并交由 Pipit Term 打开。",
+        ),
     }
 }
 
@@ -2223,6 +2228,7 @@ fn plugin_identity(
         ToolId::Winscp => "WS",
         ToolId::Filezilla => "FZ",
         ToolId::Xftp => "XF",
+        ToolId::Securecrt => "SC",
     };
     h_flex()
         .flex_1()
