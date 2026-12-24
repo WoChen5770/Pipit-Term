@@ -646,11 +646,15 @@ impl AppShell {
                             div()
                                 .relative()
                                 .flex_shrink_0()
+                                .size(px(24.0))
                                 .child(
                                     kbd_cap(label, false, &p)
                                         .id(SharedString::from(format!(
                                             "top-tab-shortcut-{sid}"
                                         )))
+                                        .w_full()
+                                        .justify_center()
+                                        .px(px(3.0))
                                         .group_hover(hover_group.clone(), |style| style.invisible()),
                                 )
                                 .child(
@@ -660,6 +664,7 @@ impl AppShell {
                                         .flex()
                                         .items_center()
                                         .justify_center()
+                                        .opacity(if active { 0.65 } else { 0.0 })
                                         .invisible()
                                         .group_hover(hover_group.clone(), |style| style.visible())
                                         .child(
@@ -668,7 +673,7 @@ impl AppShell {
                                             )))
                                             .ghost()
                                             .xsmall()
-                                            .size(px(24.0))
+                                            .size_full()
                                             .p_0()
                                             .rounded(p.radius_badge())
                                             .tab_stop(false)

@@ -1210,7 +1210,7 @@ impl AppShell {
             .id("home-empty-state")
             .test_support()
             .w_full()
-            .py(px(88.0))
+            .py(px(28.0))
             .items_center()
             .justify_center()
             .gap(px(SPACE_3))
@@ -1303,6 +1303,7 @@ impl AppShell {
                         .label(tr(lang, "Reset Filters", "重置筛选"))
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.inventory_filters = Default::default();
+                            this.home_search_collapsed_groups.clear();
                             this.host_filter_input
                                 .update(cx, |input, cx| input.set_value("", window, cx));
                             cx.notify();
