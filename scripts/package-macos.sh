@@ -52,9 +52,13 @@ cp "${BIN_PATH}" "${MACOS_DIR}/${BIN_NAME}"
 chmod +x "${MACOS_DIR}/${BIN_NAME}"
 ln -sf "${BIN_NAME}" "${MACOS_DIR}/${MCP_BIN_NAME}"
 
+PREBUILT_ICNS="${ROOT_DIR}/assets/icons/pipit-term.icns"
 ICON_PNG="${ROOT_DIR}/assets/icons/pipit-term-1024.png"
 ICON_ICNS="${RESOURCES_DIR}/AppIcon.icns"
-if [[ -f "${ICON_PNG}" ]] && command -v sips >/dev/null 2>&1; then
+if [[ -f "${PREBUILT_ICNS}" ]]; then
+    echo "==> Using prebuilt macOS HIG AppIcon.icns from ${PREBUILT_ICNS}..."
+    cp "${PREBUILT_ICNS}" "${ICON_ICNS}"
+elif [[ -f "${ICON_PNG}" ]] && command -v sips >/dev/null 2>&1; then
     echo "==> Generating macOS AppIcon.icns from ${ICON_PNG}..."
     ICONSET_ROOT="$(mktemp -d /tmp/pipit-iconset.XXXXXX)"
     ICONSET_DIR="${ICONSET_ROOT}/AppIcon.iconset"

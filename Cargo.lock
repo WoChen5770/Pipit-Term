@@ -7089,7 +7089,7 @@ dependencies = [
 
 [[package]]
 name = "pipit-ai"
-version = "0.5.2"
+version = "0.5.3"
 dependencies = [
  "pipit-core",
  "pipit-vault",
@@ -7106,7 +7106,7 @@ dependencies = [
 
 [[package]]
 name = "pipit-android"
-version = "0.5.2"
+version = "0.5.3"
 dependencies = [
  "bytes",
  "dirs 6.0.0",
@@ -7122,7 +7122,7 @@ dependencies = [
 
 [[package]]
 name = "pipit-app"
-version = "0.5.2"
+version = "0.5.3"
 dependencies = [
  "dirs 6.0.0",
  "gpui-kit",
@@ -7153,7 +7153,7 @@ dependencies = [
 
 [[package]]
 name = "pipit-core"
-version = "0.5.2"
+version = "0.5.3"
 dependencies = [
  "aes 0.8.4",
  "base64 0.22.1",
@@ -7181,7 +7181,7 @@ dependencies = [
 
 [[package]]
 name = "pipit-desktop"
-version = "0.5.2"
+version = "0.5.3"
 dependencies = [
  "async-channel",
  "bytes",
@@ -7197,7 +7197,7 @@ dependencies = [
 
 [[package]]
 name = "pipit-desktop-gpui"
-version = "0.5.2"
+version = "0.5.3"
 dependencies = [
  "gpui-kit",
  "image",
@@ -7209,7 +7209,7 @@ dependencies = [
 
 [[package]]
 name = "pipit-mcp"
-version = "0.5.2"
+version = "0.5.3"
 dependencies = [
  "base64 0.22.1",
  "image",
@@ -7235,7 +7235,7 @@ dependencies = [
 
 [[package]]
 name = "pipit-plugin-ipc"
-version = "0.5.2"
+version = "0.5.3"
 dependencies = [
  "hex",
  "libc",
@@ -7253,7 +7253,7 @@ dependencies = [
 
 [[package]]
 name = "pipit-remote-ops"
-version = "0.5.2"
+version = "0.5.3"
 dependencies = [
  "parking_lot",
  "pipit-core",
@@ -7269,7 +7269,7 @@ dependencies = [
 
 [[package]]
 name = "pipit-sync"
-version = "0.5.2"
+version = "0.5.3"
 dependencies = [
  "aes-gcm 0.10.3",
  "base64 0.22.1",
@@ -7292,7 +7292,7 @@ dependencies = [
 
 [[package]]
 name = "pipit-terminal"
-version = "0.5.2"
+version = "0.5.3"
 dependencies = [
  "alacritty_terminal",
  "async-channel",
@@ -7321,7 +7321,7 @@ dependencies = [
 
 [[package]]
 name = "pipit-terminal-gpui"
-version = "0.5.2"
+version = "0.5.3"
 dependencies = [
  "chrono",
  "gpui-kit",
@@ -7341,7 +7341,7 @@ dependencies = [
 
 [[package]]
 name = "pipit-transport"
-version = "0.5.2"
+version = "0.5.3"
 dependencies = [
  "aes 0.8.4",
  "base64 0.22.1",
@@ -7384,7 +7384,7 @@ dependencies = [
 
 [[package]]
 name = "pipit-ui"
-version = "0.5.2"
+version = "0.5.3"
 dependencies = [
  "async-channel",
  "chrono",
@@ -7426,14 +7426,14 @@ dependencies = [
 
 [[package]]
 name = "pipit-ui-controls"
-version = "0.5.2"
+version = "0.5.3"
 dependencies = [
  "gpui-kit",
 ]
 
 [[package]]
 name = "pipit-updater"
-version = "0.5.2"
+version = "0.5.3"
 dependencies = [
  "base64 0.22.1",
  "dirs 6.0.0",
@@ -7458,7 +7458,7 @@ dependencies = [
 
 [[package]]
 name = "pipit-vault"
-version = "0.5.2"
+version = "0.5.3"
 dependencies = [
  "aes-gcm 0.10.3",
  "argon2",

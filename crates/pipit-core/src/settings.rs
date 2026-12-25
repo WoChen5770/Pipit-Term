@@ -1174,6 +1174,9 @@ fn sanitize_settings(settings: &mut AppSettings) -> bool {
     }
     settings.ssh_defaults.sftp_max_concurrent_uploads =
         settings.ssh_defaults.clamped_max_concurrent_uploads();
+    if !settings.update_auto_check {
+        settings.update_auto_download = false;
+    }
     settings.plugin_github_mirror = settings
         .plugin_github_mirror
         .as_deref()
@@ -1368,6 +1371,29 @@ mod tests {
         )
         .unwrap();
         assert!(!opted_out.update_auto_check && !opted_out.update_auto_download);
+
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        std::fs::write(
+            &path,
+            r#"{"update_auto_check":false,"update_auto_download":true}"#,
+        )
+        .unwrap();
+        let store = SettingsStore::open(&path);
+        assert!(!store.snapshot().update_auto_check);
+        assert!(!store.snapshot().update_auto_download);
+        store
+            .update(|settings| settings.update_auto_check = true)
+            .unwrap();
+        assert!(!store.snapshot().update_auto_download);
+        store
+            .update(|settings| settings.update_auto_download = true)
+            .unwrap();
+        assert!(store.snapshot().update_auto_download);
+        store
+            .update(|settings| settings.update_auto_check = false)
+            .unwrap();
+        assert!(!store.snapshot().update_auto_download);
     }
 
     #[test]

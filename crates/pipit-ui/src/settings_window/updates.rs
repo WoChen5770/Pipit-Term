@@ -519,7 +519,7 @@ impl Render for UpdatePanel {
             State::Current => (
                 actions,
                 status_chip(tr(lang, "Up to Date", "已是最新"), StatusChip::Ok, &palette),
-                Some(tr(lang, "This version is up to date.", "当前已是最新版本。").into()),
+                None,
             ),
             State::Available(release) => (
                 actions.child(
@@ -620,9 +620,12 @@ impl Render for UpdatePanel {
                         small_switch("auto-update")
                             .checked(settings.update_auto_check)
                             .on_click(cx.listener(|panel, enabled: &bool, _, cx| {
-                                if let Err(error) = panel
-                                    .settings
-                                    .update(|settings| settings.update_auto_check = *enabled)
+                                if let Err(error) = panel.settings.update(|settings| {
+                                    settings.update_auto_check = *enabled;
+                                    if !*enabled {
+                                        settings.update_auto_download = false;
+                                    }
+                                })
                                 {
                                     panel.state = State::Failed(error.to_string());
                                 }
@@ -634,10 +637,20 @@ impl Render for UpdatePanel {
             .child(div().w_full().min_w_0().px(palette.style.inset_row_px()).py(palette.style.inset_row_py())
                 .child(setting_row(
                     tr(lang, "Download Automatically", "自动下载更新"),
-                    tr(lang, "Verified updates install on the next launch. The app never restarts automatically.", "校验通过后将在下次启动时安装，不会自动重启应用。"),
+                    if settings.update_auto_check {
+                        tr(lang, "Verified updates install on the next launch. The app never restarts automatically.", "校验通过后将在下次启动时安装，不会自动重启应用。")
+                    } else {
+                        tr(lang, "Turn on automatic update checks first.", "请先开启“自动检查更新”。")
+                    },
                     &palette, is_narrow,
-                    small_switch("auto-download-update").checked(settings.update_auto_download)
+                    small_switch("auto-download-update")
+                        .checked(settings.update_auto_check && settings.update_auto_download)
+                        .disabled(!settings.update_auto_check)
                         .on_click(cx.listener(|panel, enabled: &bool, _, cx| {
+                            if !panel.settings.snapshot().update_auto_check {
+                                cx.notify();
+                                return;
+                            }
                             if let Err(error) = panel.settings.update(|settings| settings.update_auto_download = *enabled) {
                                 panel.state = State::Failed(error.to_string());
                             } else if *enabled && matches!(panel.state, State::Available(_)) {
@@ -713,6 +726,7 @@ impl Render for UpdatePanel {
                         box_el.child(
                             v_flex()
                                 .id("update-notes")
+                                .test_support()
                                 .w_full()
                                 .min_w_0()
                                 .max_h(px(180.0))
@@ -882,6 +896,103 @@ mod tests {
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
             assert!(window.try_find("titlebar-software-update").is_none());
+            window.remove_window();
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn auto_download_requires_auto_check_and_current_version_hides_status_hint(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(gpui_kit::init);
+        let directory = tempfile::tempdir().unwrap();
+        let settings = Arc::new(SettingsStore::open(directory.path().join("settings.json")));
+        settings
+            .update(|settings| {
+                settings.language = pipit_core::AppLanguage::ZhCn;
+                settings.update_auto_check = true;
+                settings.update_auto_download = false;
+            })
+            .unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let (handle, panel) = cx.update(|cx| {
+            let options = gpui_kit::WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+                    None,
+                    size(px(900.0), px(900.0)),
+                    cx,
+                ))),
+                ..Default::default()
+            };
+            gpui_kit::open_window(options, cx, |_, cx| {
+                cx.new(|_| UpdatePanel {
+                    settings: settings.clone(),
+                    runtime: runtime.handle().clone(),
+                    updater: None,
+                    state: State::Idle,
+                    config_error: None,
+                    last_check: None,
+                    progress: DownloadProgress::default(),
+                    failures: 0,
+                    last_result: None,
+                    download_abort: None,
+                    generation: 0,
+                })
+            })
+            .unwrap()
+        });
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(window.find("auto-update").checked(), Some(true));
+            assert_eq!(window.find("auto-download-update").checked(), Some(false));
+            assert_ne!(window.find("auto-download-update").disabled(), Some(true));
+
+            window.click("auto-update", cx);
+            window.render_frame(cx);
+            assert!(!settings.snapshot().update_auto_check);
+            assert!(!settings.snapshot().update_auto_download);
+            assert_eq!(window.find("auto-download-update").checked(), Some(false));
+            assert_eq!(window.find("auto-download-update").disabled(), Some(true));
+
+            window.click("auto-download-update", cx);
+            window.render_frame(cx);
+            assert!(!settings.snapshot().update_auto_download);
+
+            window.click("auto-update", cx);
+            window.render_frame(cx);
+            assert!(settings.snapshot().update_auto_check);
+            assert!(!settings.snapshot().update_auto_download);
+            assert_ne!(window.find("auto-download-update").disabled(), Some(true));
+            assert_eq!(window.find("auto-download-update").checked(), Some(false));
+
+            window.click("auto-download-update", cx);
+            window.render_frame(cx);
+            assert!(settings.snapshot().update_auto_download);
+            assert_eq!(window.find("auto-download-update").checked(), Some(true));
+
+            window.click("auto-update", cx);
+            window.render_frame(cx);
+            assert!(!settings.snapshot().update_auto_check);
+            assert!(!settings.snapshot().update_auto_download);
+            assert_eq!(window.find("auto-download-update").checked(), Some(false));
+            assert_eq!(window.find("auto-download-update").disabled(), Some(true));
+
+            panel.update(cx, |panel, cx| {
+                panel.state = State::Current;
+                cx.notify();
+            });
+            window.render_frame(cx);
+            assert!(window.try_find("update-notes").is_none());
+            panel.update(cx, |panel, cx| {
+                panel.state = State::Failed("offline".into());
+                cx.notify();
+            });
+            window.render_frame(cx);
+            assert!(window.try_find("update-notes").is_some());
             window.remove_window();
         })
         .unwrap();

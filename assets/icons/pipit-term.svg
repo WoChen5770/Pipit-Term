@@ -1,41 +1,35 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 128 128" role="img" aria-label="Pipit Term">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <title>Pipit Term App Icon</title>
   <defs>
-    <clipPath id="tile-clip"><path d="M36 0H92Q128 0 128 36V92Q128 128 92 128H36Q0 128 0 92V36Q0 0 36 0Z"/></clipPath>
-    <clipPath id="bird-clip"><path d="M1 58L15 50.5C22 39 35 36 48 40C55 27 67 16 84 8L81 25C39 45 26 73 58 84C35 68 57 36 125 12Q118 33 103 46L121 38Q113 59 93 72L127 97L82 88L109 107L57 90C42 85 33 80 23 70Q16 63 10 61ZM34 54a3.7 3.7 0 1 1 -7.4 0a3.7 3.7 0 1 1 7.4 0Z" clip-rule="evenodd"/></clipPath>
-    
-      <radialGradient id="iv-bg">
-        <stop offset="0" stop-color="#FAF7EF"/>
-        <stop offset=".65" stop-color="#F2EDE2"/>
-        <stop offset="1" stop-color="#EAE4D8"/>
-      </radialGradient>
-    
+    <linearGradient id="obsidianBg" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#252830" />
+      <stop offset="48%" stop-color="#181A20" />
+      <stop offset="100%" stop-color="#111318" />
+    </linearGradient>
+    <linearGradient id="innerRim" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.22" />
+      <stop offset="45%" stop-color="#FFFFFF" stop-opacity="0.06" />
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.02" />
+    </linearGradient>
+    <linearGradient id="birdSilver" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#FFFFFF" />
+      <stop offset="100%" stop-color="#E5EBF2" />
+    </linearGradient>
+    <linearGradient id="mintCursor" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#34D399" />
+      <stop offset="100%" stop-color="#2DD4BF" />
+    </linearGradient>
+    <filter id="cursorGlow" x="-80%" y="-200%" width="260%" height="500%">
+      <feGaussianBlur stdDeviation="16.9" result="blur" />
+      <feMerge>
+        <feMergeNode in="blur" />
+        <feMergeNode in="SourceGraphic" />
+      </feMerge>
+    </filter>
   </defs>
-  <g clip-path="url(#tile-clip)">
-    
-      <rect width="128" height="128" fill="url(#iv-bg)"/>
-      <circle cx="99" cy="29" r="49" fill="#E7E2D8"/>
-      <circle cx="66" cy="63" r="47" fill="none" stroke="#17191C" stroke-width=".7" opacity=".14"/>
-      <path d="M10 21H24M17 14V28" fill="none" stroke="#17191C" stroke-width=".8" opacity=".55"/>
-      <path d="M0 104H128" fill="none" stroke="#17191C" stroke-width=".5" opacity=".18"/>
-      <path d="M106 102h8M110 98v8" fill="none" stroke="#D5472F" stroke-width="1" opacity=".9"/>
-      <path d="M0 109H36V128H0Z" fill="#D5472F"/>
-    
-  </g>
-  <g transform="translate(13.72 14.72) scale(.77)">
-    <g transform="translate(0 6)">
-      <path d="M1 58L15 50.5C22 39 35 36 48 40C55 27 67 16 84 8L81 25C39 45 26 73 58 84C35 68 57 36 125 12Q118 33 103 46L121 38Q113 59 93 72L127 97L82 88L109 107L57 90C42 85 33 80 23 70Q16 63 10 61ZM34 54a3.7 3.7 0 1 1 -7.4 0a3.7 3.7 0 1 1 7.4 0Z" fill="#17191C" fill-rule="evenodd"/>
-      <g clip-path="url(#bird-clip)">
-        <path d="M42 43L63 19L85 7L82 25L52 45L34 57L23 56Z" fill="#58606A"/>
-        <path d="M96 49L126 21L124 48L101 64L127 96L109 108L96 91L104 69Z" fill="#D5472F"/>
-        <path d="M108 26L126 12L122 38L107 47Z" fill="#17191C"/>
-        <path d="M114 72L127 67L128 98L114 108Z" fill="#58606A"/>
-        <path d="M100 52L114 43L118 51L104 60Z" fill="#F5F1E7" opacity=".9"/>
-        <path d="M58 34L78 15L83 16L65 36Z" fill="#F5F1E7" opacity=".7"/>
-        <path d="M88 55L113 45" fill="none" stroke="#17191C" stroke-width=".75" opacity=".58"/>
-      </g>
-      <path transform="translate(7 1) scale(0.89) translate(75 68) scale(0.9) translate(-75 -68)" fill="#FBF8F1" fill-rule="evenodd" d="M56 60L61 55L75 68L61 81L56 76L65 68Z"/>
-<path transform="translate(7 1) scale(0.89) translate(75 68) scale(0.9) translate(-75 -68)" fill="#D5472F" fill-rule="evenodd" d="M77 74H94V81H77Z"/>
-      
-    </g>
-  </g>
+  <path d="M 329.60 32.00 L 694.40 32.00 C 824.00 32.00, 872.00 42.56, 926.72 97.28 C 981.44 152.00, 992.00 200.00, 992.00 329.60 L 992.00 694.40 C 992.00 824.00, 981.44 872.00, 926.72 926.72 C 872.00 981.44, 824.00 992.00, 694.40 992.00 L 329.60 992.00 C 200.00 992.00, 152.00 981.44, 97.28 926.72 C 42.56 872.00, 32.00 824.00, 32.00 694.40 L 32.00 329.60 C 32.00 200.00, 42.56 152.00, 97.28 97.28 C 152.00 42.56, 200.00 32.00, 329.60 32.00 Z" fill="url(#obsidianBg)" />
+  <path d="M 330.55 34.50 L 693.45 34.50 C 822.38 34.50, 870.12 45.00, 924.56 99.44 C 979.00 153.88, 989.50 201.62, 989.50 330.55 L 989.50 693.45 C 989.50 822.38, 979.00 870.12, 924.56 924.56 C 870.12 979.00, 822.38 989.50, 693.45 989.50 L 330.55 989.50 C 201.62 989.50, 153.88 979.00, 99.44 924.56 C 45.00 870.12, 34.50 822.38, 34.50 693.45 L 34.50 330.55 C 34.50 201.62, 45.00 153.88, 99.44 99.44 C 153.88 45.00, 201.62 34.50, 330.55 34.50 Z" fill="none" stroke="url(#innerRim)" stroke-width="4" />
+  <path d="M 785.36 269.80 C 809.74 266.86, 831.58 266.23, 855.96 269.14 C 831.35 288.42, 801.82 305.50, 786.23 333.95 C 757.41 386.54, 779.61 449.97, 763.16 506.21 C 730.04 619.36, 623.98 696.47, 506.34 695.69 C 463.18 695.41, 424.41 681.28, 384.34 667.61 C 364.93 688.77, 345.51 709.90, 326.18 731.11 C 312.07 746.59, 298.39 763.93, 279.19 773.33 C 257.82 783.79, 233.18 785.43, 209.83 782.91 C 194.63 781.27, 181.93 775.68, 168.18 769.83 C 220.51 717.27, 277.59 666.71, 335.59 620.46 C 417.72 635.85, 508.77 626.13, 579.59 578.98 C 637.08 540.70, 672.96 481.90, 656.76 412.64 C 654.95 433.62, 652.13 453.19, 643.92 472.80 C 592.84 594.66, 434.06 616.00, 320.26 592.04 C 392.98 508.09, 487.81 442.98, 564.79 362.60 C 600.22 325.61, 604.76 272.23, 654.25 246.92 C 701.22 222.92, 746.28 241.62, 785.36 269.80 Z" fill="url(#birdSilver)" />
+  <rect x="696.32" y="750.08" width="161.28" height="42.24" rx="21.12"
+        fill="url(#mintCursor)" filter="url(#cursorGlow)" />
 </svg>
