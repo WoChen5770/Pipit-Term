@@ -233,6 +233,10 @@ impl TransferState {
     pub fn is_complete(&self) -> bool {
         matches!(self, Self::Completed { .. } | Self::Skipped)
     }
+
+    pub fn can_clear(&self) -> bool {
+        self.is_complete() || matches!(self, Self::Cancelled)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -692,7 +696,7 @@ impl TransferManager {
         let mut queue = self.queue.lock();
         queue
             .jobs
-            .retain(|job| !(job.record.state.is_complete() && predicate(&job.record.target)));
+            .retain(|job| !(job.record.state.can_clear() && predicate(&job.record.target)));
         let batches: std::collections::HashSet<_> =
             queue.jobs.iter().map(|job| job.record.batch).collect();
         queue
@@ -1317,6 +1321,83 @@ mod tests {
             }),
         );
         assert_eq!(events.try_recv().unwrap(), directory.path());
+    }
+
+    #[tokio::test]
+    async fn failed_transfers_can_be_cancelled_and_cleared_without_deleting_files() {
+        let directory = tempfile::tempdir().unwrap();
+        let history = directory.path().join("history.json");
+        let source = directory.path().join("source.zip");
+        let destination = directory.path().join("destination.zip");
+        fs::write(&source, b"source").unwrap();
+        fs::write(&destination, b"destination").unwrap();
+        let manager = TransferManager::open(history.clone(), 1, Handle::current());
+        let target = TransferTarget {
+            session: SessionId::new(),
+            title: "Fixture".into(),
+            destination: SessionDestination {
+                host_profile_id: None,
+                address: "fixture".into(),
+                temporary_ssh: true,
+            },
+        };
+        let add_job = || {
+            manager.track_stream(
+                target.clone(),
+                "upload.zip".into(),
+                true,
+                Arc::new(AtomicU64::new(0)),
+                Arc::new(AtomicU64::new(6)),
+                CancellationToken::new(),
+            )
+        };
+        let cancelled = add_job();
+        let failed = add_job();
+        manager.clear_completed();
+        assert_eq!(manager.list().len(), 2);
+        {
+            let mut queue = manager.queue.lock();
+            queue.jobs[1].record.batch = cancelled;
+            queue.batch_policies.insert(cancelled, ConflictPolicy::Skip);
+        }
+        for id in [cancelled, failed] {
+            manager.finish_stream(id, Err(TransferError::Failed("network reset".into())));
+        }
+        manager.clear_completed();
+        assert_eq!(manager.list().len(), 2);
+        {
+            let mut queue = manager.queue.lock();
+            for job in &mut queue.jobs {
+                job.record.operation = TransferOperation::Upload {
+                    local: source.clone(),
+                    remote: destination.display().to_string(),
+                };
+            }
+        }
+        manager.cancel(cancelled);
+        assert_eq!(manager.list()[1].state, TransferState::Cancelled);
+        assert!(!manager.list()[1].state.is_complete());
+        manager.clear_completed_matching(|target| target.destination.address == "other");
+        assert_eq!(manager.list().len(), 2);
+        manager.clear_completed();
+        assert_eq!(manager.list().len(), 1);
+        assert_eq!(manager.list()[0].id, failed);
+        assert!(manager.queue.lock().batch_policies.contains_key(&cancelled));
+        manager.finish_stream(cancelled, Ok(()));
+        let recovered = TransferManager::open(history.clone(), 1, Handle::current()).list();
+        assert_eq!(recovered.len(), 1);
+        assert_eq!(recovered[0].id, failed);
+        manager.cancel(failed);
+        manager.clear_completed();
+        assert!(manager.queue.lock().batch_policies.is_empty());
+        assert!(manager.list().is_empty());
+        assert!(
+            TransferManager::open(history, 1, Handle::current())
+                .list()
+                .is_empty()
+        );
+        assert_eq!(fs::read(source).unwrap(), b"source");
+        assert_eq!(fs::read(destination).unwrap(), b"destination");
     }
 
     #[tokio::test]

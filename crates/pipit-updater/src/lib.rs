@@ -1,11 +1,13 @@
 //! Authenticated update manifests and packages. See the release manifest types
 //! below for the format consumed by the application.
 
+mod cache;
 mod install;
+pub mod release;
 
 use std::collections::BTreeMap;
 use std::io::{Read, Seek};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -17,7 +19,19 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 use tokio::io::AsyncWriteExt;
 
-pub use install::apply_update_helper;
+pub use cache::UpdateOutcome;
+pub use install::{acknowledge_startup, apply_update_helper, install_on_startup};
+
+static APPLICATION_LOCK: std::sync::OnceLock<std::fs::File> = std::sync::OnceLock::new();
+
+pub fn hold_application_lock() -> Result<(), Error> {
+    if APPLICATION_LOCK.get().is_none() {
+        let file = cache::maintenance_file()?;
+        file.lock_shared()?;
+        let _ = APPLICATION_LOCK.set(file);
+    }
+    Ok(())
+}
 
 const OFFICIAL_MANIFEST: &str =
     "https://github.com/WoChen5770/Pipit-Term/releases/latest/download/update.json";
@@ -47,6 +61,12 @@ pub enum Error {
     UnsupportedInstallation,
     #[error("The new installation could not be prepared.")]
     Installation,
+    #[error("Another update operation is in progress.")]
+    Busy,
+    #[error("Close other Pipit Term windows and external MCP clients before updating.")]
+    ApplicationInUse,
+    #[error("There is not enough free disk space for the update.")]
+    DiskSpace,
     #[error("{0}")]
     Io(#[from] std::io::Error),
 }
@@ -90,17 +110,24 @@ pub struct AvailableRelease {
 
 pub struct PendingUpdate {
     pub version: Version,
-    directory: tempfile::TempDir,
+    directory: PathBuf,
+    _temporary: Option<tempfile::TempDir>,
 }
 
 impl PendingUpdate {
-    pub fn install(self) -> Result<(), Error> {
-        install::start(self.directory)
+    pub fn install(&self) -> Result<(), Error> {
+        install::start(&self.directory)
     }
 }
 
+#[derive(Debug, Clone, Copy, Default)]
+pub struct DownloadProgress {
+    pub downloaded: u64,
+    pub total: u64,
+}
+
 struct Keys {
-    ed25519: Option<VerifyingKey>,
+    ed25519: Vec<VerifyingKey>,
     minisign: Option<MinisignKey>,
 }
 
@@ -110,17 +137,35 @@ pub struct Updater {
     feeds: Vec<Url>,
     current: Version,
     target: String,
+    cache: Option<PathBuf>,
 }
 
 impl Updater {
     pub fn configured() -> Result<Self, Error> {
+        Self::configured_for(&std::env::current_exe()?)
+    }
+
+    fn configured_for(installed: &Path) -> Result<Self, Error> {
         let ed25519 = option_env!("PIPIT_UPDATE_ED25519_KEY")
+            .or_else(|| {
+                let key = include_str!("../../../packaging/update-public-key.txt").trim();
+                (!key.is_empty()).then_some(key)
+            })
             .map(decode_ed_key)
             .transpose()?;
+        let mut ed25519: Vec<_> = ed25519.into_iter().collect();
+        let next = option_env!("PIPIT_UPDATE_ED25519_NEXT_KEY")
+            .unwrap_or(include_str!(
+                "../../../packaging/update-public-key-next.txt"
+            ))
+            .trim();
+        if !next.is_empty() {
+            ed25519.push(decode_ed_key(next)?);
+        }
         let minisign = option_env!("PIPIT_UPDATE_MINISIGN_KEY")
             .map(|value| MinisignKey::from_base64(value.trim()).map_err(|_| Error::Signature))
             .transpose()?;
-        if ed25519.is_none() && minisign.is_none() {
+        if ed25519.is_empty() && minisign.is_none() {
             return Err(Error::Unconfigured);
         }
         let official = option_env!("PIPIT_UPDATE_OFFICIAL_URL").unwrap_or(OFFICIAL_MANIFEST);
@@ -132,12 +177,14 @@ impl Updater {
             }
         }
         let current = Version::parse(build_version()).map_err(|_| Error::InvalidManifest)?;
-        Self::new(
+        let mut updater = Self::new(
             Keys { ed25519, minisign },
             feeds,
             current,
-            platform_target(),
-        )
+            platform_target(installed),
+        )?;
+        updater.cache = Some(install::cache_root(installed)?);
+        Ok(updater)
     }
 
     fn new(keys: Keys, feeds: Vec<Url>, current: Version, target: String) -> Result<Self, Error> {
@@ -154,6 +201,7 @@ impl Updater {
             feeds,
             current,
             target,
+            cache: None,
         })
     }
 
@@ -164,12 +212,18 @@ impl Updater {
     pub async fn check(&self, preferred_mirror: bool) -> Result<Option<AvailableRelease>, Error> {
         let first = usize::from(preferred_mirror && self.feeds.len() > 1);
         let mut failure = Error::Unavailable;
+        let mut current = false;
         for source in [first, 1 - first] {
             if source >= self.feeds.len() {
                 continue;
             }
             match self.fetch_manifest(source).await {
-                Ok((manifest, _)) if manifest.version <= self.current => return Ok(None),
+                Ok((manifest, _))
+                    if manifest.version <= self.current
+                        || (self.current.pre.is_empty() && !manifest.version.pre.is_empty()) =>
+                {
+                    current = true;
+                }
                 Ok((manifest, _)) => {
                     self.artifact(&manifest)?;
                     return Ok(Some(AvailableRelease {
@@ -181,16 +235,24 @@ impl Updater {
                 Err(error) => failure = preferred_error(failure, error),
             }
         }
-        Err(failure)
+        if current { Ok(None) } else { Err(failure) }
     }
 
     pub async fn download(&self, release: &AvailableRelease) -> Result<PendingUpdate, Error> {
+        self.download_with_progress(release, None).await
+    }
+
+    pub async fn download_with_progress(
+        &self,
+        release: &AvailableRelease,
+        progress: Option<tokio::sync::watch::Sender<DownloadProgress>>,
+    ) -> Result<PendingUpdate, Error> {
         let mut failure = Error::Unavailable;
         for source in [release.source, 1 - release.source] {
             if source >= self.feeds.len() {
                 continue;
             }
-            match self.download_from(release, source).await {
+            match self.download_from(release, source, progress.as_ref()).await {
                 Ok(pending) => return Ok(pending),
                 Err(error) => failure = preferred_error(failure, error),
             }
@@ -202,6 +264,7 @@ impl Updater {
         &self,
         release: &AvailableRelease,
         source: usize,
+        progress: Option<&tokio::sync::watch::Sender<DownloadProgress>>,
     ) -> Result<PendingUpdate, Error> {
         let (manifest, signed) = self.fetch_manifest(source).await?;
         if manifest.version != release.version || manifest.version <= self.current {
@@ -220,7 +283,21 @@ impl Updater {
             return Err(Error::Integrity);
         }
 
-        let directory = tempfile::Builder::new().prefix("pipit-update-").tempdir()?;
+        let directory = if let Some(root) = &self.cache {
+            cache::create_root(root)?;
+            install::check_space(root, artifact.size.saturating_mul(4))?;
+            tempfile::Builder::new()
+                .prefix("download-")
+                .tempdir_in(root)?
+        } else {
+            tempfile::Builder::new().prefix("pipit-update-").tempdir()?
+        };
+        if let Some(progress) = progress {
+            progress.send_replace(DownloadProgress {
+                downloaded: 0,
+                total: artifact.size,
+            });
+        }
         let mut file = tokio::fs::File::create(directory.path().join("package")).await?;
         let mut size: u64 = 0;
         while let Some(chunk) = response.chunk().await.map_err(|_| Error::Unavailable)? {
@@ -229,12 +306,18 @@ impl Updater {
                 return Err(Error::Integrity);
             }
             file.write_all(&chunk).await?;
+            if let Some(progress) = progress {
+                progress.send_replace(DownloadProgress {
+                    downloaded: size,
+                    total: artifact.size,
+                });
+            }
         }
         file.sync_all().await?;
         drop(file);
         // Verification uses a bounded read buffer and runs off the async executor.
         let keys = Keys {
-            ed25519: self.keys.ed25519,
+            ed25519: self.keys.ed25519.clone(),
             minisign: self.keys.minisign.clone(),
         };
         let artifact = artifact.clone();
@@ -245,10 +328,20 @@ impl Updater {
         })
         .await
         .map_err(|_| Error::Integrity)??;
-        Ok(PendingUpdate {
-            version: manifest.version,
-            directory,
-        })
+        if let Some(root) = &self.cache {
+            let path = cache::store(root, directory, &manifest.version)?;
+            Ok(PendingUpdate {
+                version: manifest.version,
+                directory: path,
+                _temporary: None,
+            })
+        } else {
+            Ok(PendingUpdate {
+                version: manifest.version,
+                directory: directory.path().to_path_buf(),
+                _temporary: Some(directory),
+            })
+        }
     }
 
     async fn get(&self, url: Url) -> Result<Response, Error> {
@@ -287,14 +380,21 @@ impl Updater {
         Ok(artifact)
     }
 
-    #[cfg(target_os = "macos")]
     fn verify_pending(&self, directory: &Path) -> Result<Version, Error> {
+        self.verify_saved_package(directory, true)
+    }
+
+    fn verify_saved_package(
+        &self,
+        directory: &Path,
+        require_newer: bool,
+    ) -> Result<Version, Error> {
         let mut signed = Vec::new();
         std::fs::File::open(directory.join("manifest.json"))?
             .take((MAX_MANIFEST + 1) as u64)
             .read_to_end(&mut signed)?;
         let manifest = parse_manifest(&self.keys, &signed)?;
-        if manifest.version <= self.current {
+        if require_newer && manifest.version <= self.current {
             return Err(Error::Changed);
         }
         verify_file(
@@ -304,6 +404,42 @@ impl Updater {
         )?;
         Ok(manifest.version)
     }
+
+    pub fn restore_pending(&self) -> Result<Option<PendingUpdate>, Error> {
+        let Some(root) = &self.cache else {
+            return Ok(None);
+        };
+        let Some(directory) = cache::pending_directory(root)? else {
+            return Ok(None);
+        };
+        match self.verify_pending(&directory) {
+            Ok(version) => Ok(Some(PendingUpdate {
+                version,
+                directory,
+                _temporary: None,
+            })),
+            Err(Error::Changed) => {
+                cache::clear_pending(root)?;
+                Ok(None)
+            }
+            Err(error) => {
+                cache::clear_pending(root)?;
+                Err(error)
+            }
+        }
+    }
+
+    pub fn last_outcome(&self) -> Result<Option<UpdateOutcome>, Error> {
+        self.cache
+            .as_deref()
+            .map(cache::outcome)
+            .transpose()
+            .map(Option::flatten)
+    }
+
+    pub fn cache_directory(&self) -> Option<&Path> {
+        self.cache.as_deref()
+    }
 }
 
 pub fn build_version() -> &'static str {
@@ -312,8 +448,19 @@ pub fn build_version() -> &'static str {
         .trim_start_matches('v')
 }
 
-fn platform_target() -> String {
-    format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH)
+fn platform_target(executable: &Path) -> String {
+    let base = format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH);
+    if cfg!(windows) {
+        let installed = executable
+            .parent()
+            .is_some_and(|parent| parent.join("unins000.exe").is_file());
+        format!(
+            "{base}-{}",
+            if installed { "installer" } else { "portable" }
+        )
+    } else {
+        base
+    }
 }
 
 fn preferred_error(previous: Error, next: Error) -> Error {
@@ -391,11 +538,17 @@ fn parse_manifest(keys: &Keys, envelope: &[u8]) -> Result<Manifest, Error> {
 fn verify_bytes(keys: &Keys, signature: &ReleaseSignature, message: &[u8]) -> Result<(), Error> {
     match signature {
         ReleaseSignature::Ed25519(raw) => {
-            let key = keys.ed25519.as_ref().ok_or(Error::Signature)?;
             let bytes = STANDARD.decode(raw).map_err(|_| Error::Signature)?;
             let signature = EdSignature::from_slice(&bytes).map_err(|_| Error::Signature)?;
-            key.verify_strict(message, &signature)
-                .map_err(|_| Error::Signature)
+            if keys
+                .ed25519
+                .iter()
+                .any(|key| key.verify_strict(message, &signature).is_ok())
+            {
+                Ok(())
+            } else {
+                Err(Error::Signature)
+            }
         }
         ReleaseSignature::Minisign(raw) => {
             let key = keys.minisign.as_ref().ok_or(Error::Signature)?;
@@ -477,6 +630,60 @@ mod tests {
 
     use super::*;
 
+    #[test]
+    fn restored_cache_reverifies_package_before_installation() {
+        let root = tempfile::tempdir().unwrap();
+        let area = tempfile::Builder::new()
+            .prefix("download-")
+            .tempdir_in(root.path())
+            .unwrap();
+        let key = SigningKey::from_bytes(&[37; 32]);
+        let package = b"fixture installer";
+        std::fs::write(area.path().join("package"), package).unwrap();
+        std::fs::write(
+            area.path().join("manifest.json"),
+            signed_fixture(package, &key),
+        )
+        .unwrap();
+        let directory = cache::store(root.path(), area, &Version::new(1, 2, 3)).unwrap();
+        let mut updater = Updater::new(
+            Keys {
+                ed25519: vec![key.verifying_key()],
+                minisign: None,
+            },
+            vec![parse_url("https://example.com/update.json").unwrap()],
+            Version::new(1, 0, 0),
+            "test-platform".into(),
+        )
+        .unwrap();
+        updater.cache = Some(root.path().to_owned());
+        assert_eq!(
+            updater.restore_pending().unwrap().unwrap().version,
+            Version::new(1, 2, 3)
+        );
+        std::fs::write(directory.join("package"), b"fixture installeR").unwrap();
+        assert!(matches!(updater.restore_pending(), Err(Error::Integrity)));
+        assert!(cache::pending_directory(root.path()).unwrap().is_none());
+    }
+
+    #[test]
+    fn key_transition_trusts_both_explicit_keys() {
+        let old = SigningKey::from_bytes(&[31; 32]);
+        let next = SigningKey::from_bytes(&[32; 32]);
+        let keys = Keys {
+            ed25519: vec![old.verifying_key(), next.verifying_key()],
+            minisign: None,
+        };
+        for key in [&old, &next] {
+            assert!(parse_manifest(&keys, &signed_fixture(b"fixture", key)).is_ok());
+        }
+        let unknown = SigningKey::from_bytes(&[33; 32]);
+        assert!(matches!(
+            parse_manifest(&keys, &signed_fixture(b"fixture", &unknown)),
+            Err(Error::Signature)
+        ));
+    }
+
     fn signed_fixture(payload: &[u8], key: &SigningKey) -> Vec<u8> {
         let digest = Sha256::digest(payload);
         let mut proof = PACKAGE_DOMAIN.to_vec();
@@ -513,7 +720,7 @@ mod tests {
         let key = SigningKey::from_bytes(&[11; 32]);
         let manifest = signed_fixture(package, &key);
         let trusted = Keys {
-            ed25519: Some(key.verifying_key()),
+            ed25519: vec![key.verifying_key()],
             minisign: None,
         };
         let default = parse_url(&format!("http://{address}/failed/update.json")).unwrap();
@@ -559,7 +766,7 @@ mod tests {
         assert_eq!(release.source, 1);
         assert_eq!(release.version, Version::new(1, 2, 3));
         let downloaded = updater.download(&release).await.unwrap();
-        let staging = downloaded.directory.path().to_owned();
+        let staging = downloaded.directory.clone();
         assert_eq!(std::fs::read(staging.join("package")).unwrap(), package);
         drop(downloaded);
         assert!(!staging.exists());
@@ -575,7 +782,7 @@ mod tests {
         let key = SigningKey::from_bytes(&[23; 32]);
         let wrong_key = SigningKey::from_bytes(&[22; 32]);
         let trusted = Keys {
-            ed25519: Some(key.verifying_key()),
+            ed25519: vec![key.verifying_key()],
             minisign: None,
         };
         let package = b"test";

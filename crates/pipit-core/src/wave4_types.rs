@@ -4,11 +4,15 @@ use uuid::Uuid;
 use crate::settings::RgbColor;
 use crate::vault_types::VaultRecordMeta;
 
+pub(crate) const LEGACY_NETWORK_ADDRESS_PATTERN: &str = r#"(?i:\bhttps?://[a-z0-9.-]+(?::[0-9]{1,5})?(?:[/?#][^\s<>"']*)?|\b(?:\d{1,3}\.){3}\d{1,3}\b|\b(?:[0-9a-f]{1,4}:){7}[0-9a-f]{1,4}\b|\b(?:[0-9a-f]{1,4}:){1,7}:(?:[0-9a-f]{1,4}(?::[0-9a-f]{1,4}){0,5})?\b|::(?:[0-9a-f]{1,4}(?::[0-9a-f]{1,4}){0,6})?\b|\b(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}\b)"#;
+pub(crate) const NETWORK_ADDRESS_PATTERN: &str = r#"(?i:(?:^|[^\w./\\-])(?P<highlight>https?://[a-z0-9.-]+(?::[0-9]{1,5})?(?:[/?#][^\s<>"']*)?|(?:\d{1,3}\.){3}\d{1,3}\b|(?:[0-9a-f]{1,4}:){7}[0-9a-f]{1,4}\b|(?:[0-9a-f]{1,4}:){1,7}:(?:[0-9a-f]{1,4}(?::[0-9a-f]{1,4}){0,5})?\b|::(?:[0-9a-f]{1,4}(?::[0-9a-f]{1,4}){0,6})?\b|(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}\b))"#;
+
 /// Single regex-based terminal output highlight rule.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HighlightRule {
     pub id: Uuid,
     pub name: String,
+    /// If present, the named `highlight` capture selects the styled span.
     pub pattern: String,
     pub fg: Option<RgbColor>,
     pub bg: Option<RgbColor>,
@@ -105,7 +109,7 @@ impl HighlightRuleSet {
                 HighlightRule {
                     id: Uuid::new_v4(),
                     name: "Network Address / URL".to_string(),
-                    pattern: r#"(?i:\bhttps?://[a-z0-9.-]+(?::[0-9]{1,5})?(?:[/?#][^\s<>"']*)?|\b(?:\d{1,3}\.){3}\d{1,3}\b|\b(?:[0-9a-f]{1,4}:){7}[0-9a-f]{1,4}\b|\b(?:[0-9a-f]{1,4}:){1,7}:(?:[0-9a-f]{1,4}(?::[0-9a-f]{1,4}){0,5})?\b|::(?:[0-9a-f]{1,4}(?::[0-9a-f]{1,4}){0,6})?\b|\b(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}\b)"#.to_string(),
+                    pattern: NETWORK_ADDRESS_PATTERN.to_string(),
                     fg: Some(RgbColor::from_hex(0x007C91)),
                     bg: None,
                     bold: false,

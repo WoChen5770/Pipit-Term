@@ -1783,6 +1783,8 @@ mod tests {
         #[cfg(any(target_os = "macos", target_os = "windows"))]
         sftp_only: Arc<AtomicBool>,
         #[cfg(any(target_os = "macos", target_os = "windows"))]
+        sftp_upload: Arc<Mutex<Option<external_sftp::UploadFixture>>>,
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
         sftp_subsystems: Arc<AtomicUsize>,
         #[cfg(any(target_os = "macos", target_os = "windows"))]
         sftp_directory_closes: Arc<AtomicUsize>,
@@ -1928,6 +1930,17 @@ mod tests {
                 && !self.state.sftp_stalled.load(Ordering::Relaxed)
             {
                 session.channel_failure(channel)?;
+                return Ok(());
+            }
+            if self.state.sftp_upload.lock().is_some() {
+                self.state.sftp_subsystems.fetch_add(1, Ordering::SeqCst);
+                self.forwarded_channels.insert(channel);
+                session.channel_success(channel)?;
+                russh_sftp::server::run(
+                    ssh_channel.into_stream(),
+                    external_sftp::UploadServer::new(self.state.clone()),
+                )
+                .await;
                 return Ok(());
             }
             if self.state.sftp_only.load(Ordering::Relaxed) {
@@ -2275,6 +2288,8 @@ mod tests {
             sftp_readonly: Arc::new(AtomicBool::new(false)),
             #[cfg(any(target_os = "macos", target_os = "windows"))]
             sftp_only: Arc::new(AtomicBool::new(false)),
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            sftp_upload: Arc::new(Mutex::new(None)),
             #[cfg(any(target_os = "macos", target_os = "windows"))]
             sftp_subsystems: Arc::new(AtomicUsize::new(0)),
             #[cfg(any(target_os = "macos", target_os = "windows"))]

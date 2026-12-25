@@ -654,7 +654,11 @@ impl SettingsWindow {
                             .child(
                                 self.searchable_inset_row(
                                     SettingItem::ConfirmBeforeClosingActiveSession,
-                                    "",
+                                    tr(
+                                        lang,
+                                        "Closing a tab ends its terminal or SSH sessions. Turn this off to close tabs without asking again.",
+                                        "关闭标签页会终止其中的终端或 SSH 会话。关闭此开关后将直接关闭，不再二次确认。",
+                                    ),
                                     &palette,
                                     false,
                                     small_switch("gen-confirm-close")

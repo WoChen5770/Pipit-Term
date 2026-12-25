@@ -3,12 +3,12 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::base::Disableable;
 use gpui_kit::component::button::ButtonVariants;
-use pipit_ui_controls::Button;
 use gpui_kit::component::{Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use pipit_core::{ResolvedLanguage, SettingsStore};
-use pipit_updater::{AvailableRelease, PendingUpdate, Updater};
+use pipit_ui_controls::Button;
+use pipit_updater::{AvailableRelease, DownloadProgress, PendingUpdate, UpdateOutcome, Updater};
 use tokio::runtime::Handle;
 
 use crate::design_tokens::SPACE_2;
@@ -23,21 +23,61 @@ const AUTO_INTERVAL: Duration = Duration::from_secs(12 * 60 * 60);
 
 enum State {
     Idle,
+    Restoring,
     Checking,
     Current,
     Available(AvailableRelease),
     Downloading,
     Downloaded(PendingUpdate),
+    Installing,
     Failed(String),
 }
 
-pub(super) struct UpdatePanel {
+pub(crate) enum UpdateNotice {
+    Available(String),
+    Downloading,
+    Ready(String),
+}
+
+impl UpdateNotice {
+    pub(crate) fn label(&self, lang: ResolvedLanguage) -> &'static str {
+        match self {
+            Self::Available(_) => tr(lang, "Update Available", "有新版本"),
+            Self::Downloading => tr(lang, "Downloading…", "下载中…"),
+            Self::Ready(_) => tr(lang, "Update Ready", "更新就绪"),
+        }
+    }
+
+    pub(crate) fn tooltip(&self, lang: ResolvedLanguage) -> String {
+        match self {
+            Self::Available(version) | Self::Ready(version) => format!(
+                "{} v{} · {}",
+                self.label(lang),
+                version,
+                tr(lang, "View Software Updates", "查看软件更新"),
+            ),
+            Self::Downloading => tr(
+                lang,
+                "Downloading update · View Software Updates",
+                "正在下载更新 · 查看软件更新",
+            )
+            .into(),
+        }
+    }
+}
+
+pub(crate) struct UpdatePanel {
     settings: Arc<SettingsStore>,
     runtime: Handle,
     updater: Option<Arc<Updater>>,
     state: State,
     config_error: Option<String>,
     last_check: Option<Instant>,
+    progress: DownloadProgress,
+    failures: u32,
+    last_result: Option<UpdateOutcome>,
+    download_abort: Option<tokio::task::AbortHandle>,
+    generation: u64,
 }
 
 struct UpdatePanelGlobal(Entity<UpdatePanel>);
@@ -55,16 +95,27 @@ fn localize_update_error(raw: &str, lang: ResolvedLanguage) -> String {
         "更新源地址配置无效，请联系维护者或检查构建配置。".into()
     } else if lower.contains("unavailable") || lower.contains("not configured") {
         "当前更新源不可用，请稍后重试或切换镜像源。".into()
-    } else if lower.contains("manifest is invalid") || lower.contains("does not include this platform") {
+    } else if lower.contains("manifest is invalid")
+        || lower.contains("does not include this platform")
+    {
         "更新清单无效，或当前版本未包含此平台的安装包。".into()
     } else if lower.contains("signature") || lower.contains("verify") {
         "更新包签名校验失败，已中止安装。".into()
-    } else if lower.contains("sha-256") || lower.contains("integrity") || lower.contains("size does not match") {
+    } else if lower.contains("sha-256")
+        || lower.contains("integrity")
+        || lower.contains("size does not match")
+    {
         "更新包完整性校验失败，已中止安装。".into()
     } else if lower.contains("release has changed") {
         "远程发布版本已变更，请重新检查更新。".into()
     } else if lower.contains("could not be prepared") {
         "新版本安装包准备失败，请稍后重试。".into()
+    } else if lower.contains("disk space") {
+        "磁盘剩余空间不足，请清理空间后重试。".into()
+    } else if lower.contains("external mcp") {
+        "请先关闭其他 Pipit Term 窗口和外部 MCP 客户端，再重试更新。".into()
+    } else if lower.contains("another update") {
+        "另一个更新操作正在进行，请稍后重试。".into()
     } else if lower.contains("timeout") || lower.contains("timed out") {
         "检查更新超时，请检查网络连接。".into()
     } else if lower.contains("unsupported") || lower.contains("cannot be replaced") {
@@ -88,9 +139,15 @@ impl UpdatePanel {
             state: State::Idle,
             config_error,
             last_check: None,
+            progress: DownloadProgress::default(),
+            failures: 0,
+            last_result: None,
+            download_abort: None,
+            generation: 0,
         });
         cx.set_global(UpdatePanelGlobal(panel.clone()));
         if has_updater {
+            panel.update(cx, |panel, cx| panel.restore(cx));
             let panel = panel.downgrade();
             cx.spawn(async move |cx| {
                 loop {
@@ -101,7 +158,7 @@ impl UpdatePanel {
                         if panel.settings.snapshot().update_auto_check
                             && panel
                                 .last_check
-                                .is_none_or(|last| last.elapsed() >= AUTO_INTERVAL)
+                                .is_none_or(|last| last.elapsed() >= panel.check_interval())
                         {
                             panel.check(cx);
                         }
@@ -120,13 +177,71 @@ impl UpdatePanel {
             .map(|global| global.0.clone())
     }
 
+    pub(crate) fn titlebar_notice(&self) -> Option<UpdateNotice> {
+        if !self.settings.snapshot().update_auto_check {
+            return None;
+        }
+        match &self.state {
+            State::Available(release) => Some(UpdateNotice::Available(release.version.to_string())),
+            State::Downloading => Some(UpdateNotice::Downloading),
+            State::Downloaded(package) => Some(UpdateNotice::Ready(package.version.to_string())),
+            State::Idle
+            | State::Restoring
+            | State::Checking
+            | State::Current
+            | State::Installing
+            | State::Failed(_) => None,
+        }
+    }
+
+    fn check_interval(&self) -> Duration {
+        if self.failures == 0 {
+            AUTO_INTERVAL
+        } else {
+            Duration::from_secs((60 * 2u64.saturating_pow(self.failures.min(6) - 1)).min(3600))
+        }
+    }
+
+    fn restore(&mut self, cx: &mut Context<Self>) {
+        let Some(updater) = self.updater.clone() else {
+            return;
+        };
+        self.state = State::Restoring;
+        let task = self
+            .runtime
+            .spawn_blocking(move || (updater.restore_pending(), updater.last_outcome()));
+        cx.spawn(async move |panel, cx| {
+            let result = task.await;
+            let _ = panel.update(cx, |panel, cx| {
+                match result {
+                    Ok((pending, outcome)) => {
+                        panel.last_result = outcome.ok().flatten();
+                        panel.state = match pending {
+                            Ok(Some(pending)) => State::Downloaded(pending),
+                            Ok(None) => State::Idle,
+                            Err(error) => State::Failed(error.to_string()),
+                        };
+                    }
+                    Err(error) => panel.state = State::Failed(error.to_string()),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
     fn check(&mut self, cx: &mut Context<Self>) {
         let Some(updater) = self.updater.clone() else {
             return;
         };
         if matches!(
             self.state,
-            State::Checking | State::Downloading | State::Downloaded(_)
+            State::Restoring
+                | State::Checking
+                | State::Downloading
+                | State::Downloaded(_)
+                | State::Installing
         ) {
             return;
         }
@@ -145,6 +260,18 @@ impl UpdatePanel {
             };
             let _ = panel.update(cx, |panel, cx| {
                 panel.state = next;
+                if matches!(panel.state, State::Failed(_)) {
+                    panel.failures = panel.failures.saturating_add(1);
+                } else if !matches!(panel.state, State::Available(_))
+                    || !panel.settings.snapshot().update_auto_download
+                {
+                    panel.failures = 0;
+                }
+                if matches!(panel.state, State::Available(_))
+                    && panel.settings.snapshot().update_auto_download
+                {
+                    panel.download(cx);
+                }
                 cx.notify();
             });
         })
@@ -157,10 +284,39 @@ impl UpdatePanel {
             return;
         };
         let release = release.clone();
+        self.generation += 1;
+        let generation = self.generation;
+        self.progress = DownloadProgress::default();
         self.state = State::Downloading;
-        let task = self
-            .runtime
-            .spawn(async move { updater.download(&release).await });
+        let (progress, mut updates) = tokio::sync::watch::channel(DownloadProgress::default());
+        let task = self.runtime.spawn(async move {
+            updater
+                .download_with_progress(&release, Some(progress))
+                .await
+        });
+        self.download_abort = Some(task.abort_handle());
+        cx.spawn(async move |panel, cx| {
+            while updates.changed().await.is_ok() {
+                let progress = *updates.borrow_and_update();
+                if panel
+                    .update(cx, |panel, cx| {
+                        if panel.generation == generation
+                            && matches!(panel.state, State::Downloading)
+                        {
+                            panel.progress = progress;
+                            cx.notify();
+                        }
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+                cx.background_executor()
+                    .timer(Duration::from_millis(100))
+                    .await;
+            }
+        })
+        .detach();
         cx.spawn(async move |panel, cx| {
             let next = match task.await {
                 Ok(Ok(package)) => State::Downloaded(package),
@@ -168,7 +324,17 @@ impl UpdatePanel {
                 Err(error) => State::Failed(error.to_string()),
             };
             let _ = panel.update(cx, |panel, cx| {
+                if panel.generation != generation {
+                    return;
+                }
+                panel.download_abort = None;
                 panel.state = next;
+                if matches!(panel.state, State::Failed(_)) {
+                    panel.failures = panel.failures.saturating_add(1);
+                    panel.last_check = Some(Instant::now());
+                } else {
+                    panel.failures = 0;
+                }
                 cx.notify();
             });
         })
@@ -176,17 +342,45 @@ impl UpdatePanel {
         cx.notify();
     }
 
+    fn confirm_install(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let lang = self.settings.snapshot().language.resolve();
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            tr(lang, "Restart to install the update?", "立即重启并安装更新？"),
+            Some(tr(lang,
+                "Restarting closes all connections and interrupts file transfers and commands. Save all edits before continuing. You can cancel and install automatically on the next launch.",
+                "重启将关闭所有连接，中断文件传输及正在运行的命令。请先保存所有编辑内容。取消后可在下次启动时自动安装。")),
+            &[tr(lang, "Cancel", "取消"), tr(lang, "Restart and Update", "重启更新")], cx,
+        );
+        cx.spawn(async move |panel, cx| {
+            if answer.await.ok() == Some(1) {
+                let _ = panel.update(cx, |panel, cx| panel.install(cx));
+            }
+        })
+        .detach();
+    }
+
     fn install(&mut self, cx: &mut Context<Self>) {
         if !matches!(self.state, State::Downloaded(_)) {
             return;
         }
-        let State::Downloaded(package) = std::mem::replace(&mut self.state, State::Idle) else {
+        let State::Downloaded(package) = std::mem::replace(&mut self.state, State::Installing)
+        else {
             return;
         };
-        match package.install() {
-            Ok(()) => cx.quit(),
-            Err(error) => self.state = State::Failed(error.to_string()),
-        }
+        let task = self.runtime.spawn_blocking(move || package.install());
+        cx.spawn(async move |panel, cx| {
+            let result = task.await;
+            let _ = panel.update(cx, |panel, cx| {
+                match result {
+                    Ok(Ok(())) => cx.quit(),
+                    Ok(Err(error)) => panel.state = State::Failed(error.to_string()),
+                    Err(error) => panel.state = State::Failed(error.to_string()),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
         cx.notify();
     }
 }
@@ -249,19 +443,58 @@ impl Render for UpdatePanel {
         let checking = matches!(self.state, State::Checking);
         let busy = matches!(
             self.state,
-            State::Checking | State::Downloading | State::Downloaded(_)
+            State::Restoring
+                | State::Checking
+                | State::Downloading
+                | State::Downloaded(_)
+                | State::Installing
         );
         let is_failed = matches!(self.state, State::Failed(_));
-        let actions = h_flex().flex_wrap().gap(px(SPACE_2)).items_center().child(
-            Button::new("check-for-updates")
-                .small()
-                .outline()
-                .loading(checking)
-                .disabled(busy)
-                .label(tr(lang, "Check for Updates", "检查更新"))
-                .on_click(cx.listener(|panel, _, _, cx| panel.check(cx))),
-        );
+        let actions = h_flex()
+            .flex_wrap()
+            .gap(px(SPACE_2))
+            .items_center()
+            .child(
+                Button::new("check-for-updates")
+                    .small()
+                    .outline()
+                    .loading(checking)
+                    .disabled(busy)
+                    .label(tr(lang, "Check for Updates", "检查更新"))
+                    .on_click(cx.listener(|panel, _, _, cx| panel.check(cx))),
+            )
+            .when(
+                self.last_result
+                    .as_ref()
+                    .is_some_and(|outcome| !outcome.success),
+                |actions| {
+                    actions.child(
+                        Button::new("update-open-logs")
+                            .small()
+                            .outline()
+                            .label(tr(lang, "Update Logs", "更新日志"))
+                            .on_click(cx.listener(|panel, _, _, cx| {
+                                if let Some(path) = panel
+                                    .updater
+                                    .as_ref()
+                                    .and_then(|updater| updater.cache_directory())
+                                {
+                                    cx.reveal_path(path);
+                                }
+                            })),
+                    )
+                },
+            );
         let (actions, state_chip, status) = match &self.state {
+            State::Restoring | State::Installing => (
+                actions,
+                status_chip(
+                    tr(lang, "Preparing…", "准备中…"),
+                    StatusChip::Accent,
+                    &palette,
+                ),
+                Some(tr(lang, "Verifying the saved update…", "正在校验已保存的更新…").into()),
+            ),
             State::Idle => (
                 actions,
                 status_chip(tr(lang, "Ready", "就绪"), StatusChip::Neutral, &palette),
@@ -304,27 +537,45 @@ impl Render for UpdatePanel {
                 Some(format!("v{}\n{}", release.version, release.notes)),
             ),
             State::Downloading => (
-                actions.child(
-                    Button::new("update-download")
-                        .small()
-                        .primary()
-                        .loading(true)
-                        .disabled(true)
-                        .label(tr(lang, "Downloading…", "下载中…")),
-                ),
+                actions
+                    .child(
+                        Button::new("update-download")
+                            .small()
+                            .primary()
+                            .loading(true)
+                            .disabled(true)
+                            .label(tr(lang, "Downloading…", "下载中…")),
+                    )
+                    .child(
+                        Button::new("update-cancel-download")
+                            .small()
+                            .outline()
+                            .label(tr(lang, "Cancel", "取消"))
+                            .on_click(cx.listener(|panel, _, _, cx| {
+                                if let Some(task) = panel.download_abort.take() {
+                                    task.abort();
+                                }
+                                panel.generation += 1;
+                                panel.state = State::Idle;
+                                cx.notify();
+                            })),
+                    ),
                 status_chip(
                     tr(lang, "Downloading…", "下载中…"),
                     StatusChip::Accent,
                     &palette,
                 ),
-                Some(
-                    tr(
-                        lang,
-                        "Downloading and verifying the signed update. Exact percentage progress is unavailable.",
-                        "正在下载并校验签名更新，当前无法获取精确百分比。",
+                Some(if self.progress.total == 0 {
+                    tr(lang, "Preparing download…", "正在准备下载…").into()
+                } else {
+                    format!(
+                        "{} {:.0}% · {:.1} / {:.1} MiB",
+                        tr(lang, "Downloading and verifying", "下载并校验中"),
+                        self.progress.downloaded as f64 * 100.0 / self.progress.total as f64,
+                        self.progress.downloaded as f64 / 1048576.0,
+                        self.progress.total as f64 / 1048576.0
                     )
-                    .into(),
-                ),
+                }),
             ),
             State::Downloaded(package) => (
                 actions.child(
@@ -332,12 +583,18 @@ impl Render for UpdatePanel {
                         .small()
                         .primary()
                         .label(tr(lang, "Install and Restart", "安装重启"))
-                        .on_click(cx.listener(|panel, _, _, cx| panel.install(cx))),
+                        .on_click(
+                            cx.listener(|panel, _, window, cx| panel.confirm_install(window, cx)),
+                        ),
                 ),
                 status_chip(format!("v{}", package.version), StatusChip::Ok, &palette),
                 Some(format!(
                     "{} v{}",
-                    tr(lang, "Verified update", "已校验更新"),
+                    tr(
+                        lang,
+                        "Verified update · Installs on next launch",
+                        "已校验更新 · 下次启动时自动安装"
+                    ),
                     package.version
                 )),
             ),
@@ -373,6 +630,22 @@ impl Render for UpdatePanel {
                             })),
                     )),
             )
+            .child(inset_group_divider(&palette))
+            .child(div().w_full().min_w_0().px(palette.style.inset_row_px()).py(palette.style.inset_row_py())
+                .child(setting_row(
+                    tr(lang, "Download Automatically", "自动下载更新"),
+                    tr(lang, "Verified updates install on the next launch. The app never restarts automatically.", "校验通过后将在下次启动时安装，不会自动重启应用。"),
+                    &palette, is_narrow,
+                    small_switch("auto-download-update").checked(settings.update_auto_download)
+                        .on_click(cx.listener(|panel, enabled: &bool, _, cx| {
+                            if let Err(error) = panel.settings.update(|settings| settings.update_auto_download = *enabled) {
+                                panel.state = State::Failed(error.to_string());
+                            } else if *enabled && matches!(panel.state, State::Available(_)) {
+                                panel.download(cx);
+                            }
+                            cx.notify();
+                        })),
+                )))
             .when(can_mirror, |card| {
                 card.child(inset_group_divider(&palette)).child(
                     div()
@@ -467,6 +740,150 @@ impl Render for UpdatePanel {
                         )
                     }),
             );
-        section.child(card)
+        section
+            .child(card)
+            .when_some(self.last_result.as_ref(), |section, outcome| {
+                section.child(
+                    div()
+                        .text_size(palette.font_caption())
+                        .text_color(palette.text_muted)
+                        .child(format!(
+                            "{} v{} · {}",
+                            tr(lang, "Last Update", "上次更新"),
+                            outcome.version,
+                            if outcome.success {
+                                tr(lang, "Succeeded", "成功").to_owned()
+                            } else {
+                                localize_update_error(&outcome.message, lang)
+                            }
+                        )),
+                )
+            })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use gpui_kit::test::TestWindowExt;
+    use gpui_kit::{AppContext, Bounds, TestAppContext, WindowBounds, px, size};
+    use parking_lot::RwLock;
+    use pipit_core::{SessionRegistry, SettingsStore};
+    use pipit_updater::DownloadProgress;
+    use pipit_vault::VaultService;
+
+    use super::{State, UpdatePanel, UpdatePanelGlobal};
+    use crate::settings_window::SettingsSection;
+    use crate::shell::{ActiveWorkspaceView, AppShell};
+    use crate::themes::ThemeRegistry;
+
+    #[gpui_kit::test]
+    fn titlebar_update_notice_follows_state_and_opens_update_settings(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let directory = tempfile::tempdir().unwrap();
+        let settings = Arc::new(SettingsStore::open(directory.path().join("settings.json")));
+        settings
+            .update(|settings| settings.update_auto_check = true)
+            .unwrap();
+        let vault = Arc::new(VaultService::open(&directory.path().join("vault.db")).unwrap());
+        vault.initialize("test password").unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let panel = cx.new(|_| UpdatePanel {
+            settings: settings.clone(),
+            runtime: runtime.handle().clone(),
+            updater: None,
+            state: State::Idle,
+            config_error: None,
+            last_check: None,
+            progress: DownloadProgress::default(),
+            failures: 0,
+            last_result: None,
+            download_abort: None,
+            generation: 0,
+        });
+        cx.update(|cx| cx.set_global(UpdatePanelGlobal(panel.clone())));
+        let (handle, shell) = cx.update(|cx| {
+            let mut options = gpui_kit::component::TitleBar::window_options();
+            options.window_bounds = Some(WindowBounds::Windowed(Bounds::centered(
+                None,
+                size(px(1000.0), px(720.0)),
+                cx,
+            )));
+            gpui_kit::open_window(options, cx, |window, cx| {
+                cx.new(|cx| {
+                    AppShell::new(
+                        Arc::new(SessionRegistry::new()),
+                        vault.clone(),
+                        settings.clone(),
+                        Arc::new(RwLock::new(ThemeRegistry::new())),
+                        runtime.handle().clone(),
+                        window,
+                        cx,
+                    )
+                })
+            })
+            .unwrap()
+        });
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find("titlebar-software-update").is_none());
+        })
+        .unwrap();
+
+        panel.update(cx, |panel, cx| {
+            panel.state = State::Downloading;
+            cx.notify();
+        });
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            let assistant = window.find("titlebar-ai-assistant");
+            let notice = window.find("titlebar-software-update");
+            assert!(notice.visible());
+            assert!(notice.bounds().left() >= assistant.bounds().right());
+            assert!(notice.bounds().right() <= window.viewport_size().width);
+            window.click("titlebar-software-update", cx);
+            window.render_frame(cx);
+            let shell = shell.read(cx);
+            assert_eq!(shell.active_view, ActiveWorkspaceView::Settings);
+            assert_eq!(
+                shell.settings_tab.as_ref().unwrap().read(cx).active_section,
+                SettingsSection::About,
+            );
+        })
+        .unwrap();
+
+        settings
+            .update(|settings| settings.update_auto_check = false)
+            .unwrap();
+        cx.run_until_parked();
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find("titlebar-software-update").is_none());
+        })
+        .unwrap();
+
+        settings
+            .update(|settings| settings.update_auto_check = true)
+            .unwrap();
+        cx.run_until_parked();
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.find("titlebar-software-update").visible());
+        })
+        .unwrap();
+        panel.update(cx, |panel, cx| {
+            panel.state = State::Failed("offline".into());
+            cx.notify();
+        });
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find("titlebar-software-update").is_none());
+            window.remove_window();
+        })
+        .unwrap();
     }
 }

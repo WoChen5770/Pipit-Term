@@ -35,7 +35,7 @@ WizardStyle=modern
 WizardImageFile=wizard-sidebar.bmp
 WizardSmallImageFile=wizard-small.bmp
 CloseApplications=yes
-CloseApplicationsFilter={#AppExeName},pipit-tty.exe
+CloseApplicationsFilter={#AppExeName},pipit-tty.exe,{#McpExeName}
 OutputDir={#RepoRoot}dist
 OutputBaseFilename=Pipit-Term-{#AppVersion}-windows-x86_64-setup
 Compression=lzma2
@@ -88,6 +88,17 @@ Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExeName}"; Tasks: deskto
 Filename: "{app}\{#AppExeName}"; Description: "{cm:LaunchProgram,{#AppName}}"; Flags: nowait postinstall skipifsilent
 
 [Code]
+procedure CurStepChanged(CurStep: TSetupStep);
+var
+  Scope: String;
+begin
+  if CurStep = ssPostInstall then
+  begin
+    if IsAdminInstallMode then Scope := 'machine' else Scope := 'user';
+    SaveStringToFile(ExpandConstant('{app}\.pipit-install-scope'), Scope, False);
+  end;
+end;
+
 function PipitIsRunning: Boolean;
 var
   Locator, Services, Processes: Variant;

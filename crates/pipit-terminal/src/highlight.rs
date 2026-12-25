@@ -148,7 +148,7 @@ impl HighlightMatcher {
             let rule = &self.rules[idx];
             let re = &self.compiled[idx];
             let mut cached_fg: Option<(RgbColor, RgbColor, RgbColor)> = None;
-            for m in re.find_iter(row_text.as_str()) {
+            let mut apply_match = |m: regex::Match<'_>| {
                 if m.start() < byte_to_col.len() && m.end() > m.start() {
                     let start_col = byte_to_col[m.start()];
                     let mut end_col = byte_to_col[(m.end() - 1).min(byte_to_col.len() - 1)];
@@ -191,6 +191,17 @@ impl HighlightMatcher {
                             cell.flags.underline = true;
                         }
                     }
+                }
+            };
+            if re.capture_names().any(|name| name == Some("highlight")) {
+                for captures in re.captures_iter(row_text.as_str()) {
+                    if let Some(span) = captures.name("highlight") {
+                        apply_match(span);
+                    }
+                }
+            } else {
+                for span in re.find_iter(row_text.as_str()) {
+                    apply_match(span);
                 }
             }
         }
@@ -337,6 +348,58 @@ mod tests {
             0,
             rule_by_name(&preset, "HTTP Error Status")
         ));
+    }
+
+    #[test]
+    fn network_rule_ignores_file_paths_without_highlighting_suffixes() {
+        let preset = HighlightRuleSet::default_logs_and_ops();
+        let rule = rule_by_name(&preset, "Network Address / URL");
+        for input in [
+            "cp /home/yx_dev/20261224/new/order-center.jar",
+            "cp ./new/order-center.jar ../backup/order-center.jar",
+            "cat /etc/service.d/app.example.com.conf",
+            r"copy C:\apps\order-center.jar D:\backup\order-center.jar",
+            r"copy \\server\share\order-center.jar .",
+            "cat /tmp/10.0.1.5/config.json",
+        ] {
+            let (before, after) = render_with_rules(input, vec![rule.clone()]);
+            assert_eq!(before, after, "file path should not be highlighted: {input}");
+        }
+    }
+
+    #[test]
+    fn network_rule_styles_addresses_but_not_their_context() {
+        let preset = HighlightRuleSet::default_logs_and_ops();
+        let rule = rule_by_name(&preset, "Network Address / URL");
+        let input = "(db-1.example.com) 10.0.1.5 ::1 https://api.example.com/order-center.jar";
+        for address in [
+            "db-1.example.com",
+            "10.0.1.5",
+            "::1",
+            "https://api.example.com/order-center.jar",
+        ] {
+            assert_rule_highlights(input, address, 0, rule);
+        }
+        let (before, after) = render_with_rules(input, vec![rule.clone()]);
+        for (index, character) in input.char_indices() {
+            if character.is_whitespace() || character == '(' || character == ')' {
+                assert_eq!(
+                    before[index], after[index],
+                    "context at {index} must stay unchanged"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn named_highlight_capture_selects_only_the_requested_span() {
+        let mut rule = HighlightRuleSet::default_logs_and_ops().rules.remove(0);
+        rule.pattern = r"prefix=(?P<highlight>ERROR)|ignored".into();
+        let input = "prefix=ERROR ignored";
+        let (before, after) = render_with_rules(input, vec![rule.clone()]);
+        assert_eq!(before[..7], after[..7]);
+        assert_rule_highlights(input, "ERROR", 0, &rule);
+        assert_eq!(before[12..], after[12..]);
     }
 
     #[test]

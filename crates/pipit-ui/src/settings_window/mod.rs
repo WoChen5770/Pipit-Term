@@ -9,6 +9,8 @@ mod typography;
 mod updates;
 pub(crate) mod external_plugins;
 
+pub(crate) use updates::{UpdateNotice, UpdatePanel};
+
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;

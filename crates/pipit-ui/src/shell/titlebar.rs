@@ -13,6 +13,7 @@ use crate::icon_assets::app_logo_image;
 #[cfg(target_os = "macos")]
 use crate::mac_window_controls::{self, WindowChromeState};
 use crate::motion;
+use crate::settings_window::{SettingsSection, UpdateNotice, UpdatePanel};
 use crate::ui_theme::UiSemanticPalette;
 
 use super::AppShell;
@@ -141,6 +142,7 @@ impl AppShell {
         let assistant_active = self.is_right_tool_selected(RightRailTool::Assistant);
         let assistant_busy = self.ai_panel.is_busy();
         let assistant_available = !self.workspace_ui_locked();
+        let update_notice = UpdatePanel::get(cx).and_then(|panel| panel.read(cx).titlebar_notice());
         #[cfg(target_os = "macos")]
         let chrome_state = WindowChromeState::current(window, p.is_dark);
         #[cfg(target_os = "macos")]
@@ -325,6 +327,29 @@ impl AppShell {
                                             .test_support(),
                                     )
                                 }),
+                        )
+                    })
+                    .when_some(update_notice, |row, notice| {
+                        let ready = matches!(notice, UpdateNotice::Ready(_));
+                        let color = if ready { p.success_fg } else { p.accent };
+                        row.child(
+                            chrome_button("titlebar-software-update", p)
+                                .occlude()
+                                .icon(if ready {
+                                    LucideIcon::Check
+                                } else {
+                                    LucideIcon::Download
+                                })
+                                .text_color(color)
+                                .bg(if ready { p.success_bg } else { p.accent_soft })
+                                .when(!narrow, |button| {
+                                    button.w_auto().px(px(8.0)).label(notice.label(lang))
+                                })
+                                .accessibility_label(notice.tooltip(lang))
+                                .tooltip(notice.tooltip(lang))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.open_settings_tab(SettingsSection::About, window, cx);
+                                })),
                         )
                     }),
             )

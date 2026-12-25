@@ -42,7 +42,7 @@ settings! {
     Language => General, "Language", "界面语言", "locale 中文 english",
     SidebarMode => General, "Sidebar Mode", "侧边栏模式", "图标导轨 仅图标 隐藏 icon rail hidden expanded",
     ShowTerminalStatusStrip => General, "Show Terminal Status Bar", "显示终端底部状态栏", "status strip 状态细条 status bar",
-    ConfirmBeforeClosingActiveSession => General, "Confirm Before Closing Active Session", "关闭活跃会话前确认", "close tab prompt",
+    ConfirmBeforeClosingActiveSession => General, "Confirm Before Closing Active Tabs", "关闭运行中的标签页时确认", "close tab confirmation prompt don't ask again 二次确认 不再提示 关闭标签",
     MinimizeToTrayOnClose => General, "Minimize to System Tray on Close", "关闭窗口时最小化到系统托盘", "windows close window background minimize tray 托盘 最小化 后台 关闭窗口",
     DefaultLocalShell => General, "Default Local Shell", "默认本地 Shell", "local terminal 本地终端 zsh bash fish pwsh",
 

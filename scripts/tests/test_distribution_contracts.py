@@ -84,10 +84,11 @@ class DistributionContracts(unittest.TestCase):
         for name in names:
             self.assertFalse(name.endswith((".pipit-plugin", ".exe")) and name.startswith("pipit-") and name not in {"pipit-term.exe", "pipit-mcp.exe"})
 
-        windows_launch = UPDATER_INSTALL.split("#[cfg(windows)]", 1)[1].split("#[cfg(", 1)[0]
-        self.assertIn('directory.path().join("Pipit-Term-Setup.exe")', windows_launch)
+        windows_launch = UPDATER_INSTALL.split("fn platform_install(", 1)[1].split("#[cfg(", 1)[0]
+        self.assertIn('directory.join("Pipit-Term-Setup.exe")', windows_launch)
         self.assertIn("Command::new(installer)", windows_launch)
-        self.assertIn('.arg("/NORESTART")', windows_launch)
+        self.assertIn('"/NORESTART"', windows_launch)
+        self.assertIn('"/NOCLOSEAPPLICATIONS"', windows_launch)
         self.assertNotRegex(windows_launch, r"remove_dir_all|Remove-Item|LOCALAPPDATA|plugins")
 
     def test_main_build_and_portable_selection_do_not_build_or_copy_plugins(self):

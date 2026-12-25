@@ -8,7 +8,9 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast;
 
 use crate::error::{CoreError, CoreResult};
-use crate::wave4_types::{HighlightRule, HighlightRuleSet};
+use crate::wave4_types::{
+    HighlightRule, HighlightRuleSet, LEGACY_NETWORK_ADDRESS_PATTERN, NETWORK_ADDRESS_PATTERN,
+};
 
 /// Current JSON schema version for `settings.json`.
 pub const SETTINGS_SCHEMA_VERSION: u32 = 1;
@@ -483,14 +485,14 @@ impl Default for WebDavSyncMetadata {
 }
 
 /// Global terminal keyword highlighting configuration.
-const CURRENT_HIGHLIGHT_RULES_VERSION: u32 = 5;
+const CURRENT_HIGHLIGHT_RULES_VERSION: u32 = 6;
 
 fn legacy_highlight_rules_version() -> u32 {
     0
 }
 
 fn previous_highlight_rules_v2() -> Vec<HighlightRule> {
-    let mut rules = HighlightRuleSet::default_logs_and_ops().rules;
+    let mut rules = previous_highlight_rules_v5();
     let colors = [
         RgbColor::from_hex(0xB56D77),
         RgbColor::from_hex(0xD1B47D),
@@ -508,7 +510,7 @@ fn previous_highlight_rules_v2() -> Vec<HighlightRule> {
 }
 
 fn previous_highlight_rules_v3() -> Vec<HighlightRule> {
-    let mut rules = HighlightRuleSet::default_logs_and_ops().rules;
+    let mut rules = previous_highlight_rules_v5();
     let colors = [
         RgbColor::from_hex(0xC00057),
         RgbColor::from_hex(0xD97706),
@@ -526,8 +528,14 @@ fn previous_highlight_rules_v3() -> Vec<HighlightRule> {
 }
 
 fn previous_highlight_rules_v4() -> Vec<HighlightRule> {
-    let mut rules = HighlightRuleSet::default_logs_and_ops().rules;
+    let mut rules = previous_highlight_rules_v5();
     rules[3].fg = Some(RgbColor::from_hex(0xB400A8));
+    rules
+}
+
+fn previous_highlight_rules_v5() -> Vec<HighlightRule> {
+    let mut rules = HighlightRuleSet::default_logs_and_ops().rules;
+    rules[7].pattern = LEGACY_NETWORK_ADDRESS_PATTERN.to_string();
     rules
 }
 
@@ -850,6 +858,7 @@ pub struct AppSettings {
     #[serde(default)]
     pub cloud_sync_scope: crate::cloud::CloudSyncScope,
     pub update_auto_check: bool,
+    pub update_auto_download: bool,
     pub update_prefer_mirror: bool,
     #[serde(default)]
     pub plugin_github_mirror: Option<String>,
@@ -927,7 +936,8 @@ impl Default for AppSettings {
             cloud_destination: None,
             cloud_auto_sync: crate::cloud::CloudAutoSyncSettings::default(),
             cloud_sync_scope: crate::cloud::CloudSyncScope::default(),
-            update_auto_check: false,
+            update_auto_check: true,
+            update_auto_download: true,
             update_prefer_mirror: false,
             plugin_github_mirror: None,
             palette: TerminalPalette::default(),
@@ -1067,6 +1077,11 @@ fn sanitize_settings(settings: &mut AppSettings) -> bool {
         };
         if should_replace_rules {
             settings.highlighting.rules = HighlightRuleSet::default_logs_and_ops().rules;
+        }
+        for rule in &mut settings.highlighting.rules {
+            if rule.pattern == LEGACY_NETWORK_ADDRESS_PATTERN {
+                rule.pattern = NETWORK_ADDRESS_PATTERN.to_string();
+            }
         }
         settings.highlighting.rules_version = CURRENT_HIGHLIGHT_RULES_VERSION;
     }
@@ -1343,6 +1358,17 @@ mod tests {
 
     use super::*;
     use tempfile::tempdir;
+
+    #[test]
+    fn update_preferences_default_to_automatic_and_preserve_explicit_choices() {
+        let migrated: AppSettings = serde_json::from_str("{}").unwrap();
+        assert!(migrated.update_auto_check && migrated.update_auto_download);
+        let opted_out: AppSettings = serde_json::from_str(
+            r#"{"update_auto_check":false,"update_auto_download":false}"#,
+        )
+        .unwrap();
+        assert!(!opted_out.update_auto_check && !opted_out.update_auto_download);
+    }
 
     #[test]
     fn close_to_tray_preference_migrates_persists_and_resets() {
@@ -1799,6 +1825,7 @@ mod tests {
         .unwrap();
 
         let custom_store = SettingsStore::open(&custom_path);
+        custom_rules[7].pattern = NETWORK_ADDRESS_PATTERN.to_string();
         assert_eq!(
             custom_store.snapshot().highlighting.rules_version,
             CURRENT_HIGHLIGHT_RULES_VERSION
@@ -1856,6 +1883,7 @@ mod tests {
         .unwrap();
 
         let custom_store = SettingsStore::open(&custom_path);
+        custom_rules[7].pattern = NETWORK_ADDRESS_PATTERN.to_string();
         assert_eq!(
             custom_store.snapshot().highlighting.rules_version,
             CURRENT_HIGHLIGHT_RULES_VERSION
@@ -1902,6 +1930,9 @@ mod tests {
             settings.highlighting.rules = custom_rules.clone();
             std::fs::write(&path, serde_json::to_vec_pretty(&settings).unwrap()).unwrap();
             let customized = SettingsStore::open(&path);
+            if let Some(rule) = custom_rules.get_mut(7) {
+                rule.pattern = NETWORK_ADDRESS_PATTERN.to_string();
+            }
             assert_eq!(customized.snapshot().highlighting.rules, custom_rules);
             assert_eq!(
                 customized.snapshot().highlighting.rules_version,
@@ -1909,6 +1940,31 @@ mod tests {
             );
             assert_eq!(SettingsStore::open(&path).snapshot().highlighting.rules, custom_rules);
         }
+    }
+
+    #[test]
+    fn network_path_boundary_migrates_existing_patterns_and_preserves_customizations() {
+        let directory = tempdir().unwrap();
+        let path = directory.path().join("settings-v5.json");
+        let mut settings = AppSettings::default();
+        settings.highlighting.rules_version = 5;
+        settings.highlighting.enabled = false;
+        settings.highlighting.rules = previous_highlight_rules_v5();
+        settings.highlighting.rules[7].fg = Some(RgbColor::from_hex(0x123456));
+        settings.highlighting.rules[7].name = "My addresses".into();
+        settings.highlighting.rules[7].enabled = false;
+        let mut custom_rule = settings.highlighting.rules[7].clone();
+        custom_rule.id = uuid::Uuid::new_v4();
+        custom_rule.pattern = "CUSTOM_ADDRESS".into();
+        settings.highlighting.rules.insert(0, custom_rule);
+        std::fs::write(&path, serde_json::to_vec_pretty(&settings).unwrap()).unwrap();
+
+        let migrated = SettingsStore::open(&path).snapshot();
+        let mut expected = settings.highlighting;
+        expected.rules_version = CURRENT_HIGHLIGHT_RULES_VERSION;
+        expected.rules[8].pattern = NETWORK_ADDRESS_PATTERN.to_string();
+        assert_eq!(migrated.highlighting, expected);
+        assert_eq!(SettingsStore::open(&path).snapshot().highlighting, expected);
     }
 
     #[test]

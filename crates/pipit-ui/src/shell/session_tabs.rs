@@ -15,7 +15,7 @@ use pipit_core::{
 use crate::actions::shortcut_label;
 use crate::i18n::tr;
 use crate::motion;
-use crate::ui_kit::{kbd_cap, small_input};
+use crate::ui_kit::small_input;
 use crate::ui_theme::UiSemanticPalette;
 
 use super::{
@@ -648,14 +648,19 @@ impl AppShell {
                                 .flex_shrink_0()
                                 .size(px(24.0))
                                 .child(
-                                    kbd_cap(label, false, &p)
+                                    div()
                                         .id(SharedString::from(format!(
                                             "top-tab-shortcut-{sid}"
                                         )))
-                                        .w_full()
+                                        .flex()
+                                        .size_full()
+                                        .items_center()
                                         .justify_center()
-                                        .px(px(3.0))
-                                        .group_hover(hover_group.clone(), |style| style.invisible()),
+                                        .text_size(p.font_micro())
+                                        .text_color(p.text_muted)
+                                        .child(label)
+                                        .opacity(1.0)
+                                        .group_hover(hover_group.clone(), |style| style.opacity(0.0)),
                                 )
                                 .child(
                                     div()
@@ -664,14 +669,14 @@ impl AppShell {
                                         .flex()
                                         .items_center()
                                         .justify_center()
-                                        .opacity(if active { 0.65 } else { 0.0 })
-                                        .invisible()
-                                        .group_hover(hover_group.clone(), |style| style.visible())
+                                        .opacity(0.0)
+                                        .group_hover(hover_group.clone(), |style| style.opacity(1.0))
                                         .child(
                                             Button::new(SharedString::from(format!(
                                                 "top-tab-close-{sid}"
                                             )))
                                             .ghost()
+                                            .preserve_layout()
                                             .xsmall()
                                             .size_full()
                                             .p_0()
@@ -696,6 +701,7 @@ impl AppShell {
                                 .child(
                                     Button::new(SharedString::from(format!("top-tab-close-{sid}")))
                                         .ghost()
+                                        .preserve_layout()
                                         .xsmall()
                                         .size(px(24.0))
                                         .p_0()
@@ -845,6 +851,7 @@ impl AppShell {
                     .child(
                         Button::new("top-tab-close-settings")
                             .ghost()
+                            .preserve_layout()
                             .xsmall()
                             .size(px(24.0))
                             .p_0()
@@ -1192,7 +1199,7 @@ mod tests {
     use super::settings_tab_open_position;
     use super::{TopTabId, format_session_tab_title, reorder_top_tabs, session_host_address};
     use crate::shell::home_page::contrast_safe_icon_color;
-    use crate::shell::{ActiveWorkspaceView, AppShell};
+    use crate::shell::{ActiveModal, ActiveWorkspaceView, AppShell};
     use crate::themes::{ThemeRegistry, contrast_ratio};
 
     #[test]
@@ -1388,6 +1395,115 @@ mod tests {
     }
 
     struct OfflineTransport;
+
+    #[gpui_kit::test]
+    fn session_close_confirmation_shortcut_persists_and_skips_future_prompts(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(gpui_kit::init);
+        let directory = tempfile::tempdir().unwrap();
+        let settings_path = directory.path().join("settings.json");
+        let settings = Arc::new(SettingsStore::open(settings_path.clone()));
+        settings
+            .update(|settings| {
+                settings.reduce_motion = true;
+                settings.confirm_close_active_session = true;
+            })
+            .unwrap();
+        let vault = Arc::new(VaultService::open(&directory.path().join("vault.db")).unwrap());
+        vault.initialize("test password").unwrap();
+        let registry = Arc::new(SessionRegistry::new());
+        let ids: Vec<_> = (0..3)
+            .map(|index| {
+                let mut metadata = SessionMetadata::new_terminal(
+                    SessionId::new(),
+                    format!("Session {index}"),
+                    "Local PTY",
+                );
+                metadata.state = SessionState::Running;
+                registry
+                    .register_terminal(metadata.clone(), Arc::new(OfflineTransport), None)
+                    .unwrap();
+                metadata.id
+            })
+            .collect();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let (handle, shell) = cx.update(|cx| {
+            let bounds = Bounds::centered(None, size(px(1000.0), px(720.0)), cx);
+            gpui_kit::open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(bounds)),
+                    ..Default::default()
+                },
+                cx,
+                |window, cx| {
+                    cx.new(|cx| {
+                        AppShell::new(
+                            registry.clone(),
+                            vault.clone(),
+                            settings.clone(),
+                            Arc::new(RwLock::new(ThemeRegistry::new())),
+                            runtime.handle().clone(),
+                            window,
+                            cx,
+                        )
+                    })
+                },
+            )
+            .unwrap()
+        });
+        cx.update_window(handle, |_, window, cx| {
+            shell.update(cx, |shell, cx| shell.close_session_tab(ids[0], window, cx));
+            window.render_frame(cx);
+            assert!(window.find("confirm-prompt-close-without-asking").visible());
+            window.click("confirm-prompt-cancel", cx);
+            assert!(settings.snapshot().confirm_close_active_session);
+            assert!(registry.get(ids[0]).is_some());
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(handle, |_, window, cx| {
+            shell.update(cx, |shell, cx| shell.close_session_tab(ids[0], window, cx));
+            window.render_frame(cx);
+            window.click("confirm-prompt-close-without-asking", cx);
+            assert!(!settings.snapshot().confirm_close_active_session);
+            assert!(!shell.read(cx).settings.confirm_close_active_session);
+            assert!(
+                !SettingsStore::open(settings_path.clone())
+                    .snapshot()
+                    .confirm_close_active_session
+            );
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert!(registry.get(ids[0]).is_none());
+        cx.update_window(handle, |_, window, cx| {
+            shell.update(cx, |shell, cx| shell.close_session_tab(ids[1], window, cx));
+            assert!(shell.read(cx).active_modal.is_none());
+            assert!(registry.get(ids[1]).is_none());
+        })
+        .unwrap();
+        settings
+            .update(|settings| settings.confirm_close_active_session = true)
+            .unwrap();
+        cx.run_until_parked();
+        cx.update_window(handle, |_, window, cx| {
+            shell.update(cx, |shell, cx| shell.close_session_tab(ids[2], window, cx));
+            window.render_frame(cx);
+            assert!(matches!(
+                shell.read(cx).active_modal,
+                Some(ActiveModal::ConfirmPrompt { .. })
+            ));
+            window.press("escape", cx);
+            assert!(settings.snapshot().confirm_close_active_session);
+            assert!(registry.get(ids[2]).is_some());
+            window.remove_window();
+        })
+        .unwrap();
+    }
 
     impl TerminalTransport for OfflineTransport {
         fn write(&self, _: &[u8]) -> CoreResult<()> {
@@ -1999,6 +2115,9 @@ mod tests {
             );
             let tab = window.find(SharedString::from(format!("top-tab-{sid}"))).bounds();
             let close = window.find(SharedString::from(format!("top-tab-close-{sid}"))).bounds();
+            assert_eq!(close.size, size(px(24.0), px(24.0)));
+            assert!(title.right() <= close.left());
+            assert!(close.top() >= tab.top() && close.bottom() <= tab.bottom());
             assert!(
                 tab.right() - close.right() <= px(10.0),
                 "trailing blank space must stay within tab padding"

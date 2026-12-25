@@ -147,7 +147,7 @@ pub const ALL_TOOLS: &[ToolSpec] = &[
         destructive_hint: false,
         idempotent_hint: true,
         open_world_hint: false,
-        description: "List authorized live terminal and desktop sessions with ids, titles, protocols, host ids, active flag, and supported capabilities.",
+        description: "List authorized live terminal, desktop, and file sessions with ids, titles, protocols, host ids, active flag, and supported capabilities. File sessions reuse their existing SFTP channel and do not support terminal commands.",
     },
     ToolSpec {
         name: "list_hosts",
@@ -501,7 +501,7 @@ fn tool_schema(name: &str) -> Value {
         "list_sessions" => json!({
             "type": "object",
             "properties": {
-                "kind": { "type": "string", "enum": ["terminal", "desktop"] },
+                "kind": { "type": "string", "enum": ["terminal", "desktop", "files"] },
                 "session_id": uuid_str
             },
             "additionalProperties": false

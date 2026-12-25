@@ -2099,7 +2099,6 @@ impl AppShell {
         let has_host_scope = host_scope.is_some();
         let clear_scope = host_scope;
         let active_count = jobs.iter().filter(|job| job.state.is_active()).count();
-        let completed_count = jobs.iter().filter(|job| job.state.is_complete()).count();
         let attention_count = jobs
             .iter()
             .filter(|job| {
@@ -2112,7 +2111,7 @@ impl AppShell {
                 )
             })
             .count();
-        let has_completed = completed_count > 0;
+        let has_completed = jobs.iter().any(|job| job.state.can_clear());
         let history_error = self.transfer_manager.history_error();
         let bytes_per_second: u64 = jobs
             .iter()
@@ -2399,9 +2398,9 @@ impl AppShell {
                     && !job.operation.is_stream()
                     && !job.operation.is_file_operation();
                 let can_cancel_saved = !is_active
-                    && can_resume
                     && !job.state.is_complete()
-                    && !job.operation.is_stream();
+                    && (can_resume && !job.operation.is_stream()
+                        || matches!(job.state, TransferState::Failed(_)));
                 let cancel_target = job.target.clone();
                 let retry_target = job.target.clone();
                 let overwrite_target = job.target.clone();

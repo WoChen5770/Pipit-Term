@@ -476,6 +476,32 @@ impl AppShell {
         }
     }
 
+    fn close_without_future_confirmation(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !matches!(
+            self.active_modal.as_ref(),
+            Some(ActiveModal::ConfirmPrompt { action, .. })
+                if action.allow_disable_close_confirmation
+        ) {
+            return;
+        }
+        match self.settings_store.update(|settings| {
+            settings.confirm_close_active_session = false;
+        }) {
+            Ok(_) => {
+                self.settings.confirm_close_active_session = false;
+                self.resolve_confirmation(true, window, cx);
+            }
+            Err(error) => {
+                self.toast_message = Some(error.to_string());
+                cx.notify();
+            }
+        }
+    }
+
     pub(super) fn replace_pending_connection_modal(
         &mut self,
         resume_editor: Option<Box<host_editor::HostEditor>>,
@@ -2005,6 +2031,21 @@ impl AppShell {
                             .flex_shrink_0()
                             .items_center()
                             .gap(px(SPACE_2))
+                            .when(action.allow_disable_close_confirmation, |buttons| {
+                                buttons.child(
+                                    Button::new("confirm-prompt-close-without-asking")
+                                        .outline()
+                                        .small()
+                                        .label(tr(
+                                            lang,
+                                            "Close and Don't Ask Again",
+                                            "关闭并不再提示",
+                                        ))
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.close_without_future_confirmation(window, cx);
+                                        })),
+                                )
+                            })
                             .child(
                                 Button::new("confirm-prompt-cancel")
                                     .ghost()
@@ -4181,7 +4222,8 @@ mod context_menu_tests {
         };
 
         let answer = request(&mut visual);
-        visual.update(|_, cx| {
+        visual.update(|window, cx| {
+            assert!(window.try_find("confirm-prompt-close-without-asking").is_none());
             assert!(matches!(
                 shell.read(cx).active_modal,
                 Some(ActiveModal::ConfirmPrompt { .. })

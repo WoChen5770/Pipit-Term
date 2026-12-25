@@ -1068,6 +1068,9 @@ impl AppShell {
         });
 
         let mut subscriptions = Vec::new();
+        if let Some(updates) = crate::settings_window::UpdatePanel::get(cx) {
+            subscriptions.push(cx.observe(&updates, |_, _, cx| cx.notify()));
+        }
         #[cfg(target_os = "macos")]
         {
             crate::mac_window_controls::install(window);
@@ -4089,7 +4092,8 @@ impl AppShell {
                     tr(lang, "Close", "关闭"),
                     ConfirmTone::Danger,
                 )
-                .message(detail),
+                .message(detail)
+                .allow_disable_close_confirmation(),
                 cx,
             );
             cx.spawn_in(window, async move |this, cx| {
@@ -4158,7 +4162,8 @@ impl AppShell {
                         tr(lang, "Close", "关闭"),
                         ConfirmTone::Danger,
                     )
-                    .message(detail),
+                    .message(detail)
+                    .allow_disable_close_confirmation(),
                     cx,
                 );
                 cx.spawn_in(window, async move |this, cx| {
@@ -4319,7 +4324,8 @@ impl AppShell {
                         tr(lang, "Close", "关闭"),
                         ConfirmTone::Danger,
                     )
-                    .message(detail),
+                    .message(detail)
+                    .allow_disable_close_confirmation(),
                     cx,
                 );
                 cx.spawn_in(window, async move |this, cx| {

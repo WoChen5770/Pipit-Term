@@ -873,7 +873,7 @@ mod tests {
                             local: directory.path().join("a.jar"),
                             remote: "/data/a.jar".into(),
                         },
-                        "state": TransferState::Completed { destination: String::new(), warning: None },
+                        "state": TransferState::Failed("network reset".into()),
                         "bytes_done": 1, "bytes_total": 1, "generation": 1,
                     },
                     {
@@ -926,6 +926,23 @@ mod tests {
             let remaining = shell.read(cx).transfer_manager.list();
             assert_eq!(remaining.len(), 1);
             assert_eq!(remaining[0].id, job_a);
+
+            shell.update(cx, |shell, cx| {
+                shell.select_session_tab(session_a, window, cx);
+            });
+            window.render_frame(cx);
+            let cancel_id: SharedString = format!("transfer-cancel-saved-{job_a}").into();
+            assert!(window.find(cancel_id.clone()).visible());
+            window.click(cancel_id, cx);
+            window.render_frame(cx);
+            assert_eq!(
+                shell.read(cx).transfer_manager.list()[0].state,
+                TransferState::Cancelled
+            );
+            window.click("transfer-clear-completed", cx);
+            window.render_frame(cx);
+            assert!(shell.read(cx).transfer_manager.list().is_empty());
+            assert!(window.try_find(SharedString::from(format!("transfer-copy-path-{job_a}"))).is_none());
 
             // On HostsHome (no active host tab), the Transfers rail button and drawer are hidden.
             shell.update(cx, |shell, cx| {

@@ -2391,10 +2391,6 @@ impl AppShell {
             .filter(|job| target_matches_host_scope(&job.target, filter_scope.as_ref()))
             .collect();
         let active_count = scoped_jobs.iter().filter(|job| job.state.is_active()).count();
-        let completed_count = scoped_jobs
-            .iter()
-            .filter(|job| job.state.is_complete())
-            .count();
         let attention_count = scoped_jobs
             .iter()
             .filter(|job| TransferFilter::Attention.matches(&job.state))
@@ -2405,7 +2401,7 @@ impl AppShell {
             .map(|job| job.bytes_per_second)
             .sum();
         let expanded = self.files.transfers_expanded;
-        let has_completed = completed_count > 0;
+        let has_completed = scoped_jobs.iter().any(|job| job.state.can_clear());
         let clear_scope = filter_scope;
 
         let mut visible_jobs: Vec<_> = scoped_jobs
@@ -2648,9 +2644,9 @@ impl AppShell {
                     && !job.operation.is_stream()
                     && !job.operation.is_file_operation();
                 let can_cancel_saved = !is_active
-                    && can_resume
                     && !job.state.is_complete()
-                    && !job.operation.is_stream();
+                    && (can_resume && !job.operation.is_stream()
+                        || matches!(job.state, TransferState::Failed(_)));
                 let direction_icon = if job.operation.is_file_operation() {
                     IconName::FileText
                 } else if upload {
@@ -3780,8 +3776,23 @@ mod tests {
                 cx.notify();
             });
             window.render_frame(cx);
-            assert!(window.find(row_a).visible());
-            assert!(window.find(row_b).visible());
+            assert!(window.find(row_a.clone()).visible());
+            assert!(window.find(row_b.clone()).visible());
+            let cancel_id: SharedString = format!("files-transfer-cancel-saved-{job_a}").into();
+            assert!(window.find(cancel_id.clone()).visible());
+            window.click(cancel_id, cx);
+            window.render_frame(cx);
+            assert_eq!(
+                shell.read(cx).transfer_manager.list().into_iter()
+                    .find(|job| job.id == job_a)
+                    .unwrap().state,
+                TransferState::Cancelled
+            );
+            window.click("files-transfers-clear-completed", cx);
+            window.render_frame(cx);
+            assert!(window.try_find(row_a).is_none());
+            assert!(window.try_find(row_b).is_none());
+            assert!(shell.read(cx).transfer_manager.list().is_empty());
 
             window.remove_window();
         })

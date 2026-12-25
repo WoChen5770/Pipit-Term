@@ -1,10 +1,654 @@
 //! Local protocol fixtures for tool SFTP sessions, without a system SFTP binary.
 //! These are simulated endpoints and do not claim real bastion compatibility.
 
-use russh_sftp::protocol::{File, FileAttributes, Handle, Name, Status, StatusCode};
+use russh_sftp::protocol::{
+    Attrs, File, FileAttributes, Handle, Name, OpenFlags, Packet, Status, StatusCode, Version,
+};
 
 use super::*;
 use crate::SftpService;
+
+#[derive(Default)]
+pub(super) struct UploadFixture {
+    files: HashMap<String, Vec<u8>>,
+    hardlink: bool,
+    reject_hardlink: bool,
+    acknowledge_hardlink_without_publishing: bool,
+    posix_rename: bool,
+    reject_posix_rename: bool,
+    acknowledge_without_publishing: bool,
+    truncate_on_close: bool,
+    reject_writes: bool,
+    reject_publish: bool,
+    reject_close: bool,
+}
+
+pub(super) struct UploadServer {
+    state: MockServerState,
+}
+
+impl UploadServer {
+    pub(super) fn new(state: MockServerState) -> Self {
+        Self { state }
+    }
+
+    fn status(id: u32) -> Status {
+        Status {
+            id,
+            status_code: StatusCode::Ok,
+            error_message: String::new(),
+            language_tag: String::new(),
+        }
+    }
+
+    fn attrs(bytes: &[u8]) -> FileAttributes {
+        let mut attrs = FileAttributes::empty();
+        attrs.size = Some(bytes.len() as u64);
+        attrs.permissions = Some(0o100600);
+        attrs.mtime = Some(1);
+        attrs.atime = Some(1);
+        attrs
+    }
+}
+
+impl russh_sftp::server::Handler for UploadServer {
+    type Error = StatusCode;
+
+    fn unimplemented(&self) -> Self::Error {
+        StatusCode::OpUnsupported
+    }
+
+    async fn init(&mut self, _: u32, _: HashMap<String, String>) -> Result<Version, Self::Error> {
+        let fixture = self.state.sftp_upload.lock();
+        let fixture = fixture.as_ref().unwrap();
+        let mut version = Version::new();
+        if fixture.hardlink {
+            version
+                .extensions
+                .insert("hardlink@openssh.com".into(), "1".into());
+        }
+        if fixture.posix_rename {
+            version
+                .extensions
+                .insert("posix-rename@openssh.com".into(), "1".into());
+        }
+        Ok(version)
+    }
+
+    async fn open(
+        &mut self,
+        id: u32,
+        filename: String,
+        flags: OpenFlags,
+        _: FileAttributes,
+    ) -> Result<Handle, Self::Error> {
+        let mut fixture = self.state.sftp_upload.lock();
+        let fixture = fixture.as_mut().unwrap();
+        if fixture.files.contains_key(&filename) && flags.contains(OpenFlags::EXCLUDE) {
+            return Err(StatusCode::Failure);
+        }
+        if !fixture.files.contains_key(&filename) && !flags.contains(OpenFlags::CREATE) {
+            return Err(StatusCode::NoSuchFile);
+        }
+        let bytes = fixture.files.entry(filename.clone()).or_default();
+        if flags.contains(OpenFlags::TRUNCATE) {
+            bytes.clear();
+        }
+        Ok(Handle {
+            id,
+            handle: filename,
+        })
+    }
+
+    async fn write(
+        &mut self,
+        id: u32,
+        handle: String,
+        offset: u64,
+        data: Vec<u8>,
+    ) -> Result<Status, Self::Error> {
+        let mut fixture = self.state.sftp_upload.lock();
+        let fixture = fixture.as_mut().unwrap();
+        if fixture.reject_writes {
+            return Err(StatusCode::PermissionDenied);
+        }
+        let bytes = fixture
+            .files
+            .get_mut(&handle)
+            .ok_or(StatusCode::NoSuchFile)?;
+        let offset = usize::try_from(offset).map_err(|_| StatusCode::Failure)?;
+        bytes.resize(bytes.len().max(offset + data.len()), 0);
+        bytes[offset..offset + data.len()].copy_from_slice(&data);
+        Ok(Self::status(id))
+    }
+
+    async fn close(&mut self, id: u32, handle: String) -> Result<Status, Self::Error> {
+        let mut fixture = self.state.sftp_upload.lock();
+        let fixture = fixture.as_mut().unwrap();
+        if fixture.reject_close {
+            return Err(StatusCode::Failure);
+        }
+        if fixture.truncate_on_close {
+            fixture
+                .files
+                .get_mut(&handle)
+                .ok_or(StatusCode::NoSuchFile)?
+                .truncate(1);
+        }
+        Ok(Self::status(id))
+    }
+
+    async fn lstat(&mut self, id: u32, path: String) -> Result<Attrs, Self::Error> {
+        let fixture = self.state.sftp_upload.lock();
+        let bytes = fixture
+            .as_ref()
+            .unwrap()
+            .files
+            .get(&path)
+            .ok_or(StatusCode::NoSuchFile)?;
+        Ok(Attrs {
+            id,
+            attrs: Self::attrs(bytes),
+        })
+    }
+
+    async fn stat(&mut self, id: u32, path: String) -> Result<Attrs, Self::Error> {
+        self.lstat(id, path).await
+    }
+
+    async fn remove(&mut self, id: u32, filename: String) -> Result<Status, Self::Error> {
+        self.state
+            .sftp_upload
+            .lock()
+            .as_mut()
+            .unwrap()
+            .files
+            .remove(&filename)
+            .ok_or(StatusCode::NoSuchFile)?;
+        Ok(Self::status(id))
+    }
+
+    async fn rename(
+        &mut self,
+        id: u32,
+        oldpath: String,
+        newpath: String,
+    ) -> Result<Status, Self::Error> {
+        let mut fixture = self.state.sftp_upload.lock();
+        let fixture = fixture.as_mut().unwrap();
+        if fixture.acknowledge_without_publishing {
+            return Ok(Self::status(id));
+        }
+        if fixture.files.contains_key(&newpath)
+            || (fixture.reject_publish && oldpath.ends_with(".part"))
+        {
+            return Err(StatusCode::Failure);
+        }
+        let bytes = fixture
+            .files
+            .remove(&oldpath)
+            .ok_or(StatusCode::NoSuchFile)?;
+        fixture.files.insert(newpath, bytes);
+        Ok(Self::status(id))
+    }
+
+    async fn extended(
+        &mut self,
+        id: u32,
+        request: String,
+        mut data: Vec<u8>,
+    ) -> Result<Packet, Self::Error> {
+        let mut fixture = self.state.sftp_upload.lock();
+        let fixture = fixture.as_mut().unwrap();
+        if request == "posix-rename@openssh.com" && fixture.reject_posix_rename {
+            return Err(StatusCode::Failure);
+        }
+        if request == "hardlink@openssh.com" && fixture.reject_hardlink {
+            return Err(StatusCode::Failure);
+        }
+        if request != "posix-rename@openssh.com" && request != "hardlink@openssh.com" {
+            return Err(StatusCode::OpUnsupported);
+        }
+        if fixture.acknowledge_without_publishing
+            || (request == "hardlink@openssh.com" && fixture.acknowledge_hardlink_without_publishing)
+        {
+            return Ok(Packet::Status(Self::status(id)));
+        }
+        let mut paths = Vec::new();
+        for _ in 0..2 {
+            if data.len() < 4 {
+                return Err(StatusCode::BadMessage);
+            }
+            let length = u32::from_be_bytes(data[..4].try_into().unwrap()) as usize;
+            data.drain(..4);
+            if length > data.len() {
+                return Err(StatusCode::BadMessage);
+            }
+            paths.push(
+                String::from_utf8(data.drain(..length).collect())
+                    .map_err(|_| StatusCode::BadMessage)?,
+            );
+        }
+        if request == "hardlink@openssh.com" && fixture.files.contains_key(&paths[1]) {
+            return Err(StatusCode::Failure);
+        }
+        let bytes = fixture
+            .files
+            .get(&paths[0])
+            .ok_or(StatusCode::NoSuchFile)?
+            .clone();
+        fixture.files.insert(paths[1].clone(), bytes);
+        if request == "posix-rename@openssh.com" {
+            fixture.files.remove(&paths[0]);
+        }
+        Ok(Packet::Status(Self::status(id)))
+    }
+}
+
+async fn upload_fixture(
+    fixture: UploadFixture,
+) -> (SftpService, SshConnectionHandle, MockServerState) {
+    let (port, state) = spawn_mock_server(None).await;
+    state.sftp_enabled.store(true, Ordering::Relaxed);
+    *state.sftp_upload.lock() = Some(fixture);
+    let config = password_target(port, "secret-pass");
+    let route = SshRoute::resolve(config.clone(), inline_jump).unwrap();
+    let options = handshake_options(
+        config,
+        Arc::new(MemoryHostKeyStore::default()),
+        Arc::new(|_| Box::pin(async { HostKeyDecision::TrustOnce })),
+    );
+    let connection = SshTransport::connect_handle(options, route, &SshAttempt::new(|_| {}))
+        .await
+        .unwrap();
+    let service = SftpService::from_ssh(&connection).await.unwrap();
+    (service, connection, state)
+}
+
+fn upload_options(conflict: crate::ConflictPolicy) -> crate::TransferCopy {
+    crate::TransferCopy::new(
+        Arc::new(std::sync::atomic::AtomicU64::new(0)),
+        CancellationToken::new(),
+        conflict,
+    )
+}
+
+#[tokio::test]
+async fn external_sftp_upload_without_extensions_publishes_and_preserves_conflicts() {
+    use crate::{ConflictPolicy, TransferError, TransferOutcome};
+    let (service, connection, state) = upload_fixture(UploadFixture::default()).await;
+    let root = tempfile::tempdir().unwrap();
+    let source = root.path().join("upload.bin");
+    let payload: Vec<u8> = (0..200_000).map(|index| (index % 251) as u8).collect();
+    std::fs::write(&source, &payload).unwrap();
+    let target = "/home/中文 'quotes.bin";
+    let options = upload_options(ConflictPolicy::Ask);
+    assert!(matches!(
+        service.upload(&source, target, &options).await.unwrap(),
+        TransferOutcome::Committed { .. }
+    ));
+    assert_eq!(
+        state.sftp_upload.lock().as_ref().unwrap().files[target],
+        payload
+    );
+    assert!(matches!(
+        service.upload(&source, target, &options).await,
+        Err(TransferError::Conflict)
+    ));
+    assert!(matches!(
+        service
+            .upload(&source, target, &upload_options(ConflictPolicy::Skip))
+            .await
+            .unwrap(),
+        TransferOutcome::Skipped
+    ));
+    let outcome = service
+        .upload(&source, target, &upload_options(ConflictPolicy::KeepBoth))
+        .await
+        .unwrap();
+    let TransferOutcome::Committed { destination, .. } = outcome else {
+        panic!("expected committed upload")
+    };
+    assert_ne!(destination, target);
+    assert_eq!(
+        state.sftp_upload.lock().as_ref().unwrap().files[&destination],
+        payload
+    );
+    assert_eq!(state.sftp_upload.lock().as_ref().unwrap().files.len(), 2);
+    assert_eq!(state.exec_requests.load(Ordering::SeqCst), 0);
+    connection.disconnect_route().await;
+}
+
+#[tokio::test]
+async fn external_sftp_upload_falls_back_when_gateway_only_acknowledges_hardlinks() {
+    use crate::{ConflictPolicy, TransferOutcome};
+    let fixture = UploadFixture {
+        hardlink: true,
+        acknowledge_hardlink_without_publishing: true,
+        ..Default::default()
+    };
+    let (service, connection, state) = upload_fixture(fixture).await;
+    let root = tempfile::tempdir().unwrap();
+    let source = root.path().join("upload.zip");
+    let original = vec![17; 12_119];
+    std::fs::write(&source, &original).unwrap();
+    let target = "/home/中文 文件.zip";
+    service
+        .upload(&source, target, &upload_options(ConflictPolicy::Ask))
+        .await
+        .unwrap();
+    assert_eq!(
+        state.sftp_upload.lock().as_ref().unwrap().files[target],
+        original
+    );
+    let replacement = vec![42; 12_119];
+    std::fs::write(&source, &replacement).unwrap();
+    let outcome = service
+        .upload(&source, target, &upload_options(ConflictPolicy::KeepBoth))
+        .await
+        .unwrap();
+    let TransferOutcome::Committed { destination, .. } = outcome else {
+        panic!("expected committed upload")
+    };
+    assert_ne!(destination, target);
+    {
+        let fixture = state.sftp_upload.lock();
+        let fixture = fixture.as_ref().unwrap();
+        assert_eq!(fixture.files[target], original);
+        assert_eq!(fixture.files[&destination], replacement);
+        assert_eq!(fixture.files.len(), 2);
+    }
+    connection.disconnect_route().await;
+}
+
+#[tokio::test]
+async fn external_sftp_upload_overwrites_with_missing_or_rejected_posix_rename() {
+    use crate::ConflictPolicy;
+    for posix_rename in [false, true] {
+        let fixture = UploadFixture {
+            files: HashMap::from([("/file.bin".into(), b"old content".to_vec())]),
+            posix_rename,
+            reject_posix_rename: true,
+            ..Default::default()
+        };
+        let (service, connection, state) = upload_fixture(fixture).await;
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("upload.bin");
+        std::fs::write(&source, b"replacement").unwrap();
+        service
+            .upload(
+                &source,
+                "/file.bin",
+                &upload_options(ConflictPolicy::Overwrite),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            state.sftp_upload.lock().as_ref().unwrap().files["/file.bin"],
+            b"replacement"
+        );
+        assert_eq!(state.sftp_upload.lock().as_ref().unwrap().files.len(), 1);
+        assert_eq!(state.exec_requests.load(Ordering::SeqCst), 0);
+        connection.disconnect_route().await;
+    }
+}
+
+#[tokio::test]
+async fn external_sftp_upload_checks_publication_even_when_server_reports_success() {
+    use crate::ConflictPolicy;
+    for hardlink in [false, true] {
+        let fixture = UploadFixture {
+            hardlink,
+            acknowledge_without_publishing: true,
+            ..Default::default()
+        };
+        let (service, connection, state) = upload_fixture(fixture).await;
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("upload.bin");
+        std::fs::write(&source, b"payload").unwrap();
+        let error = service
+            .upload(
+                &source,
+                "/missing.bin",
+                &upload_options(ConflictPolicy::Ask),
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("verify uploaded file"),
+            "{error}"
+        );
+        assert!(
+            !state
+                .sftp_upload
+                .lock()
+                .as_ref()
+                .unwrap()
+                .files
+                .contains_key("/missing.bin")
+        );
+        connection.disconnect_route().await;
+    }
+}
+
+#[tokio::test]
+async fn external_sftp_upload_rejects_truncated_data_and_write_or_close_failures() {
+    use crate::ConflictPolicy;
+    for fixture in [
+        UploadFixture {
+            truncate_on_close: true,
+            ..Default::default()
+        },
+        UploadFixture {
+            reject_writes: true,
+            ..Default::default()
+        },
+        UploadFixture {
+            reject_close: true,
+            ..Default::default()
+        },
+    ] {
+        let (service, connection, state) = upload_fixture(fixture).await;
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("upload.bin");
+        std::fs::write(&source, vec![42; 200_000]).unwrap();
+        assert!(
+            service
+                .upload(
+                    &source,
+                    "/missing.bin",
+                    &upload_options(ConflictPolicy::Ask)
+                )
+                .await
+                .is_err()
+        );
+        assert!(
+            !state
+                .sftp_upload
+                .lock()
+                .as_ref()
+                .unwrap()
+                .files
+                .contains_key("/missing.bin")
+        );
+        connection.disconnect_route().await;
+    }
+}
+
+#[tokio::test]
+async fn external_sftp_upload_restores_original_when_replacement_fails() {
+    use crate::ConflictPolicy;
+    let fixture = UploadFixture {
+        files: HashMap::from([("/file.bin".into(), b"preserve original".to_vec())]),
+        reject_publish: true,
+        ..Default::default()
+    };
+    let (service, connection, state) = upload_fixture(fixture).await;
+    let root = tempfile::tempdir().unwrap();
+    let source = root.path().join("upload.bin");
+    std::fs::write(&source, b"replacement").unwrap();
+    assert!(
+        service
+            .upload(
+                &source,
+                "/file.bin",
+                &upload_options(ConflictPolicy::Overwrite)
+            )
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        state.sftp_upload.lock().as_ref().unwrap().files["/file.bin"],
+        b"preserve original"
+    );
+    assert_eq!(state.sftp_upload.lock().as_ref().unwrap().files.len(), 1);
+    connection.disconnect_route().await;
+}
+
+#[tokio::test]
+async fn external_sftp_upload_supports_extensions_and_rejected_hardlinks() {
+    use crate::ConflictPolicy;
+    for reject_hardlink in [false, true] {
+        let fixture = UploadFixture {
+            hardlink: true,
+            posix_rename: true,
+            reject_hardlink,
+            ..Default::default()
+        };
+        let (service, connection, state) = upload_fixture(fixture).await;
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("upload.bin");
+        std::fs::write(&source, b"first").unwrap();
+        service
+            .upload(&source, "/file.bin", &upload_options(ConflictPolicy::Ask))
+            .await
+            .unwrap();
+        std::fs::write(&source, b"second").unwrap();
+        service
+            .upload(
+                &source,
+                "/file.bin",
+                &upload_options(ConflictPolicy::Overwrite),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            state.sftp_upload.lock().as_ref().unwrap().files["/file.bin"],
+            b"second"
+        );
+        std::fs::write(&source, b"").unwrap();
+        service
+            .upload(
+                &source,
+                "/empty.bin",
+                &upload_options(ConflictPolicy::Overwrite),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            state.sftp_upload.lock().as_ref().unwrap().files["/empty.bin"],
+            b""
+        );
+        assert_eq!(state.sftp_upload.lock().as_ref().unwrap().files.len(), 2);
+        connection.disconnect_route().await;
+    }
+}
+
+#[tokio::test]
+async fn external_sftp_upload_rejects_false_replacement_of_same_size_file() {
+    use crate::ConflictPolicy;
+    let fixture = UploadFixture {
+        files: HashMap::from([("/file.bin".into(), b"original".to_vec())]),
+        posix_rename: true,
+        acknowledge_without_publishing: true,
+        ..Default::default()
+    };
+    let (service, connection, state) = upload_fixture(fixture).await;
+    let root = tempfile::tempdir().unwrap();
+    let source = root.path().join("upload.bin");
+    std::fs::write(&source, b"replaced").unwrap();
+    let error = service
+        .upload(
+            &source,
+            "/file.bin",
+            &upload_options(ConflictPolicy::Overwrite),
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        error.to_string().contains("temporary file still exists"),
+        "{error}"
+    );
+    assert_eq!(
+        state.sftp_upload.lock().as_ref().unwrap().files["/file.bin"],
+        b"original"
+    );
+    connection.disconnect_route().await;
+}
+
+#[tokio::test]
+async fn external_sftp_upload_queue_does_not_complete_unpublished_files() {
+    use crate::{TransferManager, TransferOperation, TransferState, TransferTarget};
+    use pipit_core::{SessionDestination, SessionId};
+    let fixture = UploadFixture {
+        hardlink: true,
+        acknowledge_without_publishing: true,
+        ..Default::default()
+    };
+    let (_, connection, state) = upload_fixture(fixture).await;
+    let root = tempfile::tempdir().unwrap();
+    let source = root.path().join("upload.bin");
+    std::fs::write(&source, b"payload").unwrap();
+    let manager = Arc::new(TransferManager::open(
+        root.path().join("transfers.json"),
+        1,
+        TokioHandle::current(),
+    ));
+    let target = TransferTarget {
+        session: SessionId::new(),
+        title: "SFTP upload fixture".into(),
+        destination: SessionDestination {
+            host_profile_id: None,
+            address: "fixture@127.0.0.1:22".into(),
+            temporary_ssh: true,
+        },
+    };
+    manager.enqueue(
+        target,
+        &connection,
+        [TransferOperation::Upload {
+            local: source,
+            remote: "/missing.bin".into(),
+        }],
+    );
+    let job = timeout(Duration::from_secs(5), async {
+        loop {
+            if let Some(job) = manager.list().into_iter().next()
+                && !job.state.is_active()
+            {
+                break job;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(
+        matches!(job.state, TransferState::Failed(ref error) if error.contains("verify uploaded file")),
+        "{:?}",
+        job.state
+    );
+    assert!(
+        !state
+            .sftp_upload
+            .lock()
+            .as_ref()
+            .unwrap()
+            .files
+            .contains_key("/missing.bin")
+    );
+    connection.disconnect_route().await;
+}
 
 #[cfg(target_os = "macos")]
 pub(super) async fn run_scp_fixture(

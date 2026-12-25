@@ -687,6 +687,7 @@ impl SftpBackend {
         let close_result = remote.close().await;
         write_result?;
         close_result.map_err(|e| TransferError::failed("close staged remote file", e))?;
+        self.verify_remote_file(&part, fingerprint.size).await?;
         Ok(part)
     }
 
@@ -766,8 +767,9 @@ impl SftpBackend {
             options
                 .until_cancelled("close remote temporary file", remote.close())
                 .await?;
+            self.verify_remote_file(&part, fingerprint.size).await?;
             if publish {
-                self.commit_remote(&part, destination, name, options, None)
+                self.commit_remote(&part, destination, name, options, None, true)
                     .await
             } else {
                 Ok(committed(part.clone()))
@@ -1981,7 +1983,7 @@ impl SftpBackend {
                 Some(RemoteEditPolicy::IfUnchanged(revision)) => Some(revision),
                 _ => None,
             };
-            self.commit_remote(&part, destination, name, options, expected)
+            self.commit_remote(&part, destination, name, options, expected, false)
                 .await
         }
         .await;
@@ -2002,12 +2004,29 @@ impl SftpBackend {
         name: &str,
         options: &TransferCopy,
         expected: Option<SftpRevision>,
+        allow_replace_fallback: bool,
     ) -> Result<TransferOutcome<String>, TransferError> {
         options.check_cancelled()?;
+        let source = self.session.symlink_metadata(part).await.map_err(|error| {
+            TransferError::failed("inspect completed remote temporary file", error)
+        })?;
+        let size = source.size.filter(|_| source.is_regular()).ok_or_else(|| {
+            TransferError::Failed(
+                "the server did not provide the completed remote file size".into(),
+            )
+        })?;
         if options.conflict == ConflictPolicy::Overwrite {
-            self.replace_remote(part, destination, options, expected)
-                .await?;
-            return Ok(committed(destination.to_owned()));
+            let outcome = if allow_replace_fallback {
+                self.replace_uploaded_remote(part, destination, options, size)
+                    .await?
+            } else {
+                self.replace_remote(part, destination, options, expected)
+                    .await?;
+                committed(destination.to_owned())
+            };
+            self.verify_remote_file(destination, size).await?;
+            self.verify_remote_moved(part).await?;
+            return Ok(outcome);
         }
         let prefix = &destination[..destination.len() - name.len()];
         for number in 0..=MAX_KEEP_BOTH_NAMES {
@@ -2019,12 +2038,62 @@ impl SftpBackend {
                 format!("{prefix}{name}")
             };
             options.check_cancelled()?;
-            match self.session.hardlink(part, &target).await {
-                Ok(true) => return Ok(committed(target)),
-                Ok(false) => {
-                    return Err(TransferError::Unsupported(
-                        "atomic creation without replacement",
+            match self.session.symlink_metadata(&target).await {
+                Ok(_) => match options.conflict {
+                    ConflictPolicy::Ask => return Err(TransferError::Conflict),
+                    ConflictPolicy::Skip => return Ok(TransferOutcome::Skipped),
+                    ConflictPolicy::KeepBoth => continue,
+                    ConflictPolicy::Overwrite => unreachable!(),
+                },
+                Err(error) if remote_missing(&error) => {}
+                Err(error) => {
+                    return Err(TransferError::failed(
+                        "check remote destination before publish",
+                        error,
                     ));
+                }
+            }
+            let published = match self.session.hardlink(part, &target).await {
+                Ok(true) => match self.session.symlink_metadata(&target).await {
+                    Ok(_) => {
+                        self.verify_remote_file(&target, size).await?;
+                        return Ok(committed(target));
+                    }
+                    Err(error) if remote_missing(&error) => {
+                        self.verify_remote_file(part, size).await?;
+                        options.check_cancelled()?;
+                        self.session.rename(part, &target).await
+                    }
+                    Err(error) => {
+                        return Err(TransferError::failed(
+                            "verify SFTP hardlink destination",
+                            error,
+                        ));
+                    }
+                },
+                Ok(false) => self.session.rename(part, &target).await,
+                Err(SftpError::Status(status))
+                    if status.status_code == StatusCode::OpUnsupported =>
+                {
+                    self.session.rename(part, &target).await
+                }
+                Err(SftpError::Status(status)) if status.status_code == StatusCode::Failure => {
+                    match self.session.symlink_metadata(&target).await {
+                        Err(error) if remote_missing(&error) => {
+                            self.session.rename(part, &target).await
+                        }
+                        _ => Err(SftpError::Status(status)),
+                    }
+                }
+                Err(error) => Err(error),
+            };
+            match published {
+                Ok(()) => {
+                    self.verify_remote_file(&target, size)
+                        .await
+                        .map_err(|error| TransferError::failed("verify SFTP rename result", error))?;
+                    self.verify_remote_moved(part).await?;
+                    return Ok(committed(target));
                 }
                 Err(SftpError::Status(status)) if status.status_code == StatusCode::Failure => {
                     match self.session.symlink_metadata(&target).await {
@@ -2061,6 +2130,112 @@ impl SftpBackend {
         Err(TransferError::Conflict)
     }
 
+    async fn verify_remote_file(&self, path: &str, size: u64) -> Result<(), TransferError> {
+        let attrs = self.session.symlink_metadata(path).await.map_err(|error| {
+            TransferError::failed(&format!("verify uploaded file {path}"), error)
+        })?;
+        if !attrs.is_regular() || attrs.size != Some(size) {
+            return Err(TransferError::Failed(format!(
+                "uploaded file verification failed for {path}: expected {size} bytes, got {:?}",
+                attrs.size
+            )));
+        }
+        Ok(())
+    }
+
+    async fn verify_remote_moved(&self, part: &str) -> Result<(), TransferError> {
+        match self.session.symlink_metadata(part).await {
+            Err(error) if remote_missing(&error) => Ok(()),
+            Err(error) => Err(TransferError::failed("verify remote rename", error)),
+            Ok(_) => Err(TransferError::Failed(format!(
+                "the server acknowledged the rename but the temporary file still exists: {part}"
+            ))),
+        }
+    }
+
+    async fn replace_uploaded_remote(
+        &self,
+        part: &str,
+        destination: &str,
+        options: &TransferCopy,
+        size: u64,
+    ) -> Result<TransferOutcome<String>, TransferError> {
+        let previous = match self.session.symlink_metadata(destination).await {
+            Ok(attrs) if attrs.is_regular() => attrs,
+            Ok(_) => {
+                return Err(TransferError::Failed(
+                    "the upload destination is not a regular file".into(),
+                ));
+            }
+            Err(error) if remote_missing(&error) => {
+                options.check_cancelled()?;
+                self.session
+                    .rename(part, destination)
+                    .await
+                    .map_err(|error| TransferError::failed("publish remote file", error))?;
+                return Ok(committed(destination.to_owned()));
+            }
+            Err(error) => return Err(TransferError::failed("inspect upload destination", error)),
+        };
+        match self.replace_remote(part, destination, options, None).await {
+            Ok(()) => return Ok(committed(destination.to_owned())),
+            Err(TransferError::Cancelled) => return Err(TransferError::Cancelled),
+            Err(error) => {
+                self.verify_remote_file(part, size).await?;
+                let current = self
+                    .session
+                    .symlink_metadata(destination)
+                    .await
+                    .map_err(|_| error)?;
+                if !current.is_regular()
+                    || current.size != previous.size
+                    || current.mtime != previous.mtime
+                    || current.permissions != previous.permissions
+                {
+                    return Err(TransferError::RemoteChanged);
+                }
+            }
+        }
+        options.check_cancelled()?;
+        let backup = format!("{part}.previous");
+        self.session
+            .rename(destination, &backup)
+            .await
+            .map_err(|error| TransferError::failed("stage previous remote file", error))?;
+        self.verify_remote_moved(destination)
+            .await
+            .map_err(|error| {
+                TransferError::Failed(format!("{error}; original may be at {backup}"))
+            })?;
+        let publish = async {
+            self.session
+                .rename(part, destination)
+                .await
+                .map_err(|error| TransferError::failed("publish remote file", error))?;
+            self.verify_remote_file(destination, size).await?;
+            self.verify_remote_moved(part).await
+        }
+        .await;
+        if let Err(error) = publish {
+            if let Err(rollback) = self.session.rename(&backup, destination).await {
+                return Err(TransferError::Failed(format!(
+                    "{error}; restore failed: {rollback}; original at {backup}"
+                )));
+            }
+            return Err(error);
+        }
+        let cleanup_warning = self
+            .session
+            .remove_file(&backup)
+            .await
+            .err()
+            .map(|error| format!("previous file at {backup}: {error}"));
+        Ok(TransferOutcome::Committed {
+            destination: destination.to_owned(),
+            cleanup_warning,
+        })
+    }
+
     async fn replace_remote(
         &self,
         part: &str,
@@ -2080,6 +2255,23 @@ impl SftpBackend {
             .await?;
         if version.extensions.get(POSIX_RENAME).map(String::as_str) != Some("1") {
             return Err(TransferError::Unsupported("atomic replacement"));
+        }
+        let source = self
+            .session
+            .symlink_metadata(part)
+            .await
+            .map_err(|error| TransferError::failed("inspect replacement source", error))?;
+        let commit_source = session
+            .lstat(part)
+            .await
+            .map_err(|error| {
+                TransferError::failed("inspect replacement source on commit channel", error)
+            })?
+            .attrs;
+        if !commit_source.is_regular() || commit_source.size != source.size {
+            return Err(TransferError::Failed(
+                "the SFTP commit channel sees a different temporary file".into(),
+            ));
         }
         let mut data = Vec::new();
         for path in [part, destination] {

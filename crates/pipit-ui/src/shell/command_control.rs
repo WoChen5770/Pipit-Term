@@ -158,6 +158,12 @@ enum ResolvedTarget {
         ssh: Option<SshConnectionHandle>,
         host: McpHostInfo,
     },
+    Files {
+        session_id: SessionId,
+        label: String,
+        sftp: Arc<SftpService>,
+        host: McpHostInfo,
+    },
     Host {
         host: HostProfile,
     },
@@ -166,28 +172,30 @@ enum ResolvedTarget {
 impl ResolvedTarget {
     fn label(&self) -> String {
         match self {
-            Self::Session { label, .. } => label.clone(),
+            Self::Session { label, .. } | Self::Files { label, .. } => label.clone(),
             Self::Host { host } => format!("{} ({})", host.name, host.connection_address()),
         }
     }
 
     fn host_info(&self) -> McpHostInfo {
         match self {
-            Self::Session { host, .. } => host.clone(),
+            Self::Session { host, .. } | Self::Files { host, .. } => host.clone(),
             Self::Host { host } => McpHostInfo::from_profile(host),
         }
     }
 
     fn audit_target(&self) -> String {
         match self {
-            Self::Session { session_id, .. } => format!("session:{}", session_id.0),
+            Self::Session { session_id, .. } | Self::Files { session_id, .. } => {
+                format!("session:{}", session_id.0)
+            }
             Self::Host { host } => format!("host:{}", host.meta.id),
         }
     }
 
     fn session_id(&self) -> SessionId {
         match self {
-            Self::Session { session_id, .. } => *session_id,
+            Self::Session { session_id, .. } | Self::Files { session_id, .. } => *session_id,
             Self::Host { .. } => SessionId(Uuid::nil()),
         }
     }
@@ -1247,6 +1255,14 @@ impl AppShell {
         (meta.kind == SessionKind::Desktop && meta.state == SessionState::Running).then_some(meta)
     }
 
+    fn live_files(&self, session: SessionId) -> Option<Arc<SftpService>> {
+        let meta = self.registry.get(session)?.metadata();
+        if meta.kind != SessionKind::Files || meta.state != SessionState::Running {
+            return None;
+        }
+        self.session_drawers.get(&session)?.sftp.clone()
+    }
+
     pub(super) fn read_terminal_context(
         &self,
         id: SessionId,
@@ -1275,7 +1291,9 @@ impl AppShell {
 
     fn authorized_mcp_session(&self, config: &McpSettings, session: SessionId) -> bool {
         in_session_scope(config, session, &self.registry)
-            && (self.live_terminal(session).is_some() || self.live_desktop(session).is_some())
+            && (self.live_terminal(session).is_some()
+                || self.live_desktop(session).is_some()
+                || self.live_files(session).is_some())
     }
 
     fn resolve_mcp_target(
@@ -1336,6 +1354,14 @@ impl AppShell {
             .get(sid)
             .map(|h| h.metadata())
             .ok_or("Session not found")?;
+        if meta.kind == SessionKind::Files {
+            return Ok(ResolvedTarget::Files {
+                session_id: sid,
+                label: meta.display_title().to_owned(),
+                sftp: self.live_files(sid).ok_or("SFTP session unavailable")?,
+                host: self.host_info_for_session_meta(&meta),
+            });
+        }
         let ssh = self
             .session_drawers
             .get(&sid)
@@ -1699,7 +1725,7 @@ impl AppShell {
             .take(100)
             .map(|meta| {
                 let active = self.active_session == Some(meta.id);
-                json!({
+                let mut info = json!({
                     "session_id": meta.id,
                     "title": redact(meta.display_title()).text,
                     "protocol": meta.protocol_label,
@@ -1711,7 +1737,14 @@ impl AppShell {
                     "state": meta.state.label(),
                     "active": active,
                     "host_id": meta.destination.as_ref().and_then(|d| d.host_profile_id),
-                })
+                });
+                if meta.kind == SessionKind::Files {
+                    info["capabilities"] = json!([
+                        "sftp_list", "sftp_read", "sftp_write", "sftp_manage",
+                        "file_transfer_start", "file_transfer_control"
+                    ]);
+                }
+                info
             })
             .collect()
     }
@@ -1787,7 +1820,13 @@ impl AppShell {
     ) {
         match tool {
             "list_sessions" => {
-                let sessions = self.collect_authorized_sessions(config);
+                let mut sessions = self.collect_authorized_sessions(config);
+                if let Some(kind) = args.get("kind").and_then(Value::as_str) {
+                    sessions.retain(|session| session["kind"].as_str() == Some(kind));
+                }
+                if let Some(session_id) = args.get("session_id").and_then(Value::as_str) {
+                    sessions.retain(|session| session["session_id"].as_str() == Some(session_id));
+                }
                 reply_json(Some(tx), Ok(Value::Array(sessions)));
             }
             "list_hosts" => {
@@ -3298,10 +3337,11 @@ impl AppShell {
                         );
                         None
                     }
+                    ResolvedTarget::Files { .. } => None,
                 };
                 let host_id = match &target {
                     ResolvedTarget::Host { host } => Some(host.meta.id),
-                    ResolvedTarget::Session { .. } => None,
+                    ResolvedTarget::Session { .. } | ResolvedTarget::Files { .. } => None,
                 };
                 let start = Instant::now();
                 let task = self.tokio_handle.spawn(async move {
@@ -3427,10 +3467,11 @@ impl AppShell {
                         );
                         None
                     }
+                    ResolvedTarget::Files { .. } => None,
                 };
                 let host_id = match &target {
                     ResolvedTarget::Host { host } => Some(host.meta.id),
-                    ResolvedTarget::Session { .. } => None,
+                    ResolvedTarget::Session { .. } | ResolvedTarget::Files { .. } => None,
                 };
                 let execution_mode = if live_term.is_some() {
                     "inline_pty"
@@ -3556,6 +3597,7 @@ impl AppShell {
                             );
                             None
                         }
+                        ResolvedTarget::Files { .. } => None,
                     };
                     resolved_items.push((target, live_term));
                 }
@@ -3565,7 +3607,7 @@ impl AppShell {
                         let label = target.label();
                         let host_id = match &target {
                             ResolvedTarget::Host { host } => Some(host.meta.id),
-                            ResolvedTarget::Session { .. } => None,
+                            ResolvedTarget::Session { .. } | ResolvedTarget::Files { .. } => None,
                         };
                         let res = if cancel.is_cancelled() {
                             Err(CommandError::Cancelled.to_string())
@@ -6302,6 +6344,9 @@ async fn resolve_command_target(
         ResolvedTarget::Session { protocol, .. } => Err(format!(
             "Session protocol '{protocol}' does not support direct command execution"
         )),
+        ResolvedTarget::Files { .. } => {
+            Err("SFTP-only sessions do not support command execution".into())
+        }
         ResolvedTarget::Host { host } => {
             let (_, conn) = pool.get_ssh(host.meta.id).await?;
             Ok(CommandTarget::Ssh(conn))
@@ -6320,6 +6365,9 @@ async fn open_ssh_for_target(
         ResolvedTarget::Session { .. } => {
             Err("Target session does not have an active SSH connection".into())
         }
+        ResolvedTarget::Files { .. } => {
+            Err("SFTP-only sessions do not support SSH command channels".into())
+        }
         ResolvedTarget::Host { host } => {
             let (_, conn) = pool.get_ssh(host.meta.id).await?;
             Ok(conn)
@@ -6332,6 +6380,7 @@ async fn open_sftp_for_target(
     pool: &HostPool,
 ) -> Result<Arc<SftpService>, String> {
     match target {
+        ResolvedTarget::Files { sftp, .. } => Ok(Arc::clone(sftp)),
         ResolvedTarget::Session {
             ssh: Some(conn), ..
         } => SftpService::from_ssh(conn)

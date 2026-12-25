@@ -231,6 +231,7 @@ pub(crate) struct ConfirmAction {
     pub(crate) code: Option<SharedString>,
     pub(crate) confirm_label: SharedString,
     pub(crate) tone: ConfirmTone,
+    pub(crate) allow_disable_close_confirmation: bool,
 }
 
 impl ConfirmAction {
@@ -245,6 +246,7 @@ impl ConfirmAction {
             code: None,
             confirm_label: confirm_label.into(),
             tone,
+            allow_disable_close_confirmation: false,
         }
     }
 
@@ -255,6 +257,11 @@ impl ConfirmAction {
 
     pub(crate) fn code(mut self, code: impl Into<SharedString>) -> Self {
         self.code = Some(code.into());
+        self
+    }
+
+    pub(crate) fn allow_disable_close_confirmation(mut self) -> Self {
+        self.allow_disable_close_confirmation = true;
         self
     }
 }

@@ -17,6 +17,10 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
 
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   build-windows:
     name: Package Windows Installer and Portable (x86_64)
@@ -54,7 +58,10 @@ jobs:
         shell: pwsh
         env:
           PIPIT_VERSION: ${{ steps.ver.outputs.version }}
-        run: ./scripts/package-windows.ps1
+        run: |
+          python scripts/validate-release.py "$env:PIPIT_VERSION"
+          if ($LASTEXITCODE -ne 0) { throw "Release validation failed" }
+          ./scripts/package-windows.ps1
 
       - name: Upload Windows installer and portable artifacts
         uses: actions/upload-artifact@v4
@@ -83,11 +90,15 @@ jobs:
       - name: Resolve version
         id: ver
         shell: bash
+        env:
+          RELEASE_REF_TYPE: ${{ github.ref_type }}
+          RELEASE_REF_NAME: ${{ github.ref_name }}
+          RELEASE_INPUT_VERSION: ${{ inputs.version }}
         run: |
-          if [[ "${{ github.ref_type }}" == "tag" ]]; then
-            v="${{ github.ref_name }}"
-          elif [[ -n "${{ inputs.version }}" ]]; then
-            v="${{ inputs.version }}"
+          if [[ "$RELEASE_REF_TYPE" == "tag" ]]; then
+            v="$RELEASE_REF_NAME"
+          elif [[ -n "$RELEASE_INPUT_VERSION" ]]; then
+            v="$RELEASE_INPUT_VERSION"
           else
             v="$(sed -nE 's/^version[[:space:]]*=[[:space:]]*"([^"]+)"/\1/p' Cargo.toml | head -n 1)"
             v="${v:-0.1.0}"
@@ -98,6 +109,7 @@ jobs:
         env:
           PIPIT_VERSION: ${{ steps.ver.outputs.version }}
         run: |
+          python3 scripts/validate-release.py "$PIPIT_VERSION"
           chmod +x scripts/package-macos.sh
           ./scripts/package-macos.sh
           cd dist
@@ -122,8 +134,12 @@ jobs:
     steps:
       - name: Check out release notes
         uses: actions/checkout@v4
-        with:
-          sparse-checkout: .github/releases
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
 
       - name: Download Windows artifacts
         uses: actions/download-artifact@v4
@@ -137,9 +153,43 @@ jobs:
           name: pipit-term-macos
           path: release-assets
 
-      - name: Create GitHub Release
+      - name: Generate and sign immutable update manifest
+        id: manifest
+        env:
+          PIPIT_UPDATE_SIGNING_KEY: ${{ secrets.PIPIT_UPDATE_SIGNING_KEY }}
+          RELEASE_TAG: ${{ github.ref_name }}
+          RELEASE_REPOSITORY: ${{ github.repository }}
+        run: |
+          test -n "$PIPIT_UPDATE_SIGNING_KEY"
+          python3 scripts/validate-release.py "${RELEASE_TAG#v}"
+          cargo run --locked -p pipit-updater --bin pipit-update-release -- manifest "${RELEASE_TAG#v}" release-assets ".github/releases/$RELEASE_TAG.md" "$RELEASE_REPOSITORY"
+          version_without_build="${RELEASE_TAG%%+*}"
+          if [[ "$version_without_build" == *-* ]]; then
+            echo "prerelease=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "prerelease=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Refuse modification of an already published release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          if draft=$(gh release view "$RELEASE_TAG" --json isDraft --jq .isDraft 2>/dev/null); then
+            test "$draft" = true || { echo "Published releases are immutable. Use a new version."; exit 1; }
+          fi
+
+      - name: Upload all assets to a draft release
         uses: softprops/action-gh-release@v2
         with:
+          draft: true
+          prerelease: ${{ steps.manifest.outputs.prerelease == 'true' }}
           generate_release_notes: true
           body_path: .github/releases/${{ github.ref_name }}.md
           files: release-assets/*
+
+      - name: Publish the complete release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: gh release edit "$RELEASE_TAG" --draft=false

@@ -53,6 +53,13 @@ fn main() {
         }
         return;
     }
+    let updated_startup = std::env::args_os().any(|arg| arg == "--pipit-updated");
+    if !updated_startup {
+        if let Err(error) = pipit_updater::hold_application_lock() {
+            eprintln!("Could not acquire application maintenance lock: {error}");
+            std::process::exit(1);
+        }
+    }
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
@@ -117,6 +124,11 @@ fn main() {
         }
     };
 
+    match pipit_updater::install_on_startup() {
+        Ok(true) => return,
+        Ok(false) => {}
+        Err(error) => tracing::warn!(%error, "Pending update was not applied"),
+    }
     let registry = Arc::new(SessionRegistry::new());
     let vault_path = default_vault_path();
     let vault = Arc::new(VaultService::open(&vault_path).expect("failed to open Pipit Term vault"));
@@ -271,6 +283,15 @@ fn main() {
 
         MainWindow::init(registry, vault, settings_store, themes, tokio_handle, cx);
         MainWindow::open(cx).expect("failed to open Pipit Term main window");
+        if let Err(error) = pipit_updater::acknowledge_startup() {
+            tracing::error!(%error, "Could not acknowledge the updated application startup");
+        }
+        if updated_startup {
+            if let Err(error) = pipit_updater::hold_application_lock() {
+                tracing::error!(%error, "Could not acquire application maintenance lock after update");
+                cx.quit();
+            }
+        }
 
         cx.spawn(async move |cx| {
             while let Some(url) = url_rx.recv().await {

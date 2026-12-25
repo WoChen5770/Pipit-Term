@@ -242,6 +242,11 @@ where
         return 0;
     }
 
+    if let Err(error) = pipit_updater::hold_application_lock() {
+        eprintln!("pipit-mcp: could not acquire application maintenance lock: {error}");
+        return 1;
+    }
+
     let runtime = match tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
