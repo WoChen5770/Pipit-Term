@@ -85,6 +85,7 @@ struct PooledEntry {
 pub struct HostPool {
     vault: Arc<VaultService>,
     entries: Arc<Mutex<HashMap<Uuid, PooledEntry>>>,
+    connects: Arc<Mutex<HashMap<Uuid, Arc<tokio::sync::Mutex<()>>>>>,
 }
 
 impl HostPool {
@@ -92,6 +93,7 @@ impl HostPool {
         Self {
             vault,
             entries: Arc::new(Mutex::new(HashMap::new())),
+            connects: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
@@ -190,21 +192,23 @@ impl HostPool {
         let host = self.resolve_host(host_id)?;
         let revision = host.meta.revision;
 
-        if let Some(existing) = {
-            let mut guard = self.entries.lock();
-            if let Some(entry) = guard.get_mut(&host_id) {
-                if entry.revision == revision
-                    && Instant::now().duration_since(entry.last_used) < IDLE_TTL
-                {
-                    entry.last_used = Instant::now();
-                    Some(entry.conn.clone())
-                } else {
-                    None
-                }
-            } else {
-                None
-            }
-        } {
+        if let Some(existing) = self.cached_connection(host_id, revision) {
+            return Ok((host, existing));
+        }
+
+        let connect_lock = {
+            let mut guard = self.connects.lock();
+            Arc::clone(
+                guard
+                    .entry(host_id)
+                    .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))),
+            )
+        };
+        let _connect_guard = connect_lock.lock().await;
+
+        let host = self.resolve_host(host_id)?;
+        let revision = host.meta.revision;
+        if let Some(existing) = self.cached_connection(host_id, revision) {
             return Ok((host, existing));
         }
 
@@ -288,7 +292,7 @@ impl HostPool {
         let sftp = match SftpService::from_ssh(&conn).await {
             Ok(service) => Arc::new(service),
             Err(e) => {
-                self.invalidate(host_id).await;
+                self.invalidate_if_current(host_id, &conn).await;
                 return Err(format!("Failed to open SFTP subsystem on '{}': {e}", host.name));
             }
         };
@@ -304,6 +308,38 @@ impl HostPool {
     /// Invalidate a broken connection so the next call reconnects cleanly.
     pub async fn invalidate(&self, host_id: Uuid) {
         self.disconnect_host(host_id).await;
+    }
+
+    /// Invalidate a pooled connection only if it is still the current entry for `host_id`.
+    pub async fn invalidate_if_current(&self, host_id: Uuid, conn: &SshConnectionHandle) {
+        let removed = {
+            let mut guard = self.entries.lock();
+            if guard
+                .get(&host_id)
+                .is_some_and(|entry| entry.conn.same_connection(conn))
+            {
+                guard.remove(&host_id)
+            } else {
+                None
+            }
+        };
+        if let Some(entry) = removed {
+            let _ =
+                tokio::time::timeout(Duration::from_secs(2), entry.conn.disconnect_route()).await;
+        }
+    }
+
+    fn cached_connection(&self, host_id: Uuid, revision: u64) -> Option<SshConnectionHandle> {
+        let mut guard = self.entries.lock();
+        let entry = guard.get_mut(&host_id)?;
+        if entry.revision == revision
+            && Instant::now().duration_since(entry.last_used) < IDLE_TTL
+        {
+            entry.last_used = Instant::now();
+            Some(entry.conn.clone())
+        } else {
+            None
+        }
     }
 
     fn resolve_ssh_route(&self, target: SshHostConfig) -> CoreResult<(SshHostConfig, SshRoute)> {

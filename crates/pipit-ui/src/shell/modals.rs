@@ -3506,11 +3506,19 @@ impl AppShell {
                 fingerprint_sha256,
                 ..
             } => (
-                tr(
-                    lang,
-                    "Verify SSH Host Key (First Connection)",
-                    "验证 SSH 主机密钥（首次连接）",
-                ),
+                if key_type == pipit_desktop::RDP_TLS_KEY_TYPE {
+                    tr(
+                        lang,
+                        "Verify RDP Server Certificate (First Connection)",
+                        "验证 RDP 服务器证书（首次连接）",
+                    )
+                } else {
+                    tr(
+                        lang,
+                        "Verify SSH Host Key (First Connection)",
+                        "验证 SSH 主机密钥（首次连接）",
+                    )
+                },
                 palette.accent_ink(palette.popover.blend(palette.accent_soft)),
                 palette.accent_soft,
                 format!("{host}:{port}"),
@@ -3531,11 +3539,19 @@ impl AppShell {
                 received_fingerprint,
                 ..
             } => (
-                tr(
-                    lang,
-                    "Remote Host Key Changed",
-                    "远程主机密钥已发生变更",
-                ),
+                if key_type == pipit_desktop::RDP_TLS_KEY_TYPE {
+                    tr(
+                        lang,
+                        "RDP Server Certificate Changed",
+                        "RDP 服务器证书已发生变更",
+                    )
+                } else {
+                    tr(
+                        lang,
+                        "Remote Host Key Changed",
+                        "远程主机密钥已发生变更",
+                    )
+                },
                 palette.danger_fg,
                 palette.danger_bg,
                 format!("{host}:{port}"),

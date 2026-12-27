@@ -89,6 +89,8 @@ pub(super) struct FileWorkspace {
     create_name: Entity<InputState>,
     create_error: Option<String>,
     entries: Vec<LocalEntry>,
+    local_scroll: UniformListScrollHandle,
+    remote_scroll: UniformListScrollHandle,
     selected: HashSet<PathBuf>,
     pub(super) deferred_conflict: Option<uuid::Uuid>,
     upload_drag: Option<WeakEntity<DragPreview>>,
@@ -130,7 +132,10 @@ impl FileWorkspace {
         });
         let query =
             cx.new(|cx| InputState::new(window, cx).placeholder(tr(lang, "Filter…", "筛选…")));
-        let query_observer = cx.observe(&query, |_, _, cx| cx.notify());
+        let query_observer = cx.observe(&query, |shell, _, cx| {
+            shell.files.reset_local_scroll();
+            cx.notify();
+        });
         let create_name = cx.new(|cx| InputState::new(window, cx));
         let create_events = cx.subscribe(&create_name, |shell, input, event: &InputEvent, cx| {
             if matches!(event, InputEvent::PressEnter { .. }) && !input.read(cx).is_composing() {
@@ -148,6 +153,8 @@ impl FileWorkspace {
             create_name,
             create_error: None,
             entries: Vec::new(),
+            local_scroll: UniformListScrollHandle::new(),
+            remote_scroll: UniformListScrollHandle::new(),
             selected: HashSet::new(),
             deferred_conflict: None,
             upload_drag: None,
@@ -193,6 +200,7 @@ impl FileWorkspace {
     }
 
     pub(super) fn close(&mut self) {
+        self.reset_scrolls();
         self.selected.clear();
         self.deferred_conflict = None;
         self.target = None;
@@ -200,6 +208,35 @@ impl FileWorkspace {
         self.download_drag = None;
         self.creating = None;
         self.create_error = None;
+    }
+
+    fn reset_uniform_scroll(handle: &UniformListScrollHandle) {
+        let mut state = handle.0.borrow_mut();
+        state.deferred_scroll_to_item = None;
+        state.base_handle.set_offset(point(px(0.0), px(0.0)));
+    }
+
+    fn normalize_uniform_scroll(handle: &UniformListScrollHandle) {
+        let state = handle.0.borrow();
+        let offset = state.base_handle.offset();
+        if offset.y > px(0.0) {
+            state
+                .base_handle
+                .set_offset(point(offset.x, px(0.0)));
+        }
+    }
+
+    pub(super) fn reset_local_scroll(&mut self) {
+        Self::reset_uniform_scroll(&self.local_scroll);
+    }
+
+    pub(super) fn reset_remote_scroll(&mut self) {
+        Self::reset_uniform_scroll(&self.remote_scroll);
+    }
+
+    pub(super) fn reset_scrolls(&mut self) {
+        self.reset_local_scroll();
+        self.reset_remote_scroll();
     }
 
     fn local_directory_ready(&self) -> bool {
@@ -400,6 +437,7 @@ impl AppShell {
             self.active_view = super::ActiveWorkspaceView::HostsHome;
         }
         self.files.selected.clear();
+        self.files.reset_scrolls();
         self.files.target = Some(target);
         self.files.upload_drag = None;
         self.files.download_drag = None;
@@ -448,9 +486,13 @@ impl AppShell {
         self.files.loading = false;
         match result {
             Ok(entries) => {
-                let keep_selection = path == self.files.cwd;
+                let directory_changed = path != self.files.cwd;
+                let keep_selection = !directory_changed;
                 self.files.cwd = path;
                 self.files.entries = entries;
+                if directory_changed {
+                    self.files.reset_local_scroll();
+                }
                 if keep_selection {
                     self.files.selected = self
                         .files
@@ -1029,6 +1071,8 @@ impl AppShell {
         width: f32,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        FileWorkspace::normalize_uniform_scroll(&self.files.local_scroll);
+        FileWorkspace::normalize_uniform_scroll(&self.files.remote_scroll);
         let p = UiSemanticPalette::current(cx);
         let lang = self.lang();
         let id = self.files.session();
@@ -1114,12 +1158,21 @@ impl AppShell {
             });
 
         let query = self.files.filter_query(cx);
-        let mut entries = self
-            .files
-            .entries
-            .iter()
-            .filter(|entry| self.files.matches_entry(entry, &query))
-            .peekable();
+        let mut visible_indices = Vec::new();
+        let mut file_count = 0usize;
+        let mut folder_count = 0usize;
+        for (idx, entry) in self.files.entries.iter().enumerate() {
+            if self.files.matches_entry(entry, &query) {
+                visible_indices.push(idx);
+                if entry.is_file {
+                    file_count += 1;
+                }
+                if entry.is_dir {
+                    folder_count += 1;
+                }
+            }
+        }
+        let local_count = visible_indices.len();
         let drag_session = id.filter(|_| ready && self.files.local_directory_ready());
         let upload_dragging = can_upload
             && cx.has_active_drag()
@@ -1138,244 +1191,382 @@ impl AppShell {
                 .as_ref()
                 .and_then(WeakEntity::upgrade)
                 .is_some();
-        let drag_shell = cx.weak_entity();
 
-        let mut local_list = v_flex().w_full().min_w_0().gap(px(2.0));
-        if let Some(parent) = self.files.cwd.parent().map(Path::to_path_buf) {
-            local_list = local_list.child(
-                h_flex()
-                    .id("local-parent")
-                    .w_full()
-                    .h(row_h)
-                    .overflow_hidden()
-                    .px(px(8.0))
-                    .gap(px(6.0))
-                    .rounded(p.radius_control())
-                    .items_center()
-                    .justify_between()
-                    .cursor_pointer()
-                    .hover(move |style| style.bg(p.hover))
-                    .on_click(cx.listener(move |shell, event: &ClickEvent, _, cx| {
-                        if event.click_count() >= 2 {
-                            shell.load_local_directory(parent.clone(), cx);
-                        }
-                    }))
-                    .child(
-                        h_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .gap(px(6.0))
-                            .items_center()
-                            .child(div().w(px(16.0)).flex_shrink_0())
-                            .child(
-                                Icon::new(IconName::FolderOpen)
-                                    .xsmall()
-                                    .text_color(p.accent_ink(p.card)),
-                            )
-                            .child(
-                                div()
-                                    .text_size(p.font_item())
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(p.text_primary)
-                                    .child(".."),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .text_size(p.font_caption())
-                            .text_color(p.text_muted)
-                            .child(tr(lang, "Parent", "上级目录")),
-                    )
-                    .test_support(),
-            );
-        }
-        if self.files.loading {
-            local_list = local_list.child(
-                div()
-                    .p(px(8.0))
-                    .text_size(p.font_caption())
-                    .text_color(p.text_muted)
-                    .child(tr(lang, "Loading local directory…", "正在加载本地目录…")),
-            );
-        } else if entries.peek().is_none() {
-            let label = if self.files.entries.is_empty() {
-                tr(lang, "(Empty directory)", "（空目录）")
-            } else {
-                tr(lang, "No matching files", "没有匹配的文件")
-            };
-            local_list = local_list.child(
-                div()
-                    .p(px(8.0))
-                    .text_size(p.font_caption())
-                    .text_color(p.text_muted)
-                    .child(label),
-            );
-        }
-        for entry in entries {
-            let path = entry.path.clone();
-            let is_dir = entry.is_dir;
-            let (entry_icon, entry_icon_color) = file_entry_lucide_icon(&entry.name, is_dir, &p);
-            let selected = self.files.selected.contains(&path);
-            let menu_entry = entry.clone();
-            let check_path = path.clone();
-            let modified = entry
-                .modified
-                .map(|time| {
-                    DateTime::<Local>::from(time)
-                        .format("%m-%d %H:%M")
-                        .to_string()
-                })
-                .unwrap_or_else(|| "—".into());
-            let size = if is_dir {
-                "—".into()
-            } else {
-                format_bytes(entry.size)
-            };
-            let kind = if is_dir {
-                tr(lang, "Folder", "目录")
-            } else {
-                tr(lang, "File", "文件")
-            };
-            local_list =
-                local_list.child(
+        let local_parent = self.files.cwd.parent().map(Path::to_path_buf);
+        let local_scroll_view: AnyElement = if self.files.loading || visible_indices.is_empty() {
+            let mut local_list = v_flex().w_full().min_w_0().gap(px(2.0));
+            if let Some(parent) = local_parent {
+                local_list = local_list.child(
                     h_flex()
-                        .id(SharedString::from(format!(
-                            "local-entry-{}",
-                            entry.path.display()
-                        )))
+                        .id("local-parent")
                         .w_full()
-                        .min_w_0()
                         .h(row_h)
+                        .overflow_hidden()
                         .px(px(8.0))
                         .gap(px(6.0))
-                        .items_center()
                         .rounded(p.radius_control())
+                        .items_center()
+                        .justify_between()
                         .cursor_pointer()
-                        .when(selected, |row| row.bg(p.active_pill))
-                        .when(!selected, |row| row.hover(move |row| row.bg(p.hover)))
-                        .when_some(
-                            drag_session.filter(|_| entry.is_file || entry.is_dir),
-                            |row, session| {
-                                let shell = drag_shell.clone();
-                                row.on_drag(
-                                    LocalDrag {
-                                        session,
-                                        path: path.clone(),
-                                    },
-                                    move |drag, _, _, cx| {
-                                        let preview_label = drag
-                                            .path
-                                            .file_name()
-                                            .map(|name| name.to_string_lossy().into_owned())
-                                            .unwrap_or_else(|| drag.path.display().to_string());
-                                        let preview = cx.new(|_| DragPreview::new(preview_label));
-                                        if let Some(shell) = shell.upgrade() {
-                                            shell.update(cx, |shell, cx| {
-                                                if !shell.files.selected.contains(&drag.path) {
-                                                    shell.files.selected =
-                                                        HashSet::from([drag.path.clone()]);
-                                                }
-                                                shell.files.upload_drag = Some(preview.downgrade());
-                                                cx.notify();
-                                            });
-                                        }
-                                        preview
-                                    },
-                                )
-                            },
-                        )
-                        .on_mouse_down(
-                            MouseButton::Right,
-                            cx.listener(move |shell, event: &MouseDownEvent, window, cx| {
-                                cx.stop_propagation();
-                                if !shell.files.selected.contains(&menu_entry.path) {
-                                    shell.files.selected = HashSet::from([menu_entry.path.clone()]);
-                                }
-                                shell.context_menu_selected = 0;
-                                shell.active_context_menu =
-                                    Some(ActiveContextMenu::LocalEntry {
-                                        entry: menu_entry.clone(),
-                                        position: event.position,
-                                        upload: shell.files.session().is_some_and(|id| {
-                                            shell.ready_sftp_directory(id).is_some()
-                                        }) && (menu_entry.is_file || menu_entry.is_dir),
-                                    });
-                                window.focus(&shell.focus_handle, cx);
-                                cx.notify();
-                            }),
-                        )
-                        .child(
-                            Checkbox::new(SharedString::from(format!(
-                                "local-check-{}",
-                                entry.path.display()
-                            )))
-                            .small()
-                            .checked(selected)
-                            .accessibility_label(entry.name.clone())
-                            .on_change(cx.listener(
-                                move |shell, checked: &bool, _, cx| {
-                                    cx.stop_propagation();
-                                    if *checked {
-                                        shell.files.selected.insert(check_path.clone());
-                                    } else {
-                                        shell.files.selected.remove(&check_path);
-                                    }
-                                    cx.notify();
-                                },
-                            )),
-                        )
+                        .hover(move |style| style.bg(p.hover))
                         .on_click(cx.listener(move |shell, event: &ClickEvent, _, cx| {
-                            if is_dir && event.click_count() >= 2 {
-                                shell.load_local_directory(path.clone(), cx);
-                            } else {
-                                shell.files.selected = HashSet::from([path.clone()]);
-                                cx.notify();
+                            if event.click_count() >= 2 {
+                                shell.load_local_directory(parent.clone(), cx);
                             }
                         }))
                         .child(
                             h_flex()
                                 .flex_1()
                                 .min_w_0()
-                                .gap(px(8.0))
+                                .gap(px(6.0))
                                 .items_center()
-                                .overflow_hidden()
+                                .child(div().w(px(16.0)).flex_shrink_0())
                                 .child(
-                                    Icon::new(entry_icon)
-                                    .xsmall()
-                                    .text_color(entry_icon_color),
+                                    Icon::new(IconName::FolderOpen)
+                                        .xsmall()
+                                        .text_color(p.accent_ink(p.card)),
                                 )
                                 .child(
                                     div()
-                                        .min_w_0()
-                                        .overflow_hidden()
-                                        .whitespace_nowrap()
-                                        .truncate()
                                         .text_size(p.font_item())
+                                        .font_weight(FontWeight::MEDIUM)
                                         .text_color(p.text_primary)
-                                        .child(entry.name.clone()),
+                                        .child(".."),
                                 ),
                         )
-                        .when(panel_width >= 290.0, |row| {
-                            row.child(local_cell_mono(size, 68.0, true, p))
-                        })
-                        .when(panel_width >= 370.0, |row| {
-                            row.child(local_cell(kind.to_owned(), 54.0, p))
-                        })
-                        .when(panel_width >= 460.0, |row| {
-                            row.child(local_cell_mono(modified, 92.0, true, p))
-                        })
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .text_size(p.font_caption())
+                                .text_color(p.text_muted)
+                                .child(tr(lang, "Parent", "上级目录")),
+                        )
                         .test_support(),
                 );
-        }
+            }
+            if self.files.loading {
+                local_list = local_list.child(
+                    div()
+                        .p(px(8.0))
+                        .text_size(p.font_caption())
+                        .text_color(p.text_muted)
+                        .child(tr(lang, "Loading local directory…", "正在加载本地目录…")),
+                );
+            } else {
+                let label = if self.files.entries.is_empty() {
+                    tr(lang, "(Empty directory)", "（空目录）")
+                } else {
+                    tr(lang, "No matching files", "没有匹配的文件")
+                };
+                local_list = local_list.child(
+                    div()
+                        .p(px(8.0))
+                        .text_size(p.font_caption())
+                        .text_color(p.text_muted)
+                        .child(label),
+                );
+            }
+            div()
+                .id("files-local-scroll")
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .p(px(8.0))
+                .overflow_y_scroll()
+                .child(local_list)
+                .into_any_element()
+        } else {
+            let has_parent = local_parent.is_some();
+            let local_item_count = usize::from(has_parent) + visible_indices.len();
+            uniform_list(
+                "files-local-scroll",
+                local_item_count,
+                cx.processor(move |this, range: std::ops::Range<usize>, _window, cx| {
+                    let p = UiSemanticPalette::current(cx);
+                    let lang = this.lang();
+                    let row_h = p.style.row_height(32.0, 28.0);
+                    let drag_shell = cx.weak_entity();
+                    let mut items = Vec::with_capacity(range.len());
+                    for ix in range {
+                        if has_parent && ix == 0 {
+                            if let Some(parent) = local_parent.clone() {
+                                items.push(
+                                    div()
+                                        .w_full()
+                                        .pb(px(2.0))
+                                        .child(
+                                            h_flex()
+                                                .id("local-parent")
+                                                .w_full()
+                                                .h(row_h)
+                                                .overflow_hidden()
+                                                .px(px(8.0))
+                                                .gap(px(6.0))
+                                                .rounded(p.radius_control())
+                                                .items_center()
+                                                .justify_between()
+                                                .cursor_pointer()
+                                                .hover(move |style| style.bg(p.hover))
+                                                .on_click(cx.listener(
+                                                    move |shell, event: &ClickEvent, _, cx| {
+                                                        if event.click_count() >= 2 {
+                                                            shell.load_local_directory(
+                                                                parent.clone(),
+                                                                cx,
+                                                            );
+                                                        }
+                                                    },
+                                                ))
+                                                .child(
+                                                    h_flex()
+                                                        .flex_1()
+                                                        .min_w_0()
+                                                        .gap(px(6.0))
+                                                        .items_center()
+                                                        .child(div().w(px(16.0)).flex_shrink_0())
+                                                        .child(
+                                                            Icon::new(IconName::FolderOpen)
+                                                                .xsmall()
+                                                                .text_color(p.accent_ink(p.card)),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .text_size(p.font_item())
+                                                                .font_weight(FontWeight::MEDIUM)
+                                                                .text_color(p.text_primary)
+                                                                .child(".."),
+                                                        ),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .flex_shrink_0()
+                                                        .text_size(p.font_caption())
+                                                        .text_color(p.text_muted)
+                                                        .child(tr(lang, "Parent", "上级目录")),
+                                                )
+                                                .test_support(),
+                                        )
+                                        .into_any_element(),
+                                );
+                            }
+                            continue;
+                        }
+                        let Some(&entry_idx) = visible_indices.get(ix - usize::from(has_parent))
+                        else {
+                            continue;
+                        };
+                        let Some(entry) = this.files.entries.get(entry_idx) else {
+                            continue;
+                        };
+                        let path = entry.path.clone();
+                        let is_dir = entry.is_dir;
+                        let (entry_icon, entry_icon_color) =
+                            file_entry_lucide_icon(&entry.name, is_dir, &p);
+                        let selected = this.files.selected.contains(&path);
+                        let menu_entry = entry.clone();
+                        let check_path = path.clone();
+                        let modified = entry
+                            .modified
+                            .map(|time| {
+                                DateTime::<Local>::from(time)
+                                    .format("%m-%d %H:%M")
+                                    .to_string()
+                            })
+                            .unwrap_or_else(|| "—".into());
+                        let size = if is_dir {
+                            "—".into()
+                        } else {
+                            format_bytes(entry.size)
+                        };
+                        let kind = if is_dir {
+                            tr(lang, "Folder", "目录")
+                        } else {
+                            tr(lang, "File", "文件")
+                        };
+                        items.push(
+                            div()
+                                .w_full()
+                                .pb(px(2.0))
+                                .child(
+                                    h_flex()
+                                        .id(SharedString::from(format!(
+                                            "local-entry-{}",
+                                            entry.path.display()
+                                        )))
+                                        .w_full()
+                                        .min_w_0()
+                                        .h(row_h)
+                                        .px(px(8.0))
+                                        .gap(px(6.0))
+                                        .items_center()
+                                        .rounded(p.radius_control())
+                                        .cursor_pointer()
+                                        .when(selected, |row| row.bg(p.active_pill))
+                                        .when(!selected, |row| {
+                                            row.hover(move |row| row.bg(p.hover))
+                                        })
+                                        .when_some(
+                                            drag_session.filter(|_| entry.is_file || entry.is_dir),
+                                            |row, session| {
+                                                let shell = drag_shell.clone();
+                                                row.on_drag(
+                                                    LocalDrag {
+                                                        session,
+                                                        path: path.clone(),
+                                                    },
+                                                    move |drag, _, _, cx| {
+                                                        let preview_label = drag
+                                                            .path
+                                                            .file_name()
+                                                            .map(|name| {
+                                                                name.to_string_lossy().into_owned()
+                                                            })
+                                                            .unwrap_or_else(|| {
+                                                                drag.path.display().to_string()
+                                                            });
+                                                        let preview = cx.new(|_| {
+                                                            DragPreview::new(preview_label)
+                                                        });
+                                                        if let Some(shell) = shell.upgrade() {
+                                                            shell.update(cx, |shell, cx| {
+                                                                if !shell
+                                                                    .files
+                                                                    .selected
+                                                                    .contains(&drag.path)
+                                                                {
+                                                                    shell.files.selected =
+                                                                        HashSet::from([
+                                                                            drag.path.clone(),
+                                                                        ]);
+                                                                }
+                                                                shell.files.upload_drag =
+                                                                    Some(preview.downgrade());
+                                                                cx.notify();
+                                                            });
+                                                        }
+                                                        preview
+                                                    },
+                                                )
+                                            },
+                                        )
+                                        .on_mouse_down(
+                                            MouseButton::Right,
+                                            cx.listener(
+                                                move |shell, event: &MouseDownEvent, window, cx| {
+                                                    cx.stop_propagation();
+                                                    if !shell
+                                                        .files
+                                                        .selected
+                                                        .contains(&menu_entry.path)
+                                                    {
+                                                        shell.files.selected = HashSet::from([
+                                                            menu_entry.path.clone(),
+                                                        ]);
+                                                    }
+                                                    shell.context_menu_selected = 0;
+                                                    shell.active_context_menu =
+                                                        Some(ActiveContextMenu::LocalEntry {
+                                                            entry: menu_entry.clone(),
+                                                            position: event.position,
+                                                            upload: shell
+                                                                .files
+                                                                .session()
+                                                                .is_some_and(|id| {
+                                                                    shell
+                                                                        .ready_sftp_directory(id)
+                                                                        .is_some()
+                                                                })
+                                                                && (menu_entry.is_file
+                                                                    || menu_entry.is_dir),
+                                                        });
+                                                    window.focus(&shell.focus_handle, cx);
+                                                    cx.notify();
+                                                },
+                                            ),
+                                        )
+                                        .child(
+                                            Checkbox::new(SharedString::from(format!(
+                                                "local-check-{}",
+                                                entry.path.display()
+                                            )))
+                                            .small()
+                                            .checked(selected)
+                                            .accessibility_label(entry.name.clone())
+                                            .on_change(cx.listener(
+                                                move |shell, checked: &bool, _, cx| {
+                                                    cx.stop_propagation();
+                                                    if *checked {
+                                                        shell
+                                                            .files
+                                                            .selected
+                                                            .insert(check_path.clone());
+                                                    } else {
+                                                        shell.files.selected.remove(&check_path);
+                                                    }
+                                                    cx.notify();
+                                                },
+                                            )),
+                                        )
+                                        .on_click(cx.listener(
+                                            move |shell, event: &ClickEvent, _, cx| {
+                                                if is_dir && event.click_count() >= 2 {
+                                                    shell.load_local_directory(path.clone(), cx);
+                                                } else {
+                                                    shell.files.selected =
+                                                        HashSet::from([path.clone()]);
+                                                    cx.notify();
+                                                }
+                                            },
+                                        ))
+                                        .child(
+                                            h_flex()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .gap(px(8.0))
+                                                .items_center()
+                                                .overflow_hidden()
+                                                .child(
+                                                    Icon::new(entry_icon)
+                                                        .xsmall()
+                                                        .text_color(entry_icon_color),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .min_w_0()
+                                                        .overflow_hidden()
+                                                        .whitespace_nowrap()
+                                                        .truncate()
+                                                        .text_size(p.font_item())
+                                                        .text_color(p.text_primary)
+                                                        .child(entry.name.clone()),
+                                                ),
+                                        )
+                                        .when(panel_width >= 290.0, |row| {
+                                            row.child(local_cell_mono(size, 68.0, true, p))
+                                        })
+                                        .when(panel_width >= 370.0, |row| {
+                                            row.child(local_cell(kind.to_owned(), 54.0, p))
+                                        })
+                                        .when(panel_width >= 460.0, |row| {
+                                            row.child(local_cell_mono(modified, 92.0, true, p))
+                                        })
+                                        .test_support(),
+                                )
+                                .into_any_element(),
+                        );
+                    }
+                    items
+                }),
+            )
+            .track_scroll(&self.files.local_scroll)
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .p(px(8.0))
+            .into_any_element()
+        };
         let local_error = self.files.error.clone();
         let local_cwd = self.files.cwd.clone();
-        let visible_entries: Vec<_> = self.files.entries.iter()
-            .filter(|entry| self.files.matches_entry(entry, &query))
-            .collect();
-        let local_count = visible_entries.len();
-        let file_count = visible_entries.iter().filter(|entry| entry.is_file).count();
-        let folder_count = visible_entries.iter().filter(|entry| entry.is_dir).count();
         let count_label = |count| if lang.is_zh() {
             format!("{count} 项")
         } else {
@@ -1557,6 +1748,7 @@ impl AppShell {
                                     .tooltip(hidden_label)
                                     .on_click(cx.listener(|shell, _, _, cx| {
                                         shell.files.hidden = !shell.files.hidden;
+                                        shell.files.reset_local_scroll();
                                         cx.notify();
                                     })),
                             ),
@@ -1598,16 +1790,7 @@ impl AppShell {
                         .child(error),
                 )
             })
-            .child(
-                div()
-                    .id("files-local-scroll")
-                    .flex_1()
-                    .min_h_0()
-                    .w_full()
-                    .p(px(8.0))
-                    .overflow_y_scroll()
-                    .child(local_list),
-            )
+            .child(local_scroll_view)
             .when(download_dragging, |panel| {
                 panel.child(transfer_drop_overlay(
                     "files-download-hint",
@@ -1731,88 +1914,91 @@ impl AppShell {
                         let (show_size, show_permissions, show_modified) =
                             effective_sftp_columns(columns, inner_width);
 
-                        let mut remote_list = v_flex().w_full().min_w_0().gap(px(2.0));
-                        if st.sftp_navigation.pending.is_some() {
-                            remote_list = remote_list.child(
-                                div()
-                                    .p(px(8.0))
-                                    .text_size(p.font_caption())
-                                    .text_color(p.text_muted)
-                                    .child(tr(
-                                        lang,
-                                        "Loading remote directory…",
-                                        "正在加载远程目录…",
-                                    )),
-                            );
-                        } else if let Some(ref err) = st.sftp_error {
-                            remote_list = remote_list.child(
-                                div()
-                                    .w_full()
-                                    .min_w_0()
-                                    .p(px(8.0))
-                                    .text_size(p.font_caption())
-                                    .text_color(p.danger_fg)
-                                    .child(err.clone()),
-                            );
-                        } else {
-                            if cwd != "/" {
-                                let up_dir = parent_dir.clone();
+                        let remote_scroll_view: AnyElement = if st.sftp_navigation.pending.is_some()
+                            || st.sftp_error.is_some()
+                            || remote_entries.is_empty()
+                        {
+                            let mut remote_list = v_flex().w_full().min_w_0().gap(px(2.0));
+                            if st.sftp_navigation.pending.is_some() {
                                 remote_list = remote_list.child(
-                                    h_flex()
-                                        .id("sftp-ent-parent")
+                                    div()
+                                        .p(px(8.0))
+                                        .text_size(p.font_caption())
+                                        .text_color(p.text_muted)
+                                        .child(tr(
+                                            lang,
+                                            "Loading remote directory…",
+                                            "正在加载远程目录…",
+                                        )),
+                                );
+                            } else if let Some(ref err) = st.sftp_error {
+                                remote_list = remote_list.child(
+                                    div()
                                         .w_full()
                                         .min_w_0()
-                                        .h(row_h)
-                                        .overflow_hidden()
-                                        .px(px(8.0))
-                                        .gap(px(6.0))
-                                        .rounded(p.radius_control())
-                                        .items_center()
-                                        .justify_between()
-                                        .cursor_pointer()
-                                        .hover(move |s| s.bg(p.hover))
-                                        .on_click(cx.listener(
-                                            move |this, event: &ClickEvent, _, cx| {
-                                                if event.click_count() >= 2 {
-                                                    this.navigate_sftp_dir_manually(
-                                                        id,
-                                                        up_dir.clone(),
-                                                        cx,
-                                                    );
-                                                }
-                                            },
-                                        ))
-                                        .child(
-                                            h_flex()
-                                                .flex_1()
-                                                .min_w_0()
-                                                .gap(px(6.0))
-                                                .items_center()
-                                                .child(div().w(px(16.0)).flex_shrink_0())
-                                                .child(
-                                                    Icon::new(IconName::FolderOpen)
-                                                        .xsmall()
-                                                        .text_color(p.accent_ink(p.card)),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .text_size(p.font_item())
-                                                        .font_weight(FontWeight::MEDIUM)
-                                                        .text_color(p.text_primary)
-                                                        .child(".."),
-                                                ),
-                                        )
-                                        .child(
-                                            div()
-                                                .flex_shrink_0()
-                                                .text_size(p.font_caption())
-                                                .text_color(p.text_muted)
-                                                .child(tr(lang, "Parent", "上级目录")),
-                                        )
-                                        .test_support(),
+                                        .p(px(8.0))
+                                        .text_size(p.font_caption())
+                                        .text_color(p.danger_fg)
+                                        .child(err.clone()),
                                 );
-                            }
-                            if remote_entries.is_empty() {
+                            } else {
+                                if cwd != "/" {
+                                    let up_dir = parent_dir.clone();
+                                    remote_list = remote_list.child(
+                                        h_flex()
+                                            .id("sftp-ent-parent")
+                                            .w_full()
+                                            .min_w_0()
+                                            .h(row_h)
+                                            .overflow_hidden()
+                                            .px(px(8.0))
+                                            .gap(px(6.0))
+                                            .rounded(p.radius_control())
+                                            .items_center()
+                                            .justify_between()
+                                            .cursor_pointer()
+                                            .hover(move |s| s.bg(p.hover))
+                                            .on_click(cx.listener(
+                                                move |this, event: &ClickEvent, _, cx| {
+                                                    if event.click_count() >= 2 {
+                                                        this.navigate_sftp_dir_manually(
+                                                            id,
+                                                            up_dir.clone(),
+                                                            cx,
+                                                        );
+                                                    }
+                                                },
+                                            ))
+                                            .child(
+                                                h_flex()
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .gap(px(6.0))
+                                                    .items_center()
+                                                    .child(div().w(px(16.0)).flex_shrink_0())
+                                                    .child(
+                                                        Icon::new(IconName::FolderOpen)
+                                                            .xsmall()
+                                                            .text_color(p.accent_ink(p.card)),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .text_size(p.font_item())
+                                                            .font_weight(FontWeight::MEDIUM)
+                                                            .text_color(p.text_primary)
+                                                            .child(".."),
+                                                    ),
+                                            )
+                                            .child(
+                                                div()
+                                                    .flex_shrink_0()
+                                                    .text_size(p.font_caption())
+                                                    .text_color(p.text_muted)
+                                                    .child(tr(lang, "Parent", "上级目录")),
+                                            )
+                                            .test_support(),
+                                    );
+                                }
                                 remote_list = remote_list.child(
                                     div()
                                         .p(px(8.0))
@@ -1829,200 +2015,307 @@ impl AppShell {
                                         }),
                                 );
                             }
-                            for entry in remote_entries {
-                                let remote_drag_shell = drag_shell.clone();
-                                let e_path = entry.path.clone();
-                                let ctx_entry = entry.clone();
-                                let dbl_entry = entry.clone();
-                                let e_is_dir = entry.is_dir;
-                                let is_selected = st.browser.checked.contains(&entry.path);
-                                let check_entry = entry.clone();
-                                let (icon_name, icon_color) = sftp_entry_lucide_icon(&entry, &p);
-                                let size_str = if e_is_dir {
-                                    "—".to_string()
-                                } else {
-                                    format_bytes(entry.size)
-                                };
-                                let mode_str = entry
-                                    .permissions
-                                    .map(format_mode_octal)
-                                    .unwrap_or_else(|| "—".to_owned());
-                                let mtime_str = format_mtime(entry.mtime);
-
-                                remote_list = remote_list.child(
-                                    h_flex()
-                                        .id(SharedString::from(format!("sftp-ent-{}", entry.path)))
-                                        .w_full()
-                                        .min_w_0()
-                                        .h(row_h)
-                                        .overflow_hidden()
-                                        .px(px(8.0))
-                                        .gap(px(6.0))
-                                        .rounded(p.radius_control())
-                                        .items_center()
-                                        .cursor_pointer()
-                                        .when(is_selected, |el| el.bg(p.active_pill))
-                                        .when(!is_selected, |el| el.hover(move |s| s.bg(p.hover)))
-                                        .on_drag(
-                                            RemoteDrag {
-                                                session: id,
-                                                entry: entry.clone(),
-                                            },
-                                            move |drag, _, _, cx| {
-                                                let preview_label =
-                                                    if drag.entry.name.trim().is_empty() {
-                                                        drag.entry.path.clone()
-                                                    } else {
-                                                        drag.entry.name.clone()
-                                                    };
-                                                let preview =
-                                                    cx.new(|_| DragPreview::new(preview_label));
-                                                if let Some(shell) = remote_drag_shell.upgrade() {
-                                                    shell.update(cx, |shell, cx| {
-                                                        shell.files.download_drag =
-                                                            Some(preview.downgrade());
-                                                        cx.notify();
-                                                    });
-                                                }
-                                                preview
-                                            },
-                                        )
-                                        .on_mouse_down(
-                                            MouseButton::Right,
-                                            cx.listener(
-                                                move |this, event: &MouseDownEvent, window, cx| {
-                                                    cx.stop_propagation();
-                                                    this.select_sftp_entry(
-                                                        id,
-                                                        ctx_entry.clone(),
-                                                        cx,
-                                                    );
-                                                    this.context_menu_selected = 0;
-                                                    this.active_context_menu =
-                                                        Some(ActiveContextMenu::SftpEntry {
-                                                            session_id: id,
-                                                            entry: ctx_entry.clone(),
-                                                            position: event.position,
-                                                        });
-                                                    window.focus(&this.focus_handle, cx);
-                                                    cx.notify();
-                                                },
-                                            ),
-                                        )
-                                        .on_click(cx.listener(
-                                            move |this, event: &ClickEvent, window, cx| {
-                                                if e_is_dir && event.click_count() >= 2 {
-                                                    this.navigate_sftp_dir_manually(
-                                                        id,
-                                                        e_path.clone(),
-                                                        cx,
-                                                    );
-                                                } else if !e_is_dir && event.click_count() >= 2 {
-                                                    this.open_remote_editor(
-                                                        id, &dbl_entry, false, window, cx,
-                                                    );
-                                                } else {
-                                                    this.select_sftp_entry(
-                                                        id,
-                                                        dbl_entry.clone(),
-                                                        cx,
-                                                    );
-                                                }
-                                            },
-                                        ))
-                                        .child(
-                                            Checkbox::new(SharedString::from(format!(
-                                                "remote-check-{}",
-                                                entry.path
-                                            )))
-                                            .small()
-                                            .accessibility_label(entry.name.clone())
-                                            .checked(is_selected)
-                                            .on_change(cx.listener(
-                                                move |shell, checked: &bool, _, cx| {
-                                                    cx.stop_propagation();
-                                                    if let Some(state) =
-                                                        shell.session_drawers.get_mut(&id)
-                                                    {
-                                                        let browser = &mut state.browser;
-                                                        if *checked {
-                                                            browser
-                                                                .checked
-                                                                .insert(check_entry.path.clone());
-                                                        } else {
-                                                            browser
-                                                                .checked
-                                                                .remove(&check_entry.path);
-                                                        }
-                                                        browser.selected = None;
-                                                        cx.notify();
-                                                    }
-                                                },
-                                            )),
-                                        )
-                                        .child(
-                                            h_flex()
-                                                .flex_1()
-                                                .min_w(px(72.0))
-                                                .gap(px(6.0))
-                                                .items_center()
-                                                .overflow_hidden()
-                                                .child(
-                                                    div().flex_shrink_0().child(
-                                                        Icon::new(icon_name)
-                                                            .xsmall()
-                                                            .text_color(icon_color),
-                                                    ),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .flex_1()
-                                                        .min_w_0()
-                                                        .overflow_hidden()
-                                                        .whitespace_nowrap()
-                                                        .truncate()
-                                                        .text_size(p.font_item())
-                                                        .text_color(p.text_primary)
-                                                        .child(entry.name.clone()),
-                                                ),
-                                        )
-                                        .when(show_size, |el| {
-                                            el.child(local_cell_mono(
-                                                size_str,
-                                                SFTP_COL_SIZE_WIDTH,
-                                                true,
-                                                p,
-                                            ))
-                                        })
-                                        .when(show_permissions, |el| {
-                                            el.child(
-                                                h_flex()
-                                                    .w(px(SFTP_COL_MODE_WIDTH))
-                                                    .flex_shrink_0()
-                                                    .justify_center()
+                            div()
+                                .id("files-remote-scroll")
+                                .flex_1()
+                                .min_h_0()
+                                .w_full()
+                                .p(px(8.0))
+                                .overflow_y_scroll()
+                                .child(remote_list)
+                                .into_any_element()
+                        } else {
+                            let has_parent = cwd != "/";
+                            let remote_item_count = usize::from(has_parent) + remote_entries.len();
+                            uniform_list(
+                                "files-remote-scroll",
+                                remote_item_count,
+                                cx.processor(move |this, range: std::ops::Range<usize>, _window, cx| {
+                                    let p = UiSemanticPalette::current(cx);
+                                    let lang = this.lang();
+                                    let row_h = p.style.row_height(32.0, 28.0);
+                                    let drag_shell = cx.weak_entity();
+                                    let mut items = Vec::with_capacity(range.len());
+                                    for ix in range {
+                                        if has_parent && ix == 0 {
+                                            let up_dir = parent_dir.clone();
+                                            items.push(
+                                                div()
+                                                    .w_full()
+                                                    .pb(px(2.0))
                                                     .child(
-                                                        div()
-                                                            .whitespace_nowrap()
-                                                            .font_family(ui_mono_font())
-                                                            .font_features(tabular_features())
-                                                            .text_size(p.font_caption())
-                                                            .text_color(p.text_muted)
-                                                            .child(mode_str),
-                                                    ),
-                                            )
-                                        })
-                                        .when(show_modified, |el| {
-                                            el.child(local_cell_mono(
-                                                mtime_str,
-                                                SFTP_COL_MTIME_WIDTH,
-                                                true,
-                                                p,
-                                            ))
-                                        })
-                                        .test_support(),
-                                );
-                            }
-                        }
+                                                        h_flex()
+                                                            .id("sftp-ent-parent")
+                                                            .w_full()
+                                                            .min_w_0()
+                                                            .h(row_h)
+                                                            .overflow_hidden()
+                                                            .px(px(8.0))
+                                                            .gap(px(6.0))
+                                                            .rounded(p.radius_control())
+                                                            .items_center()
+                                                            .justify_between()
+                                                            .cursor_pointer()
+                                                            .hover(move |s| s.bg(p.hover))
+                                                            .on_click(cx.listener(
+                                                                move |this, event: &ClickEvent, _, cx| {
+                                                                    if event.click_count() >= 2 {
+                                                                        this.navigate_sftp_dir_manually(
+                                                                            id,
+                                                                            up_dir.clone(),
+                                                                            cx,
+                                                                        );
+                                                                    }
+                                                                },
+                                                            ))
+                                                            .child(
+                                                                h_flex()
+                                                                    .flex_1()
+                                                                    .min_w_0()
+                                                                    .gap(px(6.0))
+                                                                    .items_center()
+                                                                    .child(div().w(px(16.0)).flex_shrink_0())
+                                                                    .child(
+                                                                        Icon::new(IconName::FolderOpen)
+                                                                            .xsmall()
+                                                                            .text_color(p.accent_ink(p.card)),
+                                                                    )
+                                                                    .child(
+                                                                        div()
+                                                                            .text_size(p.font_item())
+                                                                            .font_weight(FontWeight::MEDIUM)
+                                                                            .text_color(p.text_primary)
+                                                                            .child(".."),
+                                                                    ),
+                                                            )
+                                                            .child(
+                                                                div()
+                                                                    .flex_shrink_0()
+                                                                    .text_size(p.font_caption())
+                                                                    .text_color(p.text_muted)
+                                                                    .child(tr(lang, "Parent", "上级目录")),
+                                                            )
+                                                            .test_support(),
+                                                    )
+                                                    .into_any_element(),
+                                            );
+                                            continue;
+                                        }
+                                        let Some(entry) = remote_entries.get(ix - usize::from(has_parent))
+                                        else {
+                                            continue;
+                                        };
+                                        let remote_drag_shell = drag_shell.clone();
+                                        let e_path = entry.path.clone();
+                                        let ctx_entry = entry.clone();
+                                        let dbl_entry = entry.clone();
+                                        let e_is_dir = entry.is_dir;
+                                        let is_selected = this
+                                            .session_drawers
+                                            .get(&id)
+                                            .is_some_and(|st| st.browser.checked.contains(&entry.path));
+                                        let check_entry = entry.clone();
+                                        let (icon_name, icon_color) = sftp_entry_lucide_icon(entry, &p);
+                                        let size_str = if e_is_dir {
+                                            "—".to_string()
+                                        } else {
+                                            format_bytes(entry.size)
+                                        };
+                                        let mode_str = entry
+                                            .permissions
+                                            .map(format_mode_octal)
+                                            .unwrap_or_else(|| "—".to_owned());
+                                        let mtime_str = format_mtime(entry.mtime);
+
+                                        items.push(
+                                            div()
+                                                .w_full()
+                                                .pb(px(2.0))
+                                                .child(
+                                                    h_flex()
+                                                        .id(SharedString::from(format!("sftp-ent-{}", entry.path)))
+                                                        .w_full()
+                                                        .min_w_0()
+                                                        .h(row_h)
+                                                        .overflow_hidden()
+                                                        .px(px(8.0))
+                                                        .gap(px(6.0))
+                                                        .rounded(p.radius_control())
+                                                        .items_center()
+                                                        .cursor_pointer()
+                                                        .when(is_selected, |el| el.bg(p.active_pill))
+                                                        .when(!is_selected, |el| el.hover(move |s| s.bg(p.hover)))
+                                                        .on_drag(
+                                                            RemoteDrag {
+                                                                session: id,
+                                                                entry: entry.clone(),
+                                                            },
+                                                            move |drag, _, _, cx| {
+                                                                let preview_label =
+                                                                    if drag.entry.name.trim().is_empty() {
+                                                                        drag.entry.path.clone()
+                                                                    } else {
+                                                                        drag.entry.name.clone()
+                                                                    };
+                                                                let preview =
+                                                                    cx.new(|_| DragPreview::new(preview_label));
+                                                                if let Some(shell) = remote_drag_shell.upgrade() {
+                                                                    shell.update(cx, |shell, cx| {
+                                                                        shell.files.download_drag =
+                                                                            Some(preview.downgrade());
+                                                                        cx.notify();
+                                                                    });
+                                                                }
+                                                                preview
+                                                            },
+                                                        )
+                                                        .on_mouse_down(
+                                                            MouseButton::Right,
+                                                            cx.listener(
+                                                                move |this, event: &MouseDownEvent, window, cx| {
+                                                                    cx.stop_propagation();
+                                                                    this.select_sftp_entry(
+                                                                        id,
+                                                                        ctx_entry.clone(),
+                                                                        cx,
+                                                                    );
+                                                                    this.context_menu_selected = 0;
+                                                                    this.active_context_menu =
+                                                                        Some(ActiveContextMenu::SftpEntry {
+                                                                            session_id: id,
+                                                                            entry: ctx_entry.clone(),
+                                                                            position: event.position,
+                                                                        });
+                                                                    window.focus(&this.focus_handle, cx);
+                                                                    cx.notify();
+                                                                },
+                                                            ),
+                                                        )
+                                                        .on_click(cx.listener(
+                                                            move |this, event: &ClickEvent, window, cx| {
+                                                                if e_is_dir && event.click_count() >= 2 {
+                                                                    this.navigate_sftp_dir_manually(
+                                                                        id,
+                                                                        e_path.clone(),
+                                                                        cx,
+                                                                    );
+                                                                } else if !e_is_dir && event.click_count() >= 2 {
+                                                                    this.open_remote_editor(
+                                                                        id, &dbl_entry, false, window, cx,
+                                                                    );
+                                                                } else {
+                                                                    this.select_sftp_entry(
+                                                                        id,
+                                                                        dbl_entry.clone(),
+                                                                        cx,
+                                                                    );
+                                                                }
+                                                            },
+                                                        ))
+                                                        .child(
+                                                            Checkbox::new(SharedString::from(format!(
+                                                                "remote-check-{}",
+                                                                entry.path
+                                                            )))
+                                                            .small()
+                                                            .accessibility_label(entry.name.clone())
+                                                            .checked(is_selected)
+                                                            .on_change(cx.listener(
+                                                                move |shell, checked: &bool, _, cx| {
+                                                                    cx.stop_propagation();
+                                                                    if let Some(state) =
+                                                                        shell.session_drawers.get_mut(&id)
+                                                                    {
+                                                                        let browser = &mut state.browser;
+                                                                        if *checked {
+                                                                            browser
+                                                                                .checked
+                                                                                .insert(check_entry.path.clone());
+                                                                        } else {
+                                                                            browser
+                                                                                .checked
+                                                                                .remove(&check_entry.path);
+                                                                        }
+                                                                        browser.selected = None;
+                                                                        cx.notify();
+                                                                    }
+                                                                },
+                                                            )),
+                                                        )
+                                                        .child(
+                                                            h_flex()
+                                                                .flex_1()
+                                                                .min_w(px(72.0))
+                                                                .gap(px(6.0))
+                                                                .items_center()
+                                                                .overflow_hidden()
+                                                                .child(
+                                                                    div().flex_shrink_0().child(
+                                                                        Icon::new(icon_name)
+                                                                            .xsmall()
+                                                                            .text_color(icon_color),
+                                                                    ),
+                                                                )
+                                                                .child(
+                                                                    div()
+                                                                        .flex_1()
+                                                                        .min_w_0()
+                                                                        .overflow_hidden()
+                                                                        .whitespace_nowrap()
+                                                                        .truncate()
+                                                                        .text_size(p.font_item())
+                                                                        .text_color(p.text_primary)
+                                                                        .child(entry.name.clone()),
+                                                                ),
+                                                        )
+                                                        .when(show_size, |el| {
+                                                            el.child(local_cell_mono(
+                                                                size_str,
+                                                                SFTP_COL_SIZE_WIDTH,
+                                                                true,
+                                                                p,
+                                                            ))
+                                                        })
+                                                        .when(show_permissions, |el| {
+                                                            el.child(
+                                                                h_flex()
+                                                                    .w(px(SFTP_COL_MODE_WIDTH))
+                                                                    .flex_shrink_0()
+                                                                    .justify_center()
+                                                                    .child(
+                                                                        div()
+                                                                            .whitespace_nowrap()
+                                                                            .font_family(ui_mono_font())
+                                                                            .font_features(tabular_features())
+                                                                            .text_size(p.font_caption())
+                                                                            .text_color(p.text_muted)
+                                                                            .child(mode_str),
+                                                                    ),
+                                                            )
+                                                        })
+                                                        .when(show_modified, |el| {
+                                                            el.child(local_cell_mono(
+                                                                mtime_str,
+                                                                SFTP_COL_MTIME_WIDTH,
+                                                                true,
+                                                                p,
+                                                            ))
+                                                        })
+                                                        .test_support(),
+                                                )
+                                                .into_any_element(),
+                                        );
+                                    }
+                                    items
+                                }),
+                            )
+                            .track_scroll(&self.files.remote_scroll)
+                            .flex_1()
+                            .min_h_0()
+                            .w_full()
+                            .p(px(8.0))
+                            .into_any_element()
+                        };
 
                         v_flex()
                             .id("sftp-transfer-drop")
@@ -2049,16 +2342,7 @@ impl AppShell {
                                 true,
                                 cx,
                             ))
-                            .child(
-                                div()
-                                    .id("files-remote-scroll")
-                                    .flex_1()
-                                    .min_h_0()
-                                    .w_full()
-                                    .p(px(8.0))
-                                    .overflow_y_scroll()
-                                    .child(remote_list),
-                            )
+                            .child(remote_scroll_view)
                             .into_any_element()
                     } else {
                         div()
@@ -3139,8 +3423,8 @@ impl AppShell {
 #[cfg(test)]
 mod tests {
     use super::{
-        AppShell, FileWorkspaceTarget, LocalCreateKind, create_local_entry, normalize_local_path, read_local_directory,
-        resolve_local_path,
+        AppShell, FileWorkspace, FileWorkspaceTarget, LocalCreateKind, create_local_entry,
+        normalize_local_path, read_local_directory, resolve_local_path,
     };
     use crate::shell::ActiveModal;
     use crate::shell::ActiveWorkspaceView;
@@ -3148,7 +3432,9 @@ mod tests {
     use crate::shell::sftp_browser::SftpBrowser;
     use crate::themes::ThemeRegistry;
     use gpui_kit::test::TestWindowExt;
-    use gpui_kit::{AppContext, SharedString, TestAppContext, WindowOptions};
+    use gpui_kit::{
+        AppContext, SharedString, TestAppContext, UniformListScrollHandle, WindowOptions, point, px,
+    };
     use parking_lot::RwLock;
     use pipit_core::{
         SessionDestination, SessionId, SessionMetadata, SessionRegistry, SettingsStore,
@@ -3160,6 +3446,29 @@ mod tests {
     use pipit_vault::VaultService;
     use std::sync::Arc;
     use uuid::Uuid;
+
+    #[test]
+    fn uniform_scroll_helpers_clear_stale_offsets() {
+        let handle = UniformListScrollHandle::new();
+        handle
+            .0
+            .borrow()
+            .base_handle
+            .set_offset(point(px(12.0), px(36.0)));
+        FileWorkspace::normalize_uniform_scroll(&handle);
+        assert_eq!(handle.0.borrow().base_handle.offset().y, px(0.0));
+
+        handle.scroll_to_item(1, gpui_kit::ScrollStrategy::Top);
+        handle
+            .0
+            .borrow()
+            .base_handle
+            .set_offset(point(px(4.0), px(-48.0)));
+        FileWorkspace::reset_uniform_scroll(&handle);
+        let state = handle.0.borrow();
+        assert_eq!(state.base_handle.offset(), point(px(0.0), px(0.0)));
+        assert!(state.deferred_scroll_to_item.is_none());
+    }
 
     #[test]
     fn local_creation_never_overwrites_or_escapes_the_directory() {

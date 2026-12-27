@@ -253,6 +253,7 @@ pub struct TerminalView {
     clipboard_image_directory: Option<tempfile::TempDir>,
     cursor_blink: bool,
     cursor_blink_visible: bool,
+    cursor_blink_focused: bool,
     bell_mode: BellMode,
     bell_flash: bool,
     copy_on_select: bool,
@@ -269,6 +270,7 @@ pub struct TerminalView {
     scrollbar_drag: Option<f32>,
     defer_resize: bool,
     hovered_link: Option<HoveredLink>,
+    last_hover_cell: Option<(usize, usize)>,
     broadcast_targets: Option<BroadcastTargets>,
     snippet_index: Option<SharedSnippetIndex>,
     command_history: Option<SharedHistorySnapshot>,
@@ -339,6 +341,7 @@ impl TerminalView {
             while rx.recv().await.is_ok() {
                 let alive = this.update(cx, |view, cx| {
                     if view.session().is_some_and(|session| session.take_dirty()) {
+                        view.invalidate_hovered_link();
                         cx.notify();
                     }
                 });
@@ -398,7 +401,7 @@ impl TerminalView {
             loop {
                 cx.background_executor().timer(CURSOR_BLINK_INTERVAL).await;
                 let alive = this.update(cx, |view, cx| {
-                    if view.cursor_blink {
+                    if view.cursor_blink && view.cursor_blink_focused {
                         view.cursor_blink_visible = !view.cursor_blink_visible;
                         cx.notify();
                     } else if !view.cursor_blink_visible {
@@ -452,6 +455,7 @@ impl TerminalView {
             cursor_blink: settings.cursor_blink,
             cursor_blink_visible: true,
             bell_mode: settings.bell_mode,
+            cursor_blink_focused: false,
             bell_flash: false,
             copy_on_select: settings.copy_on_select,
             middle_click_action: settings.middle_click_action,
@@ -467,6 +471,7 @@ impl TerminalView {
             scrollbar_drag: None,
             defer_resize: false,
             hovered_link: None,
+            last_hover_cell: None,
             broadcast_targets: None,
             snippet_index: None,
             command_history: None,
@@ -634,29 +639,35 @@ impl TerminalView {
                 .is_some_and(|engine| !engine.modes().alt_screen)
     }
 
-    fn scroll_to_pointer(&self, position: Point<Pixels>, grab_offset: f32) {
+    fn invalidate_hovered_link(&mut self) -> bool {
+        self.last_hover_cell = None;
+        self.hovered_link.take().is_some()
+    }
+
+    fn scroll_to_pointer(&mut self, position: Point<Pixels>, grab_offset: f32) {
         let Some(engine) = self.engine() else {
             return;
         };
-        let snapshot = engine.snapshot(false);
-        if snapshot.modes.alt_screen {
+        let (history_size, rows, display_offset, alt_screen) = engine.scroll_metrics();
+        if alt_screen {
             return;
         }
         // Rebuild from current history, since output may have arrived mid-drag.
         let Some(bar) = crate::element::TerminalScrollbar::new(
             self.layout_metrics.bounds,
             self.layout_metrics.padding_px,
-            snapshot.history_size,
-            snapshot.rows,
-            snapshot.display_offset,
+            history_size,
+            rows,
+            display_offset,
             false,
         ) else {
             return;
         };
         let target = bar.offset_for_pointer(position.y, grab_offset);
-        let delta = (target as i64 - snapshot.display_offset as i64)
+        let delta = (target as i64 - display_offset as i64)
             .clamp(i32::MIN as i64, i32::MAX as i64) as i32;
         engine.scroll_display(delta);
+        self.invalidate_hovered_link();
     }
 
     pub(crate) fn handle_scrollbar_drag(
@@ -749,10 +760,11 @@ impl TerminalView {
         cx.notify();
     }
 
-    pub fn clear_scrollback(&self, cx: &mut Context<Self>) {
+    pub fn clear_scrollback(&mut self, cx: &mut Context<Self>) {
         if let Some(session) = self.session() {
             session.engine().clear_scrollback();
             session.mark_dirty();
+            self.invalidate_hovered_link();
             cx.notify();
         }
     }
@@ -977,16 +989,18 @@ impl TerminalView {
         res
     }
 
-    pub fn next_match(&self, cx: &mut Context<Self>) -> Option<(usize, usize)> {
+    pub fn next_match(&mut self, cx: &mut Context<Self>) -> Option<(usize, usize)> {
         let session = self.session()?;
         let (_, idx, total, _) = session.engine().next_match()?;
+        self.invalidate_hovered_link();
         cx.notify();
         Some((idx, total))
     }
 
-    pub fn prev_match(&self, cx: &mut Context<Self>) -> Option<(usize, usize)> {
+    pub fn prev_match(&mut self, cx: &mut Context<Self>) -> Option<(usize, usize)> {
         let session = self.session()?;
         let (_, idx, total, _) = session.engine().prev_match()?;
+        self.invalidate_hovered_link();
         cx.notify();
         Some((idx, total))
     }
@@ -1077,6 +1091,7 @@ impl TerminalView {
                 .jump_command_block(ks.key == "up", self.command_navigation)
         {
             self.command_navigation = Some(id);
+            self.invalidate_hovered_link();
             cx.notify();
             cx.stop_propagation();
             return;
@@ -1728,7 +1743,7 @@ impl TerminalView {
                 };
                 self.scrollbar_drag = Some(grab);
                 self.scrollbar_hovered = true;
-                self.hovered_link = None;
+                self.invalidate_hovered_link();
                 self.scroll_to_pointer(event.position, grab);
                 cx.notify();
             }
@@ -1873,7 +1888,7 @@ impl TerminalView {
             cx.notify();
         }
         if over_scrollbar && !self.dragging_selection {
-            if self.hovered_link.take().is_some() {
+            if self.invalidate_hovered_link() {
                 cx.notify();
             }
             cx.stop_propagation();
@@ -1895,15 +1910,19 @@ impl TerminalView {
 
         // Cmd+Hover (macOS) / Ctrl+Hover (Windows/Linux) URL detection
         if self.cmd_click_urls && is_url_click_modifier(event.modifiers) {
-            let snap = session.engine().snapshot(true);
-            let next_link = link_at(&snap, row, col);
-            if next_link != self.hovered_link {
-                self.hovered_link = next_link;
+            if self.last_hover_cell != Some((row, col)) {
+                self.last_hover_cell = Some((row, col));
+                let snap = session.engine().snapshot(true);
+                let next_link = link_at(&snap, row, col);
+                if next_link != self.hovered_link {
+                    self.hovered_link = next_link;
+                    cx.notify();
+                }
+            }
+        } else {
+            if self.invalidate_hovered_link() {
                 cx.notify();
             }
-        } else if self.hovered_link.is_some() {
-            self.hovered_link = None;
-            cx.notify();
         }
 
         let modes = session.engine().modes();
@@ -2036,6 +2055,7 @@ impl TerminalView {
             }
         } else {
             session.engine().scroll_display(delta_lines);
+            self.invalidate_hovered_link();
             cx.notify();
         }
         cx.stop_propagation();
@@ -2188,7 +2208,12 @@ impl EntityInputHandler for TerminalView {
 
 impl Render for TerminalView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.focus_handle.is_focused(window) {
+        let focused = self.focus_handle.is_focused(window);
+        if focused && !self.cursor_blink_focused {
+            self.cursor_blink_visible = true;
+        }
+        self.cursor_blink_focused = focused;
+        if focused {
             self.refresh_suggestions();
         } else {
             self.suggestions = None;
@@ -2277,8 +2302,10 @@ impl Render for TerminalView {
                     )
                     .on_mouse_move(cx.listener(Self::handle_mouse_move))
                     .on_mouse_exit(cx.listener(|view, _: &MouseExitEvent, _, cx| {
-                        if view.scrollbar_hovered {
-                            view.scrollbar_hovered = false;
+                        let scrollbar_changed = view.scrollbar_hovered;
+                        view.scrollbar_hovered = false;
+                        let hover_changed = view.invalidate_hovered_link();
+                        if scrollbar_changed || hover_changed {
                             cx.notify();
                         }
                     }))

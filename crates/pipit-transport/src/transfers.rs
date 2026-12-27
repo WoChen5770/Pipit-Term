@@ -22,6 +22,7 @@ use crate::{
 };
 
 const RECORD_VERSION: u32 = 1;
+const MAX_CLEARABLE_HISTORY_JOBS: usize = 500;
 #[cfg(not(test))]
 const OPEN_TIMEOUT: Duration = Duration::from_secs(20);
 #[cfg(test)]
@@ -322,6 +323,7 @@ struct Queue {
     history_error: Option<String>,
     can_write_history: bool,
     paused: bool,
+    persist_seq: u64,
 }
 
 fn archive_mode_to_u8(mode: DirectoryArchiveMode) -> u8 {
@@ -348,6 +350,7 @@ pub struct TransferManager {
     download_limiter: Arc<DynamicConcurrencyLimiter>,
     archive_mode: Arc<AtomicU8>,
     queue: Mutex<Queue>,
+    persist_lock: Mutex<u64>,
     uploads: broadcast::Sender<(TransferTarget, String)>,
     downloads: broadcast::Sender<PathBuf>,
 }
@@ -381,6 +384,15 @@ impl TransferManager {
             .collect();
         let (uploads, _) = broadcast::channel(32);
         let (downloads, _) = broadcast::channel(32);
+        let mut queue = Queue {
+            jobs,
+            batch_policies: HashMap::new(),
+            can_write_history: history_error.is_none(),
+            history_error,
+            paused: false,
+            persist_seq: 0,
+        };
+        prune_clearable_jobs(&mut queue, MAX_CLEARABLE_HISTORY_JOBS);
         Self {
             path,
             runtime,
@@ -389,13 +401,8 @@ impl TransferManager {
             archive_mode: Arc::new(AtomicU8::new(archive_mode_to_u8(archive_mode))),
             uploads,
             downloads,
-            queue: Mutex::new(Queue {
-                jobs,
-                batch_policies: HashMap::new(),
-                can_write_history: history_error.is_none(),
-                history_error,
-                paused: false,
-            }),
+            persist_lock: Mutex::new(0),
+            queue: Mutex::new(queue),
         }
     }
 
@@ -462,7 +469,9 @@ impl TransferManager {
             }
             queue.jobs.push(job);
         }
-        self.persist(&mut queue);
+        let snapshot = self.snapshot_for_persist(&mut queue);
+        drop(queue);
+        self.write_snapshot(snapshot);
     }
 
     pub fn track_stream(
@@ -501,7 +510,9 @@ impl TransferManager {
                 reported_mode: None,
             }),
         });
-        self.persist(&mut queue);
+        let snapshot = self.snapshot_for_persist(&mut queue);
+        drop(queue);
+        self.write_snapshot(snapshot);
         id
     }
 
@@ -560,7 +571,9 @@ impl TransferManager {
                 self.launch(job, connection.clone(), policy);
             }
         }
-        self.persist(&mut queue);
+        let snapshot = self.snapshot_for_persist(&mut queue);
+        drop(queue);
+        self.write_snapshot(snapshot);
         true
     }
 
@@ -605,7 +618,9 @@ impl TransferManager {
                 job.record.updated_at_ms = Some(now_ms);
             }
         }
-        self.persist(&mut queue);
+        let snapshot = self.snapshot_for_persist(&mut queue);
+        drop(queue);
+        self.write_snapshot(snapshot);
     }
 
     pub fn cancel(&self, id: Uuid) {
@@ -624,7 +639,7 @@ impl TransferManager {
 
     fn cancel_internal(&self, id: Uuid, connection: Option<SshConnectionHandle>) {
         let mut remote_cleanup: Option<(SshConnectionHandle, String, bool)> = None;
-        {
+        let snapshot = {
             let mut queue = self.queue.lock();
             if let Some(job) = queue.jobs.iter_mut().find(|job| job.record.id == id) {
                 if job.record.operation.is_file_operation()
@@ -655,8 +670,9 @@ impl TransferManager {
                     job.record.updated_at_ms = Some(now_unix_ms());
                 }
             }
-            self.persist(&mut queue);
-        }
+            self.snapshot_for_persist(&mut queue)
+        };
+        self.write_snapshot(snapshot);
         if let Some((conn, path, is_dir)) = remote_cleanup {
             self.runtime.spawn(async move {
                 cleanup_remote_path(&conn, &path, is_dir).await;
@@ -702,7 +718,9 @@ impl TransferManager {
         queue
             .batch_policies
             .retain(|batch, _| batches.contains(batch));
-        self.persist(&mut queue);
+        let snapshot = self.snapshot_for_persist(&mut queue);
+        drop(queue);
+        self.write_snapshot(snapshot);
     }
 
     pub fn is_paused(&self) -> bool {
@@ -760,11 +778,16 @@ impl TransferManager {
     }
 
     fn record_checkpoint(&self, id: Uuid, generation: u64, checkpoint: TransferCheckpoint) {
-        let mut queue = self.queue.lock();
-        if let Some(job) = current_job(&mut queue, id, generation) {
-            job.record.checkpoint = Some(checkpoint);
-            self.persist(&mut queue);
-        }
+        let snapshot = {
+            let mut queue = self.queue.lock();
+            if let Some(job) = current_job(&mut queue, id, generation) {
+                job.record.checkpoint = Some(checkpoint);
+                self.snapshot_for_persist(&mut queue)
+            } else {
+                None
+            }
+        };
+        self.write_snapshot(snapshot);
     }
 
     fn launch(
@@ -809,6 +832,7 @@ impl TransferManager {
             archive_mode,
             mode_sink: Some(Arc::clone(&mode_sink)),
             max_sub_concurrency: sub_conc,
+            parent_progress: None,
         };
 
         job.record.bytes_done = 0;
@@ -835,30 +859,34 @@ impl TransferManager {
                 .await;
             // Resolve a concurrent conflict under the same lock used by the All action.
             // Either that action sees our waiting job or we see its policy here.
-            let mut queue = manager.queue.lock();
-            if conflict == ConflictPolicy::Ask
-                && matches!(result, Err(TransferError::Conflict))
-                && let Some(policy) = queue.batch_policies.get(&record.batch).copied()
-                && let Some(job) = current_job(&mut queue, record.id, record.generation)
-                && !job
-                    .attempt
-                    .as_ref()
-                    .is_some_and(|a| a.copy.cancel.is_cancelled())
-            {
-                if policy == ConflictPolicy::Skip {
-                    manager.finish_locked(
-                        &mut queue,
-                        record.id,
-                        record.generation,
-                        Ok(TransferOutcome::Skipped),
-                    );
+            let snapshot = {
+                let mut queue = manager.queue.lock();
+                if conflict == ConflictPolicy::Ask
+                    && matches!(result, Err(TransferError::Conflict))
+                    && let Some(policy) = queue.batch_policies.get(&record.batch).copied()
+                    && let Some(job) = current_job(&mut queue, record.id, record.generation)
+                    && !job
+                        .attempt
+                        .as_ref()
+                        .is_some_and(|a| a.copy.cancel.is_cancelled())
+                {
+                    if policy == ConflictPolicy::Skip {
+                        manager.finish_locked(
+                            &mut queue,
+                            record.id,
+                            record.generation,
+                            Ok(TransferOutcome::Skipped),
+                        )
+                    } else {
+                        job.record.checkpoint = None;
+                        manager.launch(job, connection, policy);
+                        None
+                    }
                 } else {
-                    job.record.checkpoint = None;
-                    manager.launch(job, connection, policy);
+                    manager.finish_locked(&mut queue, record.id, record.generation, result)
                 }
-            } else {
-                manager.finish_locked(&mut queue, record.id, record.generation, result);
-            }
+            };
+            manager.write_snapshot(snapshot);
         });
     }
 
@@ -919,7 +947,11 @@ impl TransferManager {
         generation: u64,
         result: Result<TransferOutcome<String>, TransferError>,
     ) {
-        self.finish_locked(&mut self.queue.lock(), id, generation, result);
+        let snapshot = {
+            let mut queue = self.queue.lock();
+            self.finish_locked(&mut queue, id, generation, result)
+        };
+        self.write_snapshot(snapshot);
     }
 
     fn finish_locked(
@@ -928,12 +960,12 @@ impl TransferManager {
         id: Uuid,
         generation: u64,
         result: Result<TransferOutcome<String>, TransferError>,
-    ) {
+    ) -> Option<(u64, History)> {
         let Some(job) = current_job(queue, id, generation) else {
-            return;
+            return None;
         };
         let Some(attempt) = job.attempt.take() else {
-            return;
+            return None;
         };
         job.record.bytes_done = attempt.copy.progress.load(Ordering::Relaxed);
         if let Some(total) = attempt.reported_total {
@@ -1014,18 +1046,41 @@ impl TransferManager {
         {
             let _ = self.downloads.send(directory.to_path_buf());
         }
-        self.persist(queue);
+        self.snapshot_for_persist(queue)
     }
 
-    fn persist(&self, queue: &mut Queue) {
-        if queue.can_write_history {
-            let history = History {
+    fn snapshot_for_persist(&self, queue: &mut Queue) -> Option<(u64, History)> {
+        prune_clearable_jobs(queue, MAX_CLEARABLE_HISTORY_JOBS);
+        if !queue.can_write_history {
+            return None;
+        }
+        queue.persist_seq = queue.persist_seq.wrapping_add(1);
+        Some((
+            queue.persist_seq,
+            History {
                 version: RECORD_VERSION,
                 jobs: queue.jobs.iter().map(|job| job.record.clone()).collect(),
-            };
-            queue.history_error = write_history(&self.path, &history)
-                .err()
-                .map(|error| error.to_string());
+            },
+        ))
+    }
+
+    fn write_snapshot(&self, snapshot: Option<(u64, History)>) {
+        let Some((seq, history)) = snapshot else {
+            return;
+        };
+        let mut last_written = self.persist_lock.lock();
+        if seq <= *last_written {
+            return;
+        }
+        let error = write_history(&self.path, &history)
+            .err()
+            .map(|error| error.to_string());
+        *last_written = seq;
+        drop(last_written);
+
+        let mut queue = self.queue.lock();
+        if queue.persist_seq == seq {
+            queue.history_error = error;
         }
     }
 }
@@ -1066,6 +1121,30 @@ fn discard_local_checkpoint(job: &mut TransferJob) -> Result<(), String> {
         job.checkpoint = None;
     }
     Ok(())
+}
+
+fn prune_clearable_jobs(queue: &mut Queue, max_clearable: usize) {
+    let clearable = queue
+        .jobs
+        .iter()
+        .filter(|job| job.record.state.can_clear())
+        .count();
+    let Some(mut excess) = clearable.checked_sub(max_clearable).filter(|&n| n > 0) else {
+        return;
+    };
+    queue.jobs.retain(|job| {
+        if excess > 0 && job.record.state.can_clear() {
+            excess -= 1;
+            false
+        } else {
+            true
+        }
+    });
+    let batches: std::collections::HashSet<_> =
+        queue.jobs.iter().map(|job| job.record.batch).collect();
+    queue
+        .batch_policies
+        .retain(|batch, _| batches.contains(batch));
 }
 
 fn current_job(queue: &mut Queue, id: Uuid, generation: u64) -> Option<&mut Job> {
@@ -1438,5 +1517,69 @@ mod tests {
         manager.finish_stream(job, Err(TransferError::Cancelled));
         assert_eq!(manager.list()[0].state, TransferState::Cancelled);
         assert_eq!(manager.list()[0].bytes_done, 9);
+    }
+
+    #[tokio::test]
+    async fn prunes_oldest_clearable_history_beyond_limit_while_keeping_non_clearable_jobs() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("history.json");
+        let manager = TransferManager::open(path.clone(), 1, Handle::current());
+        let target = TransferTarget {
+            session: SessionId::new(),
+            title: "Fixture".into(),
+            destination: SessionDestination {
+                host_profile_id: None,
+                address: "fixture".into(),
+                temporary_ssh: true,
+            },
+        };
+        let make_job = |state: TransferState| {
+            let id = Uuid::new_v4();
+            Job {
+                record: TransferJob {
+                    id,
+                    batch: id,
+                    target: target.clone(),
+                    operation: TransferOperation::Stream {
+                        label: "item".into(),
+                        upload: true,
+                    },
+                    state,
+                    bytes_done: 0,
+                    bytes_total: 10,
+                    bytes_per_second: 0,
+                    mode: TransferMode::Standard,
+                    created_at_ms: None,
+                    updated_at_ms: None,
+                    generation: 1,
+                    checkpoint: None,
+                },
+                attempt: None,
+            }
+        };
+        let oldest_clearable = make_job(TransferState::Cancelled);
+        let oldest_id = oldest_clearable.record.id;
+        let failed_job = make_job(TransferState::Failed("boom".into()));
+        let failed_id = failed_job.record.id;
+        let newest_clearable = make_job(TransferState::Skipped);
+        let newest_id = newest_clearable.record.id;
+        {
+            let mut queue = manager.queue.lock();
+            queue.batch_policies.insert(oldest_id, ConflictPolicy::Skip);
+            queue.batch_policies.insert(failed_id, ConflictPolicy::Skip);
+            queue.jobs.push(oldest_clearable);
+            queue.jobs.push(failed_job);
+            for _ in 0..MAX_CLEARABLE_HISTORY_JOBS {
+                queue.jobs.push(make_job(TransferState::Skipped));
+            }
+            queue.jobs.push(newest_clearable);
+            prune_clearable_jobs(&mut queue, MAX_CLEARABLE_HISTORY_JOBS);
+            assert_eq!(queue.jobs.len(), MAX_CLEARABLE_HISTORY_JOBS + 1);
+            assert!(queue.jobs.iter().any(|job| job.record.id == failed_id));
+            assert!(queue.jobs.iter().any(|job| job.record.id == newest_id));
+            assert!(!queue.jobs.iter().any(|job| job.record.id == oldest_id));
+            assert!(!queue.batch_policies.contains_key(&oldest_id));
+            assert!(queue.batch_policies.contains_key(&failed_id));
+        }
     }
 }

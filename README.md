@@ -30,11 +30,7 @@
 
 <br />
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/hero-dark-en.png" />
-  <source media="(prefers-color-scheme: light)" srcset="assets/screenshots/hero-light-en.png" />
-  <img src="assets/screenshots/hero-dark-en.png" alt="Pipit Term Workbench" width="100%" />
-</picture>
+<img src="assets/screenshots/hero-dark-en.png" alt="Pipit Term Workbench" width="100%" />
 
 </div>
 

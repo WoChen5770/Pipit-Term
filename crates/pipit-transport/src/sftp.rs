@@ -4,7 +4,7 @@ use std::io::{ErrorKind, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
-use std::time::{Duration, UNIX_EPOCH};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use futures_util::stream::{self, StreamExt};
 use notify::{Event, RecommendedWatcher, RecursiveMode, Watcher};
@@ -29,6 +29,8 @@ const CHUNK_SIZE: usize = 64 * 1024;
 const MAX_KEEP_BOTH_NAMES: u16 = 1000;
 const POSIX_RENAME: &str = "posix-rename@openssh.com";
 pub const MAX_EDIT_BYTES: u64 = 4 * 1024 * 1024;
+const CHECKPOINT_FILE_INTERVAL: usize = 32;
+const CHECKPOINT_TIME_INTERVAL: Duration = Duration::from_secs(1);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SftpRevision {
@@ -291,6 +293,9 @@ pub struct TransferCopy {
     pub(crate) archive_mode: DirectoryArchiveMode,
     pub(crate) mode_sink: Option<Arc<AtomicU8>>,
     pub(crate) max_sub_concurrency: usize,
+    /// Optional `(parent_progress, base_bytes)` bridged whenever a nested single-file transfer
+    /// updates its own 0-based `progress`, keeping directory-level progress smooth.
+    pub(crate) parent_progress: Option<(Arc<AtomicU64>, u64)>,
 }
 
 impl TransferCopy {
@@ -308,6 +313,24 @@ impl TransferCopy {
             archive_mode: DirectoryArchiveMode::Auto,
             mode_sink: None,
             max_sub_concurrency: 1,
+            parent_progress: None,
+        }
+    }
+
+    pub(crate) fn set_progress(&self, value: u64) {
+        self.progress.store(value, Ordering::Relaxed);
+        if let Some((parent, base)) = &self.parent_progress {
+            parent.store(base.saturating_add(value), Ordering::Relaxed);
+        }
+    }
+
+    pub(crate) fn add_progress(&self, delta: u64) {
+        let next = self
+            .progress
+            .fetch_add(delta, Ordering::Relaxed)
+            .saturating_add(delta);
+        if let Some((parent, base)) = &self.parent_progress {
+            parent.store(base.saturating_add(next), Ordering::Relaxed);
         }
     }
 
@@ -369,7 +392,7 @@ impl TransferCopy {
             }
             self.until_cancelled("write temporary file", part.write_all(&buffer[..count]))
                 .await?;
-            self.progress.fetch_add(count as u64, Ordering::Relaxed);
+            self.add_progress(count as u64);
         }
     }
 }
@@ -1020,6 +1043,8 @@ impl SftpBackend {
                 // Pure SFTP fallback path for small files with file-level resume.
                 let done_set: std::collections::HashSet<String> =
                     cp.completed_small_files.iter().cloned().collect();
+                let mut files_since_checkpoint = 0usize;
+                let mut last_checkpoint = Instant::now();
                 for batch in &plan.small_batches {
                     for file in &batch.files {
                         if done_set.contains(&file.relative) {
@@ -1044,8 +1069,20 @@ impl SftpBackend {
                         cp.completed_small_files.push(file.relative.clone());
                         cp.completed_bytes = cp.completed_bytes.saturating_add(file.size);
                         options.progress.store(cp.completed_bytes, Ordering::Relaxed);
-                        options.emit_checkpoint(TransferCheckpoint::DownloadDirectory(cp.clone()));
+                        files_since_checkpoint += 1;
+                        if files_since_checkpoint >= CHECKPOINT_FILE_INTERVAL
+                            || last_checkpoint.elapsed() >= CHECKPOINT_TIME_INTERVAL
+                        {
+                            options.emit_checkpoint(TransferCheckpoint::DownloadDirectory(
+                                cp.clone(),
+                            ));
+                            files_since_checkpoint = 0;
+                            last_checkpoint = Instant::now();
+                        }
                     }
+                }
+                if files_since_checkpoint > 0 {
+                    options.emit_checkpoint(TransferCheckpoint::DownloadDirectory(cp.clone()));
                 }
             }
 
@@ -1085,6 +1122,7 @@ impl SftpBackend {
                     archive_mode: DirectoryArchiveMode::Never,
                     mode_sink: None,
                     max_sub_concurrency: 1,
+                    parent_progress: Some((Arc::clone(&options.progress), cp.completed_bytes)),
                 };
                 match self.download(&source, &target, &file_options).await {
                     Ok(_) => {
@@ -1487,10 +1525,22 @@ impl SftpBackend {
                 }))
                 .buffer_unordered(sub_conc);
 
+                let mut files_since_checkpoint = 0usize;
+                let mut last_checkpoint = Instant::now();
                 while let Some(res) = uploads.next().await {
                     let file = res?;
                     cp.completed_small_files.push(file.relative);
                     cp.completed_bytes = cp.completed_bytes.saturating_add(file.size);
+                    files_since_checkpoint += 1;
+                    if files_since_checkpoint >= CHECKPOINT_FILE_INTERVAL
+                        || last_checkpoint.elapsed() >= CHECKPOINT_TIME_INTERVAL
+                    {
+                        options.emit_checkpoint(TransferCheckpoint::UploadDirectory(cp.clone()));
+                        files_since_checkpoint = 0;
+                        last_checkpoint = Instant::now();
+                    }
+                }
+                if files_since_checkpoint > 0 {
                     options.emit_checkpoint(TransferCheckpoint::UploadDirectory(cp.clone()));
                 }
             }
@@ -1796,6 +1846,7 @@ impl SftpBackend {
             archive_mode: DirectoryArchiveMode::Never,
             mode_sink: None,
             max_sub_concurrency: 1,
+            parent_progress: None,
         };
         let (result, revision) = self
             .write_remote(&mut text.as_bytes(), path, &options, Some(policy))
@@ -2573,7 +2624,7 @@ async fn open_download_checkpoint(
     if remote_hash != checkpoint.digest {
         return Err(TransferError::InvalidCheckpoint);
     }
-    options.progress.store(checkpoint.offset, Ordering::Relaxed);
+    options.set_progress(checkpoint.offset);
     Ok(local)
 }
 
@@ -2860,7 +2911,26 @@ mod tests {
             archive_mode: DirectoryArchiveMode::Never,
             mode_sink: None,
             max_sub_concurrency: 1,
+            parent_progress: None,
         }
+    }
+
+    #[tokio::test]
+    async fn download_bridges_live_progress_to_parent_counter() {
+        let dir = tempdir().unwrap();
+        let destination = dir.path().join("large.bin");
+        let parent_progress = Arc::new(AtomicU64::new(100));
+        let mut options = copy_options(ConflictPolicy::Overwrite);
+        options.parent_progress = Some((Arc::clone(&parent_progress), 100));
+        let payload = b"hello world!";
+        download_to_local(&mut payload.as_slice(), &destination, &options, None)
+            .await
+            .unwrap();
+        assert_eq!(options.progress.load(Ordering::Relaxed), payload.len() as u64);
+        assert_eq!(
+            parent_progress.load(Ordering::Relaxed),
+            100 + payload.len() as u64
+        );
     }
 
     #[tokio::test]

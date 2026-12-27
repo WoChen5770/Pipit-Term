@@ -62,6 +62,7 @@ pub struct HighlightMatcher {
     rules: Vec<HighlightRule>,
     set: RegexSet,
     compiled: Vec<Regex>,
+    has_highlight_capture: Vec<bool>,
 }
 
 impl HighlightMatcher {
@@ -76,11 +77,13 @@ impl HighlightMatcher {
             .map_err(|e| format!("invalid highlight regex: {e}"))?;
 
         let mut compiled = Vec::with_capacity(enabled.len());
+        let mut has_highlight_capture = Vec::with_capacity(enabled.len());
         for rule in &enabled {
             let re = RegexBuilder::new(&rule.pattern)
                 .size_limit(REGEX_SIZE_LIMIT)
                 .build()
                 .map_err(|e| format!("invalid regex '{}': {e}", rule.name))?;
+            has_highlight_capture.push(re.capture_names().any(|name| name == Some("highlight")));
             compiled.push(re);
         }
 
@@ -88,6 +91,7 @@ impl HighlightMatcher {
             rules: enabled,
             set,
             compiled,
+            has_highlight_capture,
         })
     }
 
@@ -99,7 +103,15 @@ impl HighlightMatcher {
         }
         let mut row_text = String::with_capacity(row_cells.len());
         let mut byte_to_col = Vec::with_capacity(row_cells.len());
-        self.apply_to_row_with_scratch(row_cells, &mut row_text, &mut byte_to_col);
+        let mut matched_indices = Vec::new();
+        let mut cached_fg = None;
+        self.apply_to_row_with_scratch(
+            row_cells,
+            &mut row_text,
+            &mut byte_to_col,
+            &mut matched_indices,
+            &mut cached_fg,
+        );
     }
 
     /// Apply highlight color/style overlays onto all visible viewport rows while
@@ -111,9 +123,17 @@ impl HighlightMatcher {
         let cap = rows.first().map_or(0, Vec::len);
         let mut row_text = String::with_capacity(cap);
         let mut byte_to_col = Vec::with_capacity(cap);
+        let mut matched_indices = Vec::with_capacity(self.rules.len());
+        let mut cached_fg = None;
         for row in rows {
             if !row.is_empty() {
-                self.apply_to_row_with_scratch(row, &mut row_text, &mut byte_to_col);
+                self.apply_to_row_with_scratch(
+                    row,
+                    &mut row_text,
+                    &mut byte_to_col,
+                    &mut matched_indices,
+                    &mut cached_fg,
+                );
             }
         }
     }
@@ -123,6 +143,8 @@ impl HighlightMatcher {
         row_cells: &mut [RenderCell],
         row_text: &mut String,
         byte_to_col: &mut Vec<usize>,
+        matched_indices: &mut Vec<usize>,
+        cached_fg: &mut Option<(RgbColor, RgbColor, RgbColor)>,
     ) {
         row_text.clear();
         byte_to_col.clear();
@@ -143,11 +165,11 @@ impl HighlightMatcher {
         }
 
         // Apply in reverse order so earlier rules win on overlapping columns.
-        let matched_indices: Vec<usize> = matches.into_iter().collect();
+        matched_indices.clear();
+        matched_indices.extend(matches.into_iter());
         for &idx in matched_indices.iter().rev() {
             let rule = &self.rules[idx];
             let re = &self.compiled[idx];
-            let mut cached_fg: Option<(RgbColor, RgbColor, RgbColor)> = None;
             let mut apply_match = |m: regex::Match<'_>| {
                 if m.start() < byte_to_col.len() && m.end() > m.start() {
                     let start_col = byte_to_col[m.start()];
@@ -163,11 +185,11 @@ impl HighlightMatcher {
                             cell.bg = bg;
                             if rule.fg.is_none() {
                                 let key = (cell.fg, cell.bg);
-                                cell.fg = match cached_fg {
+                                cell.fg = match *cached_fg {
                                     Some((k_fg, k_bg, resolved)) if (k_fg, k_bg) == key => resolved,
                                     _ => {
                                         let resolved = readable_highlight_fg(cell.fg, cell.bg);
-                                        cached_fg = Some((key.0, key.1, resolved));
+                                        *cached_fg = Some((key.0, key.1, resolved));
                                         resolved
                                     }
                                 };
@@ -175,11 +197,11 @@ impl HighlightMatcher {
                         }
                         if let Some(fg) = rule.fg {
                             let key = (fg, cell.bg);
-                            cell.fg = match cached_fg {
+                            cell.fg = match *cached_fg {
                                 Some((k_fg, k_bg, resolved)) if (k_fg, k_bg) == key => resolved,
                                 _ => {
                                     let resolved = readable_highlight_fg(fg, cell.bg);
-                                    cached_fg = Some((key.0, key.1, resolved));
+                                    *cached_fg = Some((key.0, key.1, resolved));
                                     resolved
                                 }
                             };
@@ -193,7 +215,7 @@ impl HighlightMatcher {
                     }
                 }
             };
-            if re.capture_names().any(|name| name == Some("highlight")) {
+            if self.has_highlight_capture[idx] {
                 for captures in re.captures_iter(row_text.as_str()) {
                     if let Some(span) = captures.name("highlight") {
                         apply_match(span);

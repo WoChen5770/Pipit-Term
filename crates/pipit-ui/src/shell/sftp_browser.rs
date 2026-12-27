@@ -327,7 +327,10 @@ impl SftpBrowser {
             cx.new(|cx| InputState::new(window, cx).placeholder(tr(lang, "Filter…", "筛选…")));
         let name = cx.new(|cx| InputState::new(window, cx));
         let path = cx.new(|cx| InputState::new(window, cx).default_value("/"));
-        let observer = cx.observe(&query, |_, _, cx| cx.notify());
+        let observer = cx.observe(&query, |shell, _, cx| {
+            shell.files.reset_remote_scroll();
+            cx.notify();
+        });
         let path_subscription = cx.subscribe_in(
             &path,
             window,
@@ -466,7 +469,7 @@ impl SftpBrowser {
         entries.sort_by(|left, right| {
             let dir_ord = right.is_dir.cmp(&left.is_dir);
             let field_ord = match self.sort {
-                FileSort::Name => left.name.to_lowercase().cmp(&right.name.to_lowercase()),
+                FileSort::Name => cmp_name_case_insensitive(&left.name, &right.name),
                 FileSort::Size => left.size.cmp(&right.size),
                 FileSort::Modified => left.mtime.cmp(&right.mtime),
             };
@@ -969,6 +972,7 @@ impl AppShell {
                 if let Some(state) = self.session_drawers.get_mut(&id) {
                     state.browser.hidden = !state.browser.hidden;
                 }
+                self.files.reset_remote_scroll();
                 cx.notify();
             }
             SftpBlankMenuAction::ToggleFollow => {
@@ -1637,6 +1641,7 @@ impl AppShell {
                         if let Some(state) = shell.session_drawers.get_mut(&id) {
                             state.browser.hidden = !state.browser.hidden;
                         }
+                        shell.files.reset_remote_scroll();
                         cx.notify();
                     })),
             )
@@ -1818,6 +1823,7 @@ impl AppShell {
                     if let Some(state) = shell.session_drawers.get_mut(&id) {
                         state.browser.toggle_sort(col);
                     }
+                    shell.files.reset_remote_scroll();
                     cx.notify();
                 }))
                 .test_support()
@@ -2088,6 +2094,16 @@ impl AppShell {
             }
         })
         .detach();
+    }
+}
+
+fn cmp_name_case_insensitive(left: &str, right: &str) -> std::cmp::Ordering {
+    if left.is_ascii() && right.is_ascii() {
+        left.bytes()
+            .map(|b| b.to_ascii_lowercase())
+            .cmp(right.bytes().map(|b| b.to_ascii_lowercase()))
+    } else {
+        left.to_lowercase().cmp(&right.to_lowercase())
     }
 }
 

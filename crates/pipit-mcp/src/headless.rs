@@ -328,6 +328,7 @@ impl HeadlessRuntime {
             true,
         )?;
         let (_, conn) = self.pool.get_ssh(host.meta.id).await?;
+        let current_conn = conn.clone();
         let started = Instant::now();
         let res = CommandTarget::Ssh(conn)
             .run_capped(
@@ -355,7 +356,9 @@ impl HeadlessRuntime {
             }
             Err(err) => {
                 if matches!(err, CommandError::Failed) {
-                    self.pool.invalidate(host.meta.id).await;
+                    self.pool
+                        .invalidate_if_current(host.meta.id, &current_conn)
+                        .await;
                 }
                 Err(format!("Command failed: {err}"))
             }
@@ -398,59 +401,100 @@ impl HeadlessRuntime {
             true,
         )?;
 
-        let mut results = Vec::with_capacity(hosts.len());
-        for host in hosts {
+        let target_count = hosts.len();
+        let mut tasks = tokio::task::JoinSet::new();
+        let mut task_meta = HashMap::with_capacity(target_count);
+        for (index, host) in hosts.into_iter().enumerate() {
+            let pool = self.pool.clone();
+            let cmd = command.to_owned();
+            let timeout = Duration::from_secs(timeout_secs);
             let host_id = host.meta.id;
-            match self.pool.get_ssh(host_id).await {
-                Ok((_, conn)) => {
-                    match CommandTarget::Ssh(conn)
-                        .run_capped(
-                            command,
-                            Duration::from_secs(timeout_secs),
-                            CancellationToken::new(),
-                            MAX_CAPTURE_BYTES,
-                        )
-                        .await
-                    {
-                        Ok(out) => {
-                            let redacted = redact(&String::from_utf8_lossy(&out.output)).text;
-                            let (preview, output_id, next_offset, total_bytes) =
-                                self.page_or_inline(&redacted);
-                            results.push(json!({
-                                "host_id": host_id,
-                                "host_name": host.name,
-                                "ok": true,
-                                "exit_code": out.exit_code,
-                                "output": preview,
-                                "output_id": output_id,
-                                "next_offset": next_offset,
-                                "total_bytes": total_bytes,
-                            }));
-                        }
-                        Err(err) => {
-                            if matches!(err, CommandError::Failed) {
-                                self.pool.invalidate(host_id).await;
+            let host_name = host.name;
+            let task_host_name = host_name.clone();
+            let abort = tasks.spawn(async move {
+                let outcome = match pool.get_ssh(host_id).await {
+                    Ok((_, conn)) => {
+                        let current_conn = conn.clone();
+                        match CommandTarget::Ssh(conn)
+                            .run_capped(&cmd, timeout, CancellationToken::new(), MAX_CAPTURE_BYTES)
+                            .await
+                        {
+                            Ok(out) => Ok(out),
+                            Err(err) => {
+                                if matches!(err, CommandError::Failed) {
+                                    pool.invalidate_if_current(host_id, &current_conn).await;
+                                }
+                                Err(err.to_string())
                             }
-                            results.push(json!({
-                                "host_id": host_id,
-                                "host_name": host.name,
-                                "ok": false,
-                                "error": err.to_string(),
-                            }));
                         }
                     }
-                }
-                Err(err) => {
-                    results.push(json!({
+                    Err(err) => Err(err),
+                };
+                (host_id, host_name, outcome)
+            });
+            task_meta.insert(abort.id(), (index, host_id, task_host_name));
+        }
+
+        let mut results: Vec<Option<Value>> = (0..target_count).map(|_| None).collect();
+        while let Some(joined) = tasks.join_next_with_id().await {
+            match joined {
+                Ok((task_id, (host_id, host_name, Ok(out)))) => {
+                    let redacted = redact(&String::from_utf8_lossy(&out.output)).text;
+                    let (preview, output_id, next_offset, total_bytes) =
+                        self.page_or_inline(&redacted);
+                    let value = json!({
                         "host_id": host_id,
-                        "host_name": host.name,
+                        "host_name": host_name,
+                        "ok": true,
+                        "exit_code": out.exit_code,
+                        "output": preview,
+                        "output_id": output_id,
+                        "next_offset": next_offset,
+                        "total_bytes": total_bytes,
+                    });
+                    if let Some((index, _, _)) = task_meta.remove(&task_id) {
+                        results[index] = Some(value);
+                    } else {
+                        results.push(Some(value));
+                    }
+                }
+                Ok((task_id, (host_id, host_name, Err(err)))) => {
+                    let value = json!({
+                        "host_id": host_id,
+                        "host_name": host_name,
                         "ok": false,
                         "error": err,
-                    }));
+                    });
+                    if let Some((index, _, _)) = task_meta.remove(&task_id) {
+                        results[index] = Some(value);
+                    } else {
+                        results.push(Some(value));
+                    }
+                }
+                Err(join_err) => {
+                    let task_id = join_err.id();
+                    let meta = task_meta.remove(&task_id);
+                    let (host_id, host_name) = meta
+                        .as_ref()
+                        .map(|(_, host_id, host_name)| (*host_id, host_name.clone()))
+                        .unwrap_or((Uuid::nil(), String::new()));
+                    let value = json!({
+                        "host_id": host_id,
+                        "host_name": host_name,
+                        "ok": false,
+                        "error": format!("Execution task failed: {join_err}"),
+                    });
+                    if let Some((index, _, _)) = meta {
+                        results[index] = Some(value);
+                    } else {
+                        results.push(Some(value));
+                    }
                 }
             }
         }
-        Ok(json!({ "results": results }))
+        Ok(json!({
+            "results": results.into_iter().flatten().collect::<Vec<_>>(),
+        }))
     }
 
     async fn tool_terminal_start(&self, args: &Value) -> Result<Value, String> {

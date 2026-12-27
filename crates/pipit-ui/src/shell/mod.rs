@@ -67,13 +67,13 @@ use pipit_core::{
     SidebarMode, SshHostConfig, SyncStatus, TerminalSize, TerminalTransport, VaultEvent,
     VaultStatus,
 };
-use pipit_desktop::{RdpSession, VncSession};
+use pipit_desktop::{RdpCertVerifier, RdpServerCert, RdpSession, VncSession};
 use pipit_terminal::{HighlightMatcher, TerminalSession};
 use pipit_terminal_gpui::{BroadcastTargets, LinkTarget};
 use pipit_transport::{
-    AuthPromptCallback, HostKeyChallengeCallback, LocalPtyConfig, LocalPtyTransport,
+    AuthPromptCallback, HostKeyChallengeCallback, HostKeyStore, LocalPtyConfig, LocalPtyTransport,
     SerialTransport, SftpEntry, SftpService, SshConnectOptions, SshConnectionHandle, SshFailure,
-    SshProgress, SshRoute, TelnetTransport, TransferManager, inline_jump,
+    SshProgress, SshRoute, StoredHostKey, TelnetTransport, TransferManager, inline_jump,
 };
 use pipit_vault::{PreparedVaultUnlock, VaultResult, VaultService, VaultUnlockAttempt};
 use tokio::runtime::Handle as TokioHandle;
@@ -315,6 +315,10 @@ pub(crate) enum ShellAsyncMessage {
         request_id: u64,
         path: std::path::PathBuf,
         result: Result<Vec<file_workspace::LocalEntry>, String>,
+    },
+    LegacyRecordingsLoaded {
+        generation: u64,
+        entries: Vec<drawers::LegacyRecordingEntry>,
     },
     AiReply(ai_panel::ReplyFrame),
     AiTitle(ai_panel::TitleFrame),
@@ -879,6 +883,10 @@ pub struct AppShell {
     shared_history: Arc<RwLock<Option<pipit_core::command_history::HistorySnapshot>>>,
     recent_page: recent_page::RecentPage,
     recordings_directory: std::path::PathBuf,
+    legacy_recordings: Vec<drawers::LegacyRecordingEntry>,
+    legacy_recordings_loaded: bool,
+    legacy_recordings_loading: bool,
+    legacy_recordings_generation: u64,
     workspaces: workspaces::WorkspaceStore,
     workspace_panes: HashMap<SessionId, workspaces::RestoredPane>,
     pub(crate) tunnel_name_input: Entity<InputState>,
@@ -930,6 +938,7 @@ pub struct AppShell {
     pub(crate) tab_counter: usize,
     pub(crate) focus_handle: FocusHandle,
     pub(crate) async_tx: async_channel::Sender<ShellAsyncMessage>,
+    panel_subscriptions: HashMap<SessionId, Subscription>,
     _subscriptions: Vec<Subscription>,
     _background_tasks: Vec<Task<()>>,
 }
@@ -1245,6 +1254,7 @@ impl AppShell {
                                     drawer.teardown();
                                 }
                                 shell.panels.remove(&id);
+                                shell.panel_subscriptions.remove(&id);
                                 shell.remove_sync_member(id, cx);
                                 if shell.active_session == Some(id) {
                                     shell.active_session =
@@ -1427,67 +1437,77 @@ impl AppShell {
                     .await;
                 tick += 1;
                 if tick % 10 == 1 {
-                    let policy = this
-                        .update_in(cx, |shell, _, _| {
-                            (
-                                shell.settings.session_history.clone(),
-                                shell
-                                    .activity
-                                    .timeline_entries()
-                                    .into_iter()
-                                    .filter(|row| row.state.is_active())
-                                    .map(|row| row.attempt.id)
-                                    .collect::<HashSet<_>>(),
-                                shell.recent_page.request_generation,
-                            )
-                        })
-                        .ok();
-                    let generation = policy.as_ref().map(|(_, _, generation)| *generation);
-                    let directory = managed_recordings_directory.clone();
-                    let loaded = cx
-                        .background_executor()
-                        .spawn(async move {
-                            let removed = if let Some((policy, active, _)) = policy {
+                    let policy = match this.update_in(cx, |shell, _, _| {
+                        if shell.vault.status() != VaultStatus::Unlocked {
+                            return None;
+                        }
+                        Some((
+                            shell.settings.session_history.clone(),
+                            shell
+                                .activity
+                                .timeline_entries()
+                                .into_iter()
+                                .filter(|row| row.state.is_active())
+                                .map(|row| row.attempt.id)
+                                .collect::<HashSet<_>>(),
+                            shell.recent_page.request_generation,
+                        ))
+                    }) {
+                        Ok(policy) => policy,
+                        Err(_) => break,
+                    };
+                    if let Some((policy, active, generation)) = policy {
+                        let directory = managed_recordings_directory.clone();
+                        let loaded = cx
+                            .background_executor()
+                            .spawn(async move {
                                 pipit_terminal::recover_interrupted_recordings(
                                     &directory, &active,
                                 )?;
-                                pipit_terminal::cleanup_managed_recordings(
+                                let removed = pipit_terminal::cleanup_managed_recordings(
                                     &directory,
                                     pipit_core::now_ms().max(0) as u64,
                                     policy.recording_retention_days,
                                     u64::from(policy.recording_max_mib) * 1024 * 1024,
-                                )?
-                            } else {
-                                Vec::new()
-                            };
-                            Ok::<_, std::io::Error>((
-                                pipit_terminal::load_recording_indexes(&directory)?,
-                                removed,
-                            ))
-                        })
-                        .await;
-                    if this
-                        .update_in(cx, |shell, _, cx| {
-                            if shell.vault.status() == VaultStatus::Unlocked
-                                && generation == Some(shell.recent_page.request_generation)
-                            {
-                                match loaded {
-                                    Ok((indexes, removed)) => {
-                                        shell.recent_page.recordings = indexes;
-                                        if !removed.is_empty() {
-                                            let _ = shell
-                                                .local_history
-                                                .remove_recording_anchors(removed);
+                                )?;
+                                Ok::<_, std::io::Error>((
+                                    pipit_terminal::load_recording_indexes(&directory)?,
+                                    removed,
+                                ))
+                            })
+                            .await;
+                        if this
+                            .update_in(cx, |shell, _, cx| {
+                                if shell.vault.status() == VaultStatus::Unlocked
+                                    && generation == shell.recent_page.request_generation
+                                {
+                                    match loaded {
+                                        Ok((indexes, removed)) => {
+                                            let changed = shell.recent_page.recordings != indexes;
+                                            if changed {
+                                                shell.recent_page.recordings = indexes;
+                                            }
+                                            let removed_any = !removed.is_empty();
+                                            if removed_any {
+                                                let _ = shell
+                                                    .local_history
+                                                    .remove_recording_anchors(removed);
+                                            }
+                                            if changed || removed_any {
+                                                cx.notify();
+                                            }
+                                        }
+                                        Err(error) => {
+                                            shell.toast_message = Some(error.to_string());
+                                            cx.notify();
                                         }
                                     }
-                                    Err(error) => shell.toast_message = Some(error.to_string()),
                                 }
-                            }
-                            cx.notify();
-                        })
-                        .is_err()
-                    {
-                        break;
+                            })
+                            .is_err()
+                        {
+                            break;
+                        }
                     }
                 }
                 if this
@@ -1641,7 +1661,9 @@ impl AppShell {
                             this.active_right_tool,
                             Some(RightRailTool::Monitor | RightRailTool::Tunnels)
                         );
-                        let inline = this.host_inventory_available();
+                        let inline = this.host_inventory_available()
+                            && !this.recent_page_visible()
+                            && !this.ssh_sessions.is_empty();
                         let active_transfers = this.transfer_manager.has_active();
                         let refresh_transfers = active_transfers || had_active_transfers;
                         had_active_transfers = active_transfers;
@@ -1744,6 +1766,10 @@ impl AppShell {
             shared_history,
             recent_page,
             recordings_directory,
+            legacy_recordings: Vec::new(),
+            legacy_recordings_loaded: false,
+            legacy_recordings_loading: false,
+            legacy_recordings_generation: 0,
             workspaces,
             workspace_panes: HashMap::new(),
             tunnel_name_input,
@@ -1793,6 +1819,7 @@ impl AppShell {
             tab_counter: 0,
             focus_handle,
             async_tx,
+            panel_subscriptions: HashMap::new(),
             _subscriptions: subscriptions,
             _background_tasks: background_tasks,
         };
@@ -1812,6 +1839,7 @@ impl AppShell {
         self.paused_sync_group.clear();
         self.clear_session_tabs();
         self.panels.clear();
+        self.panel_subscriptions.clear();
         self.ssh_sessions.clear();
         self.adb_sessions.clear();
         self.remote_editors.clear();
@@ -3070,6 +3098,15 @@ impl AppShell {
             } => {
                 self.complete_local_directory(request_id, path, result, window, cx);
             }
+            ShellAsyncMessage::LegacyRecordingsLoaded { generation, entries } => {
+                if generation != self.legacy_recordings_generation {
+                    return;
+                }
+                self.legacy_recordings = entries;
+                self.legacy_recordings_loaded = true;
+                self.legacy_recordings_loading = false;
+                cx.notify();
+            }
             ShellAsyncMessage::SftpDirLoaded {
                 session_id,
                 request_id,
@@ -3080,25 +3117,32 @@ impl AppShell {
             } => {
                 let mut should_sync_cwd = false;
                 let mut path_editing_ended = false;
+                let mut remote_directory_changed = false;
                 if let Some(st) = self.session_drawers.get_mut(&session_id)
-                    && st.sftp_navigation.complete(request_id, resolved_path)
                 {
-                    path_editing_ended =
+                    let previous_cwd = st.sftp_navigation.cwd.clone();
+                    if st.sftp_navigation.complete(request_id, resolved_path) {
+                        remote_directory_changed = st.sftp_navigation.cwd != previous_cwd;
+                        path_editing_ended =
+                            st.browser
+                                .complete_path_sync(&st.sftp_navigation.cwd, window, cx);
                         st.browser
-                            .complete_path_sync(&st.sftp_navigation.cwd, window, cx);
-                    st.browser
-                        .auto_refresh
-                        .reset(cx.background_executor().now());
-                    st.sftp = Some(sftp);
-                    st.sftp_entries = entries;
-                    st.sftp_error = None;
-                    if let Some(home) = remote_home
-                        && st.remote_home.is_none()
-                    {
-                        st.remote_home = Some(home);
-                        should_sync_cwd = st.follow_terminal_cwd;
+                            .auto_refresh
+                            .reset(cx.background_executor().now());
+                        st.sftp = Some(sftp);
+                        st.sftp_entries = entries;
+                        st.sftp_error = None;
+                        if let Some(home) = remote_home
+                            && st.remote_home.is_none()
+                        {
+                            st.remote_home = Some(home);
+                            should_sync_cwd = st.follow_terminal_cwd;
+                        }
+                        cx.notify();
                     }
-                    cx.notify();
+                }
+                if remote_directory_changed && self.files.session() == Some(session_id) {
+                    self.files.reset_remote_scroll();
                 }
                 if path_editing_ended {
                     self.restore_workspace_focus(window, cx);
@@ -3416,7 +3460,7 @@ impl AppShell {
                 }
             },
         );
-        self._subscriptions.push(sub);
+        self.panel_subscriptions.insert(id, sub);
 
         let anchor_session_id = self.active_session;
         let anchor_panel_id = anchor_session_id
@@ -3590,7 +3634,7 @@ impl AppShell {
                 _ => {}
             },
         );
-        self._subscriptions.push(sub);
+        self.panel_subscriptions.insert(id, sub);
         self.panels.insert(id, panel.clone());
         self.files.close();
         self.notes.library = false;
@@ -3981,6 +4025,79 @@ impl AppShell {
                     window,
                     cx,
                 ) {
+                    let host_key_store =
+                        Arc::new(VaultHostKeyStore::new(Arc::clone(&self.vault)));
+                    let tx_hk = self.async_tx.clone();
+                    let verifier: RdpCertVerifier = Arc::new(move |cert: RdpServerCert| {
+                        let store = Arc::clone(&host_key_store);
+                        let tx = tx_hk.clone();
+                        Box::pin(async move {
+                            let challenge = match store.lookup(&cert.host, cert.port) {
+                                Some(stored)
+                                    if stored.key_type == cert.key_type
+                                        && stored.fingerprint_sha256 == cert.fingerprint_sha256 =>
+                                {
+                                    return Ok(());
+                                }
+                                Some(stored) => HostKeyChallenge::Mismatch {
+                                    host: cert.host.clone(),
+                                    port: cert.port,
+                                    key_type: cert.key_type.clone(),
+                                    expected_vault_pin: true,
+                                    expected_fingerprint: stored.fingerprint_sha256,
+                                    received_fingerprint: cert.fingerprint_sha256.clone(),
+                                    public_key_base64: cert.cert_base64.clone(),
+                                },
+                                None => HostKeyChallenge::Unknown {
+                                    host: cert.host.clone(),
+                                    port: cert.port,
+                                    key_type: cert.key_type.clone(),
+                                    fingerprint_sha256: cert.fingerprint_sha256.clone(),
+                                    public_key_base64: cert.cert_base64.clone(),
+                                },
+                            };
+                            let (reply_tx, reply_rx) = oneshot::channel();
+                            if tx
+                                .send(ShellAsyncMessage::HostKeyChallenge {
+                                    source: ssh_sessions::PromptSource::Rdp(sid),
+                                    challenge,
+                                    reply: reply_tx,
+                                })
+                                .await
+                                .is_err()
+                            {
+                                return Err(
+                                    "RDP certificate verification prompt cancelled".to_string(),
+                                );
+                            }
+                            match reply_rx.await.unwrap_or(HostKeyDecision::Reject) {
+                                HostKeyDecision::TrustAndSave => {
+                                    store
+                                        .save(
+                                            &cert.host,
+                                            cert.port,
+                                            StoredHostKey {
+                                                key_type: cert.key_type,
+                                                public_key_base64: cert.cert_base64,
+                                                fingerprint_sha256: cert.fingerprint_sha256,
+                                            },
+                                        )
+                                        .map_err(|error| {
+                                            format!(
+                                                "Failed to save RDP server certificate for {}:{}: {error}",
+                                                cert.host, cert.port
+                                            )
+                                        })
+                                }
+                                HostKeyDecision::TrustOnce => Ok(()),
+                                HostKeyDecision::Reject => Err(format!(
+                                    "RDP server certificate for {}:{} was rejected by user",
+                                    cert.host, cert.port
+                                )),
+                            }
+                        })
+                    });
+                    sess.set_cert_verifier(verifier);
                     let reg = Arc::clone(&self.registry);
                     sess.start(
                         &self.tokio_handle,
@@ -4216,6 +4333,7 @@ impl AppShell {
         let owner_dock = tab_ix
             .map(|ix| self.session_tabs[ix].dock_area.clone())
             .unwrap_or_else(|| self.dock_area.clone());
+        self.panel_subscriptions.remove(&id);
         if let Some(panel) = self.panels.remove(&id) {
             owner_dock.update(cx, |dock, cx| {
                 dock.remove_panel(panel, window, cx);

@@ -7184,11 +7184,13 @@ name = "pipit-desktop"
 version = "0.5.3"
 dependencies = [
  "async-channel",
+ "base64 0.22.1",
  "bytes",
  "ironrdp",
  "ironrdp-tokio",
  "parking_lot",
  "pipit-core",
+ "sha2 0.10.9",
  "tokio",
  "tokio-rustls",
  "tracing",

@@ -17,7 +17,7 @@ use crate::{SessionRecorder, default_recordings_dir};
 
 static QUOTA_WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RecordedSegment {
     pub id: Uuid,
     pub file_name: String,
@@ -47,7 +47,7 @@ impl RecordedSegment {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionRecordingIndex {
     pub version: u32,
     pub attempt: ConnectionAttempt,
@@ -657,6 +657,7 @@ pub fn load_recording_indexes(directory: &Path) -> std::io::Result<Vec<SessionRe
             indexes.push(index);
         }
     }
+    indexes.sort_by_key(|index| (index.start_ms, index.attempt.id));
     Ok(indexes)
 }
 

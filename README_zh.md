@@ -30,11 +30,7 @@
 
 <br />
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/hero-dark-zh.png" />
-  <source media="(prefers-color-scheme: light)" srcset="assets/screenshots/hero-light-zh.png" />
-  <img src="assets/screenshots/hero-dark-zh.png" alt="Pipit Term 主机工作台" width="100%" />
-</picture>
+<img src="assets/screenshots/hero-dark-zh.png" alt="Pipit Term 主机工作台" width="100%" />
 
 </div>
 

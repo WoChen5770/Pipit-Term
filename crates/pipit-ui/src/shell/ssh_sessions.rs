@@ -92,6 +92,7 @@ pub(crate) enum PromptSource {
         attempt: Uuid,
         interactive: bool,
     },
+    Rdp(SessionId),
 }
 
 pub(crate) enum SshEvent {
@@ -318,6 +319,9 @@ impl AppShell {
                 attempt,
                 interactive: true,
             } if self.is_current_ssh_attempt(session, attempt) => {
+                self.take_editor_for_ssh_prompt(None)
+            }
+            PromptSource::Rdp(session) if self.registry.get(session).is_some() => {
                 self.take_editor_for_ssh_prompt(None)
             }
             _ => Err(()),

@@ -32,6 +32,7 @@ pub struct DesktopView {
     rendered_generation: u64,
     cached_image: Option<Arc<RenderImage>>,
     canvas_bounds: Rc<Cell<Bounds<Pixels>>>,
+    last_pointer_pos: Option<(i32, i32)>,
     focus_handle: FocusHandle,
     _tasks: Vec<Task<()>>,
 }
@@ -151,6 +152,7 @@ impl DesktopView {
             rendered_generation: 0,
             cached_image: None,
             canvas_bounds: Rc::new(Cell::new(Bounds::default())),
+            last_pointer_pos: None,
             focus_handle: cx.focus_handle(),
             _tasks: tasks,
         }
@@ -251,8 +253,12 @@ impl DesktopView {
         _cx: &mut Context<Self>,
     ) {
         if let Some(h) = self.handle() {
-            let (x, y) = self.map_pointer(ev.position);
-            let _ = h.send_input(DesktopInputEvent::PointerMove { x, y });
+            let pos = self.map_pointer(ev.position);
+            if self.last_pointer_pos == Some(pos) {
+                return;
+            }
+            self.last_pointer_pos = Some(pos);
+            let _ = h.send_input(DesktopInputEvent::PointerMove { x: pos.0, y: pos.1 });
         }
     }
 
@@ -268,6 +274,7 @@ impl DesktopView {
             && let Some(button) = gpui_mouse_button_code(ev.button)
         {
             let (x, y) = self.map_pointer(ev.position);
+            self.last_pointer_pos = Some((x, y));
             let _ = h.send_input(DesktopInputEvent::PointerButton {
                 button,
                 pressed: true,
@@ -288,6 +295,7 @@ impl DesktopView {
             && let Some(button) = gpui_mouse_button_code(ev.button)
         {
             let (x, y) = self.map_pointer(ev.position);
+            self.last_pointer_pos = Some((x, y));
             let _ = h.send_input(DesktopInputEvent::PointerButton {
                 button,
                 pressed: false,

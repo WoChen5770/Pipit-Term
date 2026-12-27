@@ -1,8 +1,12 @@
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use base64::Engine as _;
 use bytes::Bytes;
+use sha2::Digest as _;
 use ironrdp::connector::{self, ClientConnector, ConnectorErrorExt as _, Credentials, ServerName};
 use ironrdp::graphics::image_processing::PixelFormat;
 use ironrdp::input::{
@@ -32,6 +36,37 @@ use crate::framebuffer::{
 };
 use crate::vnc::DesktopStateCallback;
 
+/// Key type identifier stored in Vault `known_hosts` for RDP TLS certificates.
+pub const RDP_TLS_KEY_TYPE: &str = "rdp-tls-sha256";
+
+/// Server TLS certificate details presented during an RDP handshake before CredSSP/NLA.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RdpServerCert {
+    pub host: String,
+    pub port: u16,
+    pub key_type: String,
+    pub fingerprint_sha256: String,
+    pub cert_base64: String,
+}
+
+/// Async pre-CredSSP certificate verifier (e.g. Vault `known_hosts` TOFU + user confirmation).
+pub type RdpCertVerifier = Arc<
+    dyn Fn(RdpServerCert) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send>>
+        + Send
+        + Sync,
+>;
+
+/// Compute the OpenSSH-style `SHA256:<base64-no-pad>` fingerprint and base64 DER of an X.509 cert.
+pub fn rdp_cert_fingerprint_sha256(cert_der: &[u8]) -> (String, String) {
+    let digest = sha2::Sha256::digest(cert_der);
+    let fp = format!(
+        "SHA256:{}",
+        base64::engine::general_purpose::STANDARD_NO_PAD.encode(digest)
+    );
+    let b64 = base64::engine::general_purpose::STANDARD.encode(cert_der);
+    (fp, b64)
+}
+
 /// Real async RDP graphical desktop session powered by IronRDP over TLS + CredSSP/NLA.
 pub struct RdpSession {
     config: RdpConfig,
@@ -41,6 +76,7 @@ pub struct RdpSession {
     frame_rx: Mutex<Option<mpsc::Receiver<DesktopFrameUpdate>>>,
     input_tx: mpsc::UnboundedSender<DesktopInputEvent>,
     input_rx: Mutex<Option<mpsc::UnboundedReceiver<DesktopInputEvent>>>,
+    cert_verifier: Mutex<Option<RdpCertVerifier>>,
     closed: Arc<AtomicBool>,
     close_tx: watch::Sender<bool>,
 }
@@ -65,9 +101,15 @@ impl RdpSession {
             frame_rx: Mutex::new(Some(frame_rx)),
             input_tx,
             input_rx: Mutex::new(Some(input_rx)),
+            cert_verifier: Mutex::new(None),
             closed: Arc::new(AtomicBool::new(false)),
             close_tx,
         })
+    }
+
+    /// Install a pre-CredSSP TLS certificate verifier (invoked before credentials are transmitted).
+    pub fn set_cert_verifier(&self, verifier: RdpCertVerifier) {
+        *self.cert_verifier.lock() = Some(verifier);
     }
 
     /// Start the real async IronRDP connection (X.224 + TLS + CredSSP/NLA + FastPath)
@@ -81,6 +123,7 @@ impl RdpSession {
         };
         let config = self.config.clone();
         let framebuffer = Arc::clone(&self.framebuffer);
+        let cert_verifier = self.cert_verifier.lock().clone();
         let closed = Arc::clone(&self.closed);
         let close_rx = self.close_tx.subscribe();
 
@@ -91,6 +134,7 @@ impl RdpSession {
                 framebuffer,
                 frame_tx,
                 input_rx,
+                cert_verifier,
                 Arc::clone(&closed),
                 close_rx,
                 Arc::clone(&on_state),
@@ -236,7 +280,8 @@ impl rustls::client::danger::ServerCertVerifier for AcceptAnyRdpServerCert {
 async fn tls_upgrade(
     stream: TcpStream,
     hostname: &str,
-) -> Result<(tokio_rustls::client::TlsStream<TcpStream>, Vec<u8>), String> {
+    port: u16,
+) -> Result<(tokio_rustls::client::TlsStream<TcpStream>, Vec<u8>, RdpServerCert), String> {
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let mut tls_cfg = rustls::ClientConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()
@@ -264,6 +309,15 @@ async fn tls_upgrade(
         .and_then(|certs| certs.first())
         .ok_or_else(|| "RDP server did not present a TLS certificate".to_string())?;
 
+    let (fingerprint_sha256, cert_base64) = rdp_cert_fingerprint_sha256(peer_cert_der.as_ref());
+    let server_cert = RdpServerCert {
+        host: hostname.to_string(),
+        port,
+        key_type: RDP_TLS_KEY_TYPE.to_string(),
+        fingerprint_sha256,
+        cert_base64,
+    };
+
     use x509_cert::der::Decode as _;
     let cert = x509_cert::Certificate::from_der(peer_cert_der.as_ref())
         .map_err(|e| format!("Failed to parse RDP server X.509 certificate: {e}"))?;
@@ -275,7 +329,7 @@ async fn tls_upgrade(
         .ok_or_else(|| "RDP server public key BIT STRING is not byte-aligned".to_string())?
         .to_vec();
 
-    Ok((tls_stream, pub_key))
+    Ok((tls_stream, pub_key, server_cert))
 }
 
 fn build_connector_config(config: &RdpConfig, width: u16, height: u16) -> connector::Config {
@@ -337,6 +391,7 @@ async fn run_rdp_client(
     framebuffer: Arc<DesktopFrameBuffer>,
     frame_tx: mpsc::Sender<DesktopFrameUpdate>,
     mut input_rx: mpsc::UnboundedReceiver<DesktopInputEvent>,
+    cert_verifier: Option<RdpCertVerifier>,
     closed: Arc<AtomicBool>,
     mut close_rx: watch::Receiver<bool>,
     on_state: DesktopStateCallback,
@@ -373,7 +428,7 @@ async fn run_rdp_client(
         geom.height.clamp(240, 2160) as u16,
     );
 
-    let (connection_result, upgraded_framed) = tokio::select! {
+    let (mut connector, should_upgrade, tls_stream, server_public_key, server_cert) = tokio::select! {
         _ = wait_for_close(&mut close_rx) => return Ok(()),
         res = tokio::time::timeout(Duration::from_secs(20), async {
             let mut framed = TokioFramed::new(tcp_stream);
@@ -384,9 +439,25 @@ async fn run_rdp_client(
                 .map_err(|e| format!("RDP negotiation failed: {e}"))?;
 
             let initial_stream = framed.into_inner_no_leftover();
-            let (tls_stream, server_public_key) =
-                tls_upgrade(initial_stream, &config.hostname).await?;
+            let (tls_stream, server_public_key, server_cert) =
+                tls_upgrade(initial_stream, &config.hostname, config.port).await?;
 
+            Ok::<_, String>(
+                (connector, should_upgrade, tls_stream, server_public_key, server_cert),
+            )
+        }) => res.map_err(|_| "RDP handshake timed out".to_string())??,
+    };
+
+    if let Some(verifier) = cert_verifier {
+        tokio::select! {
+            _ = wait_for_close(&mut close_rx) => return Ok(()),
+            res = verifier(server_cert) => res?,
+        }
+    }
+
+    let (connection_result, upgraded_framed) = tokio::select! {
+        _ = wait_for_close(&mut close_rx) => return Ok(()),
+        res = tokio::time::timeout(Duration::from_secs(20), async {
             let upgraded = ironrdp_tokio::mark_as_upgraded(should_upgrade, &mut connector);
             let mut upgraded_framed = TokioFramed::new(tls_stream);
 
@@ -404,7 +475,7 @@ async fn run_rdp_client(
             .map_err(|e| format!("RDP authentication/finalization failed: {e}"))?;
 
             Ok::<_, String>((connection_result, upgraded_framed))
-        }) => res.map_err(|_| "RDP handshake timed out".to_string())??,
+        }) => res.map_err(|_| "RDP authentication timed out".to_string())??,
     };
 
     let desktop_w = connection_result.desktop_size.width;
@@ -639,5 +710,18 @@ mod tests {
             720,
         );
         assert_eq!(ops.len(), 1);
+    }
+
+    #[test]
+    fn rdp_cert_fingerprint_is_deterministic_sha256_base64() {
+        let der = b"sample-rdp-cert-der";
+        let (fp1, b64_1) = rdp_cert_fingerprint_sha256(der);
+        let (fp2, b64_2) = rdp_cert_fingerprint_sha256(der);
+        assert_eq!(fp1, fp2);
+        assert_eq!(b64_1, b64_2);
+        assert!(fp1.starts_with("SHA256:"));
+        assert!(!fp1.ends_with('='));
+        let (fp_other, _) = rdp_cert_fingerprint_sha256(b"other-rdp-cert-der");
+        assert_ne!(fp1, fp_other);
     }
 }

@@ -40,7 +40,7 @@ use crate::ui_theme::UiSemanticPalette;
 
 /// Matches `PANE_MAX_WIDTH_PX` in `panes.rs` and the content column width in `mod.rs`.
 const PANE_MAX_WIDTH_PX: f32 = 760.0;
-const PLUGIN_CARD_WIDTH_PX: f32 = 372.0;
+const PLUGIN_CARD_WIDTH_PX: f32 = 248.0;
 const PLUGIN_CARD_HEIGHT_PX: f32 = 144.0;
 const COPY_FEEDBACK_MS: u64 = 2_000;
 
@@ -1308,14 +1308,8 @@ impl ExternalPluginsPanel {
                         tool,
                         tool.display_name(),
                         Some((("plugin-version", index), &version_text)),
+                        plugin_status(status_text, status_tone, ("plugin-status", index), palette),
                         ("plugin-icon", index),
-                        lang,
-                        palette,
-                    ))
-                    .child(plugin_status(
-                        status_text,
-                        status_tone,
-                        ("plugin-status", index),
                         palette,
                     ))
                     .child(self.render_tool_menu(
@@ -1682,14 +1676,13 @@ impl ExternalPluginsPanel {
                         version_text
                             .as_deref()
                             .map(|v| (("plugin-online-version", index), v)),
+                        plugin_status(
+                            status_text,
+                            status_tone,
+                            ("plugin-online-status", index),
+                            palette,
+                        ),
                         ("plugin-online-icon", index),
-                        lang,
-                        palette,
-                    ))
-                    .child(plugin_status(
-                        status_text,
-                        status_tone,
-                        ("plugin-online-status", index),
                         palette,
                     )),
             )
@@ -2218,8 +2211,8 @@ fn plugin_identity(
     tool: ToolId,
     name: &str,
     version_text: Option<((&'static str, usize), &str)>,
+    status: AnyElement,
     icon_id: (&'static str, usize),
-    lang: ResolvedLanguage,
     palette: &UiSemanticPalette,
 ) -> Div {
     let initials = match tool {
@@ -2282,16 +2275,7 @@ fn plugin_identity(
                             )
                         }),
                 )
-                .child(
-                    div()
-                        .text_size(palette.font_micro())
-                        .text_color(palette.text_muted)
-                        .child(format!(
-                            "{} · {}",
-                            protocol_label(tool.protocol()),
-                            tr(lang, "Tool adapter", "工具适配器"),
-                        )),
-                ),
+                .child(status),
         )
 }
 
@@ -2306,7 +2290,8 @@ fn plugin_status(
         .role(Role::Status)
         .aria_label(label)
         .test_support()
-        .flex_shrink_0()
+        .max_w_full()
+        .min_w_0()
         .items_center()
         .gap(px(5.0))
         .text_size(palette.font_micro())
@@ -2317,7 +2302,14 @@ fn plugin_status(
                 .rounded_full()
                 .bg(plugin_status_color(tone, palette)),
         )
-        .child(label)
+        .child(
+            div()
+                .min_w_0()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .truncate()
+                .child(label),
+        )
         .into_any_element()
 }
 fn status_label(status: PluginStatus, lang: ResolvedLanguage) -> &'static str {

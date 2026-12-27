@@ -546,6 +546,10 @@ fn assert_compact_card_layout(window: &gpui_kit::Window, index: usize, online: b
         summary.size.height >= px(17.0),
         "summary vertically clipped: {summary:?}"
     );
+    assert!(
+        summary.size.height <= px(35.0),
+        "summary exceeds two lines: {summary:?}"
+    );
     for (label, bounds) in [
         ("icon", icon),
         ("version", version),
@@ -577,8 +581,8 @@ fn assert_compact_card_layout(window: &gpui_kit::Window, index: usize, online: b
         "header overlap: {icon:?}, {status:?}"
     );
     assert!(
-        version.right() <= status.origin.x + px(1.0),
-        "version overlaps status: {version:?}, {status:?}"
+        status.origin.y >= version.bottom() - px(1.0),
+        "status overlaps title: {version:?}, {status:?}"
     );
     assert!(version.bottom() <= summary.origin.y + px(1.0));
     assert!(icon.bottom() <= summary.origin.y + px(1.0));
@@ -689,8 +693,8 @@ async fn panel_groups_tools_and_enables_only_applicable_actions(cx: &mut TestApp
         let putty_card = window.find(("plugin-tool", 1usize)).bounds();
         assert_eq!(xshell_card.origin.y, putty_card.origin.y);
         assert!(xshell_card.origin.x < putty_card.origin.x);
-        assert!(xshell_card.size.width >= px(340.0));
-        assert!(xshell_card.size.width <= px(380.0));
+        assert!(xshell_card.size.width >= px(240.0));
+        assert!(xshell_card.size.width <= px(256.0));
         assert_eq!(putty_card.size.width, xshell_card.size.width);
         assert!(xshell_card.right() <= putty_card.origin.x);
         for index in 0..4 {
@@ -990,10 +994,13 @@ async fn online_cards_use_single_state_action_button(cx: &mut TestAppContext) {
     rows[0] = row(ToolId::Xshell, PluginStatus::Enabled, Some("1.0.0"));
     rows[2] = row(ToolId::Winscp, PluginStatus::Enabled, Some("1.1.0"));
     let service = Arc::new(MockService::new(rows));
-    let online = Arc::new(MockOnlineService::new(
-        service.clone(),
-        Ok(sample_catalog(true)),
-    ));
+    let mut catalog = sample_catalog(true);
+    catalog.plugins[2].summary = LocalizedText {
+        en: "Adapter for WinSCP with a longer description that wraps across two lines".into(),
+        zh: "用于连接远程主机的工具适配器，支持会话管理、密钥认证与终端仿真，并可在多平台环境中稳定运行。"
+            .into(),
+    };
+    let online = Arc::new(MockOnlineService::new(service.clone(), Ok(catalog)));
     let fixture = open_settings(cx, AppLanguage::ZhCn, service.clone(), Some(online));
     wait_rows(cx, fixture.window, 6).await;
     wait_registry_done(cx, fixture.window).await;
@@ -1033,19 +1040,26 @@ async fn online_cards_use_single_state_action_button(cx: &mut TestAppContext) {
         let ssh_second = window.find(("plugin-online-tool", 1usize)).bounds();
         assert_eq!(ssh_first.origin.y, ssh_second.origin.y);
         assert!(ssh_first.origin.x < ssh_second.origin.x);
-        assert!(ssh_first.size.width >= px(340.0));
-        assert!(ssh_first.size.width <= px(380.0));
+        assert!(ssh_first.size.width >= px(240.0));
+        assert!(ssh_first.size.width <= px(256.0));
         assert_eq!(ssh_second.size.width, ssh_first.size.width);
         assert!(ssh_first.right() <= ssh_second.origin.x);
         let sftp_first = window.find(("plugin-online-tool", 2usize)).bounds();
         let sftp_second = window.find(("plugin-online-tool", 3usize)).bounds();
         let sftp_third = window.find(("plugin-online-tool", 4usize)).bounds();
         assert_eq!(sftp_first.origin.y, sftp_second.origin.y);
+        assert_eq!(sftp_second.origin.y, sftp_third.origin.y);
         assert!(sftp_first.origin.x < sftp_second.origin.x);
-        assert!(sftp_third.origin.y >= sftp_first.bottom());
-        assert_eq!(sftp_third.origin.x, sftp_first.origin.x);
+        assert!(sftp_second.origin.x < sftp_third.origin.x);
+        assert!(sftp_second.right() <= sftp_third.origin.x);
         assert_eq!(sftp_first.size.width, ssh_first.size.width);
+        assert_eq!(sftp_second.size.width, ssh_first.size.width);
         assert_eq!(sftp_third.size.width, sftp_first.size.width);
+        let wrapped_summary = window.find(("plugin-online-summary", 2usize)).bounds();
+        assert!(
+            wrapped_summary.size.height >= px(30.0) && wrapped_summary.size.height <= px(35.0),
+            "two-line summary height mismatch: {wrapped_summary:?}"
+        );
         for index in 0..5 {
             assert_compact_card_layout(window, index, true);
         }

@@ -8,5 +8,5 @@ pub mod rdp;
 pub mod vnc;
 
 pub use framebuffer::{DesktopFrameBuffer, FrameBufferSnapshot, clamp_pointer};
-pub use rdp::RdpSession;
+pub use rdp::{RDP_TLS_KEY_TYPE, RdpCertVerifier, RdpServerCert, RdpSession};
 pub use vnc::{DesktopStateCallback, VncSession};

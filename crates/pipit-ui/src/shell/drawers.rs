@@ -39,6 +39,13 @@ use crate::ui_theme::UiSemanticPalette;
 #[allow(dead_code)]
 pub(crate) const RIGHT_DRAWER_WIDTH_PX: f32 = RIGHT_INSPECTOR_DEFAULT_WIDTH_PX;
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct LegacyRecordingEntry {
+    pub path: PathBuf,
+    pub name: String,
+    pub size: Option<u64>,
+}
+
 /// Tools housed in the far-right `38px` Utility Icon Rail.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RightRailTool {
@@ -541,6 +548,9 @@ impl AppShell {
             self.notes.library = false;
             self.active_right_tool = tool;
             self.ensure_active_drawer_ready(cx);
+            if tool == Some(RightRailTool::Recordings) {
+                self.refresh_legacy_recordings(cx);
+            }
             if tool != Some(RightRailTool::Monitor) {
                 self.pause_all_monitors();
             }
@@ -806,6 +816,7 @@ impl AppShell {
         manual: bool,
         cx: &mut Context<Self>,
     ) {
+        let is_current_file_workspace = self.files.session() == Some(sid);
         let Some(st) = self.session_drawers.get_mut(&sid) else {
             return;
         };
@@ -818,11 +829,15 @@ impl AppShell {
         let existing_sftp = st.sftp.clone();
         let need_home = st.remote_home.is_none();
         let path = target_path.unwrap_or_else(|| st.sftp_navigation.cwd.clone());
+        let directory_changed = path != st.sftp_navigation.cwd;
         st.browser
             .begin_path_sync(&st.sftp_navigation.cwd, manual, cx);
         let request_id = st.sftp_navigation.begin(path.clone(), back);
         st.sftp_error = None;
         st.browser.clear_selection();
+        if directory_changed && is_current_file_workspace {
+            self.files.reset_remote_scroll();
+        }
         let tx = self.async_tx.clone();
         let lang = self.lang();
         cx.notify();
@@ -902,6 +917,44 @@ impl AppShell {
                 Some(tr(self.lang(), "Open a terminal first.", "请先打开终端。").into());
             cx.notify();
         }
+    }
+
+    pub(crate) fn refresh_legacy_recordings(&mut self, cx: &mut Context<Self>) {
+        self.legacy_recordings_generation = self.legacy_recordings_generation.wrapping_add(1);
+        let generation = self.legacy_recordings_generation;
+        self.legacy_recordings_loading = true;
+        let rec_dir = self.recordings_directory.clone();
+        let tx = self.async_tx.clone();
+        self.tokio_handle.spawn_blocking(move || {
+            let mut files: Vec<PathBuf> = std::fs::read_dir(&rec_dir)
+                .ok()
+                .into_iter()
+                .flatten()
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("cast"))
+                .collect();
+            files.sort();
+            files.reverse();
+            let entries = files
+                .into_iter()
+                .take(20)
+                .map(|path| {
+                    let name = path
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("recording.cast")
+                        .to_string();
+                    let size = std::fs::metadata(&path).ok().map(|m| m.len());
+                    LegacyRecordingEntry { path, name, size }
+                })
+                .collect();
+            let _ = tx.send_blocking(ShellAsyncMessage::LegacyRecordingsLoaded {
+                generation,
+                entries,
+            });
+        });
+        cx.notify();
     }
 
     pub(crate) fn is_active_session_recording(&self) -> bool {
@@ -4708,21 +4761,20 @@ impl AppShell {
         let muted = palette.text_muted;
         let recording = self.is_active_session_recording();
 
-        let rec_dir = self.recordings_directory.clone();
-        let mut files: Vec<PathBuf> = std::fs::read_dir(&rec_dir)
-            .ok()
-            .into_iter()
-            .flatten()
-            .flatten()
-            .map(|e| e.path())
-            .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("cast"))
-            .collect();
-        files.sort();
-        files.reverse();
-
         let rec_shortcut = crate::actions::shortcut_label("⌘⇧R", "Ctrl+Shift+R");
         let mut list = v_flex().w_full().min_w_0().gap(px(6.0));
-        if files.is_empty() {
+        if !self.legacy_recordings_loaded && self.legacy_recordings_loading {
+            list = list.child(
+                div()
+                    .text_size(palette.font_caption())
+                    .text_color(muted)
+                    .child(tr(
+                        lang,
+                        "Loading local recordings…",
+                        "正在加载本地录像…",
+                    )),
+            );
+        } else if self.legacy_recordings.is_empty() {
             list = list.child(
                 div()
                     .text_size(palette.font_caption())
@@ -4734,17 +4786,11 @@ impl AppShell {
                     }),
             );
         } else {
-            for path in files.into_iter().take(20) {
-                let fname = path
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .unwrap_or("recording.cast")
-                    .to_string();
-                let size_label = std::fs::metadata(&path)
-                    .map(|m| format_bytes(m.len()))
-                    .unwrap_or_default();
-                let p_play = path.clone();
-                let p_del = path.clone();
+            for entry in &self.legacy_recordings {
+                let fname = entry.name.clone();
+                let size_label = entry.size.map(format_bytes).unwrap_or_default();
+                let p_play = entry.path.clone();
+                let p_del = entry.path.clone();
                 let fname_prompt = fname.clone();
                 let danger_fg = palette.danger_fg;
                 let danger_bg = palette.danger_bg;
@@ -4840,11 +4886,21 @@ impl AppShell {
                                                     cx,
                                                 );
                                                 let path = p_del.clone();
+                                                let rt = this.tokio_handle.clone();
                                                 cx.spawn(async move |this, cx| {
                                                     if answer.await.ok() != Some(true) {
                                                         return;
                                                     }
-                                                    let result = std::fs::remove_file(&path);
+                                                    let result = rt
+                                                        .spawn_blocking(move || {
+                                                            std::fs::remove_file(&path)
+                                                        })
+                                                        .await
+                                                        .unwrap_or_else(|err| {
+                                                            Err(std::io::Error::other(
+                                                                err.to_string(),
+                                                            ))
+                                                        });
                                                     let _ = this.update(cx, |this, cx| {
                                                         if let Err(err) = result {
                                                             this.toast_message = Some(format!(
@@ -4855,6 +4911,8 @@ impl AppShell {
                                                                     "删除录像失败"
                                                                 )
                                                             ));
+                                                        } else {
+                                                            this.refresh_legacy_recordings(cx);
                                                         }
                                                         cx.notify();
                                                     });
@@ -5058,19 +5116,7 @@ fn extract_cwd_from_terminal_prompt(
     session: &TerminalSession,
     remote_home: Option<&str>,
 ) -> Option<String> {
-    let snapshot = session.engine().snapshot(false);
-    let cursor_row = snapshot
-        .cursor
-        .row
-        .min(snapshot.cells.len().saturating_sub(1));
-    for offset in 0..=2 {
-        let Some(row_idx) = cursor_row.checked_sub(offset) else {
-            break;
-        };
-        let Some(row) = snapshot.cells.get(row_idx) else {
-            continue;
-        };
-        let line: String = row.iter().map(|cell| cell.c).collect();
+    for line in session.engine().cursor_prompt_lines(3) {
         if let Some(path) = extract_cwd_from_prompt_line(&line, remote_home) {
             return Some(path);
         }

@@ -714,6 +714,51 @@ impl TerminalEngine {
         extract_modes(*term.mode())
     }
 
+    /// Lightweight scrollbar geometry metrics `(history_size, rows, display_offset, alt_screen)`
+    /// without copying viewport cells or running highlight regexes.
+    pub fn scroll_metrics(&self) -> (usize, usize, usize, bool) {
+        let term = self.term.lock();
+        let grid = term.grid();
+        (
+            grid.history_size(),
+            term.screen_lines(),
+            grid.display_offset(),
+            term.mode().contains(TermMode::ALT_SCREEN),
+        )
+    }
+
+    /// Read up to `count` visible rows ending at the cursor row (cursor row first, walking upward)
+    /// without cloning the viewport grid or running syntax highlighting.
+    pub fn cursor_prompt_lines(&self, count: usize) -> Vec<String> {
+        if count == 0 {
+            return Vec::new();
+        }
+        let term = self.term.lock();
+        let grid = term.grid();
+        let cols = term.columns();
+        let rows = term.screen_lines();
+        if rows == 0 || cols == 0 {
+            return Vec::new();
+        }
+        let display_offset = grid.display_offset();
+        let cursor_viewport_row = (grid.cursor.point.line.0 + display_offset as i32)
+            .clamp(0, rows.saturating_sub(1) as i32) as usize;
+        let mut lines = Vec::with_capacity(count.min(cursor_viewport_row + 1));
+        for offset in 0..count {
+            let Some(row_idx) = cursor_viewport_row.checked_sub(offset) else {
+                break;
+            };
+            let line_idx = Line(row_idx as i32 - display_offset as i32);
+            let grid_row = &grid[line_idx];
+            let mut line = String::with_capacity(cols);
+            for col_idx in 0..cols {
+                line.push(grid_row[Column(col_idx)].c);
+            }
+            lines.push(line);
+        }
+        lines
+    }
+
     /// Scroll the viewport by `delta` lines (positive scrolls up into history, negative scrolls down).
     pub fn scroll_display(&self, delta: i32) {
         let mut term = self.term.lock();
@@ -761,16 +806,22 @@ impl TerminalEngine {
             })
             .unwrap_or_default();
 
-        // Compute visible search matches in viewport row coordinates.
+        // Compute visible search matches in viewport row coordinates via binary search
+        // (`collect_matches` appends in non-decreasing line order).
         let mut visible_search_matches = Vec::new();
         let top_visible_line = -(display_offset as i32);
         let bottom_visible_line = (rows as i32) - 1 - (display_offset as i32);
-        for (idx, m) in search_guard.matches.iter().enumerate() {
-            if m.line >= top_visible_line && m.line <= bottom_visible_line {
-                let row = (m.line - top_visible_line) as usize;
-                let is_active = search_guard.active_index == Some(idx);
-                visible_search_matches.push((row, m.start_col, m.end_col, is_active));
+        let start_idx = search_guard
+            .matches
+            .partition_point(|m| m.line < top_visible_line);
+        for (offset, m) in search_guard.matches[start_idx..].iter().enumerate() {
+            if m.line > bottom_visible_line {
+                break;
             }
+            let idx = start_idx + offset;
+            let row = (m.line - top_visible_line) as usize;
+            let is_active = search_guard.active_index == Some(idx);
+            visible_search_matches.push((row, m.start_col, m.end_col, is_active));
         }
         drop(search_guard);
 

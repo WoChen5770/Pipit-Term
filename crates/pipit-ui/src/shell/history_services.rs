@@ -173,7 +173,7 @@ impl AppShell {
                     .get(*id)
                     .and_then(|handle| handle.runtime_as::<TerminalSession>())
                 {
-                    terminal.finish_recording(!matches!(
+                    let finished = terminal.finish_recording(!matches!(
                         event,
                         SessionEvent::StateChanged {
                             state: SessionState::Exited { .. },
@@ -181,6 +181,9 @@ impl AppShell {
                         }
                     ));
                     terminal.invalidate_shell_input();
+                    if finished.is_some() {
+                        self.refresh_legacy_recordings(cx);
+                    }
                 }
             }
             _ => {}
@@ -323,8 +326,9 @@ impl AppShell {
             .recordings_directory
             .clone()
             .join(format!("{}.cast", uuid::Uuid::new_v4()));
-        if let Err(error) = terminal.start_recording(file, None) {
-            self.toast_message = Some(error.to_string());
+        match terminal.start_recording(file, None) {
+            Ok(()) => self.refresh_legacy_recordings(cx),
+            Err(error) => self.toast_message = Some(error.to_string()),
         }
         cx.notify();
     }
@@ -346,6 +350,7 @@ impl AppShell {
         };
         if terminal.is_recording() {
             terminal.stop_recording();
+            self.refresh_legacy_recordings(cx);
             cx.notify();
             return;
         }

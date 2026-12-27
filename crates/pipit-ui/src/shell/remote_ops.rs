@@ -2653,16 +2653,25 @@ impl AppShell {
                 (!sections.is_empty()).then(|| sections.join("\n\n"))
             }
             Detail::Process(_, detail) => Some(detail.command.clone()),
-            Detail::Logs(log) => {
-                let filtered = log
-                    .lines()
-                    .filter(|line| query.is_empty() || line.to_lowercase().contains(query))
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                (!filtered.is_empty()).then_some(filtered)
-            }
-            Detail::Loading | Detail::Error(_) => None,
+            Detail::Logs(_) | Detail::Loading | Detail::Error(_) => None,
         };
+        let filtered_logs = match &selected.detail {
+            Detail::Logs(log) => Some(if query.is_empty() {
+                log.clone()
+            } else {
+                log.lines()
+                    .filter(|line| line.to_lowercase().contains(query))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            }),
+            _ => None,
+        };
+        let copy_payload = copy_payload.or_else(|| {
+            filtered_logs
+                .as_ref()
+                .filter(|filtered| !filtered.is_empty())
+                .cloned()
+        });
 
         let header_title = match selected.mode {
             SelectionMode::Details => {
@@ -2921,12 +2930,8 @@ impl AppShell {
                     });
                 detail.environment.as_ref()
             }
-            Detail::Logs(log) => {
-                let filtered = log
-                    .lines()
-                    .filter(|line| query.is_empty() || line.to_lowercase().contains(query))
-                    .collect::<Vec<_>>()
-                    .join("\n");
+            Detail::Logs(_) => {
+                let filtered = filtered_logs.unwrap_or_default();
                 if let Some(logs) = &selected.logs {
                     block = block.child(
                         h_flex()
