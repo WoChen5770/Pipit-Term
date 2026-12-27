@@ -4760,8 +4760,8 @@ mod tests {
 
         cx.update_window(window_handle, |_, window, cx| {
             window.render_frame(cx);
-            assert!(window.try_find("home-import-hosts").is_none());
-            assert!(window.try_find("home-empty-import").is_none());
+            assert!(window.find("home-import-hosts").visible());
+            assert!(window.find("home-empty-import").visible());
             assert!(window.find("home-empty-new-host").visible());
             assert!(window.try_find("home-new-local-terminal").is_none());
             window.click("home-new-host", cx);

@@ -41,9 +41,11 @@ pub use external_tools::{
     ToolProtocol, ToolResult, ToolResultCode,
 };
 pub use importers::{
-    ConfigImporter, DuplicatePolicy, ImportReport, ImportWarning, MobaXtermImporter,
-    TermiusImporter, WindTermImporter, XshellImporter, decode_text_with_bom, import_hosts_match,
-    resolve_import_duplicates,
+    ConfigImporter, DuplicatePolicy, ImportAction, ImportInputMode, ImportOptions, ImportPlan,
+    ImportReport, ImportSourceKind, ImportSourceSpec, ImportTarget, ImportTextEncoding,
+    ImportWarning, MobaXtermImporter, RdmImporter, TabbyImporter, TermiusImporter, WinScpImporter,
+    WindTermImporter, XshellImporter, decode_text_with_bom, host_has_password, import_from_bytes,
+    import_from_path, import_hosts_match, resolve_import_duplicates, strip_host_password,
 };
 pub use portable::{PortableBundle, PortableHost};
 pub use privacy::{privacy_mask_connection_address, privacy_mask_host, privacy_mask_username};

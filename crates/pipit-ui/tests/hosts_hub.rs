@@ -3249,13 +3249,15 @@ fn inventory_t15_vault_states_and_selected_transition_lock_do_not_reveal_old_inv
             if initialized {
                 assert!(window.find("home-empty-state").visible());
                 assert!(window.find("home-empty-new-host").visible());
-                assert!(window.try_find("home-import-hosts").is_none());
-                assert!(window.try_find("home-empty-import").is_none());
+                assert!(window.find("home-import-hosts").visible());
+                assert!(window.find("home-empty-import").visible());
                 assert!(window.try_find("home-vault-form").is_none());
             } else {
                 assert!(window.find("home-vault-form").visible());
                 assert!(window.try_find("home-empty-state").is_none());
                 assert!(window.try_find("home-toolbar").is_none());
+                assert!(window.try_find("home-import-hosts").is_none());
+                assert!(window.try_find("home-empty-import").is_none());
             }
         });
         harness.close(cx);
@@ -3317,6 +3319,8 @@ fn inventory_t15_vault_states_and_selected_transition_lock_do_not_reveal_old_inv
             assert!(rendered_groups(window).is_empty());
             for removed in [
                 "home-toolbar",
+                "home-import-hosts",
+                "home-empty-import",
                 "home-title-count",
                 "home-gallery-outgoing",
                 "inventory-move-to-group",
@@ -3368,7 +3372,7 @@ fn inventory_t16_four_themes_languages_keyboard_and_recent_keep_session_ownershi
                     assert_eq!(rendered_hosts(window, mode), fixture.all());
                     assert_count(window, "home-title-count", 28);
                     assert!(window.find("home-new-host").visible());
-                    assert!(window.try_find("home-import-hosts").is_none());
+                    assert!(window.find("home-import-hosts").visible());
                     set_query(window, "只读副本", cx);
                     assert_eq!(rendered_hosts(window, mode), fixture.subtree("replicas"));
                     window.press("enter", cx);

@@ -17,6 +17,7 @@ mod home_page;
 mod home_telemetry;
 mod host_color;
 mod host_editor;
+mod host_import;
 mod host_inventory;
 mod host_os_icon;
 mod input_tools;
@@ -492,6 +493,7 @@ pub(crate) enum ActiveModal {
         selected: Option<CredentialFillSource>,
     },
     HostEditor(Box<host_editor::HostEditor>),
+    HostImport(Box<host_import::HostImportModal>),
     RemoteEditor(Uuid),
     FileConflict {
         job: Box<pipit_transport::TransferJob>,
@@ -1355,7 +1357,10 @@ impl AppShell {
                                     shell.dismiss_modal(window, cx);
                                     if matches!(
                                         shell.active_modal,
-                                        Some(ActiveModal::HostEditor(_))
+                                        Some(
+                                            ActiveModal::HostEditor(_)
+                                                | ActiveModal::HostImport(_)
+                                        )
                                     ) {
                                         shell.active_modal = None;
                                     }
@@ -4826,6 +4831,9 @@ impl Render for AppShell {
             self.home_search_collapsed_groups.clear();
             self.active_context_menu = None;
             self.last_context_menu = None;
+            if let Some(ActiveModal::HostImport(import_modal)) = self.active_modal.as_mut() {
+                import_modal.clear_secrets(window, cx);
+            }
             self.active_modal = None;
             self.closing_modal = None;
         } else if self.is_hosts_inventory() && self.vault.status() != VaultStatus::Unlocked {
@@ -4841,6 +4849,9 @@ impl Render for AppShell {
                 self.active_modal,
                 Some(ActiveModal::VaultSetup { .. } | ActiveModal::ExternalLink(_))
             ) {
+                if let Some(ActiveModal::HostImport(import_modal)) = self.active_modal.as_mut() {
+                    import_modal.clear_secrets(window, cx);
+                }
                 self.active_modal = None;
             }
             self.closing_modal = None;

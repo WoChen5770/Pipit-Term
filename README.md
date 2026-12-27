@@ -46,7 +46,7 @@ Engineers migrating away from **Xshell**, **SecureCRT**, **MobaXterm**, or **Ter
 | :--- | :--- | :--- | :--- | :--- |
 | **Rendering & Runtime** | Native / mixed (often single-OS legacy UI) | Chromium + Node.js runtime | Native GPU rendering | **Pure Rust + GPUI + `alacritty_terminal`** |
 | **Remote Ops Scope** | SSH + SFTP (desktop/monitoring varies) | SSH + SFTP + plugin ecosystem | Local terminal only (manual config) | **SSH, SFTP/SCP, RDP, VNC, Mosh, Serial, Telnet, ADB + telemetry & containers** |
-| **Bastion & Migration** | Native target of legacy bastion portals | Usually incompatible with bastion launchers | Not applicable | **6 bastion tool adapters + online plugin registry + 7 client importers** |
+| **Bastion & Migration** | Native target of legacy bastion portals | Usually incompatible with bastion launchers | Not applicable | **6 bastion tool adapters + online plugin registry + 18 client importers** |
 | **Security & Data Sovereignty** | Closed-source; vendor cloud sync or local files | Local/plugin-dependent | Plaintext dotfiles | **Argon2id + AES-256-GCM Vault + multi-destination E2EE sync (self-hostable)** |
 | **AI & Agent Control** | Basic or vendor-hosted AI | Optional plugins | None / external wrappers | **In-app multi-provider AI + 26-tool MCP with redaction, 4-tier risk & audit** |
 | **License & Platforms** | Proprietary / paid licenses | Open-source, cross-platform | Open-source, cross-platform | **MIT open-source · macOS (Apple Silicon) & Windows (Installer + Portable)** |
@@ -60,7 +60,7 @@ Engineers migrating away from **Xshell**, **SecureCRT**, **MobaXterm**, or **Ter
 - **Multi-Protocol Transport**: Local PTY, pure-Rust **SSH** (`russh` with multi-hop `ProxyJump`, TOTP/2FA, X11 forwarding, Local/Remote/Dynamic port tunnels, legacy SSH algorithms for aging network gear, Eternal Terminal/roaming, and `tmux`), **Mosh** (adaptive local-echo prediction with password-prompt rollback), **Telnet**, and **Serial** (modem support).
 - **Native Remote Desktop & Devices**: GPU-rendered **RDP** (`IronRDP` with NLA) and **VNC**—including transparent tunneling through SSH jump hosts—plus **Android ADB** (USB & wireless debugging, Android 11+ pairing, device file browser, and screen mirroring).
 - **Bastion Tool Adapters & Online Plugin Registry**: Six lightweight adapters (**Xshell**, **PuTTY**, **SecureCRT**, **WinSCP**, **FileZilla**, **Xftp**) translate corporate bastion launches into Pipit Term sessions without bypassing enterprise authentication or audit workflows. Managed in-app via an online static registry with custom HTTPS mirror support, concurrent streaming downloads, SHA-256 verification, manual confirmation, and one-use memory-only credentials. → [Bastion Adapters Guide](docs/bastion-adapters.md)
-- **One-Click Migration**: Built-in dry-run importers for **Xshell**, **WindTerm**, **Termius**, **MobaXterm**, **Tabby**, **WinSCP**, and **Remote Desktop Manager (RDM)** with folder preservation and conflict policies.
+- **One-Click Migration (18 Clients + Master-Password Decryption)**: Unified dry-run import wizard with multi-level folder preservation, conflict policies, explicit password-save consent, and pure-Rust master/export password decryption (**WindTerm**, **MobaXterm**, **Tabby**, **UniTerm**, **mRemoteNG**). Supports **OpenSSH (`~/.ssh/config`)**, **Xshell** (`.xsh` / `.xts` / `Sessions`), **MobaXterm**, **WindTerm**, **FinalShell**, **SecureCRT** (`.xml` / `Sessions`), **PuTTY**, **Electerm**, **Termius**, **Tabby**, **WinSCP**, **Remote Desktop Manager (RDM)**, **FileZilla**, **mRemoteNG**, **Xterminal**, **Netcatty**, **XPipe**, **UniTerm**, plus credential-free Pipit Portable JSON.
 
 ### 2. Zero-Install File Transfers & Live Remote Operations
 
@@ -348,7 +348,7 @@ flowchart TB
 | [MCP Server & AI Assistant](docs/mcp-and-ai.md) | Full 26-tool reference, client snippets (Claude Code / Codex / Cursor / VS Code / Windsurf / OpenCode), headless `pipit-mcp serve`, risk & audit model |
 | [File Transfers & Remote Ops](docs/file-transfer-and-ops.md) | SFTP → SCP zero-install fallback boundaries, streaming `tar` directory acceleration, ZMODEM/TRZSZ, GPU/NPU telemetry, containers |
 | [Android ADB & Remote Desktop](docs/adb-and-desktop.md) | USB/wireless ADB, Android 11+ pairing, Quick Connect syntax, sync/downgrade notice, RDP/VNC jump-host tunneling |
-| [Shortcuts, Desktop & Migration](docs/shortcuts-and-desktop.md) | Full macOS / Windows shortcuts, deep links (`pipit://`, `ssh://`, `telnet://`), Windows system tray, 7 importers, multi-destination cloud sync |
+| [Shortcuts, Desktop & Migration](docs/shortcuts-and-desktop.md) | Full macOS / Windows shortcuts, deep links (`pipit://`, `ssh://`, `telnet://`), Windows system tray, 18 importers with decryption, multi-destination cloud sync |
 | [Automatic Updates](docs/auto-updates.md) | Ed25519-signed release verification, SQLite Vault backup & rollback, portable/installer update mechanics, and key rotation |
 
 ---

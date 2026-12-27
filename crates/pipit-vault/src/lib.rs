@@ -17,7 +17,7 @@ pub use device_unlock::{DeviceUnlockStore, SystemDeviceUnlockStore};
 pub use error::{VaultError, VaultResult};
 pub use history::{HistoryDelete, HistoryDeleteResult, LocalHistoryStore};
 pub use service::{
-    MIN_MASTER_PASSWORD_CHARS, PreparedVaultUnlock, SyncedSecret, VaultService, VaultSyncSnapshot,
-    VaultUnlockAttempt, default_vault_path,
+    MIN_MASTER_PASSWORD_CHARS, PreparedVaultUnlock, SyncedSecret, VaultImportRequest,
+    VaultImportSummary, VaultService, VaultSyncSnapshot, VaultUnlockAttempt, default_vault_path,
 };
 pub use store::{LocalSyncState, StoredRecordRow, VaultStore};

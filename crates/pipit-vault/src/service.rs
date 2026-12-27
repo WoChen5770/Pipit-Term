@@ -8,9 +8,10 @@ use std::time::{Duration, Instant};
 use parking_lot::Mutex;
 use pipit_core::ai_settings::AiProvider;
 use pipit_core::{
-    AuthMethod, CredentialRecord, HostGroup, HostProfile, KnownHostRecord, NoteFolder, NoteRecord,
-    SnippetFolder, SnippetRecord, TunnelRule, VaultEvent, VaultRecordKind, VaultRecordMeta,
-    VaultStatus,
+    AuthMethod, CredentialRecord, DuplicatePolicy, HostGroup, HostProfile, ImportAction,
+    ImportPlan, ImportReport, ImportTarget, KnownHostRecord, NoteFolder, NoteRecord,
+    PortableBundle, ProtocolConfig, ProxyJumpSpec, SnippetFolder, SnippetRecord, TunnelRule,
+    VaultEvent, VaultRecordKind, VaultRecordMeta, VaultStatus, strip_host_password,
 };
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -32,6 +33,25 @@ const DEVICE_AUTO_UNLOCK_MAGIC: &[u8] = b"PipitAuto1";
 const MCP_FIXED_TOKEN_SECRET: &str = "mcp_fixed_token";
 const AI_PROVIDER_SECRET_PREFIX: &str = "ai_provider:";
 pub const MIN_MASTER_PASSWORD_CHARS: usize = 6;
+
+/// Request parameters for atomically committing a parsed `ImportReport` into the Vault.
+#[derive(Debug, Clone)]
+pub struct VaultImportRequest {
+    pub report: ImportReport,
+    pub duplicate_policy: DuplicatePolicy,
+    pub save_passwords: bool,
+    pub wrap_in_root_group: Option<String>,
+}
+
+/// Summary returned after committing imported hosts and groups into the Vault.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct VaultImportSummary {
+    pub hosts_added: usize,
+    pub hosts_overwritten: usize,
+    pub hosts_skipped: usize,
+    pub groups_created: usize,
+    pub passwords_saved: usize,
+}
 
 /// Identifies one authentication request. Locking or canceling invalidates it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -123,7 +143,41 @@ struct UnlockedState {
     last_activity: Instant,
 }
 
+fn remap_import_jumps(host: &mut HostProfile, ids: &HashMap<Uuid, Uuid>) -> VaultResult<()> {
+    let remap = |id: &mut Uuid| -> VaultResult<()> {
+        *id = ids
+            .get(id)
+            .copied()
+            .filter(|dest| *dest != host.meta.id)
+            .ok_or_else(|| VaultError::InvalidImportJump(host.name.clone()))?;
+        Ok(())
+    };
+    let jumps = match &mut host.protocol {
+        ProtocolConfig::Ssh(ssh) => &mut ssh.proxy_jump,
+        ProtocolConfig::Mosh(mosh) => &mut mosh.ssh.proxy_jump,
+        ProtocolConfig::Rdp(rdp) => return rdp.via_ssh_jump.as_mut().map_or(Ok(()), remap),
+        ProtocolConfig::Vnc(vnc) => return vnc.via_ssh_jump.as_mut().map_or(Ok(()), remap),
+        _ => return Ok(()),
+    };
+    for jump in jumps {
+        if let ProxyJumpSpec::HostId(id) = jump {
+            remap(id)?;
+        }
+    }
+    Ok(())
+}
+
 impl UnlockedState {
+    fn plan_host_import(
+        &self,
+        report: &ImportReport,
+        policy: DuplicatePolicy,
+        choices: &HashMap<usize, ImportTarget>,
+    ) -> ImportPlan {
+        let active = self.hosts.values().filter(|host| !host.meta.is_deleted());
+        ImportPlan::build(&report.hosts, active, policy, choices)
+    }
+
     fn zeroize_all(&mut self) {
         self.dek.zeroize();
         for host in self.hosts.values_mut() {
@@ -1448,6 +1502,204 @@ impl VaultService {
         Ok(())
     }
 
+    pub fn preview_host_import(
+        &self,
+        report: &ImportReport,
+        policy: DuplicatePolicy,
+        choices: &HashMap<usize, ImportTarget>,
+    ) -> VaultResult<ImportPlan> {
+        let guard = self.unlocked.lock();
+        let state = guard.as_ref().ok_or(VaultError::Locked)?;
+        Ok(state.plan_host_import(report, policy, choices))
+    }
+
+    pub fn commit_host_import(
+        &self,
+        request: VaultImportRequest,
+    ) -> VaultResult<VaultImportSummary> {
+        self.commit_reviewed_host_import(&request, None)
+    }
+
+    /// Recheck the reviewed destinations under the same lock used for the atomic write.
+    pub fn commit_reviewed_host_import(
+        &self,
+        request: &VaultImportRequest,
+        reviewed: Option<&ImportPlan>,
+    ) -> VaultResult<VaultImportSummary> {
+        let mut guard = self.unlocked.lock();
+        let state = guard.as_mut().ok_or(VaultError::Locked)?;
+        let device_id = state.header.device_id;
+
+        let wrapper_root = request
+            .wrap_in_root_group
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+
+        let choices = reviewed.map(|plan| &plan.choices);
+        let plan = state.plan_host_import(
+            &request.report,
+            request.duplicate_policy,
+            choices.unwrap_or(&HashMap::new()),
+        );
+        if reviewed.is_some_and(|preview| *preview != plan) {
+            return Err(VaultError::RecordChanged);
+        }
+        if plan.conflict.is_some() {
+            return Err(VaultError::ImportConflict);
+        }
+
+        // Allocate the final identities before resolving any routes, including forward references.
+        let mut destinations = HashMap::new();
+        let mut id_map = HashMap::new();
+        for (host, target) in request.report.hosts.iter().zip(&plan.targets) {
+            let Some(target) = *target else { continue };
+            let meta = destinations.entry(target).or_insert_with(|| match target {
+                ImportTarget::New(_) => VaultRecordMeta::new(device_id),
+                ImportTarget::Existing(id) => state.hosts[&id].meta.clone(),
+            });
+            id_map.insert(host.meta.id, meta.id);
+        }
+
+        // Track `(parent_id, name) -> group_id` across both existing active groups and newly created ones.
+        let mut group_lookup: HashMap<(Option<Uuid>, String), Uuid> = state
+            .groups
+            .values()
+            .filter(|g| !g.meta.is_deleted())
+            .map(|g| ((g.parent_id, g.name.clone()), g.meta.id))
+            .collect();
+        let mut next_sort_order = state.groups.len() as i32;
+        let mut new_groups: Vec<HostGroup> = Vec::new();
+        let mut accepted_hosts: Vec<HostProfile> = Vec::new();
+        let mut summary = VaultImportSummary {
+            hosts_added: plan.added,
+            hosts_overwritten: plan.overwritten,
+            hosts_skipped: plan.actions.len() - plan.added - plan.overwritten,
+            passwords_saved: if request.save_passwords {
+                plan.passwords
+            } else {
+                0
+            },
+            ..Default::default()
+        };
+
+        let mut ensure_group_chain = |segments: &[String]| {
+            let mut parent_id = None;
+            for name in segments.iter().map(|s| s.trim()).filter(|s| !s.is_empty()) {
+                let key = (parent_id, name.to_owned());
+                let id = group_lookup.entry(key).or_insert_with(|| {
+                    let group = HostGroup {
+                        meta: VaultRecordMeta::new(device_id),
+                        name: name.to_owned(),
+                        parent_id,
+                        sort_order: next_sort_order,
+                    };
+                    next_sort_order += 1;
+                    let id = group.meta.id;
+                    new_groups.push(group);
+                    id
+                });
+                parent_id = Some(*id);
+            }
+            parent_id
+        };
+
+        let mut group_paths = HashMap::new();
+        for (row, action) in plan.actions.iter().enumerate() {
+            if matches!(action, ImportAction::Skip) {
+                continue;
+            }
+            let target = plan.targets[row].ok_or(VaultError::ImportConflict)?;
+            let source = &request.report.hosts[row];
+            if let Some(path) = source
+                .group_id
+                .and_then(|id| request.report.group_paths.get(&id))
+            {
+                group_paths.insert(target, path);
+            }
+            if !action.writes_host() {
+                continue;
+            }
+            let mut host = source.clone();
+            host.meta = destinations
+                .remove(&target)
+                .ok_or(VaultError::ImportConflict)?;
+            let previous_group = match target {
+                ImportTarget::Existing(id) => {
+                    host.meta.bump(device_id);
+                    state.hosts[&id].group_id
+                }
+                ImportTarget::New(_) => None,
+            };
+            if let ImportAction::Rename(name) = action {
+                host.name.clone_from(name);
+            }
+            let mut segments: Vec<_> = wrapper_root.iter().cloned().collect();
+            if let Some(path) = group_paths.get(&target) {
+                segments.extend_from_slice(path);
+            }
+            host.group_id = ensure_group_chain(&segments).or(previous_group);
+            if !request.save_passwords {
+                strip_host_password(&mut host.protocol);
+            }
+            remap_import_jumps(&mut host, &id_map)?;
+            accepted_hosts.push(host);
+        }
+        summary.groups_created = new_groups.len();
+        let mut rows = Vec::with_capacity(new_groups.len() + accepted_hosts.len());
+        for group in &new_groups {
+            rows.push(Self::encode_entity(
+                &state.dek,
+                &group.meta,
+                VaultRecordKind::Group,
+                group,
+            )?);
+        }
+        for host in &accepted_hosts {
+            rows.push(Self::encode_entity(
+                &state.dek,
+                &host.meta,
+                VaultRecordKind::Host,
+                host,
+            )?);
+        }
+
+        if !rows.is_empty() {
+            self.store.lock().put_records(&rows)?;
+            for group in new_groups {
+                state.groups.insert(group.meta.id, group);
+            }
+            for host in accepted_hosts {
+                state.hosts.insert(host.meta.id, host);
+            }
+            let _ = self.events_tx.send(VaultEvent::RecordsChanged);
+        }
+
+        Ok(summary)
+    }
+
+    /// Export the host wizard's credential-free snapshot of active hosts and groups.
+    pub fn export_portable_bundle(&self) -> VaultResult<PortableBundle> {
+        let guard = self.unlocked.lock();
+        let state = guard.as_ref().ok_or(VaultError::Locked)?;
+        let mut groups: Vec<_> = state
+            .groups
+            .values()
+            .filter(|g| !g.meta.is_deleted())
+            .cloned()
+            .collect();
+        groups.sort_by(|a, b| a.sort_order.cmp(&b.sort_order).then(a.name.cmp(&b.name)));
+        let mut hosts: Vec<_> = state
+            .hosts
+            .values()
+            .filter(|h| !h.meta.is_deleted())
+            .cloned()
+            .collect();
+        hosts.sort_by(|a, b| a.name.cmp(&b.name));
+        Ok(PortableBundle::new(groups, hosts, Vec::new()))
+    }
+
     /// Inspect all host records including soft-deleted tombstones (used by Wave 3 sync & tests).
     pub fn list_hosts_including_tombstones(&self) -> VaultResult<Vec<HostProfile>> {
         let guard = self.unlocked.lock();
@@ -2322,7 +2574,7 @@ fn decode_json<T: DeserializeOwned>(bytes: &[u8]) -> VaultResult<T> {
 
 #[cfg(test)]
 mod tests {
-    use pipit_core::{ProtocolConfig, SecretText, SshHostConfig};
+    use pipit_core::{SecretText, SshHostConfig};
     use tempfile::tempdir;
 
     use super::*;
@@ -3601,5 +3853,286 @@ mod tests {
             Err(VaultError::Locked)
         ));
         assert!(!used.load(Ordering::SeqCst));
+    }
+
+    fn import_request(csv: &[u8], duplicate_policy: DuplicatePolicy) -> VaultImportRequest {
+        use pipit_core::{ConfigImporter, TermiusImporter};
+        VaultImportRequest {
+            report: TermiusImporter.parse(csv),
+            duplicate_policy,
+            save_passwords: false,
+            wrap_in_root_group: None,
+        }
+    }
+
+    #[test]
+    fn host_import_retires_replaced_keys_and_checks_reviewed_targets() {
+        let dir = tempdir().unwrap();
+        let vault = make_test_vault(&dir.path().join("vault.db"));
+        vault.initialize("fixture password").unwrap();
+        vault
+            .commit_host_import(import_request(b"A,one,22,ops", DuplicatePolicy::Skip))
+            .unwrap();
+        let original = vault.list_hosts().unwrap().remove(0);
+        let summary = vault
+            .commit_host_import(import_request(
+                b"A,two,22,ops\nB,one,22,ops",
+                DuplicatePolicy::Overwrite,
+            ))
+            .unwrap();
+        assert_eq!((summary.hosts_added, summary.hosts_overwritten), (1, 1));
+        let hosts = vault.list_hosts().unwrap();
+        assert_eq!(hosts.len(), 2);
+        assert_eq!(hosts[0].meta.id, original.meta.id);
+        assert_eq!(hosts[0].ssh_config().hostname, "two");
+        assert_eq!(hosts[1].ssh_config().hostname, "one");
+
+        let request = import_request(b"A,one,22,ops", DuplicatePolicy::Overwrite);
+        assert!(matches!(
+            vault.commit_host_import(request.clone()),
+            Err(VaultError::ImportConflict)
+        ));
+        assert_eq!(vault.list_hosts().unwrap(), hosts);
+        let choices = HashMap::from([(0, ImportTarget::Existing(original.meta.id))]);
+        let preview = vault
+            .preview_host_import(&request.report, request.duplicate_policy, &choices)
+            .unwrap();
+        vault.save_host(hosts[0].clone()).unwrap();
+        assert!(matches!(
+            vault.commit_reviewed_host_import(&request, Some(&preview)),
+            Err(VaultError::RecordChanged)
+        ));
+        let preview = vault
+            .preview_host_import(&request.report, request.duplicate_policy, &choices)
+            .unwrap();
+        let result = vault
+            .commit_reviewed_host_import(&request, Some(&preview))
+            .unwrap();
+        assert_eq!(result.hosts_overwritten, 1);
+        assert_eq!(
+            vault
+                .get_host(original.meta.id)
+                .unwrap()
+                .ssh_config()
+                .hostname,
+            "one"
+        );
+        assert_eq!(vault.get_host(hosts[1].meta.id).unwrap(), hosts[1]);
+    }
+
+    #[test]
+    fn portable_host_import_preserves_appearance_and_remaps_forward_jump_references() {
+        use pipit_core::{HostOs, ImportSourceKind, RdpConfig, VncConfig, import_from_bytes};
+        let dir = tempdir().unwrap();
+        let src = make_test_vault(&dir.path().join("source.db"));
+        src.initialize("fixture password").unwrap();
+        src.save_snippet(SnippetRecord::new("test", "fixture-snippet-text"))
+            .unwrap();
+        let folder = src.save_note_folder("fixture-folder", None).unwrap();
+        src.save_note(
+            NoteRecord {
+                meta: VaultRecordMeta::new(Uuid::nil()),
+                title: "example".into(),
+                folder_id: Some(folder.meta.id),
+                tags: vec![],
+                linked_host_ids: vec![],
+                body_markdown: SecretText::new("fixture-note-text"),
+            },
+            None,
+        )
+        .unwrap();
+        let mut hosts = import_request(b"relay,one,22,ops\napp,two,22,ops", DuplicatePolicy::Skip)
+            .report
+            .hosts;
+        let jump = src.save_host(hosts.remove(0)).unwrap();
+        let mut app = hosts.remove(0);
+        app.appearance.icon = Some(HostOs::Linux);
+        if let ProtocolConfig::Ssh(ssh) = &mut app.protocol {
+            ssh.proxy_jump.push(ProxyJumpSpec::HostId(jump.meta.id));
+        }
+        src.save_host(app.clone()).unwrap();
+        app.name = "desktop".into();
+        app.protocol = ProtocolConfig::Rdp(RdpConfig {
+            hostname: "desktop".into(),
+            port: 3389,
+            domain: None,
+            username: "ops".into(),
+            password: None,
+            enable_nla: true,
+            scaling_mode: Default::default(),
+            via_ssh_jump: Some(jump.meta.id),
+        });
+        src.save_host(app.clone()).unwrap();
+        app.name = "display".into();
+        app.protocol = ProtocolConfig::Vnc(VncConfig {
+            hostname: "display".into(),
+            port: 5900,
+            password: None,
+            scaling_mode: Default::default(),
+            via_ssh_jump: Some(jump.meta.id),
+        });
+        src.save_host(app).unwrap();
+        let json = serde_json::to_string_pretty(&src.export_portable_bundle().unwrap()).unwrap();
+        for text in [
+            "fixture-note-text",
+            "fixture-snippet-text",
+            "fixture-folder",
+        ] {
+            assert!(!json.contains(text));
+        }
+        let report = import_from_bytes(
+            ImportSourceKind::PipitPortable,
+            "hosts.json",
+            json.as_bytes(),
+            &Default::default(),
+        );
+        let unrelated = make_test_vault(&dir.path().join("unrelated.db"));
+        unrelated.initialize("fixture password").unwrap();
+        unrelated
+            .commit_host_import(import_request(b"relay,other,22,ops", DuplicatePolicy::Skip))
+            .unwrap();
+        let result = unrelated.commit_host_import(VaultImportRequest {
+            report: report.clone(),
+            duplicate_policy: DuplicatePolicy::Skip,
+            save_passwords: false,
+            wrap_in_root_group: Some("imported".into()),
+        });
+        assert!(matches!(result, Err(VaultError::InvalidImportJump(_))));
+        assert_eq!(unrelated.list_hosts().unwrap().len(), 1);
+        assert!(unrelated.list_groups().unwrap().is_empty());
+
+        for policy in [
+            DuplicatePolicy::Skip,
+            DuplicatePolicy::Rename,
+            DuplicatePolicy::Overwrite,
+        ] {
+            let dst = make_test_vault(&dir.path().join(format!("{policy:?}.db")));
+            dst.initialize("fixture password").unwrap();
+            let existing = dst.save_host(jump.clone()).unwrap();
+            dst.commit_host_import(VaultImportRequest {
+                report: report.clone(),
+                duplicate_policy: policy,
+                save_passwords: false,
+                wrap_in_root_group: None,
+            })
+            .unwrap();
+            dst.lock();
+            dst.unlock_with_password("fixture password").unwrap();
+            let saved = dst.list_hosts().unwrap();
+            let relay = saved.last().unwrap().meta.id;
+            assert_ne!(relay, jump.meta.id);
+            assert_eq!(relay == existing.meta.id, policy != DuplicatePolicy::Rename);
+            assert_eq!(saved[0].appearance.icon, Some(HostOs::Linux));
+            assert_eq!(
+                saved[0].ssh_config().proxy_jump,
+                [ProxyJumpSpec::HostId(relay)]
+            );
+            assert!(
+                matches!(&saved[1].protocol, ProtocolConfig::Rdp(c) if c.via_ssh_jump == Some(relay))
+            );
+            assert!(
+                matches!(&saved[2].protocol, ProtocolConfig::Vnc(c) if c.via_ssh_jump == Some(relay))
+            );
+        }
+    }
+
+    #[test]
+    fn commit_host_import_reuses_nested_groups_handles_duplicates_and_respects_password_opt_in() {
+        let dir = tempdir().unwrap();
+        let svc = make_test_vault(&dir.path().join("vault.db"));
+        svc.initialize("master-pass").unwrap();
+
+        let prod = svc.create_group_in("Prod", None).unwrap();
+        let existing = svc
+            .save_host(HostProfile {
+                meta: VaultRecordMeta::new(Uuid::nil()),
+                name: "api-01".to_string(),
+                group_id: Some(prod.meta.id),
+                tags: vec![],
+                protocol: ProtocolConfig::Ssh(SshHostConfig::new("10.0.1.10", 22, "ubuntu")),
+                notes: None,
+                appearance: Default::default(),
+            })
+            .unwrap();
+
+        let mut report = ImportReport::new("Electerm");
+        let mut s1 = SshHostConfig::new("10.0.1.10", 22, "ubuntu");
+        s1.auth = AuthMethod::Password {
+            password: pipit_core::SecretText::new("dup-secret"),
+        };
+        report.push_host(
+            "api-01",
+            Some(&["Prod".to_string(), "Web".to_string()]),
+            ProtocolConfig::Ssh(s1),
+            vec!["electerm".to_string()],
+            None,
+        );
+        let mut s2 = SshHostConfig::new("10.0.1.11", 22, "ubuntu");
+        s2.auth = AuthMethod::Password {
+            password: pipit_core::SecretText::new("new-secret"),
+        };
+        report.push_host(
+            "api-02",
+            Some(&["Prod".to_string(), "Web".to_string()]),
+            ProtocolConfig::Ssh(s2),
+            vec!["electerm".to_string()],
+            None,
+        );
+
+        let mut events = svc.subscribe();
+        // 1. Skip duplicates + decline saving passwords
+        let summary = svc
+            .commit_host_import(VaultImportRequest {
+                report: report.clone(),
+                duplicate_policy: DuplicatePolicy::Skip,
+                save_passwords: false,
+                wrap_in_root_group: None,
+            })
+            .unwrap();
+        assert_eq!(summary.hosts_added, 1);
+        assert_eq!(summary.hosts_skipped, 1);
+        assert_eq!(summary.hosts_overwritten, 0);
+        assert_eq!(summary.groups_created, 1); // reused Prod, created Web
+        assert_eq!(summary.passwords_saved, 0);
+        assert!(matches!(events.try_recv(), Ok(VaultEvent::RecordsChanged)));
+        assert!(events.try_recv().is_err());
+
+        let groups = svc.list_groups().unwrap();
+        let web = groups.iter().find(|g| g.name == "Web").unwrap();
+        assert_eq!(web.parent_id, Some(prod.meta.id));
+
+        let hosts = svc.list_hosts().unwrap();
+        let api2 = hosts.iter().find(|h| h.name == "api-02").unwrap();
+        assert_eq!(api2.group_id, Some(web.meta.id));
+        assert!(matches!(api2.ssh_config().auth, AuthMethod::Prompt));
+
+        // 2. Overwrite duplicates + save passwords + wrap into new root folder
+        let summary2 = svc
+            .commit_host_import(VaultImportRequest {
+                report,
+                duplicate_policy: DuplicatePolicy::Overwrite,
+                save_passwords: true,
+                wrap_in_root_group: Some("Imported · Electerm".to_string()),
+            })
+            .unwrap();
+        assert_eq!(summary2.hosts_overwritten, 2);
+        assert_eq!(summary2.passwords_saved, 2);
+        let refreshed_existing = svc.get_host(existing.meta.id).unwrap();
+        let AuthMethod::Password { password } = &refreshed_existing.ssh_config().auth else {
+            panic!("expected overwritten host to retain saved password");
+        };
+        assert_eq!(password.expose(), "dup-secret");
+        assert!(refreshed_existing.meta.revision > existing.meta.revision);
+
+        // 3. Export credential-free portable bundle
+        let bundle = svc.export_portable_bundle().unwrap();
+        assert_eq!(bundle.hosts.len(), 2);
+        assert!(bundle.hosts.iter().all(|h| h.authentication_required));
+        assert!(
+            bundle
+                .hosts
+                .iter()
+                .all(|h| matches!(h.profile.ssh_config().auth, AuthMethod::Prompt))
+        );
     }
 }

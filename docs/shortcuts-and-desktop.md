@@ -54,17 +54,31 @@ Under **Preferences → General**, enable **Minimize to System Tray on Close** (
 
 ## Migrating From Existing Clients
 
-Pipit Term ships **7 built-in config importers** with dry-run preview, folder hierarchy preservation, and duplicate policies (**Skip**, **Rename**, **Overwrite**):
+Click **Import** in the unlocked Hosts Home header (or **Import Hosts** in the empty-vault onboarding screen) to open the unified migration wizard covering **18 third-party clients plus credential-free Pipit Portable JSON import/export**, with read-only dry-run preview, multi-level folder preservation, optional wrapper import folder, duplicate policies (**Skip**, **Rename**, **Overwrite**), and explicit opt-in before saving recovered passwords into the encrypted Vault:
 
-1. **Xshell**
-2. **WindTerm**
-3. **Termius**
-4. **MobaXterm**
-5. **Tabby**
-6. **WinSCP**
-7. **Remote Desktop Manager (RDM)**
+- **Master / Export Password Decryption (Pure Rust, Local)**:
+  1. **WindTerm** (`user.sessions` + sibling `user.config` / `onekeys.config`, decrypting `session.autoLogin` and OneKey accounts)
+  2. **MobaXterm** (`.mxtsessions` / `.ini` with `SubRep` hierarchy, UTF-8/GB18030 toggle, and optional `Stored Passwords.txt` decryption)
+  3. **Tabby** (`config.yaml` with Vault passphrase decryption and private-key paths)
+  4. **UniTerm** (`.utm` JSON with export-password decryption)
+  5. **mRemoteNG** (`confCons.xml` with default or custom master-password decryption, including full-file encryption)
+- **Optional Readable / Plaintext Password Candidates**:
+  6. **Electerm** (`.json` bookmarks with nested groups)
+  7. **Netcatty** (Vault CSV)
+  8. **FileZilla** (`sitemanager.xml` / `recentservers.xml`, SFTP → SSH)
+  9. **Remote Desktop Manager (RDM)** (JSON / XML)
+  10. **Termius** (CSV / JSON)
+- **Connections, Groups & Usernames (Proprietary Encrypted Passwords Not Cracked)**:
+  11. **OpenSSH** (`~/.ssh/config` with bounded `Include`, `ProxyJump`, and `IdentityFile`)
+  12. **Xshell** (`.xsh`, `.xts` archive with GBK filename support, and `Sessions` directory tree)
+  13. **FinalShell** (`conn` / data directory)
+  14. **SecureCRT** (`.xml` export and `Config/Sessions` `.ini` tree + `Credentials` username lookup)
+  15. **PuTTY** (Unix session files/folder and Windows `.reg` export)
+  16. **WinSCP** (`.ini` / `.reg`)
+  17. **Xterminal** (read-only SQLite `local-store.db`)
+  18. **XPipe** (`storage` / Vault / Git sync folder)
 
-Import files are validated with strict size bounds (up to 16 MiB / 10,000 hosts) and UTF-8 / UTF-16 BOM decoding before writing anything to your encrypted Vault.
+Imports enforce strict ceilings (16 MiB per file, 64 MiB per archive/directory walk, 10,000 hosts max) and UTF-8 / UTF-16 BOM / GB18030 decoding before writing anything to your encrypted Vault.
 
 ---
 

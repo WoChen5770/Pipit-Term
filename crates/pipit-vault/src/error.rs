@@ -31,6 +31,12 @@ pub enum VaultError {
     #[error("the record changed since it was opened")]
     RecordChanged,
 
+    #[error("multiple hosts match an import row, choose the overwrite target first")]
+    ImportConflict,
+
+    #[error("cannot resolve the saved jump host for {0} in this import")]
+    InvalidImportJump(String),
+
     #[error("a group cannot be moved into itself or its descendants")]
     InvalidGroupHierarchy,
 

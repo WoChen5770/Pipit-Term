@@ -54,17 +54,31 @@ Pipit Term 自动注册以下系统 URL 协议：
 
 ## 从主流客户端一键迁移
 
-内置 **7 款第三方配置导入器**，支持导入前预览、保留多级分组目录，并可选重复主机处理策略（**跳过 / 重命名 / 覆盖**）：
+在已解锁的主机页顶部点击 **导入**（空库状态亦可直接点击 **导入主机**），内置 **18 款第三方配置导入器 + Pipit 无凭证便携包导入/导出**，支持只读导入前预览、多级分组目录还原、归入新建根分组、重复主机处理策略（**跳过 / 重命名 / 覆盖**）与密码保存显式开关：
 
-1. **Xshell**
-2. **WindTerm**
-3. **Termius**
-4. **MobaXterm**
-5. **Tabby**
-6. **WinSCP**
-7. **Remote Desktop Manager (RDM)**
+- **支持主密码 / 导出密码解密（纯 Rust 本地解密）**：
+  1. **WindTerm**（`user.sessions` + `user.config` / `onekeys.config`，支持主密码解密自动登录与共享账号）
+  2. **MobaXterm**（`.mxtsessions` / `.ini`，支持 `SubRep` 分组、UTF-8/GB18030 编码切换与可选 `Stored Passwords.txt` 主密码解密）
+  3. **Tabby**（`config.yaml`，支持 Vault 主密码解密与本地私钥路径）
+  4. **UniTerm**（`.utm` JSON，支持导出密码解密登录密码）
+  5. **mRemoteNG**（`confCons.xml`，支持默认密钥与自定义主密码解密，含全文件加密解锁）
+- **支持可选明文 / 可读密码候选导入**：
+  6. **Electerm**（书签 `.json` 嵌套分组）
+  7. **Netcatty**（Vault CSV）
+  8. **FileZilla**（`sitemanager.xml` / `recentservers.xml`，SFTP 转 SSH）
+  9. **Remote Desktop Manager (RDM)**（JSON / XML，支持可读密码反混淆）
+  10. **Termius**（CSV / JSON）
+- **仅导入主机、分组与用户名（不破解第三方私有/机密绑定加密）**：
+  11. **OpenSSH**（`~/.ssh/config`，支持 `Include`、`ProxyJump` 与 `IdentityFile`）
+  12. **Xshell**（`.xsh` 单文件、`.xts` 归档包兼容 GBK 文件名、以及整个 `Sessions` 目录树）
+  13. **FinalShell**（`conn` / 数据目录）
+  14. **SecureCRT**（`.xml` 导出及 `Config/Sessions` `.ini` 目录树 + `Credentials` 用户名关联）
+  15. **PuTTY**（Unix 会话文件/目录与 Windows `.reg` 导出）
+  16. **WinSCP**（`.ini` / `.reg`）
+  17. **Xterminal**（只读解析本地 SQLite `local-store.db`）
+  18. **XPipe**（`storage` / Vault / Git 同步目录）
 
-导入流程严格校验文件体积与条数上限（最大 16 MiB / 10,000 台主机），并兼容 UTF-8 与 UTF-16 BOM 编码解析。
+导入流程严格校验文件体积与条数上限（单文件最大 16 MiB / 归档与目录最大 64 MiB / 最多 10,000 台主机），并兼容 UTF-8、UTF-16 BOM 与 GB18030/GBK 编码解析。
 
 ---
 

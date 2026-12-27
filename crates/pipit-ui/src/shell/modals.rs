@@ -382,6 +382,9 @@ impl AppShell {
                     editor.clear_test();
                     editor.clear_adb_secret(window, cx);
                 }
+                ActiveModal::HostImport(import_modal) => {
+                    import_modal.clear_secrets(window, cx);
+                }
                 ActiveModal::RemoteConfirmation => self.remote_views.cancel_pending(),
                 #[cfg(any(windows, target_os = "macos"))]
                 ActiveModal::ExternalTool(id) => self.cancel_external_tool(*id),
@@ -539,6 +542,9 @@ impl AppShell {
                 }
                 ActiveModal::HostEditor(editor) => {
                     editor.clear_test();
+                }
+                ActiveModal::HostImport(import_modal) => {
+                    import_modal.clear_secrets(window, cx);
                 }
                 ActiveModal::RemoteConfirmation => self.remote_views.cancel_pending(),
                 ActiveModal::RemoteEditor(id) => self.dismiss_remote_editor(*id),
@@ -2157,6 +2163,10 @@ impl AppShell {
 
             ActiveModal::HostEditor(editor) => {
                 self.render_host_editor(editor, viewport, window, cx)
+            }
+
+            ActiveModal::HostImport(import_modal) => {
+                self.render_host_import_modal(import_modal, viewport, cx)
             }
 
             ActiveModal::LegacyMosh(host) => {

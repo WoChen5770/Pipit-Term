@@ -6,19 +6,18 @@ use cbc::cipher::{BlockDecryptMut, KeyIvInit, block_padding::Pkcs7};
 use serde::Deserialize;
 use serde_json::Value;
 use sha2::Sha512;
-use uuid::Uuid;
 use zeroize::Zeroizing;
 
 use crate::{
-    AuthMethod, HostProfile, ProtocolConfig, RdpConfig, SecretText, SshHostConfig, TelnetConfig,
-    VaultRecordMeta, VncConfig,
+    AuthMethod, ProtocolConfig, RdpConfig, SecretText, SshHostConfig, TelnetConfig, VncConfig,
 };
 
-use super::{ConfigImporter, ImportReport, ImportWarning, decode_text_with_bom};
-
-const MAX_SOURCE: usize = 16 * 1024 * 1024;
-const MAX_HOSTS: usize = 10_000;
-const MAX_GROUP_DEPTH: usize = 16;
+use super::common::{
+    ImportReport, MAX_IMPORT_BYTES, MAX_IMPORT_HOSTS, clean_import_label, decode_text_with_bom,
+    has_control, percent_decode_bytes,
+};
+use super::crypto::{RDM_RDP_PASSWORD_KEY, RDM_SSH_PASSWORD_KEY, deobfuscate_rdm_password};
+use super::ConfigImporter;
 
 pub struct TabbyImporter<'a> {
     pub vault_password: Option<&'a SecretText>,
@@ -30,12 +29,12 @@ impl ConfigImporter for TabbyImporter<'_> {
     }
 
     fn parse(&self, bytes: &[u8]) -> ImportReport {
-        let mut report = report(self.source_name());
+        let mut report = ImportReport::new(self.source_name());
         let Some(text) = source_text(bytes, &mut report) else {
             return report;
         };
         let Ok(mut config) = serde_saphyr::from_str::<Value>(&text) else {
-            warn(&mut report, "Tabby", "Invalid YAML.");
+            report.push_warning("Tabby", "Invalid YAML.");
             return report;
         };
         let vault = config.get_mut("vault").map(Value::take).or_else(|| {
@@ -46,7 +45,7 @@ impl ConfigImporter for TabbyImporter<'_> {
         });
         let mut secrets = Vec::new();
         if let Some(vault) = vault.filter(|value| !value.is_null()) {
-            match self.vault_password {
+            match self.vault_password.filter(|p| !p.is_empty()) {
                 Some(password) => match unlock_tabby(vault, password) {
                     Some(mut decoded) => {
                         if decoded.config.get("profiles").is_some() {
@@ -54,17 +53,25 @@ impl ConfigImporter for TabbyImporter<'_> {
                         }
                         secrets = decoded.secrets;
                     }
-                    None => warn(
-                        &mut report,
-                        "Tabby Vault",
-                        "Unsupported vault, wrong password, or invalid contents.",
-                    ),
+                    None => {
+                        report.requires_master_password = true;
+                        report.master_password_error = Some(
+                            "Incorrect Tabby Vault password or unsupported vault format."
+                                .to_string(),
+                        );
+                        report.push_warning(
+                            "Tabby Vault",
+                            "Unsupported vault, wrong password, or invalid contents.",
+                        );
+                    }
                 },
-                None => warn(
-                    &mut report,
-                    "Tabby Vault",
-                    "Enter the optional vault password to include encrypted entries.",
-                ),
+                None => {
+                    report.requires_master_password = true;
+                    report.push_warning(
+                        "Tabby Vault",
+                        "Enter the optional vault password to include encrypted entries.",
+                    );
+                }
             }
         }
         let groups: HashMap<_, _> = config
@@ -80,11 +87,12 @@ impl ConfigImporter for TabbyImporter<'_> {
             .and_then(Value::as_array)
             .into_iter()
             .flatten()
-            .take(MAX_HOSTS)
+            .take(MAX_IMPORT_HOSTS)
         {
             let name = string(profile, &["name"]).unwrap_or("Tabby profile");
             let Some(options) = profile.get("options") else {
-                warn(&mut report, name, "Missing profile connection settings.");
+                report.skipped_count += 1;
+                report.push_warning(name, "Missing profile connection settings.");
                 continue;
             };
             let host = string(options, &["host", "hostname"]).unwrap_or_default();
@@ -96,6 +104,15 @@ impl ConfigImporter for TabbyImporter<'_> {
             match entry(kind, host, port, user, None) {
                 Some(ProtocolConfig::Ssh(mut ssh)) => {
                     let auth = string(options, &["auth"]).unwrap_or_default();
+                    let private_key_path = options
+                        .get("privateKeys")
+                        .and_then(Value::as_array)
+                        .and_then(|arr| arr.first())
+                        .and_then(Value::as_str)
+                        .or_else(|| string(options, &["privateKey"]))
+                        .map(str::trim)
+                        .filter(|p| !p.is_empty() && p.len() <= 4096 && !has_control(p));
+
                     if matches!(auth, "" | "password" | "auto")
                         && let Some(secret) = secrets.iter().find(|secret| {
                             secret.kind == "ssh:password"
@@ -107,17 +124,22 @@ impl ConfigImporter for TabbyImporter<'_> {
                         ssh.auth = AuthMethod::Password {
                             password: SecretText::new(secret.value.as_str()),
                         };
+                    } else if let Some(key_path) = private_key_path {
+                        report.key_reference_count += 1;
+                        ssh.auth = AuthMethod::PrivateKeyFile {
+                            path: key_path.to_owned(),
+                            passphrase: None,
+                        };
                     } else if auth == "agent" {
                         ssh.auth = AuthMethod::Agent;
                     }
-                    add(&mut report, name, group, ProtocolConfig::Ssh(ssh));
+                    add(&mut report, name, group, ProtocolConfig::Ssh(ssh), "tabby");
                 }
-                Some(protocol) => add(&mut report, name, group, protocol),
-                None => warn(
-                    &mut report,
-                    name,
-                    "Unsupported protocol or invalid endpoint.",
-                ),
+                Some(protocol) => add(&mut report, name, group, protocol, "tabby"),
+                None => {
+                    report.skipped_count += 1;
+                    report.push_warning(name, "Unsupported protocol or invalid endpoint.");
+                }
             }
         }
         report
@@ -180,7 +202,7 @@ impl ConfigImporter for WinScpImporter {
     }
 
     fn parse(&self, bytes: &[u8]) -> ImportReport {
-        let mut report = report(self.source_name());
+        let mut report = ImportReport::new(self.source_name());
         let Some(text) = source_text(bytes, &mut report) else {
             return report;
         };
@@ -216,6 +238,9 @@ impl ConfigImporter for WinScpImporter {
         if let Some(session) = session {
             winscp_session(&mut report, session, &fields);
         }
+        if !report.hosts.is_empty() {
+            report.push_note("WinSCP saved passwords are not imported; configure credentials on connect.");
+        }
         report
     }
 }
@@ -230,9 +255,7 @@ fn winscp_section(section: &str) -> Option<&str> {
 }
 
 fn winscp_session(report: &mut ImportReport, encoded: &str, fields: &HashMap<String, &str>) {
-    let Some(label) = win_decode(encoded) else {
-        return;
-    };
+    let label = percent_decode_bytes(encoded);
     if label == "Default Settings" || label.is_empty() {
         return;
     }
@@ -253,7 +276,8 @@ fn winscp_session(report: &mut ImportReport, encoded: &str, fields: &HashMap<Str
         .and_then(|entry| winscp_value(entry))
         .unwrap_or_else(|| "2".into());
     if !matches!(protocol.as_str(), "0" | "1" | "2" | "SFTP" | "SCP") {
-        warn(report, label, "WinSCP session does not use SFTP or SCP.");
+        report.skipped_count += 1;
+        report.push_warning(label, "WinSCP session does not use SFTP or SCP.");
         return;
     }
     let port = field("portnumber");
@@ -265,27 +289,28 @@ fn winscp_session(report: &mut ImportReport, encoded: &str, fields: &HashMap<Str
         &field("username"),
         None,
     ) else {
-        warn(report, label, "Missing host or invalid port.");
+        report.skipped_count += 1;
+        report.push_warning(label, "Missing host or invalid port.");
         return;
     };
     let key = field("publickeyfile");
     if !key.is_empty() {
+        report.key_reference_count += 1;
         if key.len() > 4096 || key.chars().any(char::is_control) {
-            warn(report, label, "Ignored invalid public key file path.");
+            report.push_warning(label, "Ignored invalid public key file path.");
         } else if !key.to_ascii_lowercase().ends_with(".ppk") {
             ssh.auth = AuthMethod::PrivateKeyFile {
                 path: key,
                 passphrase: None,
             };
         } else {
-            warn(
-                report,
+            report.push_warning(
                 label,
                 "Convert the PuTTY key to OpenSSH format before using it.",
             );
         }
     }
-    add(report, label, group, ProtocolConfig::Ssh(ssh));
+    add(report, label, group, ProtocolConfig::Ssh(ssh), "winscp");
 }
 
 fn winscp_value(value: &str) -> Option<String> {
@@ -295,24 +320,11 @@ fn winscp_value(value: &str) -> Option<String> {
             .map(|number| number.to_string());
     }
     if let Some(quoted) = value.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
-        return win_decode(&quoted.replace("\\\\", "\\").replace("\\\"", "\""));
+        return Some(percent_decode_bytes(
+            &quoted.replace("\\\\", "\\").replace("\\\"", "\""),
+        ));
     }
-    win_decode(value)
-}
-
-fn win_decode(value: &str) -> Option<String> {
-    let mut output = Vec::with_capacity(value.len());
-    let mut bytes = value.bytes();
-    while let Some(byte) = bytes.next() {
-        if byte == b'%' {
-            let hi = (bytes.next()? as char).to_digit(16)?;
-            let lo = (bytes.next()? as char).to_digit(16)?;
-            output.push((hi * 16 + lo) as u8);
-        } else {
-            output.push(byte);
-        }
-    }
-    String::from_utf8(output).ok()
+    Some(percent_decode_bytes(value))
 }
 
 pub struct RdmImporter;
@@ -323,7 +335,7 @@ impl ConfigImporter for RdmImporter {
     }
 
     fn parse(&self, bytes: &[u8]) -> ImportReport {
-        let mut report = report(self.source_name());
+        let mut report = ImportReport::new(self.source_name());
         let Some(text) = source_text(bytes, &mut report) else {
             return report;
         };
@@ -337,7 +349,7 @@ impl ConfigImporter for RdmImporter {
                     for connection in document
                         .descendants()
                         .filter(|node| node.has_tag_name("Connection"))
-                        .take(MAX_HOSTS)
+                        .take(MAX_IMPORT_HOSTS)
                     {
                         let fields = connection
                             .descendants()
@@ -355,7 +367,7 @@ impl ConfigImporter for RdmImporter {
                         rdm_entry(&mut report, &Value::Object(fields));
                     }
                 }
-                Err(_) => warn(&mut report, "RDM", "Invalid or unsupported XML document."),
+                Err(_) => report.push_warning("RDM", "Invalid or unsupported XML document."),
             }
         } else {
             match serde_json::from_str::<Value>(&text) {
@@ -364,14 +376,14 @@ impl ConfigImporter for RdmImporter {
                         value(&document, &["connections", "entries"]).and_then(Value::as_array)
                     });
                     if let Some(list) = list {
-                        for item in list.iter().take(MAX_HOSTS) {
+                        for item in list.iter().take(MAX_IMPORT_HOSTS) {
                             rdm_entry(&mut report, item);
                         }
                     } else {
                         rdm_entry(&mut report, &document);
                     }
                 }
-                Err(_) => warn(&mut report, "RDM", "Invalid JSON document."),
+                Err(_) => report.push_warning("RDM", "Invalid JSON document."),
             }
         }
         report
@@ -381,116 +393,128 @@ impl ConfigImporter for RdmImporter {
 fn rdm_entry(report: &mut ImportReport, record: &Value) {
     let name = string(record, &["name", "title"]).unwrap_or("RDM connection");
     let options = value(record, &["data", "settings", "options"]).unwrap_or(record);
-    let kind = string(record, &["connectiontype", "type", "protocol"])
-        .or_else(|| string(options, &["connectiontype", "type", "protocol"]))
-        .unwrap_or_default();
-    let kind = match kind.to_ascii_lowercase().as_str() {
-        "ssh" | "ssh2" | "sshshell" | "sshterminal" | "ssh_shell" | "sftp" => "ssh",
-        "rdp" | "remote desktop" | "remotedesktop" => "rdp",
-        "vnc" => "vnc",
-        "telnet" => "telnet",
-        "folder" | "group" => return,
+    let raw_kind_val = value(record, &["connectiontype", "type", "protocol"])
+        .or_else(|| value(options, &["connectiontype", "type", "protocol"]));
+
+    let kind = match raw_kind_val {
+        Some(Value::Number(n)) => match n.as_u64() {
+            Some(1) => "rdp",
+            Some(77) => "ssh",
+            Some(25 | 26 | 31 | 32 | 33 | 45 | 52 | 55 | 69 | 81 | 92 | 101 | 109 | 113) => return,
+            _ => "",
+        },
+        Some(Value::String(s)) => match s.trim().to_ascii_lowercase().as_str() {
+            "ssh" | "ssh2" | "sshshell" | "sshterminal" | "ssh_shell" | "sftp" | "77" => "ssh",
+            "rdp" | "remote desktop" | "remotedesktop" | "1" => "rdp",
+            "vnc" => "vnc",
+            "telnet" => "telnet",
+            "folder" | "group" | "credential" | "25" | "26" => return,
+            _ => "",
+        },
         _ => "",
     };
-    let protocol_options = value(options, &[kind]).unwrap_or(options);
+
+    let protocol_options = match kind {
+        "ssh" => value(options, &["terminal", "ssh"]).unwrap_or(options),
+        _ => value(options, &[kind]).unwrap_or(options),
+    };
     let find = |keys: &[&str]| {
         value(protocol_options, keys)
             .or_else(|| value(options, keys))
             .or_else(|| value(record, keys))
     };
-    let host = find(&["host", "hostname", "computer", "server"])
+    let host = find(&["host", "hostname", "computer", "server", "url"])
         .and_then(Value::as_str)
         .unwrap_or_default();
-    let port = find(&["port", "portnumber"]);
+    let port = find(&["hostport", "port", "portnumber"]);
     let username = find(&["username", "user"])
         .and_then(Value::as_str)
         .unwrap_or_default();
     let domain = find(&["domain"]).and_then(Value::as_str);
-    if let Some(protocol) = entry(kind, host, port, username, domain) {
+
+    let uses_key = protocol_options.as_object().is_some_and(|map| {
+        map.iter().any(|(k, v)| {
+            let lower = k.to_ascii_lowercase();
+            !lower.contains("prompt")
+                && (lower.contains("privatekey") || lower.contains("keyfile"))
+                && v.as_str().is_some_and(|s| !s.trim().is_empty())
+        })
+    });
+    if uses_key {
+        report.key_reference_count += 1;
+    }
+
+    let safe_password = find(&["safepassword"]).and_then(Value::as_str);
+    let plain_password = find(&["password"]).and_then(Value::as_str);
+    let recovered_password = if uses_key {
+        None
+    } else if let Some(sp) = safe_password.filter(|s| !s.trim().is_empty()) {
+        let key_guid = if kind == "rdp" {
+            RDM_RDP_PASSWORD_KEY
+        } else {
+            RDM_SSH_PASSWORD_KEY
+        };
+        let dec = deobfuscate_rdm_password(sp, key_guid);
+        if dec.is_none() {
+            report.push_warning(name, "RDM SafePassword could not be decoded and was skipped.");
+        }
+        dec
+    } else {
+        plain_password
+            .filter(|s| !s.trim().is_empty())
+            .map(SecretText::new)
+    };
+
+    if let Some(mut protocol) = entry(kind, host, port, username, domain) {
+        if let Some(pwd) = recovered_password {
+            match &mut protocol {
+                ProtocolConfig::Ssh(cfg) => cfg.auth = AuthMethod::Password { password: pwd },
+                ProtocolConfig::Rdp(cfg) => cfg.password = Some(pwd),
+                ProtocolConfig::Vnc(cfg) => cfg.password = Some(pwd),
+                _ => {}
+            }
+        }
         add(
             report,
             name,
             string(record, &["group", "folder", "grouppath"]),
             protocol,
+            "rdm",
         );
     } else {
-        warn(
-            report,
+        report.skipped_count += 1;
+        report.push_warning(
             name,
             "Unsupported RDM connection type or invalid endpoint.",
         );
     }
 }
 
-fn report(source: &str) -> ImportReport {
-    ImportReport {
-        source_name: source.to_owned(),
-        ..Default::default()
-    }
-}
-
 fn source_text(bytes: &[u8], report: &mut ImportReport) -> Option<Zeroizing<String>> {
-    if bytes.len() > MAX_SOURCE {
-        warn(report, "File", "The export is larger than 16 MiB.");
+    if bytes.len() > MAX_IMPORT_BYTES {
+        report.push_warning("File", "The export is larger than 16 MiB.");
         return None;
     }
     Some(Zeroizing::new(decode_text_with_bom(bytes)))
 }
 
-fn warn(report: &mut ImportReport, name: &str, reason: &str) {
-    if report.warnings.len() < 1000 {
-        report.warnings.push(ImportWarning {
-            source_item: clean_label(name),
-            reason: reason.into(),
-        });
-    }
-}
-
-fn clean_label(value: &str) -> String {
-    value
-        .trim()
-        .chars()
-        .filter(|ch| !ch.is_control())
-        .take(256)
-        .collect()
-}
-
-fn add(report: &mut ImportReport, name: &str, group: Option<&str>, protocol: ProtocolConfig) {
-    if report.hosts.len() >= MAX_HOSTS {
-        return;
-    }
-    let name = clean_label(name);
-    let group_id = group.and_then(|group| {
-        let segments: Vec<_> = group
-            .split(['\\', '/'])
-            .map(clean_label)
+fn add(
+    report: &mut ImportReport,
+    name: &str,
+    group: Option<&str>,
+    protocol: ProtocolConfig,
+    tag: &str,
+) {
+    let group_segments = group.map(|g| {
+        g.split(['\\', '/'])
+            .map(clean_import_label)
             .filter(|part| !part.is_empty())
-            .take(MAX_GROUP_DEPTH)
-            .collect();
-        if segments.is_empty() {
-            return None;
-        }
-        if let Some((&id, _)) = report
-            .group_paths
-            .iter()
-            .find(|(_, path)| **path == segments)
-        {
-            return Some(id);
-        }
-        let id = Uuid::new_v4();
-        report.groups.push(segments.join(" / "));
-        report.group_paths.insert(id, segments);
-        Some(id)
+            .collect::<Vec<_>>()
     });
-    report.hosts.push(HostProfile {
-        meta: VaultRecordMeta::new(Uuid::nil()),
-        name,
-        group_id,
-        protocol,
-        tags: Vec::new(),
-        appearance: Default::default(),
-        notes: None,
-    });
+    let group_opt = group_segments
+        .as_deref()
+        .filter(|segs| !segs.is_empty());
+    report.push_host(name, group_opt, protocol, vec![tag.to_owned()], None);
 }
 
 fn value<'a>(record: &'a Value, fields: &[&str]) -> Option<&'a Value> {
@@ -616,7 +640,8 @@ mod tests {
         }
         .parse(source.as_bytes());
         assert_eq!(report.hosts.len(), 1);
-        assert_eq!(report.warnings.len(), 2);
+        assert!(report.requires_master_password);
+        assert_eq!(report.password_candidates, 0);
         assert!(matches!(
             report.hosts[0].try_ssh_config().unwrap().auth,
             AuthMethod::Prompt
@@ -626,8 +651,9 @@ mod tests {
             vault_password: Some(&password),
         }
         .parse(source.as_bytes());
+        assert!(!report.requires_master_password);
         assert_eq!(report.groups, ["Team / Production"]);
-        assert_eq!(report.warnings.len(), 1);
+        assert_eq!(report.password_candidates, 1);
         let AuthMethod::Password { password } = &report.hosts[0].try_ssh_config().unwrap().auth
         else {
             panic!("matching Tabby password was not imported");

@@ -478,20 +478,44 @@ impl AppShell {
                     )
                     .when(unlocked, |row| {
                         row.child(
-                            h_flex().flex_shrink_0().gap(px(SPACE_2)).child(
-                                Button::new("home-new-host")
-                                    .preserve_layout()
-                                    .primary()
-                                    .small()
-                                    .h(palette.style.omnibox_h())
-                                    .px(px(13.0))
-                                    .rounded(palette.radius_control())
-                                    .icon(IconName::Plus)
-                                    .label(tr(lang, "New Host", "新建主机"))
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.open_host_editor(None, window, cx)
-                                    })),
-                            ),
+                            h_flex()
+                                .flex_shrink_0()
+                                .gap(px(SPACE_2))
+                                .child(
+                                    Button::new("home-import-hosts")
+                                        .preserve_layout()
+                                        .outline()
+                                        .small()
+                                        .h(palette.style.omnibox_h())
+                                        .px(px(12.0))
+                                        .bg(palette.card)
+                                        .border_color(palette.border_subtle)
+                                        .rounded(palette.radius_control())
+                                        .icon(Icon::new(LucideIcon::Download).size(px(14.0)))
+                                        .label(tr(lang, "Import", "导入"))
+                                        .tooltip(tr(
+                                            lang,
+                                            "Import hosts from Xshell, WindTerm, MobaXterm, OpenSSH, FinalShell and more",
+                                            "从 Xshell、WindTerm、MobaXterm、OpenSSH、FinalShell 等 18 款客户端导入主机",
+                                        ))
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.open_host_import_modal(window, cx)
+                                        })),
+                                )
+                                .child(
+                                    Button::new("home-new-host")
+                                        .preserve_layout()
+                                        .primary()
+                                        .small()
+                                        .h(palette.style.omnibox_h())
+                                        .px(px(13.0))
+                                        .rounded(palette.radius_control())
+                                        .icon(IconName::Plus)
+                                        .label(tr(lang, "New Host", "新建主机"))
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.open_host_editor(None, window, cx)
+                                        })),
+                                ),
                         )
                     }),
             );
@@ -1282,15 +1306,32 @@ impl AppShell {
             )
             .when(empty, |container| {
                 container.child(
-                    h_flex().gap(px(SPACE_2)).child(
-                        library_create_button("home-empty-new-host", &palette, cx)
-                            .h(palette.style.omnibox_h())
-                            .icon(IconName::Plus)
-                            .label(tr(lang, "New Host", "新建主机"))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.open_host_editor(None, window, cx)
-                            })),
-                    ),
+                    h_flex()
+                        .gap(px(SPACE_2))
+                        .child(
+                            library_create_button("home-empty-new-host", &palette, cx)
+                                .h(palette.style.omnibox_h())
+                                .icon(IconName::Plus)
+                                .label(tr(lang, "New Host", "新建主机"))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.open_host_editor(None, window, cx)
+                                })),
+                        )
+                        .child(
+                            Button::new("home-empty-import")
+                                .outline()
+                                .small()
+                                .h(palette.style.omnibox_h())
+                                .px(px(13.0))
+                                .bg(palette.card)
+                                .border_color(palette.border_subtle)
+                                .rounded(palette.radius_control())
+                                .icon(Icon::new(LucideIcon::Download).size(px(14.0)))
+                                .label(tr(lang, "Import Hosts", "导入主机"))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.open_host_import_modal(window, cx)
+                                })),
+                        ),
                 )
             })
             .when(!empty && !recent_empty, |container| {
