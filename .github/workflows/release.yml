@@ -7,12 +7,12 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Release version label (defaults to Cargo.toml version)"
+        description: "Dry-run build version label (defaults to Cargo.toml version); push a v* tag to publish"
         required: false
         default: ""
 
 permissions:
-  contents: write
+  contents: read
 
 env:
   CARGO_TERM_COLOR: always
@@ -22,51 +22,96 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  build-windows:
-    name: Package Windows Installer and Portable (x86_64)
-    runs-on: windows-latest
+  preflight:
+    name: Validate release metadata
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+      tag: ${{ steps.ver.outputs.tag }}
+      prerelease: ${{ steps.ver.outputs.prerelease }}
+      publish: ${{ steps.ver.outputs.publish }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      - name: Install Rust stable toolchain
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Cache Cargo dependencies
-        uses: Swatinem/rust-cache@v2
-
-      - name: Resolve version
+      - name: Resolve and validate release
         id: ver
-        shell: pwsh
+        shell: bash
         env:
+          GH_TOKEN: ${{ github.token }}
           RELEASE_REF_TYPE: ${{ github.ref_type }}
           RELEASE_REF_NAME: ${{ github.ref_name }}
           RELEASE_INPUT_VERSION: ${{ inputs.version }}
         run: |
-          if ($env:RELEASE_REF_TYPE -eq "tag") {
-            $v = $env:RELEASE_REF_NAME.TrimStart("v")
-          } elseif ($env:RELEASE_INPUT_VERSION) {
-            $v = $env:RELEASE_INPUT_VERSION.TrimStart("v")
-          } else {
-            $toml = Get-Content Cargo.toml -Raw
-            $v = if ($toml -match '(?m)^version\s*=\s*"([^"]+)"') { $Matches[1] } else { "0.1.0" }
-          }
-          if ($v -notmatch '^[A-Za-z0-9][A-Za-z0-9.+_-]*$') { throw "Invalid release version label: $v" }
-          "version=$v" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          if [[ "$RELEASE_REF_TYPE" == "tag" ]]; then
+            v="${RELEASE_REF_NAME#v}"
+            tag="$RELEASE_REF_NAME"
+            publish=true
+          else
+            v="${RELEASE_INPUT_VERSION:-$(sed -nE 's/^version[[:space:]]*=[[:space:]]*"([^"]+)"/\1/p' Cargo.toml | head -n 1)}"
+            v="${v#v}"
+            tag="v${v}"
+            publish=false
+          fi
+          python3 scripts/validate-release.py "$v"
+          notes=".github/releases/${tag}.md"
+          if [[ ! -f "$notes" ]]; then
+            echo "Missing release notes file: $notes" >&2
+            exit 1
+          fi
+          if [[ "$publish" == "true" ]]; then
+            if draft=$(gh release view "$tag" --json isDraft --jq .isDraft 2>/dev/null); then
+              if [[ "$draft" != "true" ]]; then
+                echo "Release $tag is already published. Published releases are immutable; use a new version." >&2
+                exit 1
+              fi
+            fi
+          fi
+          version_without_build="${v%%+*}"
+          if [[ "$version_without_build" == *-* ]]; then
+            prerelease=true
+          else
+            prerelease=false
+          fi
+          {
+            echo "version=$v"
+            echo "tag=$tag"
+            echo "prerelease=$prerelease"
+            echo "publish=$publish"
+          } >> "$GITHUB_OUTPUT"
+
+  verify:
+    name: Verify workspace tests
+    needs: preflight
+    uses: ./.github/workflows/ci.yml
+
+  build-windows:
+    name: Package Windows Installer and Portable (x86_64)
+    needs: preflight
+    runs-on: windows-2025
+    timeout-minutes: 60
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@be52e43a62bf64eb2a436df752ae83cd2f34e88b # 1.100.1
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
       - name: Build and package Windows installer and portable ZIP
         shell: pwsh
         env:
-          PIPIT_VERSION: ${{ steps.ver.outputs.version }}
-        run: |
-          python scripts/validate-release.py "$env:PIPIT_VERSION"
-          if ($LASTEXITCODE -ne 0) { throw "Release validation failed" }
-          ./scripts/package-windows.ps1
+          PIPIT_VERSION: ${{ needs.preflight.outputs.version }}
+        run: ./scripts/package-windows.ps1
 
       - name: Upload Windows installer and portable artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: pipit-term-windows-x86_64
+          retention-days: 7
           path: |
             dist/Pipit-Term-*-windows-x86_64-setup.exe
             dist/Pipit-Term-*-windows-x86_64-setup.exe.sha256
@@ -76,40 +121,26 @@ jobs:
 
   build-macos:
     name: Package macOS DMG (arm64)
-    runs-on: macos-latest
+    needs: preflight
+    runs-on: macos-15-intel
+    timeout-minutes: 60
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      - name: Install Rust stable toolchain
-        uses: dtolnay/rust-toolchain@stable
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@be52e43a62bf64eb2a436df752ae83cd2f34e88b # 1.100.1
+        with:
+          targets: aarch64-apple-darwin
 
       - name: Cache Cargo dependencies
-        uses: Swatinem/rust-cache@v2
-
-      - name: Resolve version
-        id: ver
-        shell: bash
-        env:
-          RELEASE_REF_TYPE: ${{ github.ref_type }}
-          RELEASE_REF_NAME: ${{ github.ref_name }}
-          RELEASE_INPUT_VERSION: ${{ inputs.version }}
-        run: |
-          if [[ "$RELEASE_REF_TYPE" == "tag" ]]; then
-            v="$RELEASE_REF_NAME"
-          elif [[ -n "$RELEASE_INPUT_VERSION" ]]; then
-            v="$RELEASE_INPUT_VERSION"
-          else
-            v="$(sed -nE 's/^version[[:space:]]*=[[:space:]]*"([^"]+)"/\1/p' Cargo.toml | head -n 1)"
-            v="${v:-0.1.0}"
-          fi
-          echo "version=${v#v}" >> "$GITHUB_OUTPUT"
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
       - name: Build and package macOS DMG
         env:
-          PIPIT_VERSION: ${{ steps.ver.outputs.version }}
+          PIPIT_VERSION: ${{ needs.preflight.outputs.version }}
+          PIPIT_MACOS_TARGET: aarch64-apple-darwin
         run: |
-          python3 scripts/validate-release.py "$PIPIT_VERSION"
           chmod +x scripts/package-macos.sh
           ./scripts/package-macos.sh
           cd dist
@@ -118,9 +149,10 @@ jobs:
           done
 
       - name: Upload macOS DMG artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: pipit-term-macos
+          retention-days: 7
           path: |
             dist/Pipit-Term-*-macos-*.dmg
             dist/Pipit-Term-*-macos-*.dmg.sha256
@@ -128,27 +160,30 @@ jobs:
 
   publish-release:
     name: Publish GitHub Release
-    needs: [build-windows, build-macos]
-    if: startsWith(github.ref, 'refs/tags/v')
-    runs-on: ubuntu-latest
+    needs: [preflight, verify, build-windows, build-macos]
+    if: needs.preflight.outputs.publish == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: write
     steps:
       - name: Check out release notes
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      - name: Install Rust stable toolchain
-        uses: dtolnay/rust-toolchain@stable
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@be52e43a62bf64eb2a436df752ae83cd2f34e88b # 1.100.1
 
       - name: Cache Cargo dependencies
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
       - name: Download Windows artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: pipit-term-windows-x86_64
           path: release-assets
 
       - name: Download macOS artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: pipit-term-macos
           path: release-assets
@@ -157,39 +192,54 @@ jobs:
         id: manifest
         env:
           PIPIT_UPDATE_SIGNING_KEY: ${{ secrets.PIPIT_UPDATE_SIGNING_KEY }}
-          RELEASE_TAG: ${{ github.ref_name }}
+          RELEASE_TAG: ${{ needs.preflight.outputs.tag }}
+          RELEASE_VERSION: ${{ needs.preflight.outputs.version }}
           RELEASE_REPOSITORY: ${{ github.repository }}
         run: |
           test -n "$PIPIT_UPDATE_SIGNING_KEY"
-          python3 scripts/validate-release.py "${RELEASE_TAG#v}"
-          cargo run --locked -p pipit-updater --bin pipit-update-release -- manifest "${RELEASE_TAG#v}" release-assets ".github/releases/$RELEASE_TAG.md" "$RELEASE_REPOSITORY"
-          version_without_build="${RELEASE_TAG%%+*}"
-          if [[ "$version_without_build" == *-* ]]; then
-            echo "prerelease=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "prerelease=false" >> "$GITHUB_OUTPUT"
-          fi
+          cargo run --locked -p pipit-updater --bin pipit-update-release -- manifest "$RELEASE_VERSION" release-assets ".github/releases/$RELEASE_TAG.md" "$RELEASE_REPOSITORY"
 
       - name: Refuse modification of an already published release
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ github.ref_name }}
+          RELEASE_TAG: ${{ needs.preflight.outputs.tag }}
         run: |
           if draft=$(gh release view "$RELEASE_TAG" --json isDraft --jq .isDraft 2>/dev/null); then
             test "$draft" = true || { echo "Published releases are immutable. Use a new version."; exit 1; }
           fi
 
-      - name: Upload all assets to a draft release
-        uses: softprops/action-gh-release@v2
-        with:
-          draft: true
-          prerelease: ${{ steps.manifest.outputs.prerelease == 'true' }}
-          generate_release_notes: true
-          body_path: .github/releases/${{ github.ref_name }}.md
-          files: release-assets/*
+      - name: Create or update draft release with assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.preflight.outputs.tag }}
+          PRERELEASE: ${{ needs.preflight.outputs.prerelease }}
+        run: |
+          prerelease_flag=()
+          if [[ "$PRERELEASE" == "true" ]]; then
+            prerelease_flag=(--prerelease)
+          fi
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" release-assets/* --clobber
+            gh release edit "$RELEASE_TAG" \
+              --title "$RELEASE_TAG" \
+              --notes-file ".github/releases/$RELEASE_TAG.md" \
+              "${prerelease_flag[@]}"
+          else
+            gh release create "$RELEASE_TAG" release-assets/* \
+              --draft \
+              --title "$RELEASE_TAG" \
+              --notes-file ".github/releases/$RELEASE_TAG.md" \
+              "${prerelease_flag[@]}"
+          fi
 
       - name: Publish the complete release
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ github.ref_name }}
-        run: gh release edit "$RELEASE_TAG" --draft=false
+          RELEASE_TAG: ${{ needs.preflight.outputs.tag }}
+          PRERELEASE: ${{ needs.preflight.outputs.prerelease }}
+        run: |
+          if [[ "$PRERELEASE" == "true" ]]; then
+            gh release edit "$RELEASE_TAG" --draft=false
+          else
+            gh release edit "$RELEASE_TAG" --draft=false --latest
+          fi

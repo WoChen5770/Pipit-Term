@@ -21,7 +21,19 @@ cleanup() {
     [[ -n "${STAGING_DIR}" ]] && rm -rf "${STAGING_DIR}"
 }
 trap cleanup EXIT
-ARCH="$(uname -m)"
+MACOS_TARGET="${PIPIT_MACOS_TARGET:-}"
+if [[ -n "${MACOS_TARGET}" ]]; then
+    case "${MACOS_TARGET}" in
+        aarch64-apple-darwin) ARCH="arm64" ;;
+        x86_64-apple-darwin) ARCH="x86_64" ;;
+        *)
+            echo "Error: unsupported macOS target triple: ${MACOS_TARGET}" >&2
+            exit 1
+            ;;
+    esac
+else
+    ARCH="$(uname -m)"
+fi
 
 DIST_DIR="${PIPIT_DIST_DIR:-${ROOT_DIR}/dist}"
 APP_DIR="${DIST_DIR}/${APP_NAME}.app"
@@ -31,14 +43,25 @@ RESOURCES_DIR="${CONTENTS_DIR}/Resources"
 DMG_PATH="${DIST_DIR}/Pipit-Term-${VERSION}-macos-${ARCH}.dmg"
 
 CARGO_FLAGS=(--release --locked --package pipit-app --bin "${BIN_NAME}" --manifest-path "${ROOT_DIR}/Cargo.toml")
+if [[ -n "${MACOS_TARGET}" ]]; then
+    CARGO_FLAGS+=(--target "${MACOS_TARGET}")
+fi
 if [[ "${PIPIT_OFFLINE:-0}" == "1" ]]; then
     CARGO_FLAGS+=(--offline)
 fi
 
-echo "==> Building release binary (${BIN_NAME})..."
+if [[ -n "${MACOS_TARGET}" ]]; then
+    echo "==> Building release binary (${BIN_NAME}) for ${MACOS_TARGET}..."
+else
+    echo "==> Building release binary (${BIN_NAME})..."
+fi
 cargo build "${CARGO_FLAGS[@]}"
 
-BIN_PATH="${ROOT_DIR}/target/release/${BIN_NAME}"
+if [[ -n "${MACOS_TARGET}" ]]; then
+    BIN_PATH="${ROOT_DIR}/target/${MACOS_TARGET}/release/${BIN_NAME}"
+else
+    BIN_PATH="${ROOT_DIR}/target/release/${BIN_NAME}"
+fi
 if [[ ! -f "${BIN_PATH}" ]]; then
     echo "Error: release binary not found at ${BIN_PATH}" >&2
     exit 1
