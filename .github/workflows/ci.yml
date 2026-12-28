@@ -32,6 +32,7 @@ jobs:
     concurrency:
       group: ${{ matrix.os == 'macos-15-intel' && 'hosted-macos-serial' || format('hosted-{0}-{1}', matrix.os, github.run_id) }}
       cancel-in-progress: false
+      queue: max
     strategy:
       fail-fast: false
       matrix:
