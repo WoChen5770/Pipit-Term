@@ -848,6 +848,7 @@ pub struct AppShell {
     view_before_settings: Option<ActiveWorkspaceView>,
     files: file_workspace::FileWorkspace,
     pub(crate) home_group_filter: HomeGroupFilter,
+    home_group_drag_preview: Option<WeakEntity<DragPreview>>,
     home_tunnel_session: Option<SessionId>,
     home_metrics_scroll: ScrollHandle,
     home_gallery_scroll: ScrollHandle,
@@ -858,6 +859,7 @@ pub struct AppShell {
     home_focused_group: Option<Uuid>,
     home_group_focus_handle: FocusHandle,
     pub(crate) home_selected_hosts: HashSet<Uuid>,
+    home_batch_color_open: bool,
     inventory_filters: inventory_batch::InventoryFilters,
     pub(crate) home_left_sidebar_open: bool,
     pub(crate) home_vault_password_input: Entity<InputState>,
@@ -1734,6 +1736,7 @@ impl AppShell {
             view_before_settings: None,
             files: file_workspace::FileWorkspace::new(lang, window, cx),
             home_group_filter: HomeGroupFilter::All,
+            home_group_drag_preview: None,
             home_tunnel_session: None,
             home_metrics_scroll: ScrollHandle::new(),
             home_gallery_scroll: ScrollHandle::new(),
@@ -1744,6 +1747,7 @@ impl AppShell {
             home_focused_group: None,
             home_group_focus_handle: cx.focus_handle(),
             home_selected_hosts: HashSet::new(),
+            home_batch_color_open: false,
             inventory_filters: Default::default(),
             home_left_sidebar_open: true,
             home_vault_password_input,
@@ -4933,7 +4937,7 @@ impl Render for AppShell {
             && !protected_session
             && self.contextual_session().is_some()
             && !self.right_rail_session_tools().is_empty();
-        let show_utility_rail = show_session_rail || home_inventory_visible || files_page;
+        let show_utility_rail = show_session_rail;
         let show_command_jobs_inspector =
             self.active_right_tool == Some(RightRailTool::CommandJobs);
         let show_assistant_inspector =
@@ -5056,11 +5060,11 @@ impl Render for AppShell {
                 - left_rail_width_px
                 - if show_utility_rail {
                     RIGHT_UTILITY_RAIL_WIDTH_PX
-                        + if viewport.width >= px(820.0) && reserve_right_inspector {
-                            f32::from(self.right_inspector_layout_width)
-                        } else {
-                            0.0
-                        }
+                } else {
+                    0.0
+                }
+                - if viewport.width >= px(820.0) && reserve_right_inspector {
+                    f32::from(self.right_inspector_layout_width)
                 } else {
                     0.0
                 };
@@ -5086,11 +5090,11 @@ impl Render for AppShell {
                         - px(HOSTS_HUB_NAV_WIDTH_PX) * source.progress
                         - if show_utility_rail {
                             px(RIGHT_UTILITY_RAIL_WIDTH_PX)
-                                + if viewport.width >= px(820.0) && reserve_right_inspector {
-                                    self.right_inspector_layout_width
-                                } else {
-                                    px(0.0)
-                                }
+                        } else {
+                            px(0.0)
+                        }
+                        - if viewport.width >= px(820.0) && reserve_right_inspector {
+                            self.right_inspector_layout_width
                         } else {
                             px(0.0)
                         };
@@ -5164,15 +5168,16 @@ impl Render for AppShell {
         }
         body = body.child(page_content);
 
+        let reserved_inspector_width = if viewport.width < px(820.0) || !reserve_right_inspector {
+            px(0.0)
+        } else {
+            self.right_inspector_layout_width
+        };
+        if reserved_inspector_width > px(0.0) {
+            body = body.child(drawer_spacer(reserved_inspector_width));
+        }
         if show_utility_rail {
-            let width = if viewport.width < px(820.0) || !reserve_right_inspector {
-                px(0.0)
-            } else {
-                self.right_inspector_layout_width
-            };
-            body = body
-                .child(drawer_spacer(width))
-                .child(self.render_right_utility_rail(cx));
+            body = body.child(self.render_right_utility_rail(cx));
         }
         if home_inventory_visible && source.should_render() {
             body = body.child(drawer_layer(

@@ -2381,7 +2381,7 @@ impl SettingsWindow {
         let mut scope_radios = v_flex().w_full().min_w_0().gap(px(SPACE_2));
         for (idx, (scope, title, desc, badge)) in scope_options.into_iter().enumerate() {
             let selected = current_scope == scope;
-            let hover_border = palette.accent;
+            let hover_bg = palette.hover;
             scope_radios = scope_radios.child(
                 h_flex()
                     .id(("mcp-scope-radio", idx))
@@ -2401,11 +2401,11 @@ impl SettingsWindow {
                     })
                     .border_1()
                     .border_color(if selected {
-                        palette.accent
+                        palette.accent_line
                     } else {
-                        palette.border_subtle
+                        transparent_black()
                     })
-                    .hover(move |st| st.border_color(hover_border))
+                    .hover(move |st| if selected { st } else { st.bg(hover_bg) })
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.mutate_settings(cx, |s| s.mcp.set_authorization_scope(scope));
                         if scope != McpAuthorizationScope::SelectedHosts {
@@ -2549,14 +2549,14 @@ impl SettingsWindow {
                         .justify_between()
                         .rounded(palette.radius_control())
                         .cursor_pointer()
-                        .bg(palette.card)
+                        .bg(palette.bg_2)
                         .border_1()
                         .border_color(if dropdown_open {
-                            palette.accent
+                            palette.accent_line
                         } else {
-                            palette.border_subtle
+                            transparent_black()
                         })
-                        .hover(move |st| st.bg(palette.card_hover))
+                        .hover(move |st| st.bg(palette.hover))
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.mcp_host_dropdown_open = !this.mcp_host_dropdown_open;
                             if this.mcp_host_dropdown_open {
@@ -2629,8 +2629,6 @@ impl SettingsWindow {
                                 .items_center()
                                 .rounded(palette.radius_badge())
                                 .bg(palette.accent_soft)
-                                .border_1()
-                                .border_color(palette.accent_line)
                                 .when(is_live, |chip| {
                                     chip.child(
                                         div()
@@ -3516,8 +3514,6 @@ impl SettingsWindow {
                     .gap(px(SPACE_3))
                     .rounded(palette.radius_control())
                     .bg(palette.bg_2)
-                    .border_1()
-                    .border_color(palette.border_subtle)
                     .child(
                         h_flex()
                             .w_full()

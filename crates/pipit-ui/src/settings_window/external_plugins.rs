@@ -723,8 +723,6 @@ impl ExternalPluginsPanel {
                     .p(px(SPACE_3))
                     .rounded(palette.radius_control())
                     .bg(palette.bg_2)
-                    .border_1()
-                    .border_color(palette.border_hairline)
                     .child(self.render_detail_row(
                         tr(lang, "Tool", "工具"),
                         preview.manifest.tool_id.display_name().to_owned(),
@@ -1342,8 +1340,6 @@ impl ExternalPluginsPanel {
                             .px(px(8.0))
                             .rounded(palette.radius_control())
                             .bg(palette.bg_2)
-                            .border_1()
-                            .border_color(palette.border_hairline)
                             .child(
                                 truncate_text(display_path(&info.executable))
                                     .font_family(ui_mono_font())
@@ -1429,8 +1425,6 @@ impl ExternalPluginsPanel {
                                 .size(px(36.0))
                                 .rounded(palette.radius_control())
                                 .bg(palette.bg_2)
-                                .border_1()
-                                .border_color(palette.border_hairline)
                                 .flex()
                                 .items_center()
                                 .justify_center()

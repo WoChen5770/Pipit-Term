@@ -26,11 +26,25 @@ struct GroupDrag {
     group_id: uuid::Uuid,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum GroupDropPlacement {
+    Before,
+    After,
+}
+
 impl AppShell {
     pub(super) fn render_home_source_list(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = UiSemanticPalette::current(cx);
         let lang = self.lang();
         let unlocked = self.workspace_ui_unlocked();
+        let group_dragging = unlocked
+            && cx.has_active_drag()
+            && self
+                .home_group_drag_preview
+                .as_ref()
+                .and_then(WeakEntity::upgrade)
+                .is_some();
+        let shell_weak = cx.weak_entity();
         let hosts = if unlocked {
             self.vault.list_hosts().unwrap_or_default()
         } else {
@@ -66,6 +80,7 @@ impl AppShell {
 
         let row_h = palette.style.sidebar_row_h();
         let row_h_px = f32::from(row_h);
+        let drop_zone_h = px((row_h_px * 0.28).clamp(8.0, 14.0));
         let compact_icon = palette.style.row_height(24.0, 24.0);
         let library_bg = palette.sidebar.blend(palette.canvas.opacity(0.42));
         let selected_ink = palette.accent_ink(library_bg.blend(palette.accent_soft));
@@ -439,6 +454,8 @@ impl AppShell {
                                     };
                                     let path = paths.get(&id).cloned().unwrap_or_else(|| vec![id]);
                                     let drop_path = path.clone();
+                                    let zone_path = drop_path.clone();
+                                    let drag_shell = shell_weak.clone();
                                     let depth = path.len().saturating_sub(1).min(5);
                                     let has_children = parents.contains(&id);
                                     let collapsed = self.home_nav_collapsed_groups.contains(&id);
@@ -484,9 +501,17 @@ impl AppShell {
                                             row.bg(palette.accent_soft)
                                         })
                                         .on_drag(GroupDrag { group_id: id }, move |_, _, _, cx| {
-                                            cx.new(|_| {
+                                            let preview = cx.new(|_| {
                                                 DragPreview::new(group_preview_label.clone())
-                                            })
+                                            });
+                                            if let Some(shell) = drag_shell.upgrade() {
+                                                shell.update(cx, |shell, cx| {
+                                                    shell.home_group_drag_preview =
+                                                        Some(preview.downgrade());
+                                                    cx.notify();
+                                                });
+                                            }
+                                            preview
                                         })
                                         .can_drop(move |dragged: &dyn std::any::Any, _, _| {
                                             dragged.downcast_ref::<GroupDrag>().is_some_and(
@@ -619,6 +644,24 @@ impl AppShell {
                                                 cx,
                                             )),
                                         )
+                                        .when(group_dragging, |row| {
+                                            row.child(group_drop_zone(
+                                                id,
+                                                zone_path.clone(),
+                                                GroupDropPlacement::Before,
+                                                drop_zone_h,
+                                                palette,
+                                                cx,
+                                            ))
+                                            .child(group_drop_zone(
+                                                id,
+                                                zone_path,
+                                                GroupDropPlacement::After,
+                                                drop_zone_h,
+                                                palette,
+                                                cx,
+                                            ))
+                                        })
                                         .test_support()
                                 }),
                         )
@@ -636,8 +679,6 @@ impl AppShell {
                         .pt(px(SPACE_2 + 2.0))
                         .mt(px(SPACE_1))
                         .px(px(SPACE_2))
-                        .border_t_1()
-                        .border_color(palette.border_hairline)
                         .text_size(palette.font_micro())
                         .text_color(palette.text_faint)
                         .child(
@@ -702,6 +743,57 @@ impl AppShell {
         }
     }
 
+    fn reorder_host_group_relative(
+        &mut self,
+        group_id: uuid::Uuid,
+        target_id: uuid::Uuid,
+        placement: GroupDropPlacement,
+        cx: &mut Context<Self>,
+    ) {
+        if group_id == target_id || group_id.is_nil() || target_id.is_nil() {
+            return;
+        }
+        let groups = self.vault.list_groups().unwrap_or_default();
+        let tree = InventoryTree::new(&groups);
+        let Some(target_path) = tree.paths.get(&target_id) else {
+            return;
+        };
+        if target_path.contains(&group_id) {
+            return;
+        }
+        let Some(parent_id) = tree.parent_ids.get(&target_id).copied() else {
+            return;
+        };
+        let siblings: Vec<_> = tree
+            .children
+            .get(&parent_id)
+            .into_iter()
+            .flatten()
+            .copied()
+            .filter(|id| *id != group_id)
+            .collect();
+        let Some(target_index) = siblings.iter().position(|id| *id == target_id) else {
+            return;
+        };
+        let index = match placement {
+            GroupDropPlacement::Before => target_index,
+            GroupDropPlacement::After => target_index + 1,
+        };
+        match self.vault.reorder_group(group_id, parent_id, index) {
+            Ok(_) => {
+                if let Some(parent) = parent_id {
+                    self.home_nav_collapsed_groups.remove(&parent);
+                    self.collapsed_groups.remove(&parent);
+                }
+                cx.notify();
+            }
+            Err(error) => {
+                self.toast_message = Some(error.to_string());
+                cx.notify();
+            }
+        }
+    }
+
     pub(super) fn host_group_action(
         &mut self,
         id: uuid::Uuid,
@@ -734,4 +826,45 @@ impl AppShell {
             _ => {}
         }
     }
+}
+
+fn group_drop_zone(
+    target_id: uuid::Uuid,
+    drop_path: Vec<uuid::Uuid>,
+    placement: GroupDropPlacement,
+    height: Pixels,
+    palette: UiSemanticPalette,
+    cx: &mut Context<AppShell>,
+) -> impl IntoElement {
+    let zone_id = match placement {
+        GroupDropPlacement::Before => format!("home-nav-group-before-{target_id}"),
+        GroupDropPlacement::After => format!("home-nav-group-after-{target_id}"),
+    };
+    div()
+        .id(SharedString::from(zone_id))
+        .absolute()
+        .left_0()
+        .right_0()
+        .h(height)
+        .when(placement == GroupDropPlacement::Before, |zone| {
+            zone.top_0().border_t_2()
+        })
+        .when(placement == GroupDropPlacement::After, |zone| {
+            zone.bottom_0().border_b_2()
+        })
+        .border_color(transparent_black())
+        .can_drop(move |dragged: &dyn std::any::Any, _, _| {
+            dragged.downcast_ref::<GroupDrag>().is_some_and(|drag| {
+                drag.group_id != target_id && !drop_path.contains(&drag.group_id)
+            })
+        })
+        .drag_over::<GroupDrag>(move |style, _, _, _| {
+            style
+                .bg(palette.accent_soft)
+                .border_color(palette.accent)
+        })
+        .on_drop(cx.listener(move |this, drag: &GroupDrag, _, cx| {
+            this.reorder_host_group_relative(drag.group_id, target_id, placement, cx);
+        }))
+        .test_support()
 }

@@ -1298,8 +1298,6 @@ impl AppShell {
                                 .py(px(1.))
                                 .rounded(palette.style.radius_badge())
                                 .bg(palette.soft)
-                                .border_1()
-                                .border_color(palette.accent_line)
                                 .text_color(palette.accent)
                                 .child(trigger.clone()),
                         )
@@ -2546,8 +2544,9 @@ impl AppShell {
             .mt(px(20.))
             .px(px(16.))
             .py(px(12.))
-            .border_1()
-            .border_color(p.line2)
+            .when(p.panel == p.bg, |card| {
+                card.border_1().border_color(p.line)
+            })
             .rounded(p.style.radius_card())
             .bg(p.panel)
             .child(
@@ -2604,8 +2603,6 @@ impl AppShell {
                                 .text_size(p.style.font_item())
                                 .text_color(p.accent)
                                 .bg(p.soft)
-                                .border_1()
-                                .border_color(p.accent_line)
                                 .rounded(p.style.radius_badge())
                                 .px(px(8.))
                                 .py(px(3.))
@@ -2750,11 +2747,8 @@ impl AppShell {
                 .py(px(12.))
                 .rounded(p.style.radius_card())
                 .bg(if params_ready { p.mint_soft } else { p.panel })
-                .border_1()
-                .border_color(if params_ready {
-                    p.mint.opacity(0.24)
-                } else {
-                    p.amber.opacity(0.32)
+                .when(!params_ready, |card| {
+                    card.border_1().border_color(p.amber.opacity(0.32))
                 })
                 .child(
                     h_flex()

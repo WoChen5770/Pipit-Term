@@ -1,21 +1,32 @@
 use gpui_kit::assets::IconName as LucideIcon;
+use gpui_kit::base::Popover;
 use gpui_kit::component::button::ButtonVariants;
 use pipit_ui_controls::Button;
 use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, IconName, Sizable, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use pipit_core::HostProfile;
+use pipit_core::{HostColor, HostProfile, RgbColor};
 
 use super::AppShell;
-use super::home_page::HostSortColumn;
 use crate::actions::ui_mono_font;
-use crate::design_tokens::{SPACE_1, SPACE_2};
+use crate::design_tokens::{SPACE_1, SPACE_2, SPACE_3};
 use crate::i18n::tr;
-use crate::ui_kit::{ConfirmAction, ConfirmTone};
+use crate::ui_kit::{ConfirmAction, ConfirmTone, menu_card};
 use crate::ui_theme::UiSemanticPalette;
 
 const PROTOCOLS: [&str; 7] = ["SSH", "ADB", "Serial", "Telnet", "Mosh", "RDP", "VNC"];
+const HOST_COLOR_PRESETS: [(&str, &str, RgbColor); 8] = [
+    ("Red", "红色", RgbColor::new(214, 63, 75)),
+    ("Orange", "橙色", RgbColor::new(234, 88, 12)),
+    ("Amber", "琥珀色", RgbColor::new(219, 150, 41)),
+    ("Green", "绿色", RgbColor::new(38, 147, 95)),
+    ("Teal", "青色", RgbColor::new(13, 148, 136)),
+    ("Blue", "蓝色", RgbColor::new(56, 126, 215)),
+    ("Indigo", "靛紫色", RgbColor::new(91, 75, 240)),
+    ("Rose", "玫红色", RgbColor::new(217, 70, 143)),
+];
 
 fn protocol_display_label(value: &str, lang: pipit_core::ResolvedLanguage) -> &str {
     match value {
@@ -67,24 +78,18 @@ impl AppShell {
         let all_tags = tr(lang, "All Tags", "全部标签");
         let protocol = self.inventory_filters.protocol;
         let tag = self.inventory_filters.tag.clone();
-        let current_sort = (self.home_host_sort.column(), self.home_host_sort.descending());
         let filter_button = |id, label: String, active: bool| {
             let active_ink = palette.accent_ink(palette.canvas.blend(palette.accent_soft));
             Button::new(id)
                 .preserve_layout()
-                .outline()
+                .ghost()
                 .small()
                 .h(palette.style.omnibox_h())
                 .px(px(10.0))
                 .rounded(palette.radius_control())
-                .when(!active, |button| {
-                    button.bg(palette.card).border_color(palette.border_subtle)
-                })
+                .when(!active, |button| button.bg(palette.card))
                 .when(active, |button| {
-                    button
-                        .bg(palette.accent_soft)
-                        .border_color(palette.accent_line)
-                        .text_color(active_ink)
+                    button.bg(palette.accent_soft).text_color(active_ink)
                 })
                 .tab_stop(true)
                 .accessibility_label(label.clone())
@@ -181,76 +186,18 @@ impl AppShell {
                 })
         });
 
-        let sort_options = [
-            (None, false, tr(lang, "Default Order", "默认排序")),
-            (
-                Some(HostSortColumn::Address),
-                false,
-                tr(lang, "Address ↑", "按地址升序"),
-            ),
-            (
-                Some(HostSortColumn::Address),
-                true,
-                tr(lang, "Address ↓", "按地址降序"),
-            ),
-            (
-                Some(HostSortColumn::Rtt),
-                false,
-                tr(lang, "Latency ↑", "按延迟升序"),
-            ),
-            (
-                Some(HostSortColumn::Rtt),
-                true,
-                tr(lang, "Latency ↓", "按延迟降序"),
-            ),
-        ];
-        let sort_label = sort_options
-            .iter()
-            .find(|(col, desc, _)| (*col, *desc) == current_sort)
-            .map_or(tr(lang, "Sort", "排序"), |(_, _, label)| *label);
-        let sort_active = current_sort.0.is_some();
-        let shell = cx.weak_entity();
-        let sort_filter = filter_button(
-            "inventory-sort-filter",
-            if !sort_active {
-                tr(lang, "Sort", "排序").to_owned()
-            } else if compact {
-                sort_label.to_owned()
-            } else {
-                format!("{sort_label}")
-            },
-            sort_active,
-        )
-        .dropdown_menu(move |menu, _, _| {
-            sort_options
-                .into_iter()
-                .fold(menu, |menu, (col, desc, label)| {
-                    let shell = shell.clone();
-                    menu.item(
-                        PopupMenuItem::new(label)
-                            .checked((col, desc) == current_sort)
-                            .on_click(move |_, _, cx| {
-                                let _ = shell.update(cx, |this, cx| {
-                                    this.home_host_sort.set(col, desc);
-                                    cx.notify();
-                                });
-                            }),
-                    )
-                })
-        });
-
         h_flex()
             .gap(px(6.0))
             .items_center()
             .child(protocol_filter)
             .child(tag_filter)
-            .child(sort_filter)
     }
 
     fn inventory_filter_changed(&mut self, cx: &mut Context<Self>) {
         self.home_selected_hosts.clear();
         self.home_focused_host = None;
         self.home_focused_group = None;
+        self.home_batch_color_open = false;
         self.home_search_collapsed_groups.clear();
         cx.notify();
     }
@@ -275,7 +222,20 @@ impl AppShell {
         }
         let selected_count = selected.len();
         let selected_for_move = selected.clone();
+        let selected_for_color = selected.clone();
         let selected_for_delete = selected.clone();
+        let selected_colors: Vec<HostColor> = visible
+            .iter()
+            .filter(|host| selected.contains(&host.meta.id))
+            .map(|host| host.appearance.color)
+            .collect();
+        let uniform_color: Option<HostColor> = match selected_colors.as_slice() {
+            [] => None,
+            [first, rest @ ..] if rest.iter().all(|color| color == first) => Some(*first),
+            _ => None,
+        };
+        let trigger_indicator = uniform_color
+            .and_then(|color| super::host_color::resolved_host_tint(color, palette.accent));
         let selected_addresses: Vec<String> = visible
             .iter()
             .filter(|host| selected.contains(&host.meta.id))
@@ -289,6 +249,221 @@ impl AppShell {
         let dock_shadow =
             Hsla::from(rgb(0x000000)).opacity(if palette.is_dark { 0.50 } else { 0.16 });
         let btn_h = palette.style.row_height(30.0, 28.0);
+        let color_open = self.home_batch_color_open;
+        let color_label = format!(
+            "{} ({selected_count})",
+            tr(lang, "Host Color", "主机颜色")
+        );
+        let color_trigger = Button::new("inventory-host-color")
+            .preserve_layout()
+            .ghost()
+            .small()
+            .h(btn_h)
+            .px(px(if ultra_narrow { 6.0 } else { SPACE_2 }))
+            .rounded(palette.radius_control())
+            .when(color_open, |btn| btn.bg(palette.hover))
+            .accessibility_label(color_label.clone())
+            .tooltip(color_label)
+            .aria_expanded(color_open)
+            .child(
+                h_flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .when_some(trigger_indicator, |row, fill| {
+                        row.child(
+                            div()
+                                .id("inventory-host-color-indicator")
+                                .size(px(12.0))
+                                .flex_shrink_0()
+                                .rounded_full()
+                                .bg(fill)
+                                .border_1()
+                                .border_color(palette.border_strong)
+                                .test_support(),
+                        )
+                    })
+                    .when(trigger_indicator.is_none(), |row| {
+                        row.child(Icon::new(LucideIcon::Palette).xsmall().flex_shrink_0())
+                    })
+                    .when(!ultra_narrow, |row| {
+                        row.child(if narrow {
+                            tr(lang, "Color", "颜色")
+                        } else {
+                            tr(lang, "Host Color", "主机颜色")
+                        })
+                    }),
+            );
+        let mut color_popover = Popover::new("inventory-host-color-popover")
+            .anchor(Anchor::BottomLeft)
+            .offset(px(8.0))
+            .open(color_open)
+            .trigger(color_trigger)
+            .on_open_change(cx.listener(|this, open: &bool, _, cx| {
+                this.home_batch_color_open = *open;
+                cx.notify();
+            }));
+        if color_open {
+            let ids_for_theme = selected_for_color.clone();
+            let ids_for_none = selected_for_color.clone();
+            let follow_theme_active = uniform_color == Some(HostColor::Theme);
+            let no_color_active = uniform_color == Some(HostColor::None);
+            let accent = palette.accent;
+            let active_border = palette.text_primary;
+            let panel = menu_card(&palette)
+                .id("inventory-host-color-panel")
+                .p(px(SPACE_3))
+                .gap(px(SPACE_2))
+                .child(
+                    div()
+                        .text_size(palette.font_caption())
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(palette.text_secondary)
+                        .child(tr(lang, "Host Color", "主机颜色")),
+                )
+                .child(
+                    h_flex()
+                        .gap(px(6.0))
+                        .items_center()
+                        .children(HOST_COLOR_PRESETS.into_iter().enumerate().map(
+                            |(index, (en_name, zh_name, rgb_color))| {
+                                let is_active =
+                                    uniform_color == Some(HostColor::Custom(rgb_color));
+                                let swatch_label = tr(lang, en_name, zh_name);
+                                let click_ids = selected_for_color.clone();
+                                let key_ids = selected_for_color.clone();
+                                let fill = super::host_color::hsla_from_rgb(rgb_color);
+                                div()
+                                    .id(SharedString::from(format!(
+                                        "inventory-host-color-swatch-{index}"
+                                    )))
+                                    .role(Role::Button)
+                                    .tab_stop(true)
+                                    .focusable()
+                                    .aria_label(swatch_label.to_owned())
+                                    .tooltip(move |window, cx| {
+                                        Tooltip::new(swatch_label).build(window, cx)
+                                    })
+                                    .size(px(22.0))
+                                    .flex_shrink_0()
+                                    .rounded_full()
+                                    .bg(fill)
+                                    .border_1()
+                                    .border_color(if is_active {
+                                        active_border
+                                    } else {
+                                        Hsla::from(rgb(0x000000)).opacity(0.14)
+                                    })
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .cursor_pointer()
+                                    .hover(move |style| style.border_color(accent))
+                                    .focus_visible(move |style| style.border_color(accent))
+                                    .when(is_active, |el| {
+                                        el.child(
+                                            Icon::new(IconName::Check)
+                                                .size(px(12.0))
+                                                .text_color(rgb(0xFFFFFF)),
+                                        )
+                                    })
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.home_batch_color_open = false;
+                                        this.set_hosts_color_by_id(
+                                            &click_ids,
+                                            HostColor::Custom(rgb_color),
+                                            cx,
+                                        );
+                                    }))
+                                    .on_key_down(cx.listener(
+                                        move |this, event: &KeyDownEvent, window, cx| {
+                                            if matches!(event.keystroke.key.as_str(), "enter" | "space")
+                                                && !event.keystroke.modifiers.modified()
+                                            {
+                                                window.prevent_default();
+                                                cx.stop_propagation();
+                                                this.home_batch_color_open = false;
+                                                this.set_hosts_color_by_id(
+                                                    &key_ids,
+                                                    HostColor::Custom(rgb_color),
+                                                    cx,
+                                                );
+                                            }
+                                        },
+                                    ))
+                                    .test_support()
+                            },
+                        )),
+                )
+                .child(div().w_full().h(px(1.0)).bg(palette.border_hairline))
+                .child(
+                    Button::new("inventory-host-color-theme")
+                        .preserve_layout()
+                        .ghost()
+                        .small()
+                        .w_full()
+                        .h(palette.style.row_height(28.0, 26.0))
+                        .px(px(SPACE_2))
+                        .justify_between()
+                        .rounded(palette.radius_control())
+                        .accessibility_label(tr(lang, "Follow theme", "跟随主题"))
+                        .child(
+                            h_flex()
+                                .items_center()
+                                .gap(px(SPACE_2))
+                                .child(
+                                    div()
+                                        .size(px(12.0))
+                                        .rounded_full()
+                                        .bg(palette.accent)
+                                        .flex_shrink_0(),
+                                )
+                                .child(tr(lang, "Follow theme", "跟随主题")),
+                        )
+                        .when(follow_theme_active, |btn| {
+                            btn.child(
+                                Icon::new(IconName::Check)
+                                    .xsmall()
+                                    .text_color(palette.accent_ink(palette.popover)),
+                            )
+                        })
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.home_batch_color_open = false;
+                            this.set_hosts_color_by_id(&ids_for_theme, HostColor::Theme, cx);
+                        })),
+                )
+                .child(
+                    Button::new("inventory-host-color-none")
+                        .preserve_layout()
+                        .ghost()
+                        .small()
+                        .w_full()
+                        .h(palette.style.row_height(28.0, 26.0))
+                        .px(px(SPACE_2))
+                        .justify_between()
+                        .rounded(palette.radius_control())
+                        .accessibility_label(tr(lang, "No color", "无颜色"))
+                        .child(
+                            h_flex()
+                                .items_center()
+                                .gap(px(SPACE_2))
+                                .child(super::host_color::no_color_swatch(12.0, 6.0, &palette))
+                                .child(tr(lang, "No color", "无颜色")),
+                        )
+                        .when(no_color_active, |btn| {
+                            btn.child(
+                                Icon::new(IconName::Check)
+                                    .xsmall()
+                                    .text_color(palette.accent_ink(palette.popover)),
+                            )
+                        })
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.home_batch_color_open = false;
+                            this.set_hosts_color_by_id(&ids_for_none, HostColor::None, cx);
+                        })),
+                )
+                .test_support();
+            color_popover = color_popover.content(move |_, _, _| panel);
+        }
 
         Some(
             h_flex()
@@ -464,6 +639,7 @@ impl AppShell {
                             })),
                     )
                 })
+                .child(color_popover)
                 .child(
                     Button::new("inventory-delete-selected")
                         .preserve_layout()
@@ -519,12 +695,62 @@ impl AppShell {
                         .on_click(cx.listener(|shell, _, _, cx| {
                             shell.home_selected_hosts.clear();
                             shell.home_focused_host = None;
+                            shell.home_batch_color_open = false;
                             cx.notify();
                         })),
                 )
                 .test_support()
                 .into_any_element(),
         )
+    }
+
+    fn set_hosts_color_by_id(
+        &mut self,
+        ids: &[uuid::Uuid],
+        color: HostColor,
+        cx: &mut Context<Self>,
+    ) {
+        let mut updated = 0usize;
+        let mut failed = Vec::new();
+        for &id in ids {
+            match self.vault.get_host(id).and_then(|mut host| {
+                host.appearance.color = color;
+                self.vault.save_host(host)
+            }) {
+                Ok(_) => updated += 1,
+                Err(error) => failed.push(format!("{id}: {error}")),
+            }
+        }
+        let lang = self.lang();
+        let mut status = match (color, lang) {
+            (HostColor::Custom(_), pipit_core::ResolvedLanguage::ZhCn) => {
+                format!("已更新 {updated} 台主机颜色")
+            }
+            (HostColor::Custom(_), pipit_core::ResolvedLanguage::En) => {
+                let noun = if updated == 1 { "host" } else { "hosts" };
+                format!("Updated color for {updated} {noun}")
+            }
+            (HostColor::Theme, pipit_core::ResolvedLanguage::ZhCn) => {
+                format!("已将 {updated} 台主机颜色设为跟随主题")
+            }
+            (HostColor::Theme, pipit_core::ResolvedLanguage::En) => {
+                let noun = if updated == 1 { "host" } else { "hosts" };
+                format!("Set color to follow theme for {updated} {noun}")
+            }
+            (HostColor::None, pipit_core::ResolvedLanguage::ZhCn) => {
+                format!("已清除 {updated} 台主机颜色")
+            }
+            (HostColor::None, pipit_core::ResolvedLanguage::En) => {
+                let noun = if updated == 1 { "host" } else { "hosts" };
+                format!("Cleared color for {updated} {noun}")
+            }
+        };
+        if !failed.is_empty() {
+            status.push('\n');
+            status.push_str(&failed.join("\n"));
+        }
+        self.toast_message = Some(status);
+        cx.notify();
     }
 
     fn confirm_delete_selected_hosts(&mut self, ids: &[uuid::Uuid], cx: &mut Context<Self>) {

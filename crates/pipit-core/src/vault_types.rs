@@ -334,10 +334,72 @@ pub struct HostProfile {
     pub appearance: HostAppearance,
 }
 
+/// Host highlight color preference for host lists, cards, and session tabs.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum HostColor {
+    /// No color highlight (default).
+    #[default]
+    None,
+    /// Follow the active theme accent color.
+    Theme,
+    /// Fixed custom RGB color.
+    Custom(crate::RgbColor),
+}
+
+impl HostColor {
+    pub const fn is_none(self) -> bool {
+        matches!(self, Self::None)
+    }
+
+    pub const fn is_theme(self) -> bool {
+        matches!(self, Self::Theme)
+    }
+
+    pub const fn custom_rgb(self) -> Option<crate::RgbColor> {
+        match self {
+            Self::Custom(rgb) => Some(rgb),
+            Self::None | Self::Theme => None,
+        }
+    }
+}
+
+impl Serialize for HostColor {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::None => serializer.serialize_none(),
+            Self::Theme => serializer.serialize_str("theme"),
+            Self::Custom(rgb) => rgb.serialize(serializer),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for HostColor {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Repr {
+            Keyword(String),
+            Rgb(crate::RgbColor),
+        }
+
+        match Option::<Repr>::deserialize(deserializer)? {
+            None => Ok(Self::None),
+            Some(Repr::Keyword(keyword)) if keyword.eq_ignore_ascii_case("theme") => {
+                Ok(Self::Theme)
+            }
+            Some(Repr::Keyword(keyword)) if keyword.eq_ignore_ascii_case("none") => Ok(Self::None),
+            Some(Repr::Keyword(other)) => Err(serde::de::Error::custom(format!(
+                "unsupported host color keyword: {other}"
+            ))),
+            Some(Repr::Rgb(rgb)) => Ok(Self::Custom(rgb)),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct HostAppearance {
-    pub color: Option<crate::RgbColor>,
+    pub color: HostColor,
     pub icon: Option<HostOs>,
 }
 

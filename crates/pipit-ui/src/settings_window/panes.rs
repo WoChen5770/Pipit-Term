@@ -83,15 +83,15 @@ fn accent_color_picker_button(
         })
         .border_1()
         .border_color(if is_custom || open {
-            palette.accent
+            palette.accent_line
         } else {
-            palette.border_subtle
+            transparent_black()
         })
         .hover(move |st| {
             if is_custom || open {
                 st
             } else {
-                st.border_color(palette.border_strong)
+                st.bg(palette.hover)
             }
         })
         .focus_visible(move |st| st.border_color(palette.accent))
@@ -958,9 +958,9 @@ impl SettingsWindow {
             .cursor_pointer()
             .border_1()
             .border_color(if is_default_accent {
-                palette.accent
+                palette.accent_line
             } else {
-                palette.border_subtle
+                transparent_black()
             })
             .bg(if is_default_accent {
                 palette.accent_soft
@@ -971,7 +971,7 @@ impl SettingsWindow {
                 if is_default_accent {
                     st
                 } else {
-                    st.border_color(palette.border_strong)
+                    st.bg(palette.hover)
                 }
             })
             .focus_visible(move |st| st.border_color(palette.accent))

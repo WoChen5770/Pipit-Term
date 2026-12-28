@@ -13,12 +13,15 @@ mod common;
 mod crypto;
 mod duplicates;
 mod electerm;
+mod export_crypto;
 mod extended;
 mod filezilla;
 mod finalshell;
 mod mobaxterm;
 mod mremoteng;
+mod motty;
 mod netcatty;
+mod nyaterm;
 mod openssh;
 mod putty;
 mod securecrt;
@@ -27,6 +30,9 @@ mod uniterm;
 mod windterm;
 mod xpipe;
 mod xshell;
+
+#[cfg(test)]
+mod native_clients_tests;
 mod xterminal;
 
 pub use common::{
@@ -100,7 +106,7 @@ impl ConfigImporter for MobaXtermImporter {
     }
 }
 
-/// Unified file-or-directory entrypoint supporting all 18 third-party clients plus Pipit PortableBundle.
+/// Unified file-or-directory entrypoint supporting all 20 third-party clients plus Pipit PortableBundle.
 pub fn import_from_path(
     source: ImportSourceKind,
     path: &Path,
@@ -153,6 +159,8 @@ pub fn import_from_path(
         ImportSourceKind::Netcatty => netcatty::parse_netcatty_path(path),
         ImportSourceKind::XPipe => xpipe::parse_xpipe_path(path),
         ImportSourceKind::UniTerm => uniterm::parse_uniterm_path(path, options),
+        ImportSourceKind::Motty => motty::parse_motty_path(path, options),
+        ImportSourceKind::NyaTerm => nyaterm::parse_nyaterm_path(path, options),
         ImportSourceKind::PipitPortable => parse_portable_path(path),
     }
 }
@@ -183,6 +191,8 @@ pub fn import_from_bytes(
         ImportSourceKind::MRemoteNg => mremoteng::parse_mremoteng_bytes(raw_bytes, options),
         ImportSourceKind::Netcatty => netcatty::parse_netcatty_bytes(raw_bytes),
         ImportSourceKind::UniTerm => uniterm::parse_uniterm_bytes(raw_bytes, options),
+        ImportSourceKind::Motty => motty::parse_motty_bytes(raw_bytes, options),
+        ImportSourceKind::NyaTerm => nyaterm::parse_nyaterm_bytes(raw_bytes, options),
         ImportSourceKind::PipitPortable => parse_portable_bytes(raw_bytes),
         ImportSourceKind::FinalShell | ImportSourceKind::Xterminal | ImportSourceKind::XPipe => {
             let mut report = ImportReport::new(source.spec().name_en);

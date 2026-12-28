@@ -885,8 +885,6 @@ impl AppShell {
                             .justify_center()
                             .rounded(palette.radius_control())
                             .bg(palette.bg_2)
-                            .border_1()
-                            .border_color(palette.border_hairline)
                             .child(
                                 Icon::new(if has_filters {
                                     LucideIcon::Search
@@ -981,8 +979,7 @@ impl AppShell {
                                     .text_color(palette.text_muted)
                                     .child(group.date.clone()),
                             )
-                        })
-                        .child(div().h(px(1.)).flex_1().bg(palette.border_hairline)),
+                        }),
                 );
                 let total = group.entries.len();
                 for (idx, row) in group.entries.iter().enumerate() {
@@ -1139,7 +1136,11 @@ impl AppShell {
                     .items_center()
                     .rounded(palette.radius_card())
                     .border_1()
-                    .border_color(palette.border_hairline)
+                    .border_color(if palette.card == palette.canvas {
+                        palette.border_hairline
+                    } else {
+                        transparent_black()
+                    })
                     .bg(palette.card)
                     .cursor_pointer()
                     .focusable()
@@ -1696,8 +1697,9 @@ impl AppShell {
             .px(px(if narrow { 12. } else { 20. }))
             .py(px(12.))
             .items_center()
-            .border_b_1()
-            .border_color(palette.border_hairline)
+            .when(palette.canvas == palette.term_bg, |row| {
+                row.border_b_1().border_color(palette.border_hairline)
+            })
             .child(
                 Button::new("history-back")
                     .ghost()
@@ -1914,8 +1916,9 @@ impl AppShell {
             .min_h_0()
             .flex_shrink_0()
             .bg(palette.sidebar)
-            .border_l_1()
-            .border_color(palette.border_hairline)
+            .when(palette.sidebar == palette.term_bg, |panel| {
+                panel.border_l_1().border_color(palette.border_hairline)
+            })
             .child(
                 h_flex()
                     .px(px(16.))

@@ -29,7 +29,7 @@ pub const GROUP_KEYS: [&str; 9] = [
 pub const TOP_LEVEL: [&str; 5] = ["prod", "dev", "lab", "edge", "desk"];
 pub const CARD_HEIGHT: f32 = 198.0;
 pub const LIST_HEIGHT: f32 = 54.0;
-pub const METRIC_WIDTHS: [f32; 6] = [66.0, 48.0, 48.0, 48.0, 44.0, 104.0];
+pub const METRIC_WIDTHS: [f32; 6] = [66.0, 48.0, 48.0, 48.0, 44.0, 82.0];
 
 pub fn id(prefix: &str, uuid: Uuid) -> SharedString {
     format!("{prefix}-{uuid}").into()
@@ -646,13 +646,18 @@ fn scroll_into_view(window: &mut Window, target: ElementId, scroller: &'static s
 fn scroll_clip(window: &Window, scroller: &'static str) -> Bounds<gpui_kit::Pixels> {
     let viewport = Bounds::new(point(px(0.0), px(0.0)), window.viewport_size());
     let clip = window.find(scroller).bounds().intersect(&viewport);
-    if scroller == "home-gallery-scroll"
-        && let Some(header) = window.try_find("home-list-header")
-    {
-        let top = clip.top().max(header.bounds().bottom());
+    if scroller == "home-gallery-scroll" {
+        let top = window
+            .try_find("home-list-header")
+            .map_or(clip.top(), |header| clip.top().max(header.bounds().bottom()));
+        let bottom = window
+            .try_find("inventory-batch-dock")
+            .map_or(clip.bottom(), |dock| {
+                clip.bottom().min(dock.bounds().top() - px(8.0))
+            });
         return Bounds::new(
             point(clip.left(), top),
-            size(clip.size.width, (clip.bottom() - top).max(px(0.0))),
+            size(clip.size.width, (bottom - top).max(px(0.0))),
         );
     }
     clip
@@ -720,12 +725,12 @@ pub fn set_theme(fixture: &InventoryFixture, theme: &str, language: AppLanguage)
         .settings
         .update(|settings| {
             settings.language = language;
-            settings.appearance_mode = if matches!(theme, "cloud" | "linen") {
+            settings.appearance_mode = if matches!(theme, "cloud" | "stone" | "linen") {
                 AppearanceMode::Light
             } else {
                 AppearanceMode::Dark
             };
-            if matches!(theme, "cloud" | "linen") {
+            if matches!(theme, "cloud" | "stone" | "linen") {
                 settings.light_theme_id = theme.into();
             } else {
                 settings.dark_theme_id = theme.into();

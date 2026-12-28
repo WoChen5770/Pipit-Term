@@ -9,7 +9,7 @@ use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use pipit_core::{
-    ResolvedLanguage, RgbColor, SessionDestination, SessionId, SessionMetadata, SessionState,
+    ResolvedLanguage, SessionDestination, SessionId, SessionMetadata, SessionState,
 };
 
 use crate::actions::shortcut_label;
@@ -312,7 +312,11 @@ impl AppShell {
             });
         };
         let (fallback_icon, system_label, _) = self.host_icon_meta(&host);
-        let raw_color = super::host_color::resolved_host_color(host.appearance.color, palette.accent);
+        let raw_color = super::host_color::resolved_host_icon_color(
+            host.appearance.color,
+            palette.accent,
+            palette.text_secondary,
+        );
         let color = super::home_page::contrast_safe_icon_color(
             raw_color.into(),
             &[
@@ -406,9 +410,12 @@ impl AppShell {
             let dot = self.session_tab_dot(&meta, p);
             let tab_color = meta
                 .tab_color
-                .or_else(|| meta.destination.as_ref().and_then(|target| self.profile_tab_color(target)))
                 .map(|color| Hsla::from(rgb(color.to_u32())))
-                .or_else(|| meta.destination.as_ref().map(|_| p.accent));
+                .or_else(|| {
+                    meta.destination
+                        .as_ref()
+                        .and_then(|target| self.profile_tab_color(target, p.accent))
+                });
             let host_icon = self.session_tab_host_icon(&meta, &p);
             let ip_label = session_tab_ip(&meta).map(str::to_owned);
             let title = self.session_tab_title(&meta);
@@ -919,12 +926,18 @@ impl AppShell {
         format_session_tab_title(&name, address)
     }
 
-    pub(super) fn profile_tab_color(&self, target: &SessionDestination) -> Option<RgbColor> {
-        self.vault
-            .get_host(target.host_profile_id?)
-            .ok()?
-            .appearance
-            .color
+    pub(super) fn profile_tab_color(
+        &self,
+        target: &SessionDestination,
+        accent: Hsla,
+    ) -> Option<Hsla> {
+        match target.host_profile_id {
+            Some(host_id) => {
+                let host = self.vault.get_host(host_id).ok()?;
+                super::host_color::resolved_host_tint(host.appearance.color, accent)
+            }
+            None => Some(accent),
+        }
     }
 
     pub(super) fn handle_tab_number(
@@ -1189,9 +1202,10 @@ mod tests {
     };
     use parking_lot::RwLock;
     use pipit_core::{
-        CoreResult, HostAppearance, HostOs, HostProfile, ProtocolConfig, RgbColor, SessionDestination, SessionId,
-        SessionMetadata, SessionRegistry, SessionState, SettingsStore, SshHostConfig, TerminalSize,
-        TerminalTransport, TransportOutput, VaultRecordMeta,
+        CoreResult, HostAppearance, HostColor, HostOs, HostProfile, ProtocolConfig, RgbColor,
+        SessionDestination, SessionId, SessionMetadata, SessionRegistry, SessionState,
+        SettingsStore, SshHostConfig, TerminalSize, TerminalTransport, TransportOutput,
+        VaultRecordMeta,
     };
     use pipit_vault::VaultService;
     use uuid::Uuid;
@@ -1883,7 +1897,7 @@ mod tests {
                 protocol: ProtocolConfig::Ssh(SshHostConfig::new(address, 22, "root")),
                 notes: None,
                 appearance: HostAppearance {
-                    color: Some(RgbColor::new(17, 34, 51)),
+                    color: HostColor::Custom(RgbColor::new(17, 34, 51)),
                     ..Default::default()
                 },
             })
@@ -2096,6 +2110,14 @@ mod tests {
             let icon = window.find(SharedString::from(format!("top-tab-host-icon-{sid}")));
             assert!(icon.visible());
             assert_eq!(icon.label(), Some("Debian"));
+            assert!(window.try_find(SharedString::from(format!("top-tab-wash-{sid}"))).is_none());
+            assert!(window.try_find(SharedString::from(format!("top-tab-ip-color-{sid}"))).is_none());
+            let mut themed_host = vault.get_host(host.meta.id).unwrap();
+            themed_host.appearance.color = HostColor::Theme;
+            vault.save_host(themed_host).unwrap();
+            shell.update(cx, |_, cx| cx.notify());
+            window.render_frame(cx);
+            assert!(window.find(SharedString::from(format!("top-tab-wash-{sid}"))).visible());
             assert!(window.try_find(SharedString::from(format!("top-tab-ip-color-{sid}"))).is_some());
             let icon_bounds = icon.bounds();
             let title = window

@@ -11,9 +11,9 @@ use gpui_kit::{
 };
 use parking_lot::RwLock;
 use pipit_core::{
-    AppLanguage, DesktopScalingMode, HostAppearance, HostOs, HostProfile, HostsViewMode,
-    ProtocolConfig, RdpConfig, RgbColor, SessionDestination, SessionRegistry, SessionState, SettingsStore,
-    SshHostConfig, TelnetConfig, VaultRecordMeta,
+    AppLanguage, DesktopScalingMode, HostAppearance, HostColor, HostOs, HostProfile, HostsViewMode,
+    ProtocolConfig, RdpConfig, RgbColor, SessionDestination, SessionRegistry, SessionState,
+    SettingsStore, SshHostConfig, TelnetConfig, VaultRecordMeta,
 };
 use pipit_ui::{AppShell, ThemeRegistry};
 use pipit_vault::VaultService;
@@ -34,8 +34,9 @@ fn host_color_uses_protocol_badge_without_address_line(cx: &mut TestAppContext) 
     for mode in MODES {
         let mut fixture = InventoryFixture::empty(true);
         for (name, color) in [
-            ("Colored host", Some(RgbColor::new(17, 34, 51))),
-            ("Default host", None),
+            ("Colored host", HostColor::Custom(RgbColor::new(17, 34, 51))),
+            ("Theme host", HostColor::Theme),
+            ("Default host", HostColor::None),
         ] {
             let host = fixture
                 .vault
@@ -57,11 +58,13 @@ fn host_color_uses_protocol_badge_without_address_line(cx: &mut TestAppContext) 
         let harness = InventoryHarness::open(cx, fixture, mode, 1600.0, 900.0);
         harness.update(cx, |fixture, _, window, _| {
             let colored = fixture.host(0);
-            let default = fixture.host(1);
+            let themed = fixture.host(1);
+            let default = fixture.host(2);
             let host = window.find(host_id(mode, colored)).bounds();
             assert!(window.try_find(id("host-address-color", colored)).is_none());
             assert!(window.find(id("host-protocol", colored)).visible());
             assert!(window.try_find(id("host-color-jewel", colored)).is_none());
+            assert!(window.try_find(id("host-color-jewel", themed)).is_none());
             assert!(window.try_find(id("host-color-jewel", default)).is_none());
             let (colored_tint, absent_tint) = if mode == HostsViewMode::CompactList {
                 ("host-row-wash", "host-card-bloom")
@@ -69,6 +72,7 @@ fn host_color_uses_protocol_badge_without_address_line(cx: &mut TestAppContext) 
                 ("host-card-bloom", "host-row-wash")
             };
             assert!(window.find(id(colored_tint, colored)).visible());
+            assert!(window.find(id(colored_tint, themed)).visible());
             if mode == HostsViewMode::CompactList {
                 let tint = window.find(id(colored_tint, colored)).bounds();
                 assert!(tint.origin.x > host.origin.x);
@@ -76,6 +80,7 @@ fn host_color_uses_protocol_badge_without_address_line(cx: &mut TestAppContext) 
                 assert!(tint.bottom() < host.bottom());
             }
             assert!(window.try_find(id(absent_tint, colored)).is_none());
+            assert!(window.try_find(id(absent_tint, themed)).is_none());
             assert!(window.try_find(id(colored_tint, default)).is_none());
             assert_eq!(host.size.height, px(if mode == HostsViewMode::CompactList {
                 LIST_HEIGHT
@@ -404,7 +409,7 @@ fn nested_groups_and_compact_host_rows(cx: &mut TestAppContext) {
             }),
             notes: None,
             appearance: HostAppearance {
-                color: None,
+                color: HostColor::None,
                 icon: Some(HostOs::Windows),
             },
         })
@@ -480,14 +485,14 @@ fn nested_groups_and_compact_host_rows(cx: &mut TestAppContext) {
         let network = window.find("home-sort-metric-5").bounds();
         let row = window.find(element("home-row")).bounds();
         assert!(address.right() <= rtt.left());
-        assert!(network.right() - rtt.left() <= px(378.0));
+        assert!(network.right() - rtt.left() <= px(356.0));
         let actions = window.find(element("host-actions")).bounds();
         let header = window.find("home-list-header").bounds();
         assert_eq!(actions.size.width, px(100.0));
         assert_eq!(row.right() - actions.right(), px(14.0));
         assert_eq!(
             header.right() - network.right(),
-            px(100.0 + 14.0 + 8.0 + 1.0)
+            px(100.0 + 14.0 + 8.0)
         );
         assert!((actions.left() - network.right() - px(8.0)).abs() <= px(1.0));
         let action = window.find(element("host-telemetry-action"));
@@ -1203,22 +1208,25 @@ fn selection_toolbar_moves_hosts_without_batch_editor(cx: &mut TestAppContext) {
         assert!(clear.visible());
         assert!(dock.top() > window.find("home-toolbar").bounds().bottom());
         assert!(move_button.bounds().left() < copy_button.bounds().left());
+        let color_button = window.find("inventory-host-color");
+        assert!(color_button.visible());
         let delete_button = window.find("inventory-delete-selected");
         assert!(delete_button.visible());
         assert_eq!(delete_button.label(), Some("Delete All (1)"));
-        assert!(copy_button.bounds().left() < delete_button.bounds().left());
+        assert!(copy_button.bounds().left() < color_button.bounds().left());
+        assert!(color_button.bounds().left() < delete_button.bounds().left());
         assert!(delete_button.bounds().left() < clear.bounds().left());
         assert!(dock.right() <= window.viewport_size().width - px(12.0));
         let search = window.find("home-search-field").bounds();
         let protocol = window.find("inventory-protocol-filter").bounds();
         let tag = window.find("inventory-tag-filter").bounds();
-        let sort = window.find("inventory-sort-filter").bounds();
+        assert!(window.try_find("inventory-sort-filter").is_none());
         let toggle_groups = window.find("home-toggle-groups").bounds();
         let toolbar_control_height = window.find("home-new-host").bounds().size.height;
         assert_eq!(search.size.height, toolbar_control_height);
         assert_eq!(clear.label(), Some("Clear Selection"));
         assert!(clear.bounds().size.width > clear.bounds().size.height);
-        for control in [protocol, tag, sort, toggle_groups] {
+        for control in [protocol, tag, toggle_groups] {
             assert!(
                 (control.center().y - search.center().y).abs() <= px(2.0),
                 "toolbar controls must stay on one aligned row: search={search:?}, control={control:?}"
@@ -1226,10 +1234,9 @@ fn selection_toolbar_moves_hosts_without_batch_editor(cx: &mut TestAppContext) {
         }
         assert!(search.right() < protocol.left());
         assert!(protocol.right() < tag.left());
-        assert!(tag.right() < sort.left());
         assert!(
-            sort.right() < toggle_groups.left(),
-            "search={search:?}, protocol={protocol:?}, tag={tag:?}, sort={sort:?}, toggle={toggle_groups:?}, toolbar={:?}",
+            tag.right() < toggle_groups.left(),
+            "search={search:?}, protocol={protocol:?}, tag={tag:?}, toggle={toggle_groups:?}, toolbar={:?}",
             window.find("home-toolbar").bounds()
         );
         assert_eq!(
@@ -1363,6 +1370,72 @@ fn inventory_batch_delete_all_confirms_and_deletes_exact_selection(cx: &mut Test
         let dock = window.find("inventory-batch-dock").bounds();
         assert!(dock.left() >= px(0.0));
         assert!(dock.right() <= window.viewport_size().width);
+    });
+    harness.close(cx);
+}
+
+#[gpui_kit::test]
+fn selection_toolbar_sets_and_resets_host_colors(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let harness = InventoryHarness::open(
+        cx,
+        InventoryFixture::mixed(),
+        HostsViewMode::CompactList,
+        1280.0,
+        800.0,
+    );
+    let first = harness.fixture.host(0);
+    let second = harness.fixture.host(1);
+    harness.update(cx, |_, _, window, cx| {
+        click_content(window, id("host-select", first), cx);
+        click_content(window, id("host-select", second), cx);
+        assert_batch(window, 2);
+    });
+    harness.click(cx, "inventory-host-color");
+    harness.update(cx, |_, _, window, _| {
+        assert!(window.find("inventory-host-color-panel").visible());
+        assert!(window.find("inventory-host-color-swatch-0").visible());
+        assert!(window.find("inventory-host-color-theme").visible());
+        assert!(window.find("inventory-host-color-none").visible());
+    });
+    harness.click(cx, "inventory-host-color-swatch-0");
+    harness.update(cx, |fixture, _, window, _| {
+        assert_batch(window, 2);
+        assert!(window.try_find("inventory-host-color-panel").is_none());
+        assert!(window.find("inventory-host-color-indicator").visible());
+        let expected = HostColor::Custom(pipit_core::RgbColor::new(214, 63, 75));
+        assert_eq!(fixture.vault.get_host(first).unwrap().appearance.color, expected);
+        assert_eq!(fixture.vault.get_host(second).unwrap().appearance.color, expected);
+    });
+    harness.click(cx, "inventory-host-color");
+    harness.click(cx, "inventory-host-color-theme");
+    harness.update(cx, |fixture, _, window, _| {
+        assert_batch(window, 2);
+        assert!(window.try_find("inventory-host-color-panel").is_none());
+        assert!(window.find("inventory-host-color-indicator").visible());
+        assert_eq!(
+            fixture.vault.get_host(first).unwrap().appearance.color,
+            HostColor::Theme
+        );
+        assert_eq!(
+            fixture.vault.get_host(second).unwrap().appearance.color,
+            HostColor::Theme
+        );
+    });
+    harness.click(cx, "inventory-host-color");
+    harness.click(cx, "inventory-host-color-none");
+    harness.update(cx, |fixture, _, window, _| {
+        assert_batch(window, 2);
+        assert!(window.try_find("inventory-host-color-panel").is_none());
+        assert!(window.try_find("inventory-host-color-indicator").is_none());
+        assert_eq!(
+            fixture.vault.get_host(first).unwrap().appearance.color,
+            HostColor::None
+        );
+        assert_eq!(
+            fixture.vault.get_host(second).unwrap().appearance.color,
+            HostColor::None
+        );
     });
     harness.close(cx);
 }
@@ -1814,6 +1887,116 @@ fn inventory_nav_groups_support_drag_reparenting_and_reject_descendant_cycles(
         );
     });
     harness.close(cx);
+}
+
+#[gpui_kit::test]
+fn inventory_nav_groups_support_drag_sorting_and_reject_descendant_reorders(
+    cx: &mut TestAppContext,
+) {
+    cx.update(gpui_kit::init);
+    let harness = InventoryHarness::new(cx, HostsViewMode::CompactList);
+    harness.update(cx, |fixture, _, window, cx| {
+        let sibling_order = |parent_id| {
+            let mut groups: Vec<_> = fixture
+                .vault
+                .list_groups()
+                .unwrap()
+                .into_iter()
+                .filter(|group| group.parent_id == parent_id)
+                .collect();
+            groups.sort_by(|a, b| {
+                a.sort_order
+                    .cmp(&b.sort_order)
+                    .then_with(|| a.name.cmp(&b.name))
+                    .then_with(|| a.meta.id.cmp(&b.meta.id))
+            });
+            groups
+                .into_iter()
+                .map(|group| group.meta.id)
+                .collect::<Vec<_>>()
+        };
+        let parent_of = |key: &str| {
+            fixture
+                .vault
+                .list_groups()
+                .unwrap()
+                .into_iter()
+                .find(|group| group.meta.id == fixture.group(key))
+                .unwrap()
+                .parent_id
+        };
+
+        drag_group_to_zone(
+            window,
+            id("home-nav-group-row", fixture.group("lab")),
+            id("home-nav-group-before", fixture.group("prod")),
+            cx,
+        );
+        assert_eq!(
+            sibling_order(None),
+            vec![
+                fixture.group("lab"),
+                fixture.group("prod"),
+                fixture.group("dev"),
+                fixture.group("edge"),
+                fixture.group("desk")
+            ]
+        );
+        assert!(
+            window
+                .find(id("home-src-group", fixture.group("lab")))
+                .bounds()
+                .top()
+                < window
+                    .find(id("home-src-group", fixture.group("prod")))
+                    .bounds()
+                    .top()
+        );
+
+        drag_group_to_zone(
+            window,
+            id("home-nav-group-row", fixture.group("edge")),
+            id("home-nav-group-after", fixture.group("build")),
+            cx,
+        );
+        assert_eq!(parent_of("edge"), Some(fixture.group("dev")));
+        assert_eq!(
+            sibling_order(Some(fixture.group("dev"))),
+            vec![fixture.group("build"), fixture.group("edge")]
+        );
+
+        drag_group_to_zone(
+            window,
+            id("home-nav-group-row", fixture.group("prod")),
+            id("home-nav-group-after", fixture.group("replicas")),
+            cx,
+        );
+        assert_eq!(parent_of("prod"), None);
+        assert_eq!(
+            sibling_order(Some(fixture.group("data"))),
+            vec![fixture.group("replicas")]
+        );
+    });
+    harness.close(cx);
+}
+
+fn drag_group_to_zone(
+    window: &mut Window,
+    source: impl Into<gpui_kit::ElementId>,
+    target_zone: impl Into<gpui_kit::ElementId>,
+    cx: &mut gpui_kit::App,
+) {
+    let source = window.find(source).bounds().center();
+    window.pointer_move(source, None, cx);
+    window.pointer_down(source, MouseButton::Left, cx);
+    let started = point(source.x + px(24.0), source.y);
+    window.pointer_move(started, Some(MouseButton::Left), cx);
+    window.render_frame(cx);
+    let target = window.find(target_zone).bounds().center();
+    window.pointer_move(target, Some(MouseButton::Left), cx);
+    window.render_frame(cx);
+    window.pointer_up(target, MouseButton::Left, cx);
+    window.render_frame(cx);
 }
 
 fn assert_drag_preview_follows_pointer(
@@ -2502,8 +2685,18 @@ fn inventory_t09_direct_set_sort_and_preference_survive_view_switches(cx: &mut T
         click_nav(window, fixture.group("prod"), cx);
     });
     harness.settle(cx);
+    let search_width_before_filter = harness.update(cx, |_, _, window, _| {
+        assert!(window.try_find("home-toolbar-clear-filters").is_none());
+        window.find("home-search-field").bounds().size.width
+    });
     harness.choose_filter(cx, "inventory-tag-filter", "Web");
     let visible = harness.update(cx, |fixture, _, window, cx| {
+        let reset = window.find("home-toolbar-clear-filters").bounds();
+        assert!(reset.size.width > reset.size.height);
+        assert_eq!(
+            window.find("home-search-field").bounds().size.width,
+            search_width_before_filter
+        );
         click_content(window, id("home-folder-select", fixture.group("web")), cx);
         click_content(window, id("home-folder", fixture.group("web")), cx);
         let visible = rendered_hosts(window, HostsViewMode::CompactList);
@@ -2567,7 +2760,7 @@ fn inventory_t10_list_tracks_and_card_grids_align_at_every_depth(cx: &mut TestAp
         for (header, width) in headers.iter().zip(METRIC_WIDTHS) {
             assert_eq!(header.size.width, px(width));
         }
-        assert!((headers[5].right() - headers[0].left() - px(378.0)).abs() <= px(1.0));
+        assert!((headers[5].right() - headers[0].left() - px(356.0)).abs() <= px(1.0));
         let root_tag = window
             .find(format!("host-tag-{}-0", fixture.host(0)))
             .bounds();
@@ -2604,7 +2797,7 @@ fn inventory_t10_list_tracks_and_card_grids_align_at_every_depth(cx: &mut TestAp
             assert_eq!(check.size.width, px(19.0));
             assert!((check.center().x - root_check.center().x).abs() <= px(1.0));
             assert!((band.left() - root_band.left()).abs() <= px(1.0));
-            assert_eq!(band.size.width, px(378.0));
+            assert_eq!(band.size.width, px(356.0));
             assert!((rtt.center().x - headers[0].center().x).abs() <= px(1.0));
             assert!((actions.left() - root_actions.left()).abs() <= px(1.0));
             assert!((actions.right() - root_actions.right()).abs() <= px(1.0));
@@ -2783,11 +2976,11 @@ fn inventory_t11_large_fleet_long_identity_ipv6_and_minimum_viewport(cx: &mut Te
                 .bounds();
             if width == 720.0 {
                 assert!(
-                    band.size.width < px(378.0),
+                    band.size.width < px(356.0),
                     "minimum viewport must exercise metric overflow"
                 );
             }
-            if band.size.width < px(378.0) {
+            if band.size.width < px(356.0) {
                 assert!(
                     band.size.width > px(0.0),
                     "overflow controls must have a nonempty metrics viewport: {band:?}"
@@ -2963,6 +3156,11 @@ fn inventory_t13_same_name_address_profiles_keep_copy_selection_and_menu_identit
                 fixture.registry.is_empty(),
                 "copy/selection/menu must not dial"
             );
+            let sftp_bounds = window.find(id("host-sftp", fixture.host(9))).bounds();
+            let connect_bounds = window.find(id("host-connect", fixture.host(9))).bounds();
+            let more_bounds = window.find(id("host-more", fixture.host(9))).bounds();
+            assert!(sftp_bounds.right() <= connect_bounds.left());
+            assert!(connect_bounds.right() <= more_bounds.left());
             click_content(window, id("host-sftp", fixture.host(9)), cx);
         });
         harness.settle(cx);
@@ -3364,7 +3562,7 @@ fn inventory_t16_four_themes_languages_keyboard_and_recent_keep_session_ownershi
         let fixture = InventoryFixture::mixed();
         let (session, transport) = fixture.register_fixture_session(3);
         let harness = InventoryHarness::open(cx, fixture, mode, 720.0, 480.0);
-        for theme in ["cloud", "linen", "graphite", "abyss"] {
+        for theme in ["cloud", "stone", "graphite", "abyss"] {
             for language in [AppLanguage::En, AppLanguage::ZhCn] {
                 set_theme(&harness.fixture, theme, language);
                 harness.settle(cx);

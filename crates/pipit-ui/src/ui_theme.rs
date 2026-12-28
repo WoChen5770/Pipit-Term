@@ -123,26 +123,26 @@ impl UiSemanticPalette {
             hover,
         ) = match id {
             "cloud" => (
-                false, 0xF5F6F8, 0xE9ECF1, 0xFFFFFF, 0xFFFFFF, 0x171B22, 0x3D4552, 0x525A68,
-                0x5C6472, 0x2563EB, 0xE1EBFF, 0xD6DAE2, 0xC6CCD6, 0x7F8897, 0xE8EBF0,
+                false, 0xF4F6F9, 0xEAEEF3, 0xFFFFFF, 0xF9FAFC, 0x121821, 0x374252, 0x515E70,
+                0x5B687B, 0x1C66BE, 0xE1EEFC, 0xE4E8EE, 0xD3DAE3, 0x7D8898, 0xE6EAF0,
             ),
-            "linen" => (
-                false, 0xF5F3EE, 0xE8E5DC, 0xFFFFFF, 0xFBF9F4, 0x262B25, 0x40453B, 0x54584E,
-                0x5E6258, 0x287565, 0xDCECE5, 0xD9D5C9, 0xC9C4B6, 0x727A6C, 0xE7E5DD,
+            "stone" => (
+                false, 0xF4F3F1, 0xECEAE6, 0xFFFFFF, 0xFAFAF9, 0x181716, 0x3E3C39, 0x57544F,
+                0x5E5B55, 0x423F3B, 0xE2DFD9, 0xE6E4E0, 0xD6D3CD, 0x7E7B74, 0xE8E5E0,
             ),
             "graphite" => (
                 true, 0x181A1E, 0x1D2025, 0x262A31, 0x121417, 0xF0F2F5, 0xB8BFC9, 0xA2ABB8,
-                0x9EA7B4, 0x79A7FF, 0x263B59, 0x3A3F48, 0x444A54, 0x6F7B8E, 0x2D323A,
+                0x9EA7B4, 0x79A7FF, 0x263B59, 0x2E323B, 0x363B45, 0x6F7B8E, 0x2D323A,
             ),
             "abyss" => (
                 true, 0x111C26, 0x152330, 0x1D2F3E, 0x0D1720, 0xE8F1F6, 0xB4C8D7, 0xA0B8CA,
-                0x96AEC0, 0x5DD6C0, 0x1D4145, 0x30505F, 0x3D5F72, 0x62829A, 0x233B4A,
+                0x96AEC0, 0x5DD6C0, 0x1D4145, 0x243A4B, 0x2D485B, 0x62829A, 0x233B4A,
             ),
             _ => return None,
         };
         let recessed = match id {
-            "cloud" => 0xF1F3F7,
-            "linen" => 0xF1EFE7,
+            "cloud" => 0xEEF1F5,
+            "stone" => 0xEFECE8,
             "graphite" => 0x1F2329,
             "abyss" => 0x162634,
             _ => unreachable!(),
@@ -176,11 +176,33 @@ impl UiSemanticPalette {
         p.border_subtle = color(subtle);
         p.border_strong = color(strong);
         p.accent_secondary = color(accent);
-        let [success, success_bg, warning, warning_bg, info, info_bg] = match id {
-            "cloud" => [0x16734B, 0xE5F3EA, 0x985A10, 0xFCF0D7, 0x1E40AF, 0xE1EBFF],
-            "linen" => [0x39713C, 0xE8EEE2, 0x94531F, 0xF3E8D9, 0x365FA0, 0xE1EAF4],
-            "graphite" => [0x81CE9C, 0x20372A, 0xE9BA76, 0x3D3323, 0x79A7FF, 0x263B59],
-            "abyss" => [0x94D89B, 0x1B372D, 0xEBC586, 0x3A3224, 0x5DD6C0, 0x1D4145],
+        let [
+            success,
+            success_bg,
+            warning,
+            warning_bg,
+            danger,
+            danger_bg,
+            danger_dot,
+            info,
+            info_bg,
+        ] = match id {
+            "cloud" => [
+                0x15734E, 0xE3F5ED, 0x98570A, 0xFEF1D6, 0xC2273E, 0xFDE8EB, 0xD8354C, 0x1B60B3,
+                0xE2EEFC,
+            ],
+            "stone" => [
+                0x1A704B, 0xE5F3EC, 0x97590B, 0xFCF0D7, 0xBE293E, 0xFCE8EB, 0xD4384E, 0x265C9E,
+                0xE4EEF9,
+            ],
+            "graphite" => [
+                0x81CE9C, 0x20372A, 0xE9BA76, 0x3D3323, 0xF87171, 0x3B181B, 0xF87171, 0x79A7FF,
+                0x263B59,
+            ],
+            "abyss" => [
+                0x94D89B, 0x1B372D, 0xEBC586, 0x3A3224, 0xF87171, 0x3B181B, 0xF87171, 0x5DD6C0,
+                0x1D4145,
+            ],
             _ => unreachable!(),
         }
         .map(color);
@@ -190,6 +212,9 @@ impl UiSemanticPalette {
         p.warning_fg = warning;
         p.warning_bg = warning_bg;
         p.warning_dot = warning;
+        p.danger_fg = danger;
+        p.danger_bg = danger_bg;
+        p.danger_dot = danger_dot;
         p.info_fg = info;
         p.info_bg = info_bg;
         p.info_dot = info;
@@ -881,25 +906,25 @@ mod tests {
             (
                 "cloud",
                 [
-                    0xF5F6F8, 0xE9ECF1, 0xFFFFFF, 0xFFFFFF, 0x171B22, 0x2563EB, 0xE1EBFF, 0xD6DAE2,
+                    0xF4F6F9, 0xEAEEF3, 0xFFFFFF, 0xF9FAFC, 0x121821, 0x1C66BE, 0xE1EEFC, 0xE4E8EE,
                 ],
             ),
             (
-                "linen",
+                "stone",
                 [
-                    0xF5F3EE, 0xE8E5DC, 0xFFFFFF, 0xFBF9F4, 0x262B25, 0x287565, 0xDCECE5, 0xD9D5C9,
+                    0xF4F3F1, 0xECEAE6, 0xFFFFFF, 0xFAFAF9, 0x181716, 0x423F3B, 0xE2DFD9, 0xE6E4E0,
                 ],
             ),
             (
                 "graphite",
                 [
-                    0x181A1E, 0x1D2025, 0x262A31, 0x121417, 0xF0F2F5, 0x79A7FF, 0x263B59, 0x3A3F48,
+                    0x181A1E, 0x1D2025, 0x262A31, 0x121417, 0xF0F2F5, 0x79A7FF, 0x263B59, 0x2E323B,
                 ],
             ),
             (
                 "abyss",
                 [
-                    0x111C26, 0x152330, 0x1D2F3E, 0x0D1720, 0xE8F1F6, 0x5DD6C0, 0x1D4145, 0x30505F,
+                    0x111C26, 0x152330, 0x1D2F3E, 0x0D1720, 0xE8F1F6, 0x5DD6C0, 0x1D4145, 0x243A4B,
                 ],
             ),
         ] {

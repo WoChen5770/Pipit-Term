@@ -425,8 +425,6 @@ pub(super) fn section_header(
                 .px(px(7.))
                 .py(px(2.))
                 .rounded(p.style.radius_badge())
-                .border_1()
-                .border_color(p.line)
                 .bg(p.raised)
                 .font_family(mono())
                 .text_size(p.style.font_item())
@@ -854,8 +852,9 @@ pub(super) fn code_card(header: AnyElement, lines: AnyElement, p: LibraryPalette
         .w_full()
         .min_w_0()
         .rounded(p.style.radius_card())
-        .border_1()
-        .border_color(p.line2)
+        .when(p.code == p.bg, |card| {
+            card.border_1().border_color(p.line)
+        })
         .bg(p.code)
         .overflow_hidden()
         .child(header)
@@ -1047,8 +1046,9 @@ pub(super) fn line_send_row(
         .py(p.style.inset_row_py())
         .mt(px(16.))
         .rounded(p.style.radius_control())
-        .border_1()
-        .border_color(p.line2)
+        .when(p.panel == p.bg, |row| {
+            row.border_1().border_color(p.line)
+        })
         .bg(p.panel)
         .child(
             v_flex()

@@ -1,6 +1,6 @@
 //! Production windows with disposable fixtures for the four-theme visual review.
 //! Theme shortcuts: Cmd+Option+1..4. Size: Cmd+Option+6. Language: Cmd+Option+7.
-//! Startup options: --narrow, --en, --preferences, --theme=cloud|linen|graphite|abyss.
+//! Startup options: --narrow, --en, --preferences, --theme=cloud|stone|graphite|abyss.
 //! Bundles can pass these options through PIPIT_THEMES_ACCEPTANCE_OPTIONS.
 use std::sync::Arc;
 
@@ -23,7 +23,7 @@ actions!(
     themes_acceptance,
     [
         Cloud,
-        Linen,
+        Stone,
         Graphite,
         Abyss,
         WindowSize,
@@ -73,13 +73,13 @@ fn main() {
         .iter()
         .find_map(|arg| match arg.as_str() {
             "--theme=cloud" => Some("cloud"),
-            "--theme=linen" => Some("linen"),
+            "--theme=stone" | "--theme=linen" => Some("stone"),
             "--theme=graphite" => Some("graphite"),
             "--theme=abyss" => Some("abyss"),
             _ => None,
         })
         .unwrap_or("graphite");
-    let light = matches!(startup_theme, "cloud" | "linen");
+    let light = matches!(startup_theme, "cloud" | "stone");
     let (width, height) = if narrow { (720., 480.) } else { (1280., 800.) };
     let previous_panic_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
@@ -248,7 +248,7 @@ fn main() {
                 KeyBinding::new("cmd-f", ToggleSearch, None),
                 KeyBinding::new("ctrl-shift-f", ToggleSearch, None),
                 KeyBinding::new("cmd-alt-1", Cloud, None),
-                KeyBinding::new("cmd-alt-2", Linen, None),
+                KeyBinding::new("cmd-alt-2", Stone, None),
                 KeyBinding::new("cmd-alt-3", Graphite, None),
                 KeyBinding::new("cmd-alt-4", Abyss, None),
                 KeyBinding::new("cmd-alt-6", WindowSize, None),
@@ -277,7 +277,7 @@ fn main() {
                 }};
             }
             theme_action!(Cloud, "cloud", false);
-            theme_action!(Linen, "linen", false);
+            theme_action!(Stone, "stone", false);
             theme_action!(Graphite, "graphite", true);
             theme_action!(Abyss, "abyss", true);
             let language_settings = settings.clone();
@@ -312,7 +312,7 @@ fn main() {
                 disabled: false,
                 items: vec![
                     MenuItem::action("云白 Cloud", Cloud),
-                    MenuItem::action("亚麻 Linen", Linen),
+                    MenuItem::action("素石 Stone", Stone),
                     MenuItem::action("石墨 Graphite", Graphite),
                     MenuItem::action("深海 Abyss", Abyss),
                     MenuItem::action("窗口尺寸", WindowSize),

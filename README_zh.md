@@ -46,7 +46,7 @@
 | :--- | :--- | :--- | :--- | :--- |
 | **渲染引擎与体量** | 原生或混合架构（部分限于单平台） | Chromium + Node.js 运行时 | 原生 GPU 渲染 | **纯 Rust + GPUI + `alacritty_terminal`** |
 | **协议与运维覆盖** | SSH + SFTP（桌面/监控因产品而异） | SSH + SFTP + 插件生态 | 仅本地终端（依赖手工配置） | **SSH、SFTP/SCP、RDP、VNC、Mosh、串口、Telnet、ADB + 遥测与容器** |
-| **堡垒机与迁移成本** | 传统堡垒机默认对接目标 | 通常无法承接堡垒机客户端唤起 | 不适用 | **6 款堡垒机外部工具适配器 + 在线插件中心 + 18 款客户端一键导入** |
+| **堡垒机与迁移成本** | 传统堡垒机默认对接目标 | 通常无法承接堡垒机客户端唤起 | 不适用 | **6 款堡垒机外部工具适配器 + 在线插件中心 + 20 款客户端一键导入** |
 | **安全与数据主权** | 闭源；依赖厂商云或纯本地文件 | 取决于本地配置或第三方插件 | 明文 dotfiles | **Argon2id + AES-256-GCM 保险库 + 可私有化多目标 E2EE 同步** |
 | **AI 与 Agent 控制面** | 基础能力或绑定厂商云端 | 依赖社区插件 | 无 / 外部封装 | **多服务商内置 AI + 26 工具 MCP（脱敏、四级风控、审批与审计）** |
 | **开源协议与平台** | 商业闭源 / 订阅或买断 | 开源、跨平台 | 开源、跨平台 | **MIT 开源 · macOS (Apple Silicon) & Windows（安装版 + 便携版）** |
@@ -60,7 +60,7 @@
 - **全协议命令行与网络路由**：本地 PTY、纯 Rust **SSH**（`russh`，支持多级跳板机 `ProxyJump`、TOTP/2FA、X11 转发、本地/远端/动态端口隧道、兼容老旧网络设备的旧版 SSH 算法、Eternal Terminal / 漫游与 `tmux`）、**Mosh**（自适应本地回显预测与密码输入自动回滚）、**Telnet** 与 **串口（Serial）**（含调制解调器支持）。
 - **原生远程桌面与设备连接**：内置 GPU 渲染的 **RDP**（基于 `IronRDP`，支持 NLA）与 **VNC** 客户端，支持透明穿透 SSH 跳板机隧道；内置 **Android ADB** 支持（USB / 无线调试、Android 11+ 配对、设备文件浏览与投屏镜像）。
 - **堡垒机外部工具适配器与在线插件中心**：提供 6 款独立分发的轻量适配器（**Xshell**、**PuTTY**、**SecureCRT**、**WinSCP**、**FileZilla**、**Xftp**），在不绕过企业认证与审计流程的前提下将堡垒机唤起无缝交接到 Pipit Term 工作台。内置在线插件中心支持自定义 HTTPS 加速源、并发流式下载、SHA-256 校验、解锁后人工确认与一次性内存凭据边界。→ [堡垒机适配器与插件指南](docs/zh/bastion-adapters.md)
-- **18 款主流客户端一键迁移（含主密码解密）**：主机页内置统一导入向导，支持只读预览、多级分组目录保留、重复主机冲突策略、密码保存显式确认与纯 Rust 主密码/导出密码解密（**WindTerm**、**MobaXterm**、**Tabby**、**UniTerm**、**mRemoteNG**），全面覆盖 **OpenSSH (`~/.ssh/config`)**、**Xshell**（`.xsh`/`.xts`/`Sessions`）、**MobaXterm**、**WindTerm**、**FinalShell**、**SecureCRT**（`.xml`/`Sessions`）、**PuTTY**、**Electerm**、**Termius**、**Tabby**、**WinSCP**、**Remote Desktop Manager (RDM)**、**FileZilla**、**mRemoteNG**、**Xterminal**、**Netcatty**、**XPipe**、**UniTerm** 及 Pipit 便携配置 JSON。
+- **20 款主流客户端一键迁移（含主密码解密）**：主机页内置统一导入向导，支持只读预览、多级分组目录保留、重复主机冲突策略、密码保存显式确认与纯 Rust 主密码/导出密码解密（**WindTerm**、**MobaXterm**、**Tabby**、**UniTerm**、**mRemoteNG**、**MoTTY**），全面覆盖 **OpenSSH (`~/.ssh/config`)**、**Xshell**（`.xsh`/`.xts`/`Sessions`）、**MobaXterm**、**WindTerm**、**FinalShell**、**SecureCRT**（`.xml`/`Sessions`）、**PuTTY**、**Electerm**、**Termius**、**Tabby**、**WinSCP**、**Remote Desktop Manager (RDM)**、**FileZilla**、**mRemoteNG**、**Xterminal**、**Netcatty**、**XPipe**、**UniTerm**、**MoTTY**（主机目录 JSON）、**NyaTerm**（`.nya` 备份 / sessions JSON）及 Pipit 便携配置 JSON。MoTTY 加密目录可恢复主机及共享凭据的登录密码，并在预览页选择保存。NyaTerm 备份可使用备份密码解锁，NyaTerm 已保存凭据不迁移。
 
 ### 2. 无侵入文件传输与实时主机运维
 
@@ -84,7 +84,7 @@
 ### 5. GPU 加速终端与桌面细节
 
 - **高吞吐终端体验**：GPUI 原生渲染管线 + `alacritty_terminal` 解析引擎，支持 Sixel 图像协议、自由分屏与工作区、多窗格**广播输入**、OSC 133 命令块、行级时间戳、自定义关键词高亮规则以及会话录像与回放。
-- **排版、主题与效率资产**：内置 6 款编程字体（*JetBrains Mono*、*Fira Code*、*Hack*、*IBM Plex Mono*、*Source Code Pro*、*Inconsolata*）与 Nerd Font 回退、CJK 中文宽字符对齐优化；4 套内置主题（**Cloud 云白**、**Linen 亚麻**、**Graphite 石墨**、**Abyss 深海**）并支持导入 `.itermcolors` / `.json`；原生中英双语、参数化快捷片段（`{{变量:默认值}}` + `触发词 + Tab`）、主机关联 Markdown 运维笔记、`pipit://` / `ssh://` / `telnet://` 协议深链接及 Windows 系统托盘后台驻留。
+- **排版、主题与效率资产**：内置 6 款编程字体（*JetBrains Mono*、*Fira Code*、*Hack*、*IBM Plex Mono*、*Source Code Pro*、*Inconsolata*）与 Nerd Font 回退、CJK 中文宽字符对齐优化；4 套内置主题（**Cloud 云白**、**Stone 素石**、**Graphite 石墨**、**Abyss 深海**）并支持导入 `.itermcolors` / `.json`；原生中英双语、参数化快捷片段（`{{变量:默认值}}` + `触发词 + Tab`）、主机关联 Markdown 运维笔记、`pipit://` / `ssh://` / `telnet://` 协议深链接及 Windows 系统托盘后台驻留。
 
 ---
 
@@ -348,7 +348,7 @@ flowchart TB
 | [MCP 服务与 AI 助手指南](docs/zh/mcp-and-ai.md) | 26 个 MCP 工具完整说明、各客户端接入配置、无头模式 `pipit-mcp serve`、多服务商 AI 与四级风控审计 |
 | [文件传输与无侵入远程运维](docs/zh/file-transfer-and-ops.md) | SFTP → SCP 零侵入回退边界、流式 `tar` 目录加速、ZMODEM/TRZSZ、GPU/NPU 遥测与容器运维 |
 | [Android ADB 与远程桌面](docs/zh/adb-and-desktop.md) | USB / 无线 ADB、Android 11+ 配对、快速连接语法、同步与降级提醒、RDP/VNC SSH 跳板隧道 |
-| [快捷键、桌面集成与客户端迁移](docs/zh/shortcuts-and-desktop.md) | 完整快捷键表、深链接（`pipit://` / `ssh://` / `telnet://`）、Windows 托盘、18 款客户端导入（含主密码解密）与多目标云同步 |
+| [快捷键、桌面集成与客户端迁移](docs/zh/shortcuts-and-desktop.md) | 完整快捷键表、深链接（`pipit://` / `ssh://` / `telnet://`）、Windows 托盘、20 款客户端导入（含主密码解密）与多目标云同步 |
 | [自动更新机制（English）](docs/auto-updates.md) | Ed25519 签名校验、更新前 SQLite 保险库备份与回滚、安装版/便携版升级机制与密钥轮换 |
 
 ---

@@ -63,7 +63,7 @@ impl AppShell {
         } else {
             0.0
         };
-        let active_icon_fg = palette.accent_ink(palette.sidebar.blend(palette.active_pill));
+        let active_icon_fg = palette.accent_ink(palette.title_bar.blend(palette.active_pill));
         let lang = self.lang();
         let vault_status = self.displayed_vault_status();
         let vault_label = if self.vault_lock_screen && self.vault.status() == VaultStatus::Unlocked
@@ -219,7 +219,7 @@ impl AppShell {
             .overflow_hidden()
             .py(px(8.0))
             .gap(px(4.0))
-            .bg(palette.sidebar)
+            .bg(palette.title_bar)
             .border_r_1()
             .border_color(palette.border_hairline)
             .child(nav_item(

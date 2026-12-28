@@ -1838,9 +1838,6 @@ impl AppShell {
             .gap(px(if workspace { 6.0 } else { SPACE_2 }))
             .items_center()
             .bg(palette.bg_2)
-            .when(workspace, |row| {
-                row.border_b_1().border_color(palette.border_hairline)
-            })
             .when(!workspace, |row| {
                 row.rounded(palette.radius_badge())
                     .border_1()

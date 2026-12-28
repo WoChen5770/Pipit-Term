@@ -54,7 +54,7 @@ Under **Preferences → General**, enable **Minimize to System Tray on Close** (
 
 ## Migrating From Existing Clients
 
-Click **Import** in the unlocked Hosts Home header (or **Import Hosts** in the empty-vault onboarding screen) to open the unified migration wizard covering **18 third-party clients plus credential-free Pipit Portable JSON import/export**, with read-only dry-run preview, multi-level folder preservation, optional wrapper import folder, duplicate policies (**Skip**, **Rename**, **Overwrite**), and explicit opt-in before saving recovered passwords into the encrypted Vault:
+Click **Import** in the unlocked Hosts Home header (or **Import Hosts** in the empty-vault onboarding screen) to open the unified migration wizard covering **20 third-party clients plus credential-free Pipit Portable JSON import/export**, with read-only dry-run preview, multi-level folder preservation, optional wrapper import folder, duplicate policies (**Skip**, **Rename**, **Overwrite**), and explicit opt-in before saving recovered passwords into the encrypted Vault:
 
 - **Master / Export Password Decryption (Pure Rust, Local)**:
   1. **WindTerm** (`user.sessions` + sibling `user.config` / `onekeys.config`, decrypting `session.autoLogin` and OneKey accounts)
@@ -62,21 +62,27 @@ Click **Import** in the unlocked Hosts Home header (or **Import Hosts** in the e
   3. **Tabby** (`config.yaml` with Vault passphrase decryption and private-key paths)
   4. **UniTerm** (`.utm` JSON with export-password decryption)
   5. **mRemoteNG** (`confCons.xml` with default or custom master-password decryption, including full-file encryption)
+  6. **MoTTY** (`motty-hosts.json` host catalog v1–v5; unlock encrypted catalogs with the export password to recover SSH/SFTP, RDP and VNC login passwords, including shared credentials, with optional saving in the preview)
 - **Optional Readable / Plaintext Password Candidates**:
-  6. **Electerm** (`.json` bookmarks with nested groups)
-  7. **Netcatty** (Vault CSV)
-  8. **FileZilla** (`sitemanager.xml` / `recentservers.xml`, SFTP → SSH)
-  9. **Remote Desktop Manager (RDM)** (JSON / XML)
-  10. **Termius** (CSV / JSON)
+  7. **Electerm** (`.json` bookmarks with nested groups)
+  8. **Netcatty** (Vault CSV)
+  9. **FileZilla** (`sitemanager.xml` / `recentservers.xml`, SFTP → SSH)
+  10. **Remote Desktop Manager (RDM)** (JSON / XML)
+  11. **Termius** (CSV / JSON)
 - **Connections, Groups & Usernames (Proprietary Encrypted Passwords Not Cracked)**:
-  11. **OpenSSH** (`~/.ssh/config` with bounded `Include`, `ProxyJump`, and `IdentityFile`)
-  12. **Xshell** (`.xsh`, `.xts` archive with GBK filename support, and `Sessions` directory tree)
-  13. **FinalShell** (`conn` / data directory)
-  14. **SecureCRT** (`.xml` export and `Config/Sessions` `.ini` tree + `Credentials` username lookup)
-  15. **PuTTY** (Unix session files/folder and Windows `.reg` export)
-  16. **WinSCP** (`.ini` / `.reg`)
-  17. **Xterminal** (read-only SQLite `local-store.db`)
-  18. **XPipe** (`storage` / Vault / Git sync folder)
+  12. **OpenSSH** (`~/.ssh/config` with bounded `Include`, `ProxyJump`, and `IdentityFile`)
+  13. **Xshell** (`.xsh`, `.xts` archive with GBK filename support, and `Sessions` directory tree)
+  14. **FinalShell** (`conn` / data directory)
+  15. **SecureCRT** (`.xml` export and `Config/Sessions` `.ini` tree + `Credentials` username lookup)
+  16. **PuTTY** (Unix session files/folder and Windows `.reg` export)
+  17. **WinSCP** (`.ini` / `.reg`)
+  18. **Xterminal** (read-only SQLite `local-store.db`)
+  19. **XPipe** (`storage` / Vault / Git sync folder)
+  20. **NyaTerm** (native `.nya` backups with schema 2–4, current and legacy backup-password envelopes, or sessions JSON; preserves nested folders and notes)
+
+MoTTY and NyaTerm support SSH/SFTP, Telnet, RDP, VNC and serial connections; SFTP becomes an SSH host. Encrypted MoTTY catalogs support login-password import, expanding shared credentials into the corresponding hosts; plaintext catalogs do not import passwords. Configure NyaTerm credentials and both clients' private keys, proxy routes and login commands after import. MoTTY Telnet passwords, login-command passwords and VNC system-account credentials are not migrated. Select a MoTTY host catalog export; full application backups are not supported. To add passwords to previously imported hosts, choose Overwrite and enable password saving.
+
+The import wizard does not add host tags. In the preview, duplicate handling, import grouping and password saving are shown below the host list.
 
 Imports enforce strict ceilings (16 MiB per file, 64 MiB per archive/directory walk, 10,000 hosts max) and UTF-8 / UTF-16 BOM / GB18030 decoding before writing anything to your encrypted Vault.
 

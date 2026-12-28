@@ -39,6 +39,8 @@ pub enum ImportSourceKind {
     Netcatty,
     XPipe,
     UniTerm,
+    Motty,
+    NyaTerm,
     PipitPortable,
 }
 
@@ -77,7 +79,7 @@ pub struct ImportSourceSpec {
 }
 
 impl ImportSourceKind {
-    pub const ALL: [Self; 19] = [
+    pub const ALL: [Self; 21] = [
         Self::OpenSsh,
         Self::Xshell,
         Self::MobaXterm,
@@ -96,6 +98,8 @@ impl ImportSourceKind {
         Self::Netcatty,
         Self::XPipe,
         Self::UniTerm,
+        Self::Motty,
+        Self::NyaTerm,
         Self::PipitPortable,
     ];
 
@@ -351,6 +355,34 @@ impl ImportSourceKind {
                 supports_secondary_passwords_file: false,
                 supports_encoding_override: false,
                 supports_password_import: true,
+                tier: 2,
+            },
+            Self::Motty => ImportSourceSpec {
+                kind: self,
+                id: "motty",
+                name_en: "MoTTY",
+                name_zh: "MoTTY",
+                format_hint_en: "Host catalog JSON (+ export password; saved login passwords)",
+                format_hint_zh: "主机目录 JSON（加密导出可导入登录密码）",
+                input_mode: ImportInputMode::File,
+                supports_master_password: true,
+                supports_secondary_passwords_file: false,
+                supports_encoding_override: false,
+                supports_password_import: true,
+                tier: 2,
+            },
+            Self::NyaTerm => ImportSourceSpec {
+                kind: self,
+                id: "nyaterm",
+                name_en: "NyaTerm",
+                name_zh: "NyaTerm",
+                format_hint_en: ".nya backup (+ backup password) / sessions JSON",
+                format_hint_zh: ".nya 备份（需备份密码）/ sessions JSON",
+                input_mode: ImportInputMode::File,
+                supports_master_password: true,
+                supports_secondary_passwords_file: false,
+                supports_encoding_override: false,
+                supports_password_import: false,
                 tier: 2,
             },
             Self::PipitPortable => ImportSourceSpec {

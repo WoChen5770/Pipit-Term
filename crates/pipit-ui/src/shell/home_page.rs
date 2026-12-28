@@ -70,19 +70,6 @@ pub(super) struct HostDrag {
 }
 
 impl HostSort {
-    pub(super) fn column(self) -> Option<HostSortColumn> {
-        self.column
-    }
-
-    pub(super) fn descending(self) -> bool {
-        self.descending
-    }
-
-    pub(super) fn set(&mut self, column: Option<HostSortColumn>, descending: bool) {
-        self.column = column;
-        self.descending = column.is_some() && descending;
-    }
-
     fn toggle(&mut self, column: HostSortColumn) {
         if self.column == Some(column) {
             if self.descending {
@@ -342,9 +329,7 @@ impl AppShell {
                 .flex_shrink_0()
                 .items_center()
                 .gap(px(SPACE_2))
-                .pl(px(SPACE_3))
-                .border_l_1()
-                .border_color(palette.border_hairline)
+                .pl(px(SPACE_1))
                 .when(pulse_live_count > 0, |strip| {
                     strip.child(
                         Button::new("home-pulse-live")
@@ -359,7 +344,7 @@ impl AppShell {
                             .border_color(if live_only {
                                 palette.success_dot
                             } else {
-                                palette.success_dot.opacity(0.28)
+                                transparent_black()
                             })
                             .text_color(palette.success_fg)
                             .font_weight(FontWeight::MEDIUM)
@@ -462,9 +447,7 @@ impl AppShell {
                                         .px(px(SPACE_2))
                                         .py(px(1.5))
                                         .rounded(palette.radius_badge())
-                                        .bg(palette.card)
-                                        .border_1()
-                                        .border_color(palette.border_hairline)
+                                        .bg(palette.bg_4)
                                         .font_family(ui_mono_font())
                                         .text_color(palette.text_secondary)
                                         .text_size(palette.font_caption())
@@ -484,19 +467,18 @@ impl AppShell {
                                 .child(
                                     Button::new("home-import-hosts")
                                         .preserve_layout()
-                                        .outline()
+                                        .ghost()
                                         .small()
                                         .h(palette.style.omnibox_h())
                                         .px(px(12.0))
                                         .bg(palette.card)
-                                        .border_color(palette.border_subtle)
                                         .rounded(palette.radius_control())
                                         .icon(Icon::new(LucideIcon::Download).size(px(14.0)))
                                         .label(tr(lang, "Import", "导入"))
                                         .tooltip(tr(
                                             lang,
                                             "Import hosts from Xshell, WindTerm, MobaXterm, OpenSSH, FinalShell and more",
-                                            "从 Xshell、WindTerm、MobaXterm、OpenSSH、FinalShell 等 18 款客户端导入主机",
+                                            "从 Xshell、WindTerm、MobaXterm、OpenSSH、FinalShell 等 20 款客户端导入主机",
                                         ))
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.open_host_import_modal(window, cx)
@@ -534,7 +516,7 @@ impl AppShell {
             .id("home-search-field")
             .min_w(px(if narrow { 0.0 } else { 200.0 }))
             .when(narrow, |el| el.w_full().flex_shrink_0())
-            .when(!narrow, |el| el.flex_1().max_w(px(420.0)))
+            .when(!narrow, |el| el.flex_basis(px(300.0)).flex_shrink(1.0).max_w(px(420.0)))
             .h(omnibox_h)
             .px(px(SPACE_3))
             .gap(px(SPACE_2))
@@ -618,14 +600,13 @@ impl AppShell {
             (!group_ids.is_empty() && filter != HomeGroupFilter::Recent).then(|| {
                 Button::new("home-toggle-groups")
                     .preserve_layout()
-                    .outline()
+                    .ghost()
                     .small()
                     .tab_stop(true)
                     .h(omnibox_h)
                     .w(omnibox_h)
                     .p_0()
                     .bg(palette.card)
-                    .border_color(palette.border_subtle)
                     .rounded(palette.radius_control())
                     .icon(
                         Icon::new(if expand {
@@ -679,7 +660,7 @@ impl AppShell {
                         .preserve_layout()
                         .ghost()
                         .small()
-                        .h(omnibox_h - px(8.0))
+                        .h(omnibox_h - px(6.0))
                         .when(narrow, |btn| btn.w(px(30.0)).p_0())
                         .when(!narrow, |btn| btn.px(px(10.0)))
                         .rounded(palette.radius_control_inner())
@@ -689,8 +670,6 @@ impl AppShell {
                         .when(active, |button| {
                             button
                                 .bg(palette.card)
-                                .border_1()
-                                .border_color(palette.border_hairline)
                                 .text_color(palette.text_primary)
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .shadow_xs()
@@ -750,11 +729,12 @@ impl AppShell {
                                 .preserve_layout()
                                 .ghost()
                                 .small()
+                                .flex_shrink_0()
                                 .h(omnibox_h)
-                                .w(omnibox_h)
-                                .p_0()
+                                .px(px(10.0))
                                 .rounded(palette.radius_control())
                                 .icon(IconName::Close)
+                                .label(tr(lang, "Reset", "重置"))
                                 .accessibility_label(tr(lang, "Reset Filters", "重置筛选"))
                                 .tooltip(tr(lang, "Reset Filters", "重置筛选"))
                                 .on_click(cx.listener(|this, _, window, cx| {
@@ -1246,8 +1226,6 @@ impl AppShell {
                     .justify_center()
                     .rounded(palette.radius_control())
                     .bg(palette.bg_2)
-                    .border_1()
-                    .border_color(palette.border_hairline)
                     .child(
                         Icon::new(if empty {
                             LucideIcon::Server
@@ -1319,12 +1297,11 @@ impl AppShell {
                         )
                         .child(
                             Button::new("home-empty-import")
-                                .outline()
+                                .ghost()
                                 .small()
                                 .h(palette.style.omnibox_h())
                                 .px(px(13.0))
                                 .bg(palette.card)
-                                .border_color(palette.border_subtle)
                                 .rounded(palette.radius_control())
                                 .icon(Icon::new(LucideIcon::Download).size(px(14.0)))
                                 .label(tr(lang, "Import Hosts", "导入主机"))
@@ -1721,6 +1698,7 @@ impl AppShell {
         if clear_selection {
             self.home_selected_hosts.clear();
             self.home_focused_host = None;
+            self.home_batch_color_open = false;
         }
         let lang = self.lang();
         let mut status = format!("{} {moved}", tr(lang, "Hosts moved", "已移动主机"));
@@ -1912,6 +1890,7 @@ impl AppShell {
         let color = rgb(host
             .appearance
             .color
+            .custom_rgb()
             .map_or(default_color, |color| color.to_u32()));
         (icon, os_label, color)
     }
@@ -2159,10 +2138,12 @@ impl AppShell {
             .when(compact, |list| {
                 list.bg(palette.card)
                     .rounded_b(palette.radius_card())
-                    .border_l_1()
-                    .border_r_1()
-                    .border_b_1()
-                    .border_color(palette.border_hairline)
+                    .when(palette.card == palette.canvas, |list| {
+                        list.border_l_1()
+                            .border_r_1()
+                            .border_b_1()
+                            .border_color(palette.border_hairline)
+                    })
                     .overflow_hidden()
             });
         for entry in &projection.entries {
@@ -2255,9 +2236,6 @@ impl AppShell {
                                     .child(stats.direct_count().to_string())
                                     .test_support(),
                             )
-                            .when(!compact, |row| {
-                                row.child(div().flex_1().h(px(1.0)).bg(palette.border_hairline))
-                            })
                             .can_drop(|dragged: &dyn std::any::Any, _, _| {
                                 dragged.downcast_ref::<HostDrag>().is_some()
                             })
@@ -2458,16 +2436,7 @@ impl AppShell {
                                             .opacity(0.9),
                                     ),
                                 )
-                                .child(label)
-                                .when(!compact, |row| {
-                                    row.child(
-                                        div()
-                                            .flex_1()
-                                            .min_w(px(12.0))
-                                            .h(px(1.0))
-                                            .bg(palette.border_hairline),
-                                    )
-                                }),
+                                .child(label),
                         )
                         .on_click(cx.listener(move |this, _, window, cx| {
                             cx.stop_propagation();
@@ -2641,8 +2610,14 @@ impl AppShell {
             .id("home-list-header")
             .bg(palette.canvas.blend(palette.card.opacity(0.45)))
             .rounded_t(palette.radius_card())
-            .border_1()
-            .border_color(palette.border_hairline)
+            .when(palette.card == palette.canvas, |header| {
+                header.border_1().border_color(palette.border_hairline)
+            })
+            .when(palette.card != palette.canvas, |header| {
+                header
+                    .border_b_1()
+                    .border_color(palette.border_hairline.opacity(0.6))
+            })
             .h(px(HOST_LIST_HEADER_HEIGHT_PX))
             .text_size(palette.font_micro())
             .font_weight(FontWeight::MEDIUM)
@@ -2732,8 +2707,13 @@ impl AppShell {
         let palette = UiSemanticPalette::current(cx);
         let lang = self.lang();
         let (icon, system_label, brand_color) = self.host_icon_meta(host);
-        let custom_color = host.appearance.color.map(|c| Hsla::from(rgb(c.to_u32())));
-        let raw_icon_color: Rgba = brand_color;
+        let custom_color =
+            super::host_color::resolved_host_tint(host.appearance.color, palette.accent);
+        let raw_icon_color: Rgba = if host.appearance.color.is_theme() {
+            palette.accent.into()
+        } else {
+            brand_color
+        };
         let icon_color =
             contrast_safe_icon_color(raw_icon_color, &[palette.card], palette.text_primary);
         let id = host.meta.id;
@@ -3113,15 +3093,15 @@ impl AppShell {
             .gap(px(SPACE_1));
         if compact {
             actions = actions
-                .child(self.host_connect_button(host, true, cx))
                 .when(layout.actions >= HOST_LIST_ACTIONS_WIDTH_PX, |row| {
                     row.children(sftp)
                 })
+                .child(self.host_connect_button(host, true, cx))
                 .child(self.host_menu_button(host, cx));
         } else {
             actions = actions
-                .child(self.host_connect_button(host, width < 230.0, cx))
                 .when(width >= 230.0, |row| row.children(sftp))
+                .child(self.host_connect_button(host, width < 230.0, cx))
                 .child(self.host_menu_button(host, cx));
         }
         let actions = actions.test_support();
@@ -3147,8 +3127,10 @@ impl AppShell {
             .when(!compact, |card| card.border_1())
             .border_color(if selected {
                 palette.accent_line
-            } else {
+            } else if palette.card == palette.canvas {
                 palette.border_hairline
+            } else {
+                transparent_black()
             })
             .bg(if selected {
                 palette.accent_soft
@@ -3173,7 +3155,7 @@ impl AppShell {
                     } else if let Some(color) = custom_color {
                         style.border_color(color.opacity(0.42))
                     } else {
-                        style.border_color(palette.border_strong)
+                        style.border_color(palette.border_subtle)
                     }
                 })
             })
@@ -3354,8 +3336,6 @@ impl AppShell {
                             .h(px(HOST_CARD_FOOTER_HEIGHT_PX))
                             .px(card_pad)
                             .bg(footer_bg)
-                            .border_t_1()
-                            .border_color(palette.border_hairline)
                             .items_center()
                             .justify_between()
                             .gap(px(SPACE_2))
@@ -3467,7 +3447,7 @@ impl HostListLayout {
             .clamp(48.0, HOST_METRIC_COLUMN_WIDTHS_PX[0]);
         let band = (available - identity).clamp(minimum_band, HOST_LIST_BAND_WIDTH);
         let text = (available - band - HOST_LIST_CHECK_TRACK_PX).max(0.0);
-        let address = (text * 0.35).round().clamp(112.0, 288.0);
+        let address = (text * 0.35).round().max(112.0);
         let address = address.min((text - 24.0).max(0.0));
         Self {
             actions,

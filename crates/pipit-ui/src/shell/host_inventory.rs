@@ -82,11 +82,9 @@ impl InventoryTree {
             siblings.sort_by(|left, right| {
                 let a = &groups[tree.group_indices[left]];
                 let b = &groups[tree.group_indices[right]];
-                // The native page sorts name paths; sort_order only resolves
-                // equal sibling names, with UUID providing deterministic ties.
-                a.name
-                    .cmp(&b.name)
-                    .then_with(|| a.sort_order.cmp(&b.sort_order))
+                a.sort_order
+                    .cmp(&b.sort_order)
+                    .then_with(|| a.name.cmp(&b.name))
                     .then_with(|| left.cmp(right))
             });
         }
@@ -1285,6 +1283,16 @@ mod tests {
         assert_eq!(projection.visible_ids, ids(&[201, 202]));
         assert_eq!(tree.subtree_counts(&hosts)[&WEB], 1);
         assert_eq!(projection.groups[&PROD].subtree_ids, ids(&[201]));
+    }
+
+    #[test]
+    fn sibling_order_uses_sort_order_before_name() {
+        let mut zulu = group(1, None, "Zulu");
+        zulu.sort_order = 0;
+        let mut alpha = group(2, None, "Alpha");
+        alpha.sort_order = 1;
+        let tree = InventoryTree::new(&[zulu, alpha]);
+        assert_eq!(tree.ordered_groups, vec![PROD, WEB]);
     }
 
     #[test]

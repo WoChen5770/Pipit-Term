@@ -23,8 +23,8 @@ use crate::actions::ui_mono_font;
 use crate::design_tokens::{SPACE_1, SPACE_2, SPACE_3};
 use crate::i18n::tr;
 use crate::ui_kit::{
-    StatusChip, inset_group_card, modal_header_title, modal_shell, protocol_badge,
-    reset_secret_input, segmented_shell, small_input, status_chip,
+    StatusChip, form_input, inset_group_card, modal_header_title, modal_shell, protocol_badge,
+    reset_secret_input, segmented_shell, small_switch, status_chip,
 };
 use crate::ui_theme::UiSemanticPalette;
 
@@ -157,8 +157,11 @@ impl HostImportModal {
         }
     }
 
-    fn show_report(&mut self, report: ImportReport, vault: &VaultService) {
+    fn show_report(&mut self, mut report: ImportReport, vault: &VaultService) {
         self.clear_report();
+        for host in &mut report.hosts {
+            host.tags.clear();
+        }
         self.report = Some(report);
         self.step = HostImportStep::Preview;
         self.refresh_plan(vault, &HashMap::new());
@@ -662,13 +665,13 @@ impl AppShell {
                 (body, footer)
             }
             HostImportStep::Preview => {
-                let (body, actionable_count) =
+                let (body, options, actionable_count) =
                     self.render_import_preview_body(modal, &palette, lang, cx);
                 let commit_label = match lang {
                     ResolvedLanguage::En => format!("Import {actionable_count} Host(s)"),
                     ResolvedLanguage::ZhCn => format!("确认导入 {actionable_count} 台主机"),
                 };
-                let footer = h_flex()
+                let actions = h_flex()
                     .w_full()
                     .items_center()
                     .justify_between()
@@ -715,6 +718,14 @@ impl AppShell {
                                     })),
                             ),
                     )
+                    .into_any_element();
+                let footer = v_flex()
+                    .id("import-preview-footer")
+                    .w_full()
+                    .gap(px(SPACE_3))
+                    .child(options)
+                    .child(actions)
+                    .test_support()
                     .into_any_element();
                 (body, footer)
             }
@@ -907,6 +918,7 @@ impl AppShell {
         }
 
         let mut config_card = inset_group_card(palette)
+            .id("import-source-settings")
             .p(px(SPACE_3))
             .gap(px(SPACE_3))
             .child(
@@ -914,44 +926,62 @@ impl AppShell {
                     .w_full()
                     .min_w_0()
                     .items_center()
-                    .justify_between()
                     .gap(px(SPACE_2))
                     .child(
+                        div()
+                            .size(px(28.0))
+                            .flex_shrink_0()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(palette.radius_control())
+                            .bg(palette.bg_2)
+                            .text_color(palette.text_secondary)
+                            .child(Icon::new(LucideIcon::FolderOpen).size(px(15.0))),
+                    )
+                    .child(
                         v_flex()
+                            .flex_1()
                             .min_w_0()
                             .gap(px(2.0))
                             .child(
                                 div()
-                                    .text_size(palette.font_caption())
+                                    .text_size(palette.font_item())
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(palette.text_primary)
                                     .child(match lang {
-                                        ResolvedLanguage::En => {
-                                            format!("{} · {}", spec.name_en, spec.format_hint_en)
-                                        }
-                                        ResolvedLanguage::ZhCn => {
-                                            format!("{} · {}", spec.name_zh, spec.format_hint_zh)
-                                        }
+                                        ResolvedLanguage::En => spec.name_en,
+                                        ResolvedLanguage::ZhCn => spec.name_zh,
                                     }),
                             )
                             .child(
                                 div()
-                                    .id("import-selected-path")
                                     .min_w_0()
-                                    .truncate()
-                                    .font_family(ui_mono_font())
                                     .text_size(palette.font_micro())
-                                    .text_color(if modal.selected_path.is_some() {
-                                        palette.text_secondary
-                                    } else {
-                                        palette.text_muted
-                                    })
-                                    .child(selected_label)
-                                    .test_support(),
+                                    .text_color(palette.text_muted)
+                                    .child(match lang {
+                                        ResolvedLanguage::En => spec.format_hint_en,
+                                        ResolvedLanguage::ZhCn => spec.format_hint_zh,
+                                    }),
                             ),
-                    )
+                    ),
+            )
+            .child(import_form_row(
+                tr(lang, "Import path", "导入路径"),
+                h_flex()
+                    .w_full()
+                    .min_w_0()
+                    .items_center()
+                    .gap(px(SPACE_2))
+                    .child(import_path_value(
+                        "import-selected-path",
+                        selected_label,
+                        modal.selected_path.is_some(),
+                        palette,
+                    ))
                     .child(pick_buttons),
-            );
+                palette,
+            ));
 
         if spec.supports_secondary_passwords_file {
             let sec_label = modal
@@ -961,29 +991,24 @@ impl AppShell {
                 .unwrap_or_else(|| {
                     tr(
                         lang,
-                        "Optional: MobaXterm Stored Passwords.txt (auto-detected if in same folder)",
-                        "可选：MobaXterm Stored Passwords.txt（同目录会自动识别）",
+                        "Optional · auto-detected in the same folder",
+                        "可选，同目录下会自动识别",
                     )
                     .to_string()
                 });
-            config_card = config_card.child(
+            config_card = config_card.child(import_form_row(
+                tr(lang, "Passwords file", "密码文件"),
                 h_flex()
                     .w_full()
                     .min_w_0()
                     .items_center()
-                    .justify_between()
                     .gap(px(SPACE_2))
-                    .pt(px(SPACE_2))
-                    .border_t_1()
-                    .border_color(palette.border_hairline)
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(palette.font_micro())
-                            .text_color(palette.text_muted)
-                            .child(sec_label),
-                    )
+                    .child(import_path_value(
+                        "import-secondary-path",
+                        sec_label,
+                        modal.secondary_path.is_some(),
+                        palette,
+                    ))
                     .child(
                         h_flex()
                             .flex_shrink_0()
@@ -1015,36 +1040,49 @@ impl AppShell {
                                     })),
                             ),
                     ),
-            );
+                palette,
+            ));
         }
 
         if spec.supports_master_password {
-            config_card = config_card.child(
+            config_card = config_card.child(import_form_row(
+                tr(lang, "Decrypt password", "解密密码"),
                 v_flex()
                     .w_full()
                     .gap(px(SPACE_1))
-                    .pt(px(SPACE_2))
-                    .border_t_1()
-                    .border_color(palette.border_hairline)
-                    .child(
-                        div()
-                            .text_size(palette.font_caption())
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(palette.text_secondary)
-                            .child(tr(
-                                lang,
-                                "Master / Export Password (leave blank to import hosts without decrypting secrets)",
-                                "主密码 / 导出密码（留空则仅导入主机连接，稍后也可在预览页解锁）",
-                            )),
-                    )
                     .child(
                         div()
                             .id("import-master-password")
                             .w_full()
-                            .child(small_input(&modal.master_password_input).mask_toggle())
+                            .child(form_input(&modal.master_password_input, palette).mask_toggle())
                             .test_support(),
+                    )
+                    .child(
+                        div()
+                            .text_size(palette.font_micro())
+                            .text_color(palette.text_muted)
+                            .child(if modal.source == ImportSourceKind::NyaTerm {
+                                tr(
+                                    lang,
+                                    "Required for encrypted backups. Saved credentials are not migrated.",
+                                    "加密备份需填写备份密码，已保存凭据不迁移。",
+                                )
+                            } else if modal.source == ImportSourceKind::Motty {
+                                tr(
+                                    lang,
+                                    "Use the export password for encrypted files. Review recovered login passwords in the next step.",
+                                    "加密文件填写导出密码，下一步可选择是否保存恢复的登录密码。",
+                                )
+                            } else {
+                                tr(
+                                    lang,
+                                    "Optional for unencrypted exports. You can also unlock passwords in the next step.",
+                                    "明文导出可留空，也可在下一步解锁已保存的密码。",
+                                )
+                            }),
                     ),
-            );
+                palette,
+            ));
         }
 
         if spec.supports_encoding_override {
@@ -1111,7 +1149,7 @@ impl AppShell {
             .w_full()
             .gap(px(SPACE_3))
             .child(tiles)
-            .child(config_card)
+            .child(config_card.test_support())
             .when_some(modal.error.clone(), |body, err| {
                 body.child(
                     div()
@@ -1138,9 +1176,9 @@ impl AppShell {
         palette: &UiSemanticPalette,
         lang: ResolvedLanguage,
         cx: &mut Context<Self>,
-    ) -> (AnyElement, usize) {
+    ) -> (AnyElement, AnyElement, usize) {
         let Some(report) = modal.report.as_ref() else {
-            return (div().into_any_element(), 0);
+            return (div().into_any_element(), div().into_any_element(), 0);
         };
 
         let actions = &modal.plan.actions;
@@ -1259,7 +1297,7 @@ impl AppShell {
                                 .flex_1()
                                 .min_w_0()
                                 .child(
-                                    small_input(&modal.master_password_input).mask_toggle(),
+                                    form_input(&modal.master_password_input, palette).mask_toggle(),
                                 )
                                 .test_support(),
                         )
@@ -1337,6 +1375,7 @@ impl AppShell {
 
         let policy = modal.duplicate_policy;
         let policy_card = inset_group_card(palette)
+            .id("import-options")
             .p(px(SPACE_3))
             .gap(px(SPACE_2))
             .child(
@@ -1405,98 +1444,61 @@ impl AppShell {
             .child(
                 h_flex()
                     .w_full()
-                    .flex_wrap()
                     .items_center()
+                    .justify_between()
                     .gap(px(SPACE_2))
                     .pt(px(SPACE_2))
                     .border_t_1()
                     .border_color(palette.border_hairline)
                     .child(
-                        Button::new("import-toggle-wrap-group")
-                            .outline()
-                            .xsmall()
-                            .bg(if modal.wrap_in_root_group {
-                                palette.accent_soft
-                            } else {
-                                palette.card
-                            })
-                            .border_color(if modal.wrap_in_root_group {
-                                palette.accent_line
-                            } else {
-                                palette.border_subtle
-                            })
-                            .icon(
-                                Icon::new(if modal.wrap_in_root_group {
-                                    IconName::Check
-                                } else {
-                                    IconName::Folder
-                                })
-                                .size(px(13.0)),
-                            )
-                            .label(match lang {
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap(px(2.0))
+                            .child(div().text_size(palette.font_item()).text_color(palette.text_primary)
+                                .child(tr(lang, "Create an import group", "归入新建分组")))
+                            .child(div().text_size(palette.font_micro()).text_color(palette.text_muted).child(match lang {
                                 ResolvedLanguage::En => {
-                                    format!(
-                                        "Wrap into \"Imported · {}\"",
-                                        modal.source.spec().name_en
-                                    )
+                                    format!("Imported · {}", modal.source.spec().name_en)
                                 }
                                 ResolvedLanguage::ZhCn => {
-                                    format!(
-                                        "归入新建分组「导入 · {}」",
-                                        modal.source.spec().name_zh
-                                    )
+                                    format!("导入 · {}", modal.source.spec().name_zh)
                                 }
-                            })
-                            .on_click(cx.listener(|this, _, _, cx| {
+                            })),
+                    )
+                    .child(
+                        small_switch("import-toggle-wrap-group")
+                            .checked(modal.wrap_in_root_group)
+                            .on_click(cx.listener(|this, checked: &bool, _, cx| {
                                 if let Some(ActiveModal::HostImport(m)) = this.active_modal.as_mut()
                                 {
-                                    m.wrap_in_root_group = !m.wrap_in_root_group;
+                                    m.wrap_in_root_group = *checked;
                                 }
                                 cx.notify();
                             })),
-                    )
-                    .when(password_count > 0, |row| {
-                        row.child(
-                            Button::new("import-toggle-save-passwords")
-                                .outline()
-                                .xsmall()
-                                .bg(if modal.save_passwords {
-                                    palette.accent_soft
-                                } else {
-                                    palette.card
-                                })
-                                .border_color(if modal.save_passwords {
-                                    palette.accent_line
-                                } else {
-                                    palette.border_subtle
-                                })
-                                .icon(
-                                    Icon::new(if modal.save_passwords {
-                                        IconName::Check
-                                    } else {
-                                        IconName::Close
-                                    })
-                                    .size(px(13.0)),
-                                )
-                                .label(match lang {
-                                    ResolvedLanguage::En => {
-                                        format!("Save {} password(s) to Vault", password_count)
-                                    }
-                                    ResolvedLanguage::ZhCn => {
-                                        format!("将 {} 条密码写入加密保险库", password_count)
-                                    }
-                                })
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    if let Some(ActiveModal::HostImport(m)) =
-                                        this.active_modal.as_mut()
-                                    {
-                                        m.save_passwords = !m.save_passwords;
-                                    }
-                                    cx.notify();
-                                })),
-                        )
-                    }),
-            );
+                    ),
+            )
+            .when(report.password_candidates > 0, |card| {
+                card.child(h_flex()
+                    .w_full().items_center().justify_between().gap(px(SPACE_2))
+                    .pt(px(SPACE_2)).border_t_1().border_color(palette.border_hairline)
+                    .child(v_flex().flex_1().min_w_0().gap(px(2.0))
+                        .child(div().text_size(palette.font_item()).text_color(palette.text_primary)
+                            .child(tr(lang, "Save login passwords", "保存登录密码")))
+                        .child(div().text_size(palette.font_micro()).text_color(palette.text_muted)
+                            .child(match lang {
+                                ResolvedLanguage::En => format!("{password_count} password(s) available to save in the encrypted Vault"),
+                                ResolvedLanguage::ZhCn => format!("可保存 {password_count} 条密码至加密保险库"),
+                            })))
+                    .child(small_switch("import-toggle-save-passwords")
+                        .checked(modal.save_passwords)
+                        .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                            if let Some(ActiveModal::HostImport(m)) = this.active_modal.as_mut() {
+                                m.save_passwords = *checked;
+                            }
+                            cx.notify();
+                        }))))
+            });
 
         let conflict = modal.plan.conflict.as_ref().map(|(row, candidates)| {
             let row = *row;
@@ -1545,7 +1547,24 @@ impl AppShell {
         });
 
         // Host preview table
-        let mut preview_list = inset_group_card(palette).id("import-preview-list");
+        let mut preview_list = inset_group_card(palette)
+            .id("import-preview-list")
+            .overflow_hidden()
+            .child(
+                h_flex()
+                    .w_full()
+                    .items_center()
+                    .justify_between()
+                    .px(px(SPACE_3))
+                    .py(px(SPACE_2))
+                    .bg(palette.bg_2)
+                    .border_b_1()
+                    .border_color(palette.border_hairline)
+                    .text_size(palette.font_micro())
+                    .text_color(palette.text_muted)
+                    .child(tr(lang, "Host / Address", "主机 / 地址"))
+                    .child(tr(lang, "Import result / Group", "导入结果 / 分组")),
+            );
         for (idx, (host, status)) in report
             .hosts
             .iter()
@@ -1570,14 +1589,19 @@ impl AppShell {
                     tr(lang, "Select target", "待选择").to_owned(),
                     StatusChip::Warn,
                 ),
-                ImportAction::Rename(name) => (
-                    format!("{} → {name}", tr(lang, "Rename", "重命名")),
+                ImportAction::Rename(_) => (
+                    tr(lang, "Rename", "重命名保留").to_owned(),
                     StatusChip::Warn,
                 ),
-                ImportAction::Overwrite(candidate) => (
-                    format!("{} {}", tr(lang, "Overwrite", "覆盖"), candidate.label),
+                ImportAction::Overwrite(_) => (
+                    tr(lang, "Overwrite", "覆盖已有").to_owned(),
                     StatusChip::Warn,
                 ),
+            };
+            let status_detail = match status {
+                ImportAction::Overwrite(candidate) => candidate.label.clone(),
+                ImportAction::Rename(name) => name.clone(),
+                _ => host.connection_address(),
             };
             preview_list = preview_list.child(
                 h_flex()
@@ -1587,7 +1611,7 @@ impl AppShell {
                     .justify_between()
                     .gap(px(SPACE_2))
                     .px(px(SPACE_3))
-                    .py(px(7.0))
+                    .py(px(10.0))
                     .when(idx > 0, |row| {
                         row.border_t_1().border_color(palette.border_hairline)
                     })
@@ -1599,44 +1623,79 @@ impl AppShell {
                             .gap(px(SPACE_2))
                             .child(protocol_badge(host.protocol.protocol_label(), palette))
                             .child(
-                                div()
+                                v_flex()
+                                    .flex_1()
                                     .min_w_0()
-                                    .truncate()
-                                    .text_size(palette.font_body())
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(palette.text_primary)
-                                    .child(host.name.clone()),
-                            )
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .truncate()
-                                    .font_family(ui_mono_font())
-                                    .text_size(palette.font_micro())
-                                    .text_color(palette.text_muted)
-                                    .child(host.connection_address()),
+                                    .gap(px(3.0))
+                                    .child(
+                                        div()
+                                            .id(SharedString::from(format!(
+                                                "import-host-name-{idx}"
+                                            )))
+                                            .min_w_0()
+                                            .truncate()
+                                            .text_size(palette.font_item())
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(palette.text_primary)
+                                            .child(host.name.clone())
+                                            .test_support(),
+                                    )
+                                    .child(
+                                        div()
+                                            .min_w_0()
+                                            .truncate()
+                                            .font_family(ui_mono_font())
+                                            .text_size(palette.font_micro())
+                                            .text_color(palette.text_muted)
+                                            .child(host.connection_address()),
+                                    ),
                             ),
                     )
                     .child(
-                        h_flex()
+                        v_flex()
                             .flex_shrink_0()
-                            .items_center()
+                            .w(px(218.0))
+                            .min_w_0()
+                            .items_end()
                             .gap(px(SPACE_1))
-                            .when_some(group_label, |row, grp| {
-                                row.child(status_chip(grp, StatusChip::Neutral, palette))
-                            })
-                            .when(will_save_pwd, |row| {
-                                row.child(status_chip(
-                                    tr(lang, "Pwd", "含密码"),
-                                    StatusChip::Accent,
-                                    palette,
-                                ))
-                            })
                             .child(
-                                status_chip(status_label, status_tone, palette)
-                                    .max_w(px(270.0))
-                                    .truncate(),
-                            ),
+                                h_flex()
+                                    .items_center()
+                                    .gap(px(SPACE_1))
+                                    .when(will_save_pwd, |row| {
+                                        row.child(
+                                            Icon::new(LucideIcon::KeyRound)
+                                                .size(px(12.0))
+                                                .text_color(palette.accent),
+                                        )
+                                    })
+                                    .child(
+                                        status_chip(status_label, status_tone, palette)
+                                            .id(SharedString::from(format!(
+                                                "import-row-result-{idx}"
+                                            )))
+                                            .max_w(px(218.0))
+                                            .truncate()
+                                            .tooltip(move |window, cx| {
+                                                gpui_kit::component::tooltip::Tooltip::new(
+                                                    status_detail.clone(),
+                                                )
+                                                .build(window, cx)
+                                            }),
+                                    ),
+                            )
+                            .when_some(group_label, |column, group| {
+                                column.child(
+                                    div()
+                                        .w_full()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_right()
+                                        .text_size(palette.font_micro())
+                                        .text_color(palette.text_muted)
+                                        .child(group),
+                                )
+                            }),
                     ),
             );
         }
@@ -1704,7 +1763,6 @@ impl AppShell {
             .child(summary_strip)
             .children(unlock_banner)
             .children(encoding_banner)
-            .child(policy_card)
             .children(conflict)
             .when_some(modal.error.clone(), |el, err| {
                 el.child(
@@ -1726,8 +1784,80 @@ impl AppShell {
             .children(notes_and_warnings)
             .into_any_element();
 
-        (body, actionable_count)
+        (
+            body,
+            policy_card.test_support().into_any_element(),
+            actionable_count,
+        )
     }
+}
+
+fn import_form_row(
+    label: &'static str,
+    control: impl IntoElement,
+    palette: &UiSemanticPalette,
+) -> Div {
+    h_flex()
+        .w_full()
+        .min_w_0()
+        .items_start()
+        .gap(px(SPACE_3))
+        .child(
+            div()
+                .w(px(88.0))
+                .flex_shrink_0()
+                .h(palette.style.control_h_sm())
+                .flex()
+                .items_center()
+                .text_size(palette.font_item())
+                .text_color(palette.text_secondary)
+                .child(label),
+        )
+        .child(div().flex_1().min_w_0().child(control))
+}
+
+fn import_path_value(
+    id: &'static str,
+    label: String,
+    selected: bool,
+    palette: &UiSemanticPalette,
+) -> AnyElement {
+    let tooltip = label.clone();
+    h_flex()
+        .id(id)
+        .flex_1()
+        .min_w_0()
+        .h(palette.style.control_h_sm())
+        .px(px(10.0))
+        .gap(px(SPACE_2))
+        .items_center()
+        .rounded(palette.radius_control())
+        .bg(palette.card)
+        .border_1()
+        .border_color(palette.border_subtle)
+        .text_color(if selected {
+            palette.text_primary
+        } else {
+            palette.text_muted
+        })
+        .child(
+            Icon::new(LucideIcon::FolderOpen)
+                .size(px(13.0))
+                .flex_shrink_0(),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_size(palette.font_item())
+                .child(label),
+        )
+        .tooltip(move |window, cx| {
+            gpui_kit::component::tooltip::Tooltip::new(tooltip.clone()).build(window, cx)
+        })
+        .test_support()
+        .into_any_element()
 }
 
 fn master_password_placeholder(source: ImportSourceKind, lang: ResolvedLanguage) -> &'static str {
@@ -1752,6 +1882,16 @@ fn master_password_placeholder(source: ImportSourceKind, lang: ResolvedLanguage)
             lang,
             "mRemoteNG master password (leave blank for default key)",
             "mRemoteNG 主密码（未自定义主密码可留空）",
+        ),
+        ImportSourceKind::Motty => tr(
+            lang,
+            "MoTTY host catalog export password",
+            "MoTTY 主机目录导出密码",
+        ),
+        ImportSourceKind::NyaTerm => tr(
+            lang,
+            "NyaTerm .nya backup password",
+            "NyaTerm .nya 备份密码",
         ),
         _ => tr(lang, "Password (optional)", "密码（可选）"),
     }
@@ -1911,6 +2051,153 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn host_import_preview_keeps_options_visible_when_host_list_overflows(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let (vault, _runtime, window_handle) = open_test_shell(cx, dir.path());
+        let bookmarks: Vec<_> = (0..40)
+            .map(|index| {
+                serde_json::json!({
+                    "id": format!("host-{index}"),
+                    "title": format!("Imported host {index}"),
+                    "host": format!("192.0.2.{}", index + 1),
+                    "port": 22,
+                    "username": "ops",
+                    "password": "test-password"
+                })
+            })
+            .collect();
+        let path = dir.path().join("electerm.json");
+        std::fs::write(
+            &path,
+            &serde_json::to_vec(&serde_json::json!({
+                "bookmarkGroups": [],
+                "bookmarks": bookmarks
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let report = import_from_path(ImportSourceKind::Electerm, &path, &ImportOptions::default());
+        assert_eq!(report.hosts.len(), 40);
+        assert_eq!(report.password_candidates, 40);
+        window_handle
+            .update(cx, |shell, window, cx| {
+                shell.open_host_import_modal(window, cx);
+                shell.select_import_source(ImportSourceKind::Electerm, window, cx);
+                let Some(ActiveModal::HostImport(modal)) = shell.active_modal.as_mut() else {
+                    unreachable!()
+                };
+                modal.show_report(report, &vault);
+                cx.notify();
+            })
+            .unwrap();
+
+        for viewport in [size(px(1200.0), px(820.0)), size(px(760.0), px(600.0))] {
+            cx.simulate_window_resize((*window_handle).into(), viewport);
+            cx.update_window(*window_handle, |_, window, cx| {
+                window.render_frame(cx);
+                let footer = window.find("import-preview-footer").bounds();
+                let options = window.find("import-options").bounds();
+                let first_host = window.find("import-host-name-0").bounds();
+                assert!(first_host.top() < footer.top());
+                assert!(options.top() >= footer.top());
+                assert!(options.bottom() <= footer.bottom());
+                assert!(footer.bottom() < window.viewport_size().height);
+                for id in [
+                    "import-policy-overwrite",
+                    "import-toggle-wrap-group",
+                    "import-toggle-save-passwords",
+                    "import-wizard-commit",
+                ] {
+                    let control = window.find(id);
+                    assert!(control.visible(), "{id}");
+                    assert!(control.bounds().top() >= footer.top(), "{id}");
+                    assert!(control.bounds().bottom() <= footer.bottom(), "{id}");
+                }
+            })
+            .unwrap();
+        }
+    }
+
+    #[gpui_kit::test]
+    fn motty_encrypted_import_saves_passwords_and_honors_opt_out(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let (vault, _runtime, window_handle) = open_test_shell(cx, dir.path());
+        let path = dir.path().join("motty-hosts-encrypted.json");
+        std::fs::write(
+            &path,
+            include_bytes!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../pipit-core/tests/fixtures/motty-hosts-encrypted.json"
+            )),
+        )
+        .unwrap();
+        let password = SecretText::new("export-password");
+        for save_passwords in [true, false] {
+            window_handle
+                .update(cx, |shell, window, cx| {
+                    shell.open_host_import_modal(window, cx);
+                    shell.select_import_source(ImportSourceKind::Motty, window, cx);
+                    let Some(ActiveModal::HostImport(modal)) = shell.active_modal.as_mut() else {
+                        unreachable!()
+                    };
+                    let report = import_from_path(
+                        ImportSourceKind::Motty,
+                        &path,
+                        &ImportOptions {
+                            master_password: Some(&password),
+                            ..Default::default()
+                        },
+                    );
+                    assert_eq!(report.password_candidates, 2);
+                    modal.selected_path = Some(path.clone());
+                    modal.show_report(report, &vault);
+                    cx.notify();
+                })
+                .unwrap();
+            cx.update_window(*window_handle, |_, window, cx| {
+                window.render_frame(cx);
+                if !save_passwords {
+                    window.click("import-policy-overwrite", cx);
+                    window.render_frame(cx);
+                }
+                assert!(window.find("import-toggle-save-passwords").visible());
+                let options = window.find("import-options").bounds();
+                let footer = window.find("import-preview-footer").bounds();
+                assert!(options.top() >= window.find("import-preview-list").bounds().bottom());
+                assert!(options.top() >= footer.top() && options.bottom() <= footer.bottom());
+                assert!(window.find("import-host-name-0").bounds().size.width >= px(180.0));
+                if !save_passwords {
+                    window.click("import-toggle-save-passwords", cx);
+                    window.render_frame(cx);
+                }
+                window.click("import-wizard-commit", cx);
+                window.render_frame(cx);
+                assert!(window.try_find("import-preview-summary").is_none());
+            })
+            .unwrap();
+            let reopened = VaultService::open(&dir.path().join("vault.db")).unwrap();
+            reopened.unlock_with_password("vault-pass").unwrap();
+            let hosts = reopened.list_hosts().unwrap();
+            assert_eq!(hosts.len(), 2);
+            assert!(hosts.iter().all(|host| host.tags.is_empty()));
+            for (name, expected) in [
+                ("motty-own", "  own-test-password  "),
+                ("motty-shared", "shared-test-password"),
+            ] {
+                let host = hosts.iter().find(|host| host.name == name).unwrap();
+                if save_passwords {
+                    let AuthMethod::Password { password } = &host.ssh_config().auth else {
+                        panic!("expected saved MoTTY password");
+                    };
+                    assert_eq!(password.expose(), expected);
+                } else {
+                    assert!(matches!(host.ssh_config().auth, AuthMethod::Prompt));
+                }
+            }
+        }
+    }
+
+    #[gpui_kit::test]
     fn host_import_wizard_lists_all_sources_unlocks_commits_and_clears_on_lock(
         cx: &mut TestAppContext,
     ) {
@@ -1934,10 +2221,19 @@ mod tests {
         cx.update_window(*window_handle, |_, window, cx| {
             window.render_frame(cx);
             assert!(window.find("home-import-hosts").visible());
+            window.click("home-new-host", cx);
+            window.render_frame(cx);
+            let editor_input_height = window
+                .within("host-editor-address-field")
+                .find("input-state")
+                .bounds()
+                .size
+                .height;
+            window.click("host-editor-close", cx);
+            window.render_frame(cx);
             window.click("home-import-hosts", cx);
             window.render_frame(cx);
 
-            // All 19 sources (18 third-party + Pipit Portable) are rendered in the wizard.
             for kind in ImportSourceKind::ALL {
                 let id = format!("import-source-{}", kind.spec().id);
                 assert!(
@@ -1946,7 +2242,25 @@ mod tests {
                 );
             }
 
-            // Select Electerm
+            for source in ["import-source-motty", "import-source-nyaterm"] {
+                window.click(source, cx);
+                window.render_frame(cx);
+                assert!(window.find("import-master-password").visible());
+                let path = window.find("import-selected-path").bounds();
+                let password = window.find("import-master-password").bounds();
+                assert!(path.top() < password.top());
+                assert_eq!(path.left(), password.left());
+                assert_eq!(
+                    window
+                        .within("import-master-password")
+                        .find("input-state")
+                        .bounds()
+                        .size
+                        .height,
+                    editor_input_height
+                );
+            }
+
             window.click("import-source-electerm", cx);
             window.render_frame(cx);
         })

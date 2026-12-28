@@ -9,11 +9,13 @@ use gpui_kit::component::{Icon, IconName, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use pipit_android::{Adb, AdbDevice};
+#[cfg(test)]
+use pipit_core::RgbColor;
 use pipit_core::{
-    AdbConfig, AdbTarget, AuthMethod, DesktopScalingMode, HostAppearance, HostOs, HostProfile,
-    MoshConfig, MoshPredictionPolicy, ProtocolConfig, ProxyJumpSpec, RdpConfig, ResolvedLanguage,
-    RgbColor, SecretText, SerialConfig, SshHostConfig, SshProxyConfig, TelnetConfig, TerminalSize,
-    TotpConfig, VaultRecordMeta, VncConfig,
+    AdbConfig, AdbTarget, AuthMethod, DesktopScalingMode, HostAppearance, HostColor, HostOs,
+    HostProfile, MoshConfig, MoshPredictionPolicy, ProtocolConfig, ProxyJumpSpec, RdpConfig,
+    ResolvedLanguage, SecretText, SerialConfig, SshHostConfig, SshProxyConfig, TelnetConfig,
+    TerminalSize, TotpConfig, VaultRecordMeta, VncConfig,
 };
 use pipit_transport::{SshAttempt, SshFailure, SshProgress, SshTransport, discover_serial_ports};
 use pipit_ui_controls::Button;
@@ -351,7 +353,7 @@ pub(crate) struct HostEditor {
     credential_id: Option<Uuid>,
     name: Entity<InputState>,
     notes: Entity<InputState>,
-    color: Option<RgbColor>,
+    color: HostColor,
     icon: Option<HostOs>,
     color_picker: Entity<ColorPickerState>,
     host: Entity<InputState>,
@@ -382,10 +384,24 @@ impl HostEditor {
     pub(super) fn clear_adb_secret(&self, window: &mut Window, cx: &mut App) {
         crate::ui_kit::reset_secret_input(&self.adb_pair_code, "", window, cx);
     }
-    pub(super) fn reset_color(&mut self, window: &mut Window, cx: &mut Context<AppShell>) {
-        self.color = None;
-        self.color_picker
-            .update(cx, |picker, cx| picker.clear_value(window, cx));
+    pub(super) fn set_color(
+        &mut self,
+        color: HostColor,
+        window: &mut Window,
+        cx: &mut Context<AppShell>,
+    ) {
+        self.color = color;
+        match color {
+            HostColor::Custom(rgb) => {
+                self.color_picker.update(cx, |picker, cx| {
+                    picker.select_color(hsla_from_rgb(rgb), window, cx)
+                });
+            }
+            HostColor::None | HostColor::Theme => {
+                self.color_picker
+                    .update(cx, |picker, cx| picker.clear_value(window, cx));
+            }
+        }
         self.clear_test();
         cx.notify();
     }
@@ -1424,10 +1440,10 @@ impl AppShell {
             }
             None => (String::new(), ""),
         };
-        let initial_color = existing.and_then(|host| host.appearance.color);
+        let initial_color = existing.map_or(HostColor::None, |host| host.appearance.color);
         let color_picker = cx.new(|cx| {
             let picker = ColorPickerState::new(window, cx);
-            if let Some(color) = initial_color {
+            if let Some(color) = initial_color.custom_rgb() {
                 picker.default_value(hsla_from_rgb(color))
             } else {
                 picker
@@ -1544,7 +1560,15 @@ impl AppShell {
                 if let ColorPickerEvent::Change(value) = event
                     && let Some(ActiveModal::HostEditor(editor)) = this.active_modal.as_mut()
                 {
-                    editor.color = (*value).map(rgb_color_from_hsla);
+                    match value {
+                        Some(hsla) => {
+                            editor.color = HostColor::Custom(rgb_color_from_hsla(*hsla));
+                        }
+                        None if matches!(editor.color, HostColor::Custom(_)) => {
+                            editor.color = HostColor::None;
+                        }
+                        None => {}
+                    }
                     editor.clear_test();
                     cx.notify();
                 }
@@ -1908,10 +1932,10 @@ impl AppShell {
             .min_w_0()
             .overflow_hidden()
             .rounded(palette.radius_sheet())
-            // Opaque `bg_2` sheet: the modal must never let the terminal show through.
-            .bg(palette.popover)
+            // Opaque canvas sheet so grouped `card` sections separate cleanly by tone.
+            .bg(palette.canvas)
             .border_1()
-            .border_color(palette.border_strong)
+            .border_color(palette.border_subtle)
             .shadow_lg()
             .child(
                 h_flex()
@@ -3943,19 +3967,7 @@ fn editor_field_with_max_width(
 }
 
 fn editor_input(state: &Entity<InputState>, palette: &UiSemanticPalette) -> Input {
-    Input::new(state)
-        .appearance(false)
-        .bordered(false)
-        .w_full()
-        .h(palette.style.control_h_sm())
-        .px(px(10.0))
-        .py_0()
-        .text_size(palette.font_item())
-        .text_color(palette.text_primary)
-        .bg(palette.card)
-        .border_1()
-        .border_color(palette.border_subtle)
-        .rounded(palette.radius_control())
+    crate::ui_kit::form_input(state, palette)
 }
 
 fn selector_chip(
@@ -4373,7 +4385,7 @@ mod tests {
                 );
                 assert_eq!(editor.auth, EditorAuthKind::Password);
                 assert_eq!(editor.username.read(cx).value().as_str(), "root");
-                assert_eq!(editor.color, None);
+                assert_eq!(editor.color, HostColor::None);
                 assert_eq!(editor.icon, None);
             });
             reveal_editor_control("host-editor-icon-trigger", window, cx);
@@ -4528,7 +4540,8 @@ mod tests {
                 cx,
             );
             reveal_editor_control("host-editor-color-dot", window, cx);
-            assert!(window.try_find("host-editor-color-none").is_none());
+            assert!(window.find("host-editor-color-none").visible());
+            assert!(window.find("host-editor-color-theme").visible());
             assert!(window.try_find("host-editor-color-random").is_none());
             assert!(window.try_find("host-editor-color-custom-input").is_none());
             assert!(window.try_find("host-editor-color-apply").is_none());
@@ -4536,7 +4549,7 @@ mod tests {
                 let Some(ActiveModal::HostEditor(editor)) = shell.active_modal.as_ref() else {
                     panic!("expected host editor");
                 };
-                assert_eq!(editor.color, None);
+                assert_eq!(editor.color, HostColor::None);
             });
             window.click("host-editor-color-dot", cx);
             window.render_frame(cx);
@@ -4630,7 +4643,7 @@ mod tests {
                 let Some(ActiveModal::HostEditor(editor)) = shell.active_modal.as_ref() else {
                     panic!("expected host editor");
                 };
-                assert_eq!(editor.color, Some(RgbColor::new(56, 126, 215)));
+                assert_eq!(editor.color, HostColor::Custom(RgbColor::new(56, 126, 215)));
             });
             reveal_editor_control("host-editor-color-theme", window, cx);
             window.click("host-editor-color-theme", cx);
@@ -4639,7 +4652,16 @@ mod tests {
                 let Some(ActiveModal::HostEditor(editor)) = shell.active_modal.as_ref() else {
                     panic!("expected host editor");
                 };
-                assert_eq!(editor.color, None);
+                assert_eq!(editor.color, HostColor::Theme);
+            });
+            reveal_editor_control("host-editor-color-none", window, cx);
+            window.click("host-editor-color-none", cx);
+            window.render_frame(cx);
+            shell.update(cx, |shell, _| {
+                let Some(ActiveModal::HostEditor(editor)) = shell.active_modal.as_ref() else {
+                    panic!("expected host editor");
+                };
+                assert_eq!(editor.color, HostColor::None);
             });
             window.scroll(
                 "host-editor-workspace",
@@ -4675,7 +4697,7 @@ mod tests {
             let saved = vault.list_hosts().unwrap().into_iter()
                 .find(|host| host.name == "192.0.2.2").unwrap();
             assert_eq!(saved.appearance.icon, Some(HostOs::FnOs));
-            assert_eq!(saved.appearance.color, None);
+            assert_eq!(saved.appearance.color, HostColor::None);
             shell.update(cx, |shell, cx| {
                 shell.settings.detected_host_os.insert(saved.meta.id, HostOs::Debian);
                 assert_eq!(shell.host_os(&saved), Some(HostOs::FnOs));
@@ -5047,7 +5069,7 @@ mod tests {
                 .unwrap();
             assert_eq!(password.appearance.icon, None);
             password.tags = vec!["Production".to_owned()];
-            password.appearance.color = Some(RgbColor::new(214, 63, 75));
+            password.appearance.color = HostColor::Custom(RgbColor::new(214, 63, 75));
             password.appearance.icon = Some(HostOs::Windows);
             let password = vault.save_host(password).unwrap();
             shell.update(cx, |shell, cx| {
@@ -5174,7 +5196,7 @@ mod tests {
         assert!(hosts.iter().any(|host| {
             host.name == "Renamed host"
                 && host.tags == ["Production"]
-                && host.appearance.color == Some(RgbColor::new(214, 63, 75))
+                && host.appearance.color == HostColor::Custom(RgbColor::new(214, 63, 75))
                 && host.appearance.icon == Some(HostOs::Windows)
                 && host
                     .try_ssh_config()

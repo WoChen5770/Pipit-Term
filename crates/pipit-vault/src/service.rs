@@ -143,6 +143,52 @@ struct UnlockedState {
     last_activity: Instant,
 }
 
+fn validate_group_parent(
+    state: &UnlockedState,
+    id: Uuid,
+    parent_id: Option<Uuid>,
+) -> VaultResult<()> {
+    let Some(parent) = parent_id else {
+        return Ok(());
+    };
+    if parent == id {
+        return Err(VaultError::InvalidGroupHierarchy);
+    }
+    if !state
+        .groups
+        .get(&parent)
+        .is_some_and(|group| !group.meta.is_deleted())
+    {
+        return Err(VaultError::NotFound(parent.to_string()));
+    }
+    let mut cursor = Some(parent);
+    let mut visited = 0usize;
+    while let Some(current) = cursor {
+        if current == id {
+            return Err(VaultError::InvalidGroupHierarchy);
+        }
+        visited += 1;
+        if visited > state.groups.len() {
+            break;
+        }
+        cursor = state
+            .groups
+            .get(&current)
+            .filter(|group| !group.meta.is_deleted())
+            .and_then(|group| group.parent_id);
+    }
+    Ok(())
+}
+
+fn sort_group_siblings(groups: &mut [HostGroup]) {
+    groups.sort_by(|a, b| {
+        a.sort_order
+            .cmp(&b.sort_order)
+            .then_with(|| a.name.cmp(&b.name))
+            .then_with(|| a.meta.id.cmp(&b.meta.id))
+    });
+}
+
 fn remap_import_jumps(host: &mut HostProfile, ids: &HashMap<Uuid, Uuid>) -> VaultResult<()> {
     let remap = |id: &mut Uuid| -> VaultResult<()> {
         *id = ids
@@ -1269,7 +1315,15 @@ impl VaultService {
                 meta: VaultRecordMeta::new(device_id),
                 name,
                 parent_id,
-                sort_order: state.groups.len() as i32,
+                sort_order: state
+                    .groups
+                    .values()
+                    .filter(|group| {
+                        !group.meta.is_deleted() && group.parent_id == parent_id
+                    })
+                    .map(|group| group.sort_order)
+                    .max()
+                    .map_or(0, |order| order.saturating_add(1)),
             }
         };
 
@@ -1283,7 +1337,7 @@ impl VaultService {
         let mut guard = self.unlocked.lock();
         let state = guard.as_mut().ok_or(VaultError::Locked)?;
         let device_id = state.header.device_id;
-        let mut group = state
+        let group = state
             .groups
             .get(&id)
             .cloned()
@@ -1291,43 +1345,93 @@ impl VaultService {
         if group.meta.is_deleted() {
             return Err(VaultError::RecordChanged);
         }
-        if let Some(parent) = parent_id {
-            if parent == id {
-                return Err(VaultError::InvalidGroupHierarchy);
-            }
-            if !state
-                .groups
-                .get(&parent)
-                .is_some_and(|group| !group.meta.is_deleted())
-            {
-                return Err(VaultError::NotFound(parent.to_string()));
-            }
-            let mut cursor = Some(parent);
-            let mut visited = 0usize;
-            while let Some(current) = cursor {
-                if current == id {
-                    return Err(VaultError::InvalidGroupHierarchy);
-                }
-                visited += 1;
-                if visited > state.groups.len() {
-                    break;
-                }
-                cursor = state
-                    .groups
-                    .get(&current)
-                    .filter(|group| !group.meta.is_deleted())
-                    .and_then(|group| group.parent_id);
-            }
-        }
+        validate_group_parent(state, id, parent_id)?;
         if group.parent_id == parent_id {
             return Ok(group);
         }
-        group.parent_id = parent_id;
-        group.meta.bump(device_id);
-        self.persist_entity(&state.dek, &group.meta, VaultRecordKind::Group, &group)?;
-        state.groups.insert(group.meta.id, group.clone());
+        self.reorder_group_locked(state, device_id, id, parent_id, usize::MAX)
+    }
+
+    /// Moves a group to `parent_id` and inserts it at `index` among its siblings.
+    pub fn reorder_group(
+        &self,
+        id: Uuid,
+        parent_id: Option<Uuid>,
+        index: usize,
+    ) -> VaultResult<HostGroup> {
+        let mut guard = self.unlocked.lock();
+        let state = guard.as_mut().ok_or(VaultError::Locked)?;
+        let device_id = state.header.device_id;
+        self.reorder_group_locked(state, device_id, id, parent_id, index)
+    }
+
+    fn reorder_group_locked(
+        &self,
+        state: &mut UnlockedState,
+        device_id: Uuid,
+        id: Uuid,
+        parent_id: Option<Uuid>,
+        index: usize,
+    ) -> VaultResult<HostGroup> {
+        let original = state
+            .groups
+            .get(&id)
+            .cloned()
+            .ok_or_else(|| VaultError::NotFound(id.to_string()))?;
+        if original.meta.is_deleted() {
+            return Err(VaultError::RecordChanged);
+        }
+        validate_group_parent(state, id, parent_id)?;
+
+        let mut siblings: Vec<_> = state
+            .groups
+            .values()
+            .filter(|group| {
+                !group.meta.is_deleted() && group.meta.id != id && group.parent_id == parent_id
+            })
+            .cloned()
+            .collect();
+        sort_group_siblings(&mut siblings);
+        let mut moved = original.clone();
+        moved.parent_id = parent_id;
+        siblings.insert(index.min(siblings.len()), moved);
+
+        let mut changed = Vec::new();
+        for (position, mut group) in siblings.into_iter().enumerate() {
+            let sort_order = position as i32;
+            let moved_record = group.meta.id == id;
+            let parent_changed = moved_record && original.parent_id != parent_id;
+            let order_changed = group.sort_order != sort_order;
+            if !parent_changed && !order_changed {
+                continue;
+            }
+            if moved_record {
+                group.parent_id = parent_id;
+            }
+            group.sort_order = sort_order;
+            group.meta.bump(device_id);
+            changed.push(group);
+        }
+        if changed.is_empty() {
+            return Ok(original);
+        }
+        let rows = changed
+            .iter()
+            .map(|group| {
+                Self::encode_entity(
+                    &state.dek,
+                    &group.meta,
+                    VaultRecordKind::Group,
+                    group,
+                )
+            })
+            .collect::<VaultResult<Vec<_>>>()?;
+        self.store.lock().put_records(&rows)?;
+        for group in changed {
+            state.groups.insert(group.meta.id, group);
+        }
         let _ = self.events_tx.send(VaultEvent::RecordsChanged);
-        Ok(group)
+        Ok(state.groups[&id].clone())
     }
 
     pub fn delete_group(&self, id: Uuid) -> VaultResult<()> {
@@ -1361,8 +1465,20 @@ impl VaultService {
             .filter(|host| !host.meta.is_deleted() && host.group_id == Some(id))
             .cloned()
             .collect();
+        sort_group_siblings(&mut child_groups);
+        let mut next_sort_order = state
+            .groups
+            .values()
+            .filter(|group| {
+                !group.meta.is_deleted() && group.meta.id != id && group.parent_id == parent_id
+            })
+            .map(|group| group.sort_order)
+            .max()
+            .map_or(0, |order| order.saturating_add(1));
         for child in &mut child_groups {
             child.parent_id = parent_id;
+            child.sort_order = next_sort_order;
+            next_sort_order = next_sort_order.saturating_add(1);
             child.meta.bump(device_id);
         }
         for host in &mut hosts {
@@ -2685,6 +2801,106 @@ mod tests {
         assert_eq!(parent(root.meta.id), None);
         assert_eq!(parent(middle.meta.id), None);
         assert_eq!(parent(child.meta.id), Some(other.meta.id));
+    }
+
+    #[test]
+    fn reorder_group_orders_siblings_across_parents_and_persists() {
+        let dir = tempdir().unwrap();
+        let vault = make_test_vault(&dir.path().join("reorder-group.db"));
+        vault.initialize("fixture password").unwrap();
+        let root_a = vault.create_group_in("Root A", None).unwrap();
+        let root_b = vault.create_group_in("Root B", None).unwrap();
+        let root_c = vault.create_group_in("Root C", None).unwrap();
+        let child_a1 = vault
+            .create_group_in("Child A1", Some(root_a.meta.id))
+            .unwrap();
+        let child_a2 = vault
+            .create_group_in("Child A2", Some(root_a.meta.id))
+            .unwrap();
+        let child_a3 = vault
+            .create_group_in("Child A3", Some(root_a.meta.id))
+            .unwrap();
+        let sibling_order = |parent_id| {
+            let mut groups: Vec<_> = vault
+                .list_groups()
+                .unwrap()
+                .into_iter()
+                .filter(|group| group.parent_id == parent_id)
+                .collect();
+            groups.sort_by(|a, b| {
+                a.sort_order
+                    .cmp(&b.sort_order)
+                    .then_with(|| a.name.cmp(&b.name))
+                    .then_with(|| a.meta.id.cmp(&b.meta.id))
+            });
+            groups
+                .into_iter()
+                .map(|group| group.meta.id)
+                .collect::<Vec<_>>()
+        };
+
+        assert_eq!(
+            sibling_order(None),
+            vec![root_a.meta.id, root_b.meta.id, root_c.meta.id]
+        );
+        assert_eq!(
+            sibling_order(Some(root_a.meta.id)),
+            vec![child_a1.meta.id, child_a2.meta.id, child_a3.meta.id]
+        );
+
+        vault
+            .reorder_group(root_c.meta.id, None, 0)
+            .unwrap();
+        assert_eq!(
+            sibling_order(None),
+            vec![root_c.meta.id, root_a.meta.id, root_b.meta.id]
+        );
+
+        vault
+            .reorder_group(child_a2.meta.id, None, 1)
+            .unwrap();
+        assert_eq!(
+            sibling_order(None),
+            vec![
+                root_c.meta.id,
+                child_a2.meta.id,
+                root_a.meta.id,
+                root_b.meta.id
+            ]
+        );
+        vault
+            .reorder_group(child_a3.meta.id, Some(root_a.meta.id), 0)
+            .unwrap();
+        assert_eq!(
+            sibling_order(Some(root_a.meta.id)),
+            vec![child_a3.meta.id, child_a1.meta.id]
+        );
+        assert!(matches!(
+            vault.reorder_group(root_a.meta.id, Some(child_a1.meta.id), 0),
+            Err(VaultError::InvalidGroupHierarchy)
+        ));
+
+        vault.lock();
+        vault.unlock_with_password("fixture password").unwrap();
+        assert_eq!(
+            sibling_order(None),
+            vec![
+                root_c.meta.id,
+                child_a2.meta.id,
+                root_a.meta.id,
+                root_b.meta.id
+            ]
+        );
+        assert_eq!(
+            sibling_order(Some(root_a.meta.id)),
+            vec![child_a3.meta.id, child_a1.meta.id]
+        );
+        let root_d = vault.create_group_in("Root D", None).unwrap();
+        assert_eq!(
+            sibling_order(None).last().copied(),
+            Some(root_d.meta.id),
+            "a new group must append after the existing manual order"
+        );
     }
 
     #[test]

@@ -48,7 +48,7 @@ settings! {
 
     // Appearance
     AppearanceMode => Appearance, "Appearance Mode", "外观模式", "dark light system 深色 浅色 跟随系统",
-    ThemeGallery => Appearance, "Color Schemes", "主题配色方案", "cloud linen graphite abyss theme 主题",
+    ThemeGallery => Appearance, "Color Schemes", "主题配色方案", "cloud stone linen graphite abyss 云白 素石 石墨 深海 theme 主题",
     AccentColor => Appearance, "Accent Color", "强调色", "iris mint sky amber rose color custom color 自定义颜色 跟随主题 follow theme 配色",
     UiFontFamily => Appearance, "Interface Font", "界面字体", "ui font family system typeface 全局字体 界面字体",
     UiFontSize => Appearance, "Interface Font Size", "界面字号", "ui font size scale zoom 文字大小 界面字号 缩放",

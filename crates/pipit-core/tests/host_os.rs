@@ -1,4 +1,4 @@
-use pipit_core::{HostAppearance, HostOs};
+use pipit_core::{HostAppearance, HostColor, HostOs, RgbColor};
 
 #[test]
 fn recognizes_distributions_and_product_overrides() {
@@ -47,12 +47,15 @@ fn recognizes_distributions_and_product_overrides() {
 #[test]
 fn icon_preferences_round_trip_and_default_to_automatic() {
     assert_eq!(
-        serde_json::from_str::<HostAppearance>("{}").unwrap().icon,
-        None
+        serde_json::from_str::<HostAppearance>("{}").unwrap(),
+        HostAppearance {
+            color: HostColor::None,
+            icon: None,
+        }
     );
     for system in HostOs::ALL {
         let appearance = HostAppearance {
-            color: None,
+            color: HostColor::None,
             icon: Some(system),
         };
         let json = serde_json::to_string(&appearance).unwrap();
@@ -65,5 +68,37 @@ fn icon_preferences_round_trip_and_default_to_automatic() {
     assert_eq!(
         serde_json::to_string(&HostOs::Windows).unwrap(),
         "\"windows\""
+    );
+}
+
+#[test]
+fn host_color_serializes_backwards_compatibly_across_all_three_modes() {
+    let custom = RgbColor::new(214, 63, 75);
+    assert_eq!(serde_json::to_string(&HostColor::None).unwrap(), "null");
+    assert_eq!(
+        serde_json::to_string(&HostColor::Theme).unwrap(),
+        "\"theme\""
+    );
+    assert_eq!(
+        serde_json::to_string(&HostColor::Custom(custom)).unwrap(),
+        r#"{"r":214,"g":63,"b":75}"#
+    );
+    assert_eq!(
+        serde_json::from_str::<HostAppearance>(r#"{"color":null}"#).unwrap().color,
+        HostColor::None
+    );
+    assert_eq!(
+        serde_json::from_str::<HostAppearance>(r#"{"color":"none"}"#).unwrap().color,
+        HostColor::None
+    );
+    assert_eq!(
+        serde_json::from_str::<HostAppearance>(r#"{"color":"theme"}"#).unwrap().color,
+        HostColor::Theme
+    );
+    assert_eq!(
+        serde_json::from_str::<HostAppearance>(r#"{"color":{"r":214,"g":63,"b":75}}"#)
+            .unwrap()
+            .color,
+        HostColor::Custom(custom)
     );
 }

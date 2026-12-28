@@ -1111,8 +1111,6 @@ impl AppShell {
             .gap(px(transfer_controls_width))
             .py(px(16.0))
             .px(px(20.0))
-            .border_b_1()
-            .border_color(p.border_hairline)
             .child(
                 crate::ui_kit::workspace_page_title(tr(lang, "File Transfer", "文件传输"), &p)
                     .flex_1(),
@@ -1610,8 +1608,6 @@ impl AppShell {
                     .justify_center()
                     .p(px(8.0))
                     .gap(px(SPACE_2))
-                    .border_b_1()
-                    .border_color(p.border_hairline)
                     .child(
                         h_flex()
                             .w_full()
@@ -1810,8 +1806,7 @@ impl AppShell {
             .items_center()
             .justify_center()
             .gap(px(8.0))
-            .border_x_1()
-            .border_color(p.border_hairline)
+            .bg(p.bg_2)
             .child(
                 Button::new("files-transfer-upload")
                     .small()
@@ -2330,8 +2325,6 @@ impl AppShell {
                                     .flex_shrink_0()
                                     .justify_center()
                                     .p(px(8.0))
-                                    .border_b_1()
-                                    .border_color(p.border_hairline)
                                     .child(self.render_sftp_controls(id, st, can_transfer, true, cx)),
                             )
                             .child(self.render_sftp_table_header_in(
@@ -2478,8 +2471,9 @@ impl AppShell {
                     .px(px(14.0))
                     .items_center()
                     .bg(p.status_bar)
-                    .border_t_1()
-                    .border_color(p.border_hairline)
+                    .when(p.status_bar == p.canvas, |bar| {
+                        bar.border_t_1().border_color(p.border_hairline)
+                    })
                     .child(
                         h_flex()
                             .items_center()
@@ -2613,8 +2607,6 @@ fn local_header(
         .items_center()
         .flex_shrink_0()
         .bg(p.bg_2)
-        .border_b_1()
-        .border_color(p.border_hairline)
         .text_size(p.font_micro())
         .font_weight(FontWeight::MEDIUM)
         .text_color(p.text_muted)
@@ -2859,9 +2851,6 @@ impl AppShell {
             .gap(px(8.0))
             .items_center()
             .bg(palette.bg_1)
-            .border_t_1()
-            .border_b_1()
-            .border_color(palette.border_hairline)
             .text_size(palette.font_micro())
             .text_color(palette.text_muted)
             .child(div().w(px(180.0)).flex_shrink_0().child(tr(lang, "File", "文件")))
@@ -3578,6 +3567,7 @@ mod tests {
             shell.update(cx, |shell, _| shell.files.cwd = dir.path().to_path_buf());
             window.render_frame(cx);
             window.click("rail-files", cx);
+            assert!(window.try_find("workspace-utility-rail").is_none());
             assert!(window.find("files-local-panel").visible());
             assert!(window.find("files-remote-panel").visible());
             assert!(window.find("files-transfer-upload").visible());

@@ -170,9 +170,9 @@ pub fn modal_shell(
         .max_h(max_h)
         .overflow_hidden()
         .rounded(palette.radius_sheet())
-        .bg(palette.popover)
+        .bg(palette.canvas)
         .border_1()
-        .border_color(palette.border_strong)
+        .border_color(palette.border_subtle)
         .shadow_lg()
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .child(
@@ -333,9 +333,7 @@ pub(crate) fn confirm_dialog_shell(
                 .overflow_x_hidden()
                 .p(px(SPACE_2))
                 .rounded(palette.radius_control())
-                .bg(palette.canvas)
-                .border_1()
-                .border_color(palette.border_subtle)
+                .bg(palette.card)
                 .font_family(ui_mono_font())
                 .text_size(palette.font_caption())
                 .line_height(palette.style.line_height(17.5))
@@ -372,13 +370,22 @@ pub fn inset_group_card(palette: &UiSemanticPalette) -> Div {
         .overflow_hidden()
         .rounded(palette.radius_card())
         .bg(palette.card)
-        .border_1()
-        .border_color(palette.border_subtle)
+        .when(palette.card == palette.canvas, |card| {
+            card.border_1().border_color(palette.border_hairline)
+        })
 }
 
 /// Hairline `1px` internal horizontal divider between rows inside an `inset_group_card`.
 pub fn inset_group_divider(palette: &UiSemanticPalette) -> Div {
-    div().w_full().h(px(1.0)).bg(palette.border_hairline)
+    div()
+        .w_full()
+        .px(palette.style.inset_row_px())
+        .child(
+            div()
+                .w_full()
+                .h(px(1.0))
+                .bg(palette.border_hairline.opacity(0.65)),
+        )
 }
 
 /// Compact segmented control container with a recessed well so the active option clearly elevates.
@@ -390,8 +397,6 @@ pub fn segmented_shell(palette: &UiSemanticPalette) -> Div {
         .gap(px(2.0))
         .rounded(palette.radius_control())
         .bg(palette.bg_2)
-        .border_1()
-        .border_color(palette.border_hairline)
 }
 
 /// Interactive option inside a `segmented_shell`, visually distinct from primary action buttons.
@@ -423,7 +428,7 @@ pub fn segmented_option_with_state(
         .id(id)
         .role(Role::Button)
         .aria_label(label.clone())
-        .h(palette.style.control_h_sm() - px(6.0))
+        .h(palette.style.control_h_sm() - px(4.0))
         .px(px(SPACE_2))
         .rounded(palette.radius_control_inner())
         .items_center()
@@ -437,12 +442,6 @@ pub fn segmented_option_with_state(
         })
         .bg(if active {
             active_surface
-        } else {
-            transparent_black()
-        })
-        .border_1()
-        .border_color(if active {
-            palette.border_subtle
         } else {
             transparent_black()
         })
@@ -493,8 +492,9 @@ pub fn surface_card(palette: &UiSemanticPalette) -> Div {
         .overflow_hidden()
         .rounded(palette.radius_card())
         .bg(palette.card)
-        .border_1()
-        .border_color(palette.border_subtle)
+        .when(palette.card == palette.canvas, |card| {
+            card.border_1().border_color(palette.border_hairline)
+        })
         .shadow_sm()
 }
 
@@ -517,7 +517,7 @@ pub(crate) fn menu_divider(palette: &UiSemanticPalette) -> AnyElement {
         .w_full()
         .px(px(6.0))
         .py(px(3.0))
-        .child(div().w_full().h(px(1.0)).bg(palette.border_subtle))
+        .child(div().w_full().h(px(1.0)).bg(palette.border_hairline))
         .into_any_element()
 }
 
@@ -560,7 +560,7 @@ pub(crate) fn menu_header(
                         .child(title.into()),
                 ),
         )
-        .child(div().w_full().h(px(1.0)).bg(palette.border_subtle))
+        .child(div().w_full().h(px(1.0)).bg(palette.border_hairline))
         .into_any_element()
 }
 
@@ -578,14 +578,14 @@ pub fn status_chip(
     status: StatusChip,
     p: &UiSemanticPalette,
 ) -> Div {
-    let (fill, ink, border) = match status {
-        StatusChip::Neutral => (p.bg_4, p.text_secondary, p.border_hairline),
-        StatusChip::Ok => (p.success_bg, p.success_fg, p.success_fg.opacity(0.24)),
-        StatusChip::Warn => (p.warning_bg, p.warning_fg, p.warning_fg.opacity(0.26)),
-        StatusChip::Error => (p.danger_bg, p.danger_fg, p.danger_fg.opacity(0.26)),
+    let (fill, ink) = match status {
+        StatusChip::Neutral => (p.bg_4, p.text_secondary),
+        StatusChip::Ok => (p.success_bg, p.success_fg),
+        StatusChip::Warn => (p.warning_bg, p.warning_fg),
+        StatusChip::Error => (p.danger_bg, p.danger_fg),
         StatusChip::Accent => {
             let accent_ink = p.accent_ink(p.card.blend(p.accent_soft));
-            (p.accent_soft, accent_ink, p.accent_line.opacity(0.75))
+            (p.accent_soft, accent_ink)
         }
     };
     badge_label(label, p)
@@ -594,8 +594,6 @@ pub fn status_chip(
         .text_size(p.font_micro())
         .bg(fill)
         .text_color(ink)
-        .border_1()
-        .border_color(border)
 }
 
 pub fn env_badge(label: &str, p: &UiSemanticPalette) -> Div {
@@ -642,7 +640,7 @@ pub fn filter_pill(
     active: bool,
     palette: &UiSemanticPalette,
 ) -> Stateful<Div> {
-    let hover_edge = palette.border_strong;
+    let hover_bg = palette.hover;
     let label: SharedString = label.into();
     h_flex()
         .id(id)
@@ -654,16 +652,10 @@ pub fn filter_pill(
         .justify_center()
         .px(px(10.0))
         .rounded(palette.radius_control())
-        .border_1()
-        .border_color(if active {
-            transparent_black()
-        } else {
-            palette.border_subtle
-        })
         .bg(if active {
             palette.text_primary
         } else {
-            transparent_black()
+            palette.bg_2
         })
         .text_color(if active {
             palette.bg_0
@@ -678,7 +670,7 @@ pub fn filter_pill(
             if active {
                 style
             } else {
-                style.border_color(hover_edge)
+                style.bg(hover_bg)
             }
         })
         .child(label)
@@ -705,7 +697,6 @@ pub fn section_header_rule(label: &str, count: usize, p: &UiSemanticPalette) -> 
                 .font_family(ui_mono_font())
                 .child(count.to_string()),
         )
-        .child(div().flex_1().min_w_0().h(px(1.0)).bg(p.border_hairline))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -755,8 +746,6 @@ pub fn avatar_badge(initials: impl Into<SharedString>, size: Pixels, p: &UiSeman
         .flex_shrink_0()
         .rounded(p.radius_control())
         .bg(p.bg_4)
-        .border_1()
-        .border_color(p.border_subtle)
         .font_family(ui_mono_font())
         .font_weight(FontWeight::BOLD)
         .text_size(p.font_item())
@@ -957,6 +946,22 @@ where
 /// Uniform `Size::Small` (24px) form input so `.mask_toggle()` and labels align cleanly.
 pub fn small_input(state: &Entity<InputState>) -> Input {
     Input::new(state).small()
+}
+
+pub(crate) fn form_input(state: &Entity<InputState>, palette: &UiSemanticPalette) -> Input {
+    Input::new(state)
+        .appearance(false)
+        .bordered(false)
+        .w_full()
+        .h(palette.style.control_h_sm())
+        .px(px(10.0))
+        .py_0()
+        .text_size(palette.font_item())
+        .text_color(palette.text_primary)
+        .bg(palette.card)
+        .border_1()
+        .border_color(palette.border_subtle)
+        .rounded(palette.radius_control())
 }
 
 /// Uniform `Size::Small` compact toggle switch for settings and modal forms.

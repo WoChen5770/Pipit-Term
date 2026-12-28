@@ -1241,12 +1241,12 @@ mod tests {
     #[test]
     fn annotation_alpha_keeps_timestamps_and_ghost_hints_readable() {
         for (fg, bg, min_alpha) in [
-            (0x20242C, 0xFFFFFF, 0.56),
-            (0x30352F, 0xFBF9F4, 0.56),
+            (0x1A212D, 0xF9FAFC, 0.56),
+            (0x1E1D1B, 0xFAFAF9, 0.56),
             (0xF0F2F5, 0x121417, 0.56),
             (0xE8F1F6, 0x0D1720, 0.56),
-            (0x20242C, 0xFFFFFF, 0.48),
-            (0x30352F, 0xFBF9F4, 0.48),
+            (0x1A212D, 0xF9FAFC, 0.48),
+            (0x1E1D1B, 0xFAFAF9, 0.48),
             (0xF0F2F5, 0x121417, 0.48),
             (0xE8F1F6, 0x0D1720, 0.48),
         ] {

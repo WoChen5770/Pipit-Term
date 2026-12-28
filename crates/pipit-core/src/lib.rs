@@ -71,7 +71,7 @@ pub use transport::{
 };
 pub use vault_types::{
     AuthMethod, AuthPromptKind, AuthPromptRequest, AuthPromptResponse, CredentialRecord,
-    HostAppearance, HostGroup, HostKeyChallenge, HostKeyDecision, HostOs, HostProfile,
+    HostAppearance, HostColor, HostGroup, HostKeyChallenge, HostKeyDecision, HostOs, HostProfile,
     KnownHostRecord, ProtocolConfig, SecretText, SshAlgorithms, SshHostConfig, VaultEvent,
     VaultRecordKind, VaultRecordMeta, VaultStatus, now_ms,
 };

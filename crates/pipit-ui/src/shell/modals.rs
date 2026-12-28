@@ -1528,7 +1528,11 @@ impl AppShell {
             }
             ActiveContextMenu::Host { host, position } => {
                 let (icon, _, _) = self.host_icon_meta(&host);
-                let color = super::host_color::resolved_host_color(host.appearance.color, palette.accent);
+                let color = super::host_color::resolved_host_icon_color(
+                    host.appearance.color,
+                    palette.accent,
+                    palette.text_secondary,
+                );
                 let color = super::home_page::contrast_safe_icon_color(
                     color.into(),
                     &[palette.popover],
@@ -2855,7 +2859,11 @@ impl AppShell {
                             .text_color(palette.text_secondary)
                             .child(target),
                     )
-                    .child(small_input(secret_input).mask_toggle());
+                    .child(
+                        crate::ui_kit::form_input(secret_input, &palette)
+                            .id("auth-prompt-secret")
+                            .mask_toggle(),
+                    );
 
                 let footer = h_flex()
                     .w_full()

@@ -110,10 +110,10 @@ fn main() {
             .unwrap();
             cx.activate(true);
             cx.spawn(async move |cx| {
-                for theme in ["cloud", "linen", "graphite", "abyss"] {
+                for theme in ["cloud", "stone", "graphite", "abyss"] {
                     settings
                         .update(|settings| {
-                            let light = matches!(theme, "cloud" | "linen");
+                            let light = matches!(theme, "cloud" | "stone" | "linen");
                             settings.appearance_mode = if light {
                                 AppearanceMode::Light
                             } else {

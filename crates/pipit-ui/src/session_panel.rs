@@ -956,6 +956,12 @@ impl SessionPanel {
             },
         );
 
+        let header_bg = if self.is_split_pane && self.is_focused_pane {
+            palette.bg_2
+        } else {
+            palette.sidebar
+        };
+
         h_flex()
             .id(SharedString::from(format!(
                 "session-pane-header-{}",
@@ -970,13 +976,10 @@ impl SessionPanel {
             .items_center()
             .justify_between()
             .test_support()
-            .bg(if self.is_split_pane && self.is_focused_pane {
-                palette.bg_2
-            } else {
-                palette.sidebar
+            .bg(header_bg)
+            .when(header_bg == palette.term_bg, |row| {
+                row.border_b_1().border_color(palette.border_hairline)
             })
-            .border_b_1()
-            .border_color(palette.border_hairline)
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| {

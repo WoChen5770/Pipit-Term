@@ -1,5 +1,5 @@
 //! Production Preferences and a local terminal with disposable settings.
-//! --narrow --en --theme=cloud|linen|graphite|abyss --font=<family> --large --missing
+//! --narrow --en --theme=cloud|stone|graphite|abyss --font=<family> --large --missing
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -58,10 +58,10 @@ fn main() {
         .find_map(|arg| arg.strip_prefix("--theme="))
         .unwrap_or("graphite");
     let (theme_id, light) = match theme_name {
-        "cloud" => ("pipit-light", true),
-        "linen" => ("pipit-linen", true),
-        "abyss" => ("pipit-abyss", false),
-        _ => ("pipit-obsidian", false),
+        "cloud" => ("cloud", true),
+        "stone" | "linen" => ("stone", true),
+        "abyss" => ("abyss", false),
+        _ => ("graphite", false),
     };
     let directory = tempfile::Builder::new()
         .prefix("pipit-typography-acceptance-")

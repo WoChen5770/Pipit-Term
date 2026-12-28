@@ -15,7 +15,7 @@ use crate::actions::ui_mono_font;
 use crate::design_tokens::{
     HOST_CARD_METER_HEIGHT_PX, HOST_CARD_METRICS_HEIGHT_PX, HOST_LIST_METER_SEGMENT_HEIGHT_PX,
     HOST_LIST_METER_SEGMENT_WIDTH_PX, HOST_METRIC_COLUMN_WIDTHS_PX, HOST_METRIC_LINE_HEIGHT_PX,
-    SPACE_1, SPACE_2,
+    SPACE_1, SPACE_2, SPACE_3,
 };
 use crate::i18n::tr;
 use crate::ui_theme::UiSemanticPalette;
@@ -237,7 +237,7 @@ fn rtt_reading(result: Option<RttProbeResult>, lang: ResolvedLanguage) -> (Strin
             (tr(lang, "Via jump", "经跳板").into(), MetricTone::Muted)
         }
         Some(RttProbeResult::Unsupported) => (tr(lang, "N/A", "不适用").into(), MetricTone::Muted),
-        None => ("—".into(), MetricTone::Muted),
+        None => (tr(lang, "Checking…", "检测中").into(), MetricTone::Muted),
     }
 }
 
@@ -1151,11 +1151,7 @@ impl AppShell {
             .flex()
             .when(card, |row| row.items_center().justify_end().gap(px(6.0)))
             .when(!card, |col| {
-                col.w_full()
-                    .flex_col()
-                    .items_end()
-                    .justify_center()
-                    .gap(px(1.0))
+                col.flex_col().items_end().justify_center().gap(px(1.0))
             })
             .aria_label(format!("{} {description}", HostMetric::Network.label(lang)))
             .children(readings.map(|(key, arrow, label, bytes, color)| {
@@ -1196,8 +1192,8 @@ impl AppShell {
             .id(HostMetric::Network as usize)
             .min_w_0()
             .items_center()
-            .justify_end()
-            .when(!card, |row| row.flex_1().w_full())
+            .when(card, |row| row.justify_end())
+            .when(!card, |row| row.justify_start())
             .h(px(if card {
                 HOST_CARD_NETWORK_LINE_HEIGHT_PX
             } else {
@@ -1224,7 +1220,7 @@ impl AppShell {
                 .w(px(HOST_METRIC_COLUMN_WIDTHS_PX[metric as usize]))
                 .flex_shrink_0()
                 .when(metric == HostMetric::Network, |header| {
-                    header.justify_end().pr(px(4.0))
+                    header.justify_start().pl(px(SPACE_3))
                 })
                 .when(metric != HostMetric::Network, |header| {
                     header.justify_center()
@@ -1288,7 +1284,7 @@ impl AppShell {
                 )))
                 .items_center()
                 .when(metric == HostMetric::Network, |cell| {
-                    cell.justify_end().pr(px(4.0))
+                    cell.justify_start().pl(px(SPACE_3))
                 })
                 .when(metric != HostMetric::Network, |cell| cell.justify_center())
                 .flex_shrink_0()
@@ -1622,7 +1618,7 @@ mod tests {
                 "不适用",
                 MetricTone::Muted,
             ),
-            (None, "—", MetricTone::Muted),
+            (None, "检测中", MetricTone::Muted),
         ] {
             assert_eq!(rtt_reading(result, lang), (text.into(), tone));
         }
@@ -2062,7 +2058,7 @@ mod tests {
                 assert_eq!(
                     latency.label(),
                     Some(if name == "non-ssh" {
-                        "延迟 —"
+                        "延迟 检测中"
                     } else {
                         "延迟 经跳板"
                     }),

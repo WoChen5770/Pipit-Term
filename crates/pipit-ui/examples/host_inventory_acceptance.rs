@@ -242,12 +242,12 @@ fn main() {
                 std::fs::create_dir_all(&capture).unwrap();
                 cx.spawn(async move |cx| {
                     cx.background_executor().timer(Duration::from_millis(250)).await;
-                    for theme in ["cloud", "linen", "graphite", "abyss"] {
+                    for theme in ["cloud", "stone", "graphite", "abyss"] {
                         settings.update(|settings| {
-                            settings.appearance_mode = if matches!(theme, "cloud" | "linen") {
+                            settings.appearance_mode = if matches!(theme, "cloud" | "stone" | "linen") {
                                 AppearanceMode::Light
                             } else { AppearanceMode::Dark };
-                            if matches!(theme, "cloud" | "linen") {
+                            if matches!(theme, "cloud" | "stone" | "linen") {
                                 settings.light_theme_id = theme.into();
                             } else { settings.dark_theme_id = theme.into(); }
                             settings.language = if english { AppLanguage::En } else { AppLanguage::ZhCn };

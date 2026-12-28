@@ -5,12 +5,13 @@ use pipit_core::{AppearanceMode, RgbColor, TerminalPalette, ThemeSpec, default_t
 pub(crate) const DARK_THEME_ID: &str = "graphite";
 pub(crate) const LIGHT_THEME_ID: &str = "cloud";
 pub(crate) const DARK_TERMINAL_BG: u32 = 0x121417;
-pub(crate) const LIGHT_TERMINAL_BG: u32 = 0xFFFFFF;
+pub(crate) const LIGHT_TERMINAL_BG: u32 = 0xF9FAFC;
 
 /// Resolve old built-in selections without changing their saved values.
 fn legacy_theme_id(id: &str) -> &str {
     match id {
         "paper-light" | "apple-light" | "pipit-light" | "catppuccin-latte" => LIGHT_THEME_ID,
+        "linen" | "pipit-linen" => "stone",
         "nord-frost" | "solar-dusk" => "abyss",
         "obsidian-aurora" | "pipit-obsidian" | "tokyo-night" | "catppuccin-mocha"
         | "gruvbox-dark" => DARK_THEME_ID,
@@ -154,29 +155,29 @@ impl ThemeRegistry {
                 "Cloud",
                 false,
                 LIGHT_TERMINAL_BG,
-                0x20242C,
-                0x2563EB,
-                0xE1EBFF,
-                0xFFF0C2,
-                0xFFD1AD,
+                0x1A212D,
+                0x1C66BE,
+                0xE1EEFC,
+                0xFCEAB8,
+                0xF9C99E,
                 [
-                    0x242931, 0xB52E44, 0x16734B, 0x985A10, 0x2458BC, 0x8047AC, 0x087081, 0x777E8A,
-                    0x616976, 0xD3394C, 0x228455, 0xAA670E, 0x2563EB, 0x9651BA, 0x138397, 0x7A8290,
+                    0x1C2330, 0xC42E48, 0x157750, 0x9A5B09, 0x1C66BE, 0x7944B8, 0x0C7488, 0x8692A3,
+                    0x606D80, 0xD83A55, 0x1C8B5F, 0xAE680D, 0x2978D6, 0x8F56D2, 0x1289A0, 0x505D70,
                 ],
             ),
             make_theme(
-                "linen",
-                "Linen",
+                "stone",
+                "Stone",
                 false,
-                0xFBF9F4,
-                0x30352F,
-                0x287565,
-                0xDCECE5,
-                0xF0E2B8,
-                0xEBC5A8,
+                0xFAFAF9,
+                0x1E1D1B,
+                0x423F3B,
+                0xE2DFD9,
+                0xF9E8B5,
+                0xF5C79C,
                 [
-                    0x30352F, 0xAD4032, 0x39713C, 0x94531F, 0x365FA0, 0x814979, 0x236C65, 0x8B887E,
-                    0x696D63, 0xC24A38, 0x498339, 0xA56821, 0x416FB6, 0x99588C, 0x287565, 0x827A6B,
+                    0x21201E, 0xBE2F42, 0x1B724C, 0x965B0C, 0x275E9E, 0x7947A8, 0x13717E, 0x8C8982,
+                    0x65625C, 0xD23D50, 0x24875B, 0xAA6911, 0x3471B8, 0x8F59C2, 0x1A8694, 0x54514C,
                 ],
             ),
             make_theme(
@@ -380,7 +381,7 @@ impl ThemeRegistry {
         let (search_match_bg, search_active_bg) = if is_dark {
             (def.search_match_bg, def.search_active_bg)
         } else {
-            (RgbColor::from_hex(0xFFF0C2), RgbColor::from_hex(0xFFD1AD))
+            (RgbColor::from_hex(0xFCEAB8), RgbColor::from_hex(0xF9C99E))
         };
         let name_s = name.into();
         Ok(ThemeSpec {
@@ -481,12 +482,12 @@ mod tests {
     fn builtin_catalog_has_exactly_four_themes_and_dark_default() {
         let mut reg = ThemeRegistry::new();
         let ids: Vec<&str> = reg.list().iter().map(|t| t.id.as_str()).collect();
-        assert_eq!(ids, [LIGHT_THEME_ID, "linen", DARK_THEME_ID, "abyss"]);
+        assert_eq!(ids, [LIGHT_THEME_ID, "stone", DARK_THEME_ID, "abyss"]);
         assert_eq!(reg.active().id, DARK_THEME_ID);
 
         for (id, bg, fg, cursor) in [
-            (LIGHT_THEME_ID, 0xFFFFFF, 0x20242C, 0x2563EB),
-            ("linen", 0xFBF9F4, 0x30352F, 0x287565),
+            (LIGHT_THEME_ID, 0xF9FAFC, 0x1A212D, 0x1C66BE),
+            ("stone", 0xFAFAF9, 0x1E1D1B, 0x423F3B),
             (DARK_THEME_ID, 0x121417, 0xE4E7EC, 0x79A7FF),
             ("abyss", 0x0D1720, 0xDCE8EF, 0x5DD6C0),
         ] {
@@ -514,6 +515,7 @@ mod tests {
                 LIGHT_THEME_ID,
                 false,
             ),
+            (&["linen", "pipit-linen"][..], "stone", false),
             (&["nord-frost", "solar-dusk"][..], "abyss", true),
             (
                 &[

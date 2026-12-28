@@ -997,7 +997,7 @@ impl AppShell {
             .overflow_hidden()
             .bg(palette.sidebar)
             .border_r_1()
-            .border_color(palette.border_subtle)
+            .border_color(palette.border_hairline)
             .when_some(drop_target.clone(), |panel, (sid, drop_directory)| {
                 panel.on_drop(cx.listener(move |this, paths: &ExternalPaths, _, cx| {
                     this.drop_sftp_upload(sid, &drop_directory, paths.paths().to_vec(), cx);
@@ -1277,6 +1277,15 @@ impl AppShell {
                 .into_any_element()
         };
 
+        let show_target_bar = matches!(
+            tool,
+            RightRailTool::Monitor
+                | RightRailTool::Containers
+                | RightRailTool::Processes
+                | RightRailTool::Tunnels
+                | RightRailTool::Recordings
+        );
+
         v_flex()
             .relative()
             .w(px(width))
@@ -1296,8 +1305,9 @@ impl AppShell {
                     .h(px(36.0))
                     .px(px(SPACE_2))
                     .gap(px(SPACE_1))
-                    .border_b_1()
-                    .border_color(palette.border_hairline)
+                    .when(!show_target_bar, |row| {
+                        row.border_b_1().border_color(palette.border_hairline)
+                    })
                     .items_center()
                     .justify_between()
                     .child(
@@ -1339,41 +1349,31 @@ impl AppShell {
                         ),
                     ),
             )
-            .when(
-                matches!(
-                    tool,
-                    RightRailTool::Monitor
-                        | RightRailTool::Containers
-                        | RightRailTool::Processes
-                        | RightRailTool::Tunnels
-                        | RightRailTool::Recordings
-                ),
-                |panel| {
-                    let target = self
-                        .contextual_session()
-                        .and_then(|id| self.registry.get(id))
-                        .map(|session| {
-                            let metadata = session.metadata();
-                            metadata
-                                .destination
-                                .map_or(metadata.title, |target| target.address)
-                        });
-                    panel.child(
-                        div()
-                            .w_full()
-                            .px(px(SPACE_2))
-                            .py(px(SPACE_1))
-                            .border_b_1()
-                            .border_color(palette.border_hairline)
-                            .text_size(palette.font_caption())
-                            .truncate()
-                            .text_color(palette.text_muted)
-                            .child(target.unwrap_or_else(|| {
-                                tr(lang, "No session selected", "未选中会话").into()
-                            })),
-                    )
-                },
-            )
+            .when(show_target_bar, |panel| {
+                let target = self
+                    .contextual_session()
+                    .and_then(|id| self.registry.get(id))
+                    .map(|session| {
+                        let metadata = session.metadata();
+                        metadata
+                            .destination
+                            .map_or(metadata.title, |target| target.address)
+                    });
+                panel.child(
+                    div()
+                        .w_full()
+                        .px(px(SPACE_2))
+                        .pb(px(SPACE_2))
+                        .border_b_1()
+                        .border_color(palette.border_hairline)
+                        .text_size(palette.font_caption())
+                        .truncate()
+                        .text_color(palette.text_muted)
+                        .child(target.unwrap_or_else(|| {
+                            tr(lang, "No session selected", "未选中会话").into()
+                        })),
+                )
+            })
             .child(content_area)
             .child({
                 let accent_line = palette.accent_line;
@@ -1580,8 +1580,9 @@ impl AppShell {
             .id("workspace-utility-rail")
             .overflow_y_scroll()
             .bg(palette.sidebar)
-            .border_l_1()
-            .border_color(palette.border_hairline)
+            .when(palette.sidebar == palette.canvas, |rail| {
+                rail.border_l_1().border_color(palette.border_hairline)
+            })
             .py(px(SPACE_2))
             .gap(px(SPACE_1))
             .items_center()
@@ -3131,8 +3132,9 @@ impl AppShell {
                         .p(px(12.0))
                         .rounded(palette.radius_card())
                         .bg(palette.card)
-                        .border_1()
-                        .border_color(palette.border_hairline)
+                        .when(palette.card == palette.canvas, |card| {
+                            card.border_1().border_color(palette.border_hairline)
+                        })
                 };
                 let gauge = |label: &str, value_str: String, pct: Option<f32>| {
                     let mut card = sub_card()
@@ -3255,8 +3257,6 @@ impl AppShell {
                         .px(px(SPACE_2))
                         .rounded(palette.radius_control())
                         .bg(palette.bg_2)
-                        .border_1()
-                        .border_color(palette.border_hairline)
                         .text_size(palette.font_caption())
                         .text_color(muted)
                         .child(tr(

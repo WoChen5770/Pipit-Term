@@ -78,7 +78,6 @@ impl HostProbeCoordinator {
                 .lock()
                 .rtt
                 .get(key)
-                .filter(|(_, captured)| captured.elapsed() < RTT_TTL)
                 .map(|(result, _)| *result),
         }
     }
@@ -324,6 +323,36 @@ fn flush_rtt(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn refreshing_expired_rtt_keeps_the_previous_reading_until_replaced() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let key = HostProbeKey {
+            host_id: Uuid::new_v4(),
+            target: TcpRttTarget::Direct {
+                host: "127.0.0.1".into(),
+                port: listener.local_addr().unwrap().port(),
+            },
+        };
+        let mut probes = HostProbeCoordinator::default();
+        let previous = RttProbeResult::Reachable(Duration::from_millis(42));
+        probes.cache.lock().rtt.insert(
+            key.clone(),
+            (previous, Instant::now() - RTT_TTL - Duration::from_secs(1)),
+        );
+        assert_eq!(probes.rtt(&key), Some(previous));
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        probes.reconcile_rtt(HashSet::from([key.clone()]), &Handle::current(), move |batch| {
+            let _ = tx.send(batch);
+        });
+        assert_eq!(probes.rtt(&key), Some(previous));
+        let batch = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(probes.rtt(&key), Some(batch[0].1));
+        assert!(matches!(batch[0].1, RttProbeResult::Reachable(_)));
+    }
 
     #[tokio::test]
     async fn reachable_targets_are_cached_and_purge_clears_all_snapshots() {

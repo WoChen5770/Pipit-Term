@@ -2073,8 +2073,6 @@ impl AppShell {
             .px(px(SPACE_1))
             .gap(px(2.0))
             .items_center()
-            .border_b_1()
-            .border_color(palette.border_hairline)
             .child(tab_list_popover)
             .child(tab_strip)
             .child(

@@ -80,20 +80,8 @@ fn accent_from_hsla(color: Hsla) -> RgbColor {
 
 /// Semantic-palette single-line input matching the Hosts and Library controls.
 pub(super) fn settings_input(state: &Entity<InputState>, palette: &UiSemanticPalette) -> Input {
-    Input::new(state)
-        .appearance(false)
-        .bordered(false)
-        .w_full()
+    crate::ui_kit::form_input(state, palette)
         .max_w(px(SETTINGS_INPUT_MAX_WIDTH_PX))
-        .h(palette.style.control_h_sm())
-        .px(px(10.0))
-        .py_0()
-        .text_size(palette.font_item())
-        .text_color(palette.text_primary)
-        .bg(palette.card)
-        .border_1()
-        .border_color(palette.border_subtle)
-        .rounded(palette.radius_control())
 }
 
 /// Semantic-palette dropdown trigger matching the compact controls in the main UI.
@@ -260,7 +248,7 @@ impl SettingsSection {
                 "general layout language 语言 中文 english sidebar icon rail hidden 侧边栏 status bar 状态栏 shell local terminal 本地终端 confirm close 通用"
             }
             Self::Appearance => {
-                "appearance theme dark light system 外观 主题 深色 浅色 配色 color scheme cloud linen graphite abyss accent 强调色 ui font family size 界面字体 字号 缩放 corner radius sharp subtle rounded 直角 微圆角 圆角 边角 density compact comfortable 密度 紧凑 舒适 reduce motion animation 减弱动态效果 动画"
+                "appearance theme dark light system 外观 主题 深色 浅色 配色 color scheme cloud stone linen graphite abyss 云白 素石 石墨 深海 accent 强调色 ui font family size 界面字体 字号 缩放 corner radius sharp subtle rounded 直角 微圆角 圆角 边角 density compact comfortable 密度 紧凑 舒适 reduce motion animation 减弱动态效果 动画"
             }
             Self::Terminal => {
                 "terminal font family size line height padding ligatures cursor timestamps zebra 终端 字体 字号 行高 内边距 连字 光标 时间戳 斑马纹 block beam underline blink scrollback 缓冲区 bell"
@@ -2423,8 +2411,9 @@ impl Render for SettingsWindow {
                         .flex_shrink_0()
                         .overflow_hidden()
                         .bg(sidebar_bg)
-                        .border_r_1()
-                        .border_color(border)
+                        .when(sidebar_bg == bg, |panel| {
+                            panel.border_r_1().border_color(border)
+                        })
                         .px(px(10.0))
                         .py(px(10.0))
                         .gap(px(10.0))
@@ -2464,8 +2453,9 @@ impl Render for SettingsWindow {
                         .flex_shrink_0()
                         .overflow_hidden()
                         .bg(sidebar_bg)
-                        .border_r_1()
-                        .border_color(border)
+                        .when(sidebar_bg == bg, |panel| {
+                            panel.border_r_1().border_color(border)
+                        })
                         .child(
                             TitleBar::new()
                                 .bg(sidebar_bg)
@@ -2540,8 +2530,9 @@ impl Render for SettingsWindow {
                                 .flex_shrink_0()
                                 .overflow_hidden()
                                 .bg(sidebar_bg)
-                                .border_r_1()
-                                .border_color(border)
+                                .when(sidebar_bg == bg, |panel| {
+                                    panel.border_r_1().border_color(border)
+                                })
                                 .px(px(10.0))
                                 .py(px(10.0))
                                 .gap(px(10.0))
