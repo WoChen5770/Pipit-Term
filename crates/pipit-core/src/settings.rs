@@ -11,6 +11,7 @@ use crate::error::{CoreError, CoreResult};
 use crate::wave4_types::{
     HighlightRule, HighlightRuleSet, LEGACY_NETWORK_ADDRESS_PATTERN, NETWORK_ADDRESS_PATTERN,
 };
+use crate::wave5_types::{RdpClipboardFileMode, RdpClipboardMode};
 
 /// Current JSON schema version for `settings.json`.
 pub const SETTINGS_SCHEMA_VERSION: u32 = 1;
@@ -434,6 +435,104 @@ impl Default for SshDefaultsSettings {
     }
 }
 
+/// Global Remote Desktop (RDP) clipboard defaults and clamped safety limits.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RdpDefaultsSettings {
+    pub default_clipboard_mode: RdpClipboardMode,
+    pub default_clipboard_file_transfer: RdpClipboardFileMode,
+    pub default_map_cmd_clipboard_shortcuts: bool,
+    pub max_text_kib: u32,
+    pub max_image_mib: u32,
+    pub max_file_count: u32,
+    pub max_file_total_mib: u32,
+    pub max_type_clipboard_chars: u32,
+}
+
+impl RdpDefaultsSettings {
+    pub const DEFAULT_MAX_TEXT_KIB: u32 = 2_048;
+    pub const MIN_MAX_TEXT_KIB: u32 = 256;
+    pub const MAX_MAX_TEXT_KIB: u32 = 16_384;
+
+    pub const DEFAULT_MAX_IMAGE_MIB: u32 = 16;
+    pub const MIN_MAX_IMAGE_MIB: u32 = 1;
+    pub const MAX_MAX_IMAGE_MIB: u32 = 64;
+
+    pub const DEFAULT_MAX_FILE_COUNT: u32 = 500;
+    pub const MIN_MAX_FILE_COUNT: u32 = 10;
+    pub const MAX_MAX_FILE_COUNT: u32 = 5_000;
+
+    pub const DEFAULT_MAX_FILE_TOTAL_MIB: u32 = 256;
+    pub const MIN_MAX_FILE_TOTAL_MIB: u32 = 10;
+    pub const MAX_MAX_FILE_TOTAL_MIB: u32 = 2_048;
+
+    pub const DEFAULT_MAX_TYPE_CLIPBOARD_CHARS: u32 = 4_096;
+    pub const MIN_MAX_TYPE_CLIPBOARD_CHARS: u32 = 256;
+    pub const MAX_MAX_TYPE_CLIPBOARD_CHARS: u32 = 65_536;
+
+    pub fn clamped_max_text_kib(&self) -> u32 {
+        self.max_text_kib
+            .clamp(Self::MIN_MAX_TEXT_KIB, Self::MAX_MAX_TEXT_KIB)
+    }
+
+    pub fn clamped_max_image_mib(&self) -> u32 {
+        self.max_image_mib
+            .clamp(Self::MIN_MAX_IMAGE_MIB, Self::MAX_MAX_IMAGE_MIB)
+    }
+
+    pub fn clamped_max_file_count(&self) -> u32 {
+        self.max_file_count
+            .clamp(Self::MIN_MAX_FILE_COUNT, Self::MAX_MAX_FILE_COUNT)
+    }
+
+    pub fn clamped_max_file_total_mib(&self) -> u32 {
+        self.max_file_total_mib
+            .clamp(Self::MIN_MAX_FILE_TOTAL_MIB, Self::MAX_MAX_FILE_TOTAL_MIB)
+    }
+
+    pub fn clamped_max_type_clipboard_chars(&self) -> u32 {
+        self.max_type_clipboard_chars.clamp(
+            Self::MIN_MAX_TYPE_CLIPBOARD_CHARS,
+            Self::MAX_MAX_TYPE_CLIPBOARD_CHARS,
+        )
+    }
+
+    pub fn max_text_bytes(&self) -> usize {
+        (self.clamped_max_text_kib() as usize) * 1024
+    }
+
+    pub fn max_image_bytes(&self) -> usize {
+        (self.clamped_max_image_mib() as usize) * 1024 * 1024
+    }
+
+    pub fn max_file_total_bytes(&self) -> u64 {
+        u64::from(self.clamped_max_file_total_mib()) * 1024 * 1024
+    }
+
+    pub fn sanitize(&mut self) {
+        self.max_text_kib = self.clamped_max_text_kib();
+        self.max_image_mib = self.clamped_max_image_mib();
+        self.max_file_count = self.clamped_max_file_count();
+        self.max_file_total_mib = self.clamped_max_file_total_mib();
+        self.max_type_clipboard_chars = self.clamped_max_type_clipboard_chars();
+    }
+}
+
+impl Default for RdpDefaultsSettings {
+    fn default() -> Self {
+        Self {
+            default_clipboard_mode: RdpClipboardMode::Bidirectional,
+            default_clipboard_file_transfer: RdpClipboardFileMode::Disabled,
+            default_map_cmd_clipboard_shortcuts: false,
+            max_text_kib: Self::DEFAULT_MAX_TEXT_KIB,
+            max_image_mib: Self::DEFAULT_MAX_IMAGE_MIB,
+            max_file_count: Self::DEFAULT_MAX_FILE_COUNT,
+            max_file_total_mib: Self::DEFAULT_MAX_FILE_TOTAL_MIB,
+            max_type_clipboard_chars: Self::DEFAULT_MAX_TYPE_CLIPBOARD_CHARS,
+        }
+    }
+}
+
 /// Vault security & idle-lock preferences.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -839,6 +938,7 @@ pub struct AppSettings {
     pub cmd_click_urls: bool,
     // Sub-sections
     pub ssh_defaults: SshDefaultsSettings,
+    pub rdp_defaults: RdpDefaultsSettings,
     pub detected_host_os: BTreeMap<uuid::Uuid, crate::HostOs>,
     pub detected_host_os_versions: BTreeMap<uuid::Uuid, u8>,
     pub vault_security: VaultSecuritySettings,
@@ -924,6 +1024,7 @@ impl Default for AppSettings {
             allow_osc52_clipboard: true,
             cmd_click_urls: true,
             ssh_defaults: SshDefaultsSettings::default(),
+            rdp_defaults: RdpDefaultsSettings::default(),
             detected_host_os: BTreeMap::new(),
             detected_host_os_versions: BTreeMap::new(),
             vault_security: VaultSecuritySettings::default(),
@@ -1174,6 +1275,7 @@ fn sanitize_settings(settings: &mut AppSettings) -> bool {
     }
     settings.ssh_defaults.sftp_max_concurrent_uploads =
         settings.ssh_defaults.clamped_max_concurrent_uploads();
+    settings.rdp_defaults.sanitize();
     if !settings.update_auto_check {
         settings.update_auto_download = false;
     }
@@ -2296,5 +2398,116 @@ mod tests {
         assert_eq!(reset.ui_font_family, "");
         assert_eq!(reset.ui_font_size, AppSettings::DEFAULT_UI_FONT_SIZE);
         assert_eq!(reset.ui_density, UiDensity::Comfortable);
+    }
+
+    #[test]
+    fn rdp_defaults_legacy_load_round_trip_and_limit_clamping() {
+        let dir = tempdir().unwrap();
+
+        // Legacy settings JSON without `rdp_defaults` gets factory defaults.
+        let legacy_path = dir.path().join("legacy_rdp.json");
+        std::fs::write(&legacy_path, r#"{"font_size":14.0}"#).unwrap();
+        let legacy = SettingsStore::open(&legacy_path).snapshot();
+        assert_eq!(
+            legacy.rdp_defaults.default_clipboard_mode,
+            RdpClipboardMode::Bidirectional
+        );
+        assert_eq!(
+            legacy.rdp_defaults.default_clipboard_file_transfer,
+            RdpClipboardFileMode::Disabled
+        );
+        assert!(!legacy.rdp_defaults.default_map_cmd_clipboard_shortcuts);
+        assert_eq!(legacy.rdp_defaults.max_text_kib, 2_048);
+        assert_eq!(legacy.rdp_defaults.max_image_mib, 16);
+        assert_eq!(legacy.rdp_defaults.max_file_count, 500);
+        assert_eq!(legacy.rdp_defaults.max_file_total_mib, 256);
+        assert_eq!(legacy.rdp_defaults.max_type_clipboard_chars, 4_096);
+
+        // Low out-of-range values clamp to minimums on load.
+        let low_path = dir.path().join("low_rdp.json");
+        std::fs::write(
+            &low_path,
+            r#"{"rdp_defaults":{"max_text_kib":0,"max_image_mib":0,"max_file_count":0,"max_file_total_mib":0,"max_type_clipboard_chars":0}}"#,
+        )
+        .unwrap();
+        let low = SettingsStore::open(&low_path)
+            .snapshot()
+            .rdp_defaults
+            .clone();
+        assert_eq!(low.max_text_kib, RdpDefaultsSettings::MIN_MAX_TEXT_KIB);
+        assert_eq!(low.max_image_mib, RdpDefaultsSettings::MIN_MAX_IMAGE_MIB);
+        assert_eq!(low.max_file_count, RdpDefaultsSettings::MIN_MAX_FILE_COUNT);
+        assert_eq!(
+            low.max_file_total_mib,
+            RdpDefaultsSettings::MIN_MAX_FILE_TOTAL_MIB
+        );
+        assert_eq!(
+            low.max_type_clipboard_chars,
+            RdpDefaultsSettings::MIN_MAX_TYPE_CLIPBOARD_CHARS
+        );
+        assert_eq!(low.max_text_bytes(), 256 * 1024);
+        assert_eq!(low.max_image_bytes(), 1024 * 1024);
+        assert_eq!(low.max_file_total_bytes(), 10 * 1024 * 1024);
+
+        // High out-of-range values clamp to maximums on load.
+        let high_path = dir.path().join("high_rdp.json");
+        std::fs::write(
+            &high_path,
+            format!(
+                r#"{{"rdp_defaults":{{"max_text_kib":{0},"max_image_mib":{0},"max_file_count":{0},"max_file_total_mib":{0},"max_type_clipboard_chars":{0}}}}}"#,
+                u32::MAX
+            ),
+        )
+        .unwrap();
+        let high = SettingsStore::open(&high_path)
+            .snapshot()
+            .rdp_defaults
+            .clone();
+        assert_eq!(high.max_text_kib, RdpDefaultsSettings::MAX_MAX_TEXT_KIB);
+        assert_eq!(high.max_image_mib, RdpDefaultsSettings::MAX_MAX_IMAGE_MIB);
+        assert_eq!(high.max_file_count, RdpDefaultsSettings::MAX_MAX_FILE_COUNT);
+        assert_eq!(
+            high.max_file_total_mib,
+            RdpDefaultsSettings::MAX_MAX_FILE_TOTAL_MIB
+        );
+        assert_eq!(
+            high.max_type_clipboard_chars,
+            RdpDefaultsSettings::MAX_MAX_TYPE_CLIPBOARD_CHARS
+        );
+        assert_eq!(high.max_text_bytes(), 16 * 1024 * 1024);
+        assert_eq!(high.max_image_bytes(), 64 * 1024 * 1024);
+        assert_eq!(high.max_file_total_bytes(), 2048 * 1024 * 1024);
+
+        // Persisting valid overrides and resetting defaults.
+        let store = SettingsStore::open(&legacy_path);
+        store
+            .update(|s| {
+                s.rdp_defaults.default_clipboard_mode = RdpClipboardMode::LocalToRemoteOnly;
+                s.rdp_defaults.default_clipboard_file_transfer =
+                    RdpClipboardFileMode::LocalToRemoteOnly;
+                s.rdp_defaults.default_map_cmd_clipboard_shortcuts = true;
+                s.rdp_defaults.max_file_total_mib = 512;
+            })
+            .unwrap();
+        let reloaded = SettingsStore::open(&legacy_path)
+            .snapshot()
+            .rdp_defaults
+            .clone();
+        assert_eq!(
+            reloaded.default_clipboard_mode,
+            RdpClipboardMode::LocalToRemoteOnly
+        );
+        assert_eq!(
+            reloaded.default_clipboard_file_transfer,
+            RdpClipboardFileMode::LocalToRemoteOnly
+        );
+        assert!(reloaded.default_map_cmd_clipboard_shortcuts);
+        assert_eq!(reloaded.max_file_total_mib, 512);
+
+        store.reset_defaults().unwrap();
+        assert_eq!(
+            SettingsStore::open(&legacy_path).snapshot().rdp_defaults,
+            RdpDefaultsSettings::default()
+        );
     }
 }

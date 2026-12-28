@@ -101,6 +101,9 @@ pub fn parse_quick_connect(input: &str, default_username: &str) -> Option<Protoc
             enable_nla: true,
             scaling_mode: Default::default(),
             via_ssh_jump: None,
+            clipboard_mode: None,
+            clipboard_file_transfer: None,
+            map_cmd_clipboard_shortcuts: None,
         }),
         "vnc" => ProtocolConfig::Vnc(VncConfig {
             hostname: target.hostname,

@@ -11,3 +11,7 @@ image.workspace = true
 pipit-core.workspace = true
 pipit-desktop.workspace = true
 tokio.workspace = true
+
+[dev-dependencies]
+bytes.workspace = true
+gpui-kit = { workspace = true, features = ["test-support"] }

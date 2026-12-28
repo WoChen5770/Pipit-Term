@@ -292,6 +292,9 @@ mod tests {
                     enable_nla: true,
                     scaling_mode: Default::default(),
                     via_ssh_jump: None,
+                    clipboard_mode: None,
+                    clipboard_file_transfer: None,
+                    map_cmd_clipboard_shortcuts: None,
                 });
                 vault.save_host(changed_protocol).unwrap();
                 shell.reconnect_history_with(window, cx, |shell, host, window, cx| {

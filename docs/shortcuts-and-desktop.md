@@ -30,6 +30,25 @@ English · [简体中文](zh/shortcuts-and-desktop.md) · [Back to README](../RE
 
 ---
 
+## Remote Desktop (RDP) Clipboard & Shortcuts
+
+RDP sessions support bidirectional `CLIPRDR` text, image, and delayed-rendering file copy/paste (`Ctrl+C` / `Ctrl+V`). Native RDP cross-window drag-and-drop is replaced by clipboard copy/paste.
+
+### macOS Workflow & Optional `Cmd+C/X/V` Mapping
+
+- **Default (Zero System Shortcut Interception)**:
+  - **Local → Remote**: Press <kbd>⌘</kbd> + <kbd>C</kbd> in Finder or any macOS app, then <kbd>Ctrl</kbd> + <kbd>V</kbd> inside the RDP session.
+  - **Remote → Local**: Press <kbd>Ctrl</kbd> + <kbd>C</kbd> inside the RDP session, then <kbd>⌘</kbd> + <kbd>V</kbd> in Finder or any macOS app.
+- **Opt-In Mapping**: Enable **Map Cmd+C/X/V to Remote Ctrl+C/X/V (macOS)** globally under **Preferences → Connections & Data → Remote Desktop**, or override it per host in the RDP Host Editor. When enabled, <kbd>⌘</kbd> + <kbd>C</kbd> / <kbd>X</kbd> / <kbd>V</kbd> (with no extra `Ctrl`, `Alt`, or `Shift` modifiers) are sent to the remote host as <kbd>Ctrl</kbd> + <kbd>C</kbd> / <kbd>X</kbd> / <kbd>V</kbd> only while the RDP canvas has keyboard focus.
+
+### Policies, Fallback & Safety
+
+- Defaults and clamped safety limits live under **Preferences → Connections & Data → Remote Desktop** (text `256–16384 KiB`, image `1–64 MiB`, file count `10–5000`, file batch size `10–2048 MiB`, Type Clipboard `256–65536` chars).
+- Saved RDP hosts default to **Follow Global Default** and honor direction monotonicity (disabling clipboard forces file copy off; `Local → Remote Only` caps file copy to `Local → Remote Only`).
+- Active sessions with `CLIPRDR` enabled support live toolbar switching without reconnecting; when remote Group Policy disables `CLIPRDR`, use **Type Clipboard** in the toolbar to type local plain text. See [ADB & Remote Desktop](adb-and-desktop.md#rdp-clipboard-file-copy--paste) for full details and security boundaries.
+
+---
+
 ## Deep-Link Protocols
 
 Pipit Term registers OS URL handlers for:

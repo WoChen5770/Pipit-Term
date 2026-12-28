@@ -74,6 +74,10 @@ pub struct PreparedVaultUnlock {
 pub struct VaultSyncSnapshot {
     pub groups: HashMap<Uuid, HostGroup>,
     pub hosts: HashMap<Uuid, HostProfile>,
+    /// Manual drag order for the host list, owned by the Settings store and
+    /// synchronized together with hosts.
+    #[serde(default)]
+    pub host_manual_order: Vec<Uuid>,
     pub credentials: HashMap<Uuid, CredentialRecord>,
     pub known_hosts: HashMap<Uuid, KnownHostRecord>,
     pub tunnels: HashMap<Uuid, TunnelRule>,
@@ -2530,6 +2534,7 @@ impl VaultService {
         Ok(VaultSyncSnapshot {
             groups: state.groups.clone(),
             hosts: state.hosts.clone(),
+            host_manual_order: Vec::new(),
             credentials: state.credentials.clone(),
             known_hosts: state.known_hosts.clone(),
             tunnels: state.tunnels.clone(),
@@ -2569,6 +2574,7 @@ impl VaultService {
             let mut vault_expected = expected.clone();
             vault_expected.ai_providers.clear();
             vault_expected.ai_active_provider = None;
+            vault_expected.host_manual_order.clear();
             if self.snapshot(state)? != vault_expected {
                 return Err(VaultError::RecordChanged);
             }
@@ -4177,6 +4183,9 @@ mod tests {
             enable_nla: true,
             scaling_mode: Default::default(),
             via_ssh_jump: Some(jump.meta.id),
+            clipboard_mode: None,
+            clipboard_file_transfer: None,
+            map_cmd_clipboard_shortcuts: None,
         });
         src.save_host(app.clone()).unwrap();
         app.name = "display".into();

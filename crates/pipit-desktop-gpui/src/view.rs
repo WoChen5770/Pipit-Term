@@ -3,6 +3,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui_kit::assets::IconName as LucideIcon;
+use gpui_kit::base::Popover;
 use gpui_kit::component::button::ButtonVariants;
 use pipit_ui_controls::Button;
 use gpui_kit::component::spinner::Spinner;
@@ -11,8 +12,11 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use image::{Frame, RgbaImage};
 use pipit_core::{
-    DesktopFrameFormat, DesktopInputEvent, DesktopScalingMode, DesktopSessionHandle,
-    ResolvedLanguage, SessionId, SessionRegistry, SessionState, detect_system_language,
+    DesktopClipboardChannelState, DesktopClipboardDirection, DesktopClipboardEvent,
+    DesktopClipboardNoticeSeverity, DesktopClipboardStatus, DesktopClipboardTransferPhase,
+    DesktopClipboardTransferState, DesktopFrameFormat, DesktopInputEvent, DesktopScalingMode,
+    DesktopSessionHandle, RdpClipboardFileMode, RdpClipboardMode, ResolvedLanguage, SessionId,
+    SessionRegistry, SessionState, detect_system_language,
 };
 use pipit_desktop::DesktopFrameBuffer;
 
@@ -33,6 +37,11 @@ pub struct DesktopView {
     cached_image: Option<Arc<RenderImage>>,
     canvas_bounds: Rc<Cell<Bounds<Pixels>>>,
     last_pointer_pos: Option<(i32, i32)>,
+    clipboard_status: Option<DesktopClipboardStatus>,
+    active_transfer: Option<DesktopClipboardTransferState>,
+    clipboard_notice: Option<(DesktopClipboardNoticeSeverity, String)>,
+    clipboard_menu_open: bool,
+    remote_policy_notice_dismissed: bool,
     focus_handle: FocusHandle,
     _tasks: Vec<Task<()>>,
 }
@@ -142,6 +151,87 @@ impl DesktopView {
             }
         }));
 
+        let initial_clipboard_status = registry
+            .get(session_id)
+            .and_then(|h| h.desktop_handle())
+            .and_then(|h| h.clipboard_status());
+        let initial_transfer = initial_clipboard_status
+            .as_ref()
+            .and_then(|s| s.active_transfer.clone())
+            .filter(|t| t.phase == DesktopClipboardTransferPhase::InProgress);
+
+        // Observe RDP clipboard channel status, transfer progress, and non-blocking notices
+        if let Some(mut clip_rx) = registry
+            .get(session_id)
+            .and_then(|h| h.desktop_handle())
+            .and_then(|h| h.take_clipboard_event_rx())
+        {
+            tasks.push(cx.spawn(async move |this, cx| {
+                while let Some(ev) = clip_rx.recv().await {
+                    let alive = this.update(cx, |view, cx| {
+                        match ev {
+                            DesktopClipboardEvent::StatusChanged(status) => {
+                                if let Some(transfer) = status.active_transfer.clone() {
+                                    if transfer.phase == DesktopClipboardTransferPhase::InProgress {
+                                        view.active_transfer = Some(transfer);
+                                    } else {
+                                        view.active_transfer = None;
+                                    }
+                                }
+                                if status.channel_state
+                                    != DesktopClipboardChannelState::UnavailableByRemotePolicy
+                                {
+                                    view.remote_policy_notice_dismissed = false;
+                                }
+                                view.clipboard_status = Some(status);
+                            }
+                            DesktopClipboardEvent::TransferUpdated(transfer) => {
+                                match transfer.phase {
+                                    DesktopClipboardTransferPhase::InProgress => {
+                                        view.active_transfer = Some(transfer);
+                                    }
+                                    DesktopClipboardTransferPhase::Completed => {
+                                        view.active_transfer = None;
+                                    }
+                                    DesktopClipboardTransferPhase::Cancelled => {
+                                        view.active_transfer = None;
+                                        let msg = transfer.message.unwrap_or_else(|| {
+                                            if view.language.is_zh() {
+                                                "剪贴板文件传输已取消".to_string()
+                                            } else {
+                                                "Clipboard file transfer cancelled".to_string()
+                                            }
+                                        });
+                                        view.clipboard_notice =
+                                            Some((DesktopClipboardNoticeSeverity::Info, msg));
+                                    }
+                                    DesktopClipboardTransferPhase::Failed => {
+                                        view.active_transfer = None;
+                                        let msg = transfer.message.unwrap_or_else(|| {
+                                            if view.language.is_zh() {
+                                                "剪贴板文件传输失败".to_string()
+                                            } else {
+                                                "Clipboard file transfer failed".to_string()
+                                            }
+                                        });
+                                        view.clipboard_notice =
+                                            Some((DesktopClipboardNoticeSeverity::Error, msg));
+                                    }
+                                }
+                            }
+                            DesktopClipboardEvent::Notice { severity, message } => {
+                                view.clipboard_notice = Some((severity, message));
+                            }
+                        }
+                        cx.notify();
+                    });
+                    if alive.is_err() {
+                        break;
+                    }
+                }
+            }));
+        }
+
         Self {
             session_id,
             registry,
@@ -153,6 +243,11 @@ impl DesktopView {
             cached_image: None,
             canvas_bounds: Rc::new(Cell::new(Bounds::default())),
             last_pointer_pos: None,
+            clipboard_status: initial_clipboard_status,
+            active_transfer: initial_transfer,
+            clipboard_notice: None,
+            clipboard_menu_open: false,
+            remote_policy_notice_dismissed: false,
             focus_handle: cx.focus_handle(),
             _tasks: tasks,
         }
@@ -324,9 +419,133 @@ impl DesktopView {
         }
     }
 
+    fn handle_type_clipboard(&mut self, cx: &mut Context<Self>) {
+        let is_zh = self.language.is_zh();
+        let Some(handle) = self.handle() else {
+            return;
+        };
+        let Some(text) = cx
+            .read_from_clipboard()
+            .and_then(|item| item.text())
+            .filter(|t| !t.is_empty())
+        else {
+            self.clipboard_notice = Some((
+                DesktopClipboardNoticeSeverity::Info,
+                if is_zh {
+                    "本地剪贴板中没有纯文本内容。".to_string()
+                } else {
+                    "Local clipboard does not contain plain text.".to_string()
+                },
+            ));
+            cx.notify();
+            return;
+        };
+        if let Err(err) = handle.type_clipboard_text(text) {
+            self.clipboard_notice = Some((
+                DesktopClipboardNoticeSeverity::Warning,
+                err.to_string(),
+            ));
+            cx.notify();
+        }
+    }
+
+    fn apply_clipboard_mode(&mut self, mode: RdpClipboardMode, cx: &mut Context<Self>) {
+        self.clipboard_menu_open = false;
+        let is_zh = self.language.is_zh();
+        let Some(current) = self.clipboard_status.clone() else {
+            return;
+        };
+        if current.channel_state == DesktopClipboardChannelState::Disabled {
+            self.clipboard_notice = Some((
+                DesktopClipboardNoticeSeverity::Info,
+                if is_zh {
+                    "剪贴板通道在连接时已禁用，请在主机或「远程桌面」设置中启用后重新连接。"
+                        .to_string()
+                } else {
+                    "Clipboard channel was disabled at connect time. Enable it in Host or Remote Desktop Settings and reconnect.".to_string()
+                },
+            ));
+            cx.notify();
+            return;
+        }
+        let next_file_mode = current.clipboard_file_transfer.clamped_for_mode(mode);
+        let Some(handle) = self.handle() else {
+            return;
+        };
+        match handle.set_clipboard_policy(mode, next_file_mode) {
+            Ok(()) => {
+                if let Some(status) = self.clipboard_status.as_mut() {
+                    status.clipboard_mode = mode;
+                    status.clipboard_file_transfer = next_file_mode;
+                }
+            }
+            Err(err) => {
+                self.clipboard_notice = Some((
+                    DesktopClipboardNoticeSeverity::Warning,
+                    err.to_string(),
+                ));
+            }
+        }
+        cx.notify();
+    }
+
+    fn handle_cancel_transfer(&mut self, cx: &mut Context<Self>) {
+        if let Some(handle) = self.handle() {
+            match handle.cancel_clipboard_transfer() {
+                Ok(()) => {
+                    self.active_transfer = None;
+                }
+                Err(err) => {
+                    self.clipboard_notice = Some((
+                        DesktopClipboardNoticeSeverity::Warning,
+                        err.to_string(),
+                    ));
+                }
+            }
+        } else {
+            self.active_transfer = None;
+        }
+        cx.notify();
+    }
+
     fn handle_key_down(&mut self, ev: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
         #[cfg(target_os = "macos")]
         if ev.keystroke.modifiers.platform {
+            let mods = ev.keystroke.modifiers;
+            let mapped_scancode = if !mods.control
+                && !mods.alt
+                && !mods.shift
+                && self
+                    .clipboard_status
+                    .as_ref()
+                    .is_some_and(|s| s.map_cmd_clipboard_shortcuts)
+            {
+                match ev.keystroke.key.to_ascii_lowercase().as_str() {
+                    "c" => Some(0x2E),
+                    "x" => Some(0x2D),
+                    "v" => Some(0x2F),
+                    _ => None,
+                }
+            } else {
+                None
+            };
+            if let Some(scancode) = mapped_scancode {
+                self.framebuffer.record_user_input();
+                if let Some(h) = self.handle() {
+                    for (code, pressed) in [
+                        (0x1D, true),
+                        (scancode, true),
+                        (scancode, false),
+                        (0x1D, false),
+                    ] {
+                        let _ = h.send_input(DesktopInputEvent::Key {
+                            scancode: code,
+                            pressed,
+                        });
+                    }
+                }
+                cx.stop_propagation();
+            }
             return;
         }
         self.framebuffer.record_user_input();
@@ -648,6 +867,373 @@ impl Render for DesktopView {
             _ => self.scaling_mode.label(),
         };
 
+        let clipboard_controls: Option<(AnyElement, AnyElement)> =
+            self.clipboard_status.as_ref().map(|status| {
+                let is_remote_blocked = status.channel_state
+                    == DesktopClipboardChannelState::UnavailableByRemotePolicy;
+                let is_conn_disabled =
+                    status.channel_state == DesktopClipboardChannelState::Disabled;
+                let mode_text = clipboard_mode_badge_label(status.clipboard_mode, is_zh);
+                let has_files = status.clipboard_mode != RdpClipboardMode::Disabled
+                    && status.clipboard_file_transfer != RdpClipboardFileMode::Disabled;
+                let badge_label = if is_remote_blocked {
+                    if is_zh {
+                        "剪贴板不可用".to_string()
+                    } else {
+                        "Clipboard Unavailable".to_string()
+                    }
+                } else if has_files {
+                    if is_zh {
+                        format!("{mode_text} · 文件")
+                    } else {
+                        format!("{mode_text} · Files")
+                    }
+                } else {
+                    mode_text.to_string()
+                };
+                let badge_fg = if is_remote_blocked {
+                    theme.warning
+                } else if status.clipboard_mode == RdpClipboardMode::Disabled {
+                    theme.muted_foreground
+                } else {
+                    theme.foreground
+                };
+                let badge_border = if is_remote_blocked {
+                    theme.warning
+                } else {
+                    theme.border
+                };
+                let menu_open = !is_conn_disabled && self.clipboard_menu_open;
+                let badge_trigger = h_flex()
+                    .id("rdp-clipboard-policy-button")
+                    .role(Role::Button)
+                    .tab_stop(true)
+                    .focusable()
+                    .h(px(22.0))
+                    .px(px(7.0))
+                    .gap(px(4.0))
+                    .items_center()
+                    .rounded(radius)
+                    .bg(theme.secondary)
+                    .border_1()
+                    .border_color(badge_border)
+                    .text_size(font_micro)
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(badge_fg)
+                    .cursor_pointer()
+                    .whitespace_nowrap()
+                    .when(is_remote_blocked, |el| {
+                        el.child(
+                            Icon::new(IconName::TriangleAlert)
+                                .size(px(11.0))
+                                .text_color(theme.warning),
+                        )
+                    })
+                    .child(badge_label)
+                    .when(is_conn_disabled, |el| {
+                        el.on_click(cx.listener(|this, _, _, cx| {
+                            let is_zh = this.language.is_zh();
+                            this.clipboard_notice = Some((
+                                DesktopClipboardNoticeSeverity::Info,
+                                if is_zh {
+                                    "剪贴板通道在连接时已禁用，请在主机或「远程桌面」设置中启用后重新连接。"
+                                        .to_string()
+                                } else {
+                                    "Clipboard channel was disabled at connect time. Enable it in Host or Remote Desktop Settings and reconnect.".to_string()
+                                },
+                            ));
+                            cx.notify();
+                        }))
+                    })
+                    .test_support();
+
+                let policy_switcher: AnyElement = if is_conn_disabled {
+                    badge_trigger.into_any_element()
+                } else {
+                    let current_mode = status.clipboard_mode;
+                    let popover_bg = theme.popover;
+                    let popover_border = theme.border;
+                    let popover_fg = theme.foreground;
+                    let popover_muted = theme.muted_foreground;
+                    let popover_hover = theme.secondary;
+                    let popover_accent = theme.accent;
+                    Popover::new("rdp-clipboard-policy-popover")
+                        .anchor(Anchor::BottomRight)
+                        .offset(px(4.0))
+                        .open(menu_open)
+                        .trigger_with(move |_, _, _| badge_trigger.into_any_element())
+                        .on_open_change(cx.listener(|this, open: &bool, _, cx| {
+                            this.clipboard_menu_open = *open;
+                            cx.notify();
+                        }))
+                        .when(menu_open, |popover| {
+                            let mut list = v_flex()
+                                .id("rdp-clipboard-policy-menu")
+                                .w(px(192.0))
+                                .p(px(4.0))
+                                .gap(px(2.0))
+                                .rounded(radius)
+                                .bg(popover_bg)
+                                .border_1()
+                                .border_color(popover_border)
+                                .shadow_sm()
+                                .child(
+                                    div()
+                                        .px(px(8.0))
+                                        .py(px(3.0))
+                                        .text_size(font_micro)
+                                        .text_color(popover_muted)
+                                        .child(if is_zh {
+                                            "剪贴板同步模式"
+                                        } else {
+                                            "Clipboard Sync Mode"
+                                        }),
+                                );
+                            for (mode, id_key) in [
+                                (RdpClipboardMode::Bidirectional, "bidirectional"),
+                                (RdpClipboardMode::LocalToRemoteOnly, "local-to-remote"),
+                                (RdpClipboardMode::Disabled, "disabled"),
+                            ] {
+                                let selected = current_mode == mode;
+                                list = list.child(
+                                    h_flex()
+                                        .id(SharedString::from(format!(
+                                            "rdp-clipboard-mode-{id_key}"
+                                        )))
+                                        .role(Role::Button)
+                                        .w_full()
+                                        .h(px(26.0))
+                                        .px(px(8.0))
+                                        .items_center()
+                                        .justify_between()
+                                        .rounded(radius)
+                                        .cursor_pointer()
+                                        .text_size(font_caption)
+                                        .text_color(if selected {
+                                            popover_accent
+                                        } else {
+                                            popover_fg
+                                        })
+                                        .when(selected, |el| el.bg(popover_hover))
+                                        .hover(move |el| el.bg(popover_hover))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.apply_clipboard_mode(mode, cx);
+                                        }))
+                                        .child(clipboard_mode_badge_label(mode, is_zh))
+                                        .test_support(),
+                                );
+                            }
+                            popover.content(move |_, _, _| list.test_support())
+                        })
+                        .into_any_element()
+                };
+
+                let type_btn: AnyElement = Button::new((
+                    "rdp-type-clipboard-button",
+                    self.session_id.0.as_u128() as usize,
+                ))
+                .outline()
+                .xsmall()
+                .icon(Icon::new(LucideIcon::Keyboard).xsmall())
+                .disabled(!interactive)
+                .label(if is_zh { "模拟键入" } else { "Type Clipboard" })
+                .tooltip(if is_zh {
+                    "将本地剪贴板纯文本作为键盘输入发送（不依赖远端剪贴板通道）"
+                } else {
+                    "Type local plain-text clipboard as keystrokes (bypasses CLIPRDR)"
+                })
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.handle_type_clipboard(cx);
+                }))
+                .into_any_element();
+
+                (policy_switcher, type_btn)
+            });
+
+        let transfer_strip: Option<AnyElement> = self
+            .active_transfer
+            .as_ref()
+            .filter(|t| t.phase == DesktopClipboardTransferPhase::InProgress)
+            .map(|t| {
+                let dir_label = match (t.direction, is_zh) {
+                    (DesktopClipboardDirection::LocalToRemote, true) => "本地 → 远端",
+                    (DesktopClipboardDirection::LocalToRemote, false) => "Local → Remote",
+                    (DesktopClipboardDirection::RemoteToLocal, true) => "远端 → 本地",
+                    (DesktopClipboardDirection::RemoteToLocal, false) => "Remote → Local",
+                };
+                let ratio = if t.total_bytes > 0 {
+                    (t.transferred_bytes as f32 / t.total_bytes as f32).clamp(0.0, 1.0)
+                } else if t.total_files > 0 {
+                    (t.completed_files as f32 / t.total_files as f32).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                let bytes_text = format!(
+                    "{} / {}",
+                    format_transfer_bytes(t.transferred_bytes),
+                    format_transfer_bytes(t.total_bytes)
+                );
+                let count_text = format!("{}/{}", t.completed_files, t.total_files);
+                h_flex()
+                    .id("rdp-clipboard-transfer-strip")
+                    .flex_shrink_0()
+                    .w_full()
+                    .min_h(px(28.0))
+                    .px(px(10.0))
+                    .py(px(4.0))
+                    .gap(px(8.0))
+                    .items_center()
+                    .justify_between()
+                    .bg(theme.secondary)
+                    .border_b_1()
+                    .border_color(theme.border)
+                    .text_size(font_micro)
+                    .child(
+                        h_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap(px(8.0))
+                            .items_center()
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(theme.foreground)
+                                    .child(dir_label),
+                            )
+                            .when(!t.current_name.is_empty(), |el| {
+                                el.child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_color(theme.foreground)
+                                        .child(t.current_name.clone()),
+                                )
+                            })
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .font_family(theme.mono_font_family.clone())
+                                    .font_features(FontFeatures(Arc::new(vec![("tnum".into(), 1)])))
+                                    .text_color(theme.muted_foreground)
+                                    .child(if is_zh {
+                                        format!("{count_text} 个文件 · {bytes_text}")
+                                    } else {
+                                        format!("{count_text} files · {bytes_text}")
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .w(px(88.0))
+                                    .h(px(4.0))
+                                    .flex_shrink_0()
+                                    .overflow_hidden()
+                                    .rounded(px(2.0))
+                                    .bg(theme.border)
+                                    .child(
+                                        div()
+                                            .h_full()
+                                            .w(relative(ratio))
+                                            .bg(theme.accent),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        Button::new("rdp-clipboard-cancel-button")
+                            .outline()
+                            .xsmall()
+                            .label(if is_zh { "取消" } else { "Cancel" })
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.handle_cancel_transfer(cx);
+                            })),
+                    )
+                    .test_support()
+                    .into_any_element()
+            });
+
+        let remote_policy_fallback_notice = if self.clipboard_notice.is_none()
+            && !self.remote_policy_notice_dismissed
+            && self
+                .clipboard_status
+                .as_ref()
+                .is_some_and(|s| {
+                    s.channel_state == DesktopClipboardChannelState::UnavailableByRemotePolicy
+                }) {
+            Some((
+                DesktopClipboardNoticeSeverity::Warning,
+                if is_zh {
+                    "远端策略未就绪或禁用了剪贴板通道，可使用顶栏「模拟键入」发送本地文本。"
+                        .to_string()
+                } else {
+                    "Remote policy disabled or did not initialize CLIPRDR. Use \"Type Clipboard\" in the toolbar to send local text.".to_string()
+                },
+            ))
+        } else {
+            None
+        };
+
+        let notice_strip: Option<AnyElement> = self
+            .clipboard_notice
+            .clone()
+            .or(remote_policy_fallback_notice)
+            .map(|(severity, message)| {
+                let (icon_name, fg_color) = match severity {
+                    DesktopClipboardNoticeSeverity::Info => (IconName::Info, theme.foreground),
+                    DesktopClipboardNoticeSeverity::Warning => {
+                        (IconName::TriangleAlert, theme.warning)
+                    }
+                    DesktopClipboardNoticeSeverity::Error => {
+                        (IconName::TriangleAlert, theme.danger)
+                    }
+                };
+                h_flex()
+                    .id("rdp-clipboard-notice-strip")
+                    .flex_shrink_0()
+                    .w_full()
+                    .min_h(px(26.0))
+                    .px(px(10.0))
+                    .py(px(3.0))
+                    .gap(px(6.0))
+                    .items_center()
+                    .justify_between()
+                    .bg(theme.secondary)
+                    .border_b_1()
+                    .border_color(theme.border)
+                    .text_size(font_micro)
+                    .child(
+                        h_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap(px(6.0))
+                            .items_center()
+                            .child(Icon::new(icon_name).size(px(12.0)).text_color(fg_color))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_color(fg_color)
+                                    .child(message),
+                            ),
+                    )
+                    .child(
+                        Button::new("rdp-clipboard-notice-dismiss")
+                            .ghost()
+                            .xsmall()
+                            .icon(Icon::new(IconName::Close).xsmall())
+                            .accessibility_label(if is_zh { "关闭提示" } else { "Dismiss" })
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if this.clipboard_notice.take().is_none() {
+                                    this.remote_policy_notice_dismissed = true;
+                                }
+                                cx.notify();
+                            })),
+                    )
+                    .test_support()
+                    .into_any_element()
+            });
+
         v_flex()
             .id("rdp-toolbar")
             .test_support()
@@ -800,6 +1386,9 @@ impl Render for DesktopView {
                                     }
                                 },
                             ))
+                            .when_some(clipboard_controls, |toolbar, (policy_switcher, type_btn)| {
+                                toolbar.child(policy_switcher).child(type_btn)
+                            })
                             .child(
                                 div()
                                     .id("rdp-scale-toggle")
@@ -827,7 +1416,36 @@ impl Render for DesktopView {
                             ),
                     ),
             )
+            .when_some(transfer_strip, |root, strip| root.child(strip))
+            .when_some(notice_strip, |root, strip| root.child(strip))
             .child(surface)
+    }
+}
+
+fn clipboard_mode_badge_label(mode: RdpClipboardMode, is_zh: bool) -> &'static str {
+    match (mode, is_zh) {
+        (RdpClipboardMode::Bidirectional, true) => "双向",
+        (RdpClipboardMode::Bidirectional, false) => "Bidirectional",
+        (RdpClipboardMode::LocalToRemoteOnly, true) => "仅本地→远端",
+        (RdpClipboardMode::LocalToRemoteOnly, false) => "Local → Remote",
+        (RdpClipboardMode::Disabled, true) => "已禁用",
+        (RdpClipboardMode::Disabled, false) => "Disabled",
+    }
+}
+
+fn format_transfer_bytes(bytes: u64) -> String {
+    const KIB: f64 = 1024.0;
+    const MIB: f64 = 1024.0 * 1024.0;
+    const GIB: f64 = 1024.0 * 1024.0 * 1024.0;
+    let b = bytes as f64;
+    if b >= GIB {
+        format!("{:.1} GiB", b / GIB)
+    } else if b >= MIB {
+        format!("{:.1} MiB", b / MIB)
+    } else if b >= KIB {
+        format!("{:.1} KiB", b / KIB)
+    } else {
+        format!("{bytes} B")
     }
 }
 
@@ -909,5 +1527,353 @@ pub fn gpui_key_to_xt_scancode(key: &str) -> Option<u32> {
         "insert" => Some(0xE052),
         "delete" => Some(0xE053),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use bytes::Bytes;
+    use gpui_kit::test::TestWindowExt;
+    use gpui_kit::{
+        AppContext, Bounds, ClipboardItem, Context, KeyDownEvent, Keystroke, Modifiers,
+        TestAppContext, WindowBounds, WindowOptions, px, size,
+    };
+    use pipit_core::{
+        CoreResult, DesktopClipboardChannelState, DesktopClipboardDirection, DesktopClipboardEvent,
+        DesktopClipboardStatus, DesktopClipboardTransferPhase, DesktopClipboardTransferState,
+        DesktopFrameFormat, DesktopFrameUpdate, DesktopGeometry, DesktopInputEvent,
+        DesktopSessionHandle, DesktopTransport, RdpClipboardFileMode, RdpClipboardMode,
+        ResolvedLanguage, SessionId, SessionMetadata, SessionRegistry, SessionState,
+    };
+    use tokio::sync::mpsc;
+
+    use super::DesktopView;
+
+    struct MockDesktopTransport {
+        geometry: DesktopGeometry,
+        initial_status: DesktopClipboardStatus,
+        frame_rx: Mutex<Option<mpsc::Receiver<DesktopFrameUpdate>>>,
+        clip_rx: Mutex<Option<mpsc::Receiver<DesktopClipboardEvent>>>,
+        policy_calls: Mutex<Vec<(RdpClipboardMode, RdpClipboardFileMode)>>,
+        typed_calls: Mutex<Vec<String>>,
+        cancel_calls: Mutex<usize>,
+        inputs: Mutex<Vec<DesktopInputEvent>>,
+    }
+
+    impl MockDesktopTransport {
+        fn new(
+            status: DesktopClipboardStatus,
+        ) -> (
+            Arc<Self>,
+            mpsc::Sender<DesktopFrameUpdate>,
+            mpsc::Sender<DesktopClipboardEvent>,
+        ) {
+            let (frame_tx, frame_rx) = mpsc::channel(8);
+            let (clip_tx, clip_rx) = mpsc::channel(8);
+            let transport = Arc::new(Self {
+                geometry: DesktopGeometry {
+                    width: 64,
+                    height: 64,
+                    scale_factor: 1,
+                },
+                initial_status: status,
+                frame_rx: Mutex::new(Some(frame_rx)),
+                clip_rx: Mutex::new(Some(clip_rx)),
+                policy_calls: Mutex::new(Vec::new()),
+                typed_calls: Mutex::new(Vec::new()),
+                cancel_calls: Mutex::new(0),
+                inputs: Mutex::new(Vec::new()),
+            });
+            (transport, frame_tx, clip_tx)
+        }
+    }
+
+    impl DesktopTransport for MockDesktopTransport {
+        fn clipboard_status(&self) -> Option<DesktopClipboardStatus> {
+            Some(self.initial_status.clone())
+        }
+
+        fn take_clipboard_event_rx(&self) -> Option<mpsc::Receiver<DesktopClipboardEvent>> {
+            self.clip_rx.lock().unwrap().take()
+        }
+
+        fn set_clipboard_policy(
+            &self,
+            mode: RdpClipboardMode,
+            file_mode: RdpClipboardFileMode,
+        ) -> CoreResult<()> {
+            self.policy_calls.lock().unwrap().push((mode, file_mode));
+            Ok(())
+        }
+
+        fn cancel_clipboard_transfer(&self) -> CoreResult<()> {
+            *self.cancel_calls.lock().unwrap() += 1;
+            Ok(())
+        }
+
+        fn type_clipboard_text(&self, text: String) -> CoreResult<()> {
+            self.typed_calls.lock().unwrap().push(text);
+            Ok(())
+        }
+
+        fn geometry(&self) -> DesktopGeometry {
+            self.geometry
+        }
+
+        fn resize(&self, _geometry: DesktopGeometry) -> CoreResult<()> {
+            Ok(())
+        }
+
+        fn send_input(&self, event: DesktopInputEvent) -> CoreResult<()> {
+            self.inputs.lock().unwrap().push(event);
+            Ok(())
+        }
+
+        fn take_frame_rx(&self) -> Option<mpsc::Receiver<DesktopFrameUpdate>> {
+            self.frame_rx.lock().unwrap().take()
+        }
+
+        fn close(&self) -> CoreResult<()> {
+            Ok(())
+        }
+
+        fn protocol_label(&self) -> &'static str {
+            "RDP"
+        }
+    }
+
+    fn setup_desktop_view(
+        cx: &mut TestAppContext,
+        status: DesktopClipboardStatus,
+    ) -> (
+        gpui_kit::AnyWindowHandle,
+        gpui_kit::Entity<DesktopView>,
+        Arc<MockDesktopTransport>,
+        mpsc::Sender<DesktopClipboardEvent>,
+        pipit_core::SessionId,
+    ) {
+        cx.update(gpui_kit::init);
+        let registry = Arc::new(SessionRegistry::new());
+        let (transport, frame_tx, clip_tx) = MockDesktopTransport::new(status);
+        let sid = SessionId::new();
+        let meta = SessionMetadata::new_desktop(sid, "test-rdp", "RDP");
+        registry
+            .register_desktop(meta, DesktopSessionHandle::new(transport.clone()))
+            .unwrap();
+        registry.set_state(sid, SessionState::Running).unwrap();
+        let _ = frame_tx.try_send(DesktopFrameUpdate {
+            x: 0,
+            y: 0,
+            width: 1,
+            height: 1,
+            format: DesktopFrameFormat::Bgra8,
+            pixels: Bytes::from_static(&[0, 0, 0, 255]),
+        });
+
+        let (handle, view) = cx.update(|cx| {
+            let bounds = Bounds::centered(None, size(px(900.0), px(600.0)), cx);
+            gpui_kit::open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(bounds)),
+                    ..Default::default()
+                },
+                cx,
+                |_, cx| {
+                    cx.new(|cx| {
+                        let mut v = DesktopView::new(sid, registry.clone(), cx);
+                        v.set_language(ResolvedLanguage::En, cx);
+                        v
+                    })
+                },
+            )
+            .unwrap()
+        });
+        cx.run_until_parked();
+        (handle, view, transport, clip_tx, sid)
+    }
+
+    #[gpui_kit::test]
+    fn rdp_desktop_view_clipboard_badge_switch_and_type_clipboard(cx: &mut TestAppContext) {
+        let initial = DesktopClipboardStatus {
+            channel_state: DesktopClipboardChannelState::Ready,
+            clipboard_mode: RdpClipboardMode::Bidirectional,
+            clipboard_file_transfer: RdpClipboardFileMode::Bidirectional,
+            map_cmd_clipboard_shortcuts: false,
+            max_type_clipboard_chars: 4096,
+            active_transfer: None,
+        };
+        let (handle, view, transport, _clip_tx, _sid) = setup_desktop_view(cx, initial);
+        cx.update_window(handle, |_, window, cx| {
+            view.update(cx, |v, _| v.has_frame = true);
+            window.render_frame(cx);
+            assert!(window.find("rdp-clipboard-policy-button").visible());
+
+            // Switch clipboard policy via quick switcher popover
+            window.click("rdp-clipboard-policy-button", cx);
+            window.render_frame(cx);
+            window.click("rdp-clipboard-mode-local-to-remote", cx);
+            window.render_frame(cx);
+            assert_eq!(
+                *transport.policy_calls.lock().unwrap(),
+                vec![(
+                    RdpClipboardMode::LocalToRemoteOnly,
+                    RdpClipboardFileMode::LocalToRemoteOnly
+                )]
+            );
+            assert_eq!(
+                view.read(cx).clipboard_status.as_ref().unwrap().clipboard_mode,
+                RdpClipboardMode::LocalToRemoteOnly
+            );
+
+            // Trigger Type Clipboard reading GPUI clipboard plain text
+            cx.write_to_clipboard(ClipboardItem::new_string("hello-rdp".to_string()));
+            view.update(cx, |v, cx| v.handle_type_clipboard(cx));
+            assert_eq!(
+                *transport.typed_calls.lock().unwrap(),
+                vec!["hello-rdp".to_string()]
+            );
+
+            window.remove_window();
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn rdp_desktop_view_transfer_progress_cancel_and_remote_policy_notice(
+        cx: &mut TestAppContext,
+    ) {
+        let initial = DesktopClipboardStatus {
+            channel_state: DesktopClipboardChannelState::Ready,
+            clipboard_mode: RdpClipboardMode::Bidirectional,
+            clipboard_file_transfer: RdpClipboardFileMode::Bidirectional,
+            map_cmd_clipboard_shortcuts: false,
+            max_type_clipboard_chars: 4096,
+            active_transfer: None,
+        };
+        let (handle, view, transport, clip_tx, _sid) = setup_desktop_view(cx, initial);
+        clip_tx
+            .try_send(DesktopClipboardEvent::TransferUpdated(
+                DesktopClipboardTransferState {
+                    transfer_id: 7,
+                    direction: DesktopClipboardDirection::LocalToRemote,
+                    phase: DesktopClipboardTransferPhase::InProgress,
+                    current_name: "archive.tar.gz".into(),
+                    completed_files: 1,
+                    total_files: 3,
+                    transferred_bytes: 512 * 1024,
+                    total_bytes: 2 * 1024 * 1024,
+                    message: None,
+                },
+            ))
+            .unwrap();
+        cx.run_until_parked();
+
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.find("rdp-clipboard-transfer-strip").visible());
+            view.update(cx, |v, cx| v.handle_cancel_transfer(cx));
+            window.render_frame(cx);
+            assert_eq!(*transport.cancel_calls.lock().unwrap(), 1);
+            assert!(window.try_find("rdp-clipboard-transfer-strip").is_none());
+        })
+        .unwrap();
+
+        clip_tx
+            .try_send(DesktopClipboardEvent::StatusChanged(DesktopClipboardStatus {
+                channel_state: DesktopClipboardChannelState::UnavailableByRemotePolicy,
+                clipboard_mode: RdpClipboardMode::Bidirectional,
+                clipboard_file_transfer: RdpClipboardFileMode::Disabled,
+                map_cmd_clipboard_shortcuts: false,
+                max_type_clipboard_chars: 4096,
+                active_transfer: None,
+            }))
+            .unwrap();
+        cx.run_until_parked();
+
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.find("rdp-clipboard-notice-strip").visible());
+            window.remove_window();
+        })
+        .unwrap();
+    }
+
+    #[cfg(target_os = "macos")]
+    #[gpui_kit::test]
+    fn rdp_desktop_view_macos_cmd_clipboard_mapping_is_opt_in(cx: &mut TestAppContext) {
+        let initial = DesktopClipboardStatus {
+            channel_state: DesktopClipboardChannelState::Ready,
+            clipboard_mode: RdpClipboardMode::Bidirectional,
+            clipboard_file_transfer: RdpClipboardFileMode::Disabled,
+            map_cmd_clipboard_shortcuts: false,
+            max_type_clipboard_chars: 4096,
+            active_transfer: None,
+        };
+        let (handle, view, transport, clip_tx, _sid) = setup_desktop_view(cx, initial);
+
+        let cmd_key = |k: &str| KeyDownEvent {
+            keystroke: Keystroke {
+                modifiers: Modifiers {
+                    platform: true,
+                    ..Modifiers::default()
+                },
+                key: k.to_string(),
+                key_char: None,
+            },
+            is_held: false,
+            prefer_character_input: false,
+        };
+
+        cx.update_window(handle, |_, window, cx| {
+            // Opt-in disabled: Cmd+V sends nothing
+            view.update(cx, |v, cx: &mut Context<DesktopView>| {
+                v.handle_key_down(&cmd_key("v"), window, cx);
+            });
+            assert!(transport.inputs.lock().unwrap().is_empty());
+        })
+        .unwrap();
+
+        clip_tx
+            .try_send(DesktopClipboardEvent::StatusChanged(DesktopClipboardStatus {
+                channel_state: DesktopClipboardChannelState::Ready,
+                clipboard_mode: RdpClipboardMode::Bidirectional,
+                clipboard_file_transfer: RdpClipboardFileMode::Disabled,
+                map_cmd_clipboard_shortcuts: true,
+                max_type_clipboard_chars: 4096,
+                active_transfer: None,
+            }))
+            .unwrap();
+        cx.run_until_parked();
+
+        cx.update_window(handle, |_, window, cx| {
+            view.update(cx, |v, cx: &mut Context<DesktopView>| {
+                v.handle_key_down(&cmd_key("v"), window, cx);
+            });
+            assert_eq!(
+                *transport.inputs.lock().unwrap(),
+                vec![
+                    DesktopInputEvent::Key {
+                        scancode: 0x1D,
+                        pressed: true
+                    },
+                    DesktopInputEvent::Key {
+                        scancode: 0x2F,
+                        pressed: true
+                    },
+                    DesktopInputEvent::Key {
+                        scancode: 0x2F,
+                        pressed: false
+                    },
+                    DesktopInputEvent::Key {
+                        scancode: 0x1D,
+                        pressed: false
+                    },
+                ]
+            );
+            window.remove_window();
+        })
+        .unwrap();
     }
 }

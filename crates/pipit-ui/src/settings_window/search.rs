@@ -100,6 +100,16 @@ settings! {
     MonitorProcessesInterval => SshNetwork, "Processes & Listening Ports", "进程与监听端口", "processes ports socket 进程 端口",
     MonitorAcceleratorsInterval => SshNetwork, "GPU & NPU", "GPU 与 NPU", "nvidia gpu npu 显卡 加速器",
 
+    // Remote Desktop (RDP)
+    RdpDefaultClipboardMode => RemoteDesktop, "Default Clipboard Sync Mode", "剪贴板默认同步模式", "rdp cliprdr clipboard sync bidirectional local remote disabled 剪贴板 双向 仅本地 禁用 远程桌面",
+    RdpDefaultFileTransfer => RemoteDesktop, "Default Clipboard File Copy & Paste", "剪贴板文件复制粘贴默认值", "rdp cliprdr file copy paste transfer folder 文件复制 文件 复制粘贴 传输 远程桌面",
+    RdpDefaultMapCmdShortcuts => RemoteDesktop, "Map Cmd+C/X/V to Remote Ctrl+C/X/V (macOS)", "macOS 下将 Cmd+C/X/V 映射为远端 Ctrl+C/X/V", "rdp macos cmd ctrl shortcut copy cut paste 组合键 映射 剪贴板 远程桌面",
+    RdpMaxTextKib => RemoteDesktop, "Max Clipboard Text Size", "单次文本剪贴板上限", "rdp cliprdr text size limit kib mib 文本 上限 剪贴板 安全 远程桌面",
+    RdpMaxImageMib => RemoteDesktop, "Max Clipboard Image Size", "单次图片剪贴板上限", "rdp cliprdr image size limit mib 图片 截图 上限 剪贴板 安全 远程桌面",
+    RdpMaxFileCount => RemoteDesktop, "Max Files per Batch", "单批次文件数量上限", "rdp cliprdr file count batch limit 文件 数量 上限 批次 安全 远程桌面",
+    RdpMaxFileTotalMib => RemoteDesktop, "Max Total File Batch Size", "单批次文件总大小上限", "rdp cliprdr file total size limit mib 文件 总大小 上限 批次 安全 远程桌面",
+    RdpMaxTypeClipboardChars => RemoteDesktop, "Max \"Type Clipboard\" Characters", "「模拟键入粘贴」字符上限", "rdp type clipboard keystroke characters limit 模拟键入 粘贴 字符 上限 堡垒机 远程桌面",
+
     // Vault & Security
     WorkspaceLockEnabled => VaultSecurity, "Enable Workspace Locking", "启用工作台锁定", "workspace lock unlock auto lock idle sleep toggle 工作台锁定 启用锁定 关闭锁定 自动锁定",
     AutoLockAfterInactivity => VaultSecurity, "Auto-Lock Workspace After Inactivity", "空闲自动锁定界面", "idle lock 空闲锁定 界面锁定",
@@ -160,10 +170,14 @@ pub(super) fn matching_settings_for(
     query: &str,
     settings: Option<&AppSettings>,
 ) -> Vec<SettingItem> {
+    let raw_trimmed = query.trim().to_lowercase();
     let query = normalize(query);
     if query.is_empty() {
         return Vec::new();
     }
+    let short_ascii_prefix = raw_trimmed.is_ascii()
+        && query.len() <= 3
+        && !raw_trimmed.contains(char::is_whitespace);
     SettingItem::ALL
         .iter()
         .copied()
@@ -182,9 +196,16 @@ pub(super) fn matching_settings_for(
             }
         })
         .filter(|item| {
-            item.searchable_labels()
-                .iter()
-                .any(|label| normalize(label).contains(&query))
+            item.searchable_labels().iter().any(|label| {
+                if short_ascii_prefix {
+                    label
+                        .to_lowercase()
+                        .split(|ch: char| !ch.is_alphanumeric())
+                        .any(|tok| tok.starts_with(&query))
+                } else {
+                    normalize(label).contains(&query)
+                }
+            })
         })
         .collect()
 }
@@ -309,6 +330,16 @@ mod tests {
             SettingItem::AboutAndDiagnostics.section(),
             SettingsSection::About
         );
+        let rdp_matches = matching_settings("RDP");
+        assert!(rdp_matches.contains(&SettingItem::RdpDefaultClipboardMode));
+        assert!(rdp_matches.contains(&SettingItem::RdpDefaultFileTransfer));
+        assert!(rdp_matches.contains(&SettingItem::RdpMaxFileTotalMib));
+        assert!(rdp_matches
+            .iter()
+            .all(|item| item.section() == SettingsSection::RemoteDesktop));
+        assert!(matching_settings("剪贴板").contains(&SettingItem::RdpDefaultClipboardMode));
+        assert!(matching_settings("文件复制").contains(&SettingItem::RdpDefaultFileTransfer));
+        assert!(matching_settings("模拟键入").contains(&SettingItem::RdpMaxTypeClipboardChars));
         assert!(matching_settings("missing pref").is_empty());
         if cfg!(windows) {
             assert_eq!(

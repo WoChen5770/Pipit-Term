@@ -286,6 +286,9 @@ impl SettingsWindow {
             SettingsSection::SshNetwork => self
                 .render_ssh_network(is_narrow, content_width, cx)
                 .into_any_element(),
+            SettingsSection::RemoteDesktop => {
+                self.render_remote_desktop(is_narrow, cx).into_any_element()
+            }
             SettingsSection::ExternalTools => {
                 super::external_plugins::ExternalPluginsPanel::get_or_init(
                     self.settings_store.clone(),

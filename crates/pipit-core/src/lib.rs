@@ -60,14 +60,18 @@ pub use session::{
 pub use settings::{
     AppLanguage, AppSettings, AppearanceMode, BellMode, CornerStyle, DirectoryArchiveMode,
     HighlightingSettings, HostsTelemetrySettings, HostsViewMode, MiddleClickAction, OptionAsMeta,
-    ResolvedLanguage, RgbColor, RightClickAction, SETTINGS_SCHEMA_VERSION, SettingsEvent,
+    ResolvedLanguage, RdpDefaultsSettings, RgbColor, RightClickAction, SETTINGS_SCHEMA_VERSION,
+    SettingsEvent,
     SettingsStore, SftpColumnsSettings, SidebarMode, SshDefaultsSettings, TerminalCursorStyle,
     TerminalPalette, UiDensity, VaultSecuritySettings, WebDavSyncMetadata, default_settings_path,
     default_themes_dir, detect_system_language,
 };
 pub use transport::{
-    DesktopControl, DesktopFrameFormat, DesktopFrameUpdate, DesktopGeometry, DesktopInputEvent,
-    DesktopSessionHandle, DesktopTransport, TerminalTransport, TransportOutput,
+    DesktopClipboardChannelState, DesktopClipboardDirection, DesktopClipboardEvent,
+    DesktopClipboardNoticeSeverity, DesktopClipboardStatus, DesktopClipboardTransferPhase,
+    DesktopClipboardTransferState, DesktopControl, DesktopFrameFormat, DesktopFrameUpdate,
+    DesktopGeometry, DesktopInputEvent, DesktopSessionHandle, DesktopTransport, TerminalTransport,
+    TransportOutput,
 };
 pub use vault_types::{
     AuthMethod, AuthPromptKind, AuthPromptRequest, AuthPromptResponse, CredentialRecord,
@@ -81,6 +85,7 @@ pub use wave3_types::{
 };
 pub use wave4_types::{HighlightRule, HighlightRuleSet};
 pub use wave5_types::{
-    DesktopScalingMode, MoshConfig, MoshPredictionPolicy, RdpConfig, SerialConfig,
-    SerialFlowControl, SerialParity, TelnetConfig, VncConfig,
+    DesktopScalingMode, MoshConfig, MoshPredictionPolicy, RdpClipboardFileMode, RdpClipboardMode,
+    RdpConfig, ResolvedRdpClipboardPolicy, SerialConfig, SerialFlowControl, SerialParity,
+    TelnetConfig, VncConfig,
 };

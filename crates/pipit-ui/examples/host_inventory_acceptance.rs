@@ -173,6 +173,9 @@ fn main() {
                 enable_nla: true,
                 scaling_mode: DesktopScalingMode::FitToPane,
                 via_ssh_jump: Some(Uuid::nil()),
+                clipboard_mode: None,
+                clipboard_file_transfer: None,
+                map_cmd_clipboard_shortcuts: None,
             })
         } else {
             let mut ssh = SshHostConfig::new(hostname, 22, "fixture");

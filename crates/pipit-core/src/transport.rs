@@ -7,6 +7,7 @@ use tokio::sync::mpsc;
 
 use crate::error::CoreResult;
 use crate::session::TerminalSize;
+use crate::wave5_types::{RdpClipboardFileMode, RdpClipboardMode};
 
 /// Output items produced by a `TerminalTransport`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -130,6 +131,76 @@ pub enum DesktopControl {
     VolumeUp,
 }
 
+/// Direction of a remote desktop clipboard transfer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DesktopClipboardDirection {
+    LocalToRemote,
+    RemoteToLocal,
+}
+
+/// Lifecycle state of the remote desktop clipboard virtual channel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DesktopClipboardChannelState {
+    Disabled,
+    Pending,
+    Ready,
+    UnavailableByRemotePolicy,
+}
+
+/// Phase of a clipboard file transfer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DesktopClipboardTransferPhase {
+    InProgress,
+    Completed,
+    Cancelled,
+    Failed,
+}
+
+/// Severity of a non-blocking clipboard notice emitted to the frontend.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DesktopClipboardNoticeSeverity {
+    Info,
+    Warning,
+    Error,
+}
+
+/// Progress snapshot for an active or recently finished clipboard file transfer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DesktopClipboardTransferState {
+    pub transfer_id: u64,
+    pub direction: DesktopClipboardDirection,
+    pub phase: DesktopClipboardTransferPhase,
+    pub current_name: String,
+    pub completed_files: usize,
+    pub total_files: usize,
+    pub transferred_bytes: u64,
+    pub total_bytes: u64,
+    pub message: Option<String>,
+}
+
+/// Current runtime status and effective policy of a desktop session's clipboard channel.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DesktopClipboardStatus {
+    pub channel_state: DesktopClipboardChannelState,
+    pub clipboard_mode: RdpClipboardMode,
+    pub clipboard_file_transfer: RdpClipboardFileMode,
+    pub map_cmd_clipboard_shortcuts: bool,
+    pub max_type_clipboard_chars: usize,
+    pub active_transfer: Option<DesktopClipboardTransferState>,
+}
+
+/// Asynchronous clipboard status, transfer progress, and notice events emitted by a
+/// `DesktopTransport`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DesktopClipboardEvent {
+    StatusChanged(DesktopClipboardStatus),
+    TransferUpdated(DesktopClipboardTransferState),
+    Notice {
+        severity: DesktopClipboardNoticeSeverity,
+        message: String,
+    },
+}
+
 /// Protocol-agnostic remote desktop transport contract (RDP via `ironrdp`, VNC via `vnc`).
 pub trait DesktopTransport: Send + Sync {
     fn controls(&self) -> &'static [DesktopControl] {
@@ -138,6 +209,41 @@ pub trait DesktopTransport: Send + Sync {
 
     fn activate_control(&self, _control: DesktopControl) -> CoreResult<()> {
         Err(crate::CoreError::Unsupported("desktop control".into()))
+    }
+
+    /// Current clipboard channel status and effective policy, if supported.
+    fn clipboard_status(&self) -> Option<DesktopClipboardStatus> {
+        None
+    }
+
+    /// Take the bounded clipboard status/transfer event receiver stream, if supported.
+    fn take_clipboard_event_rx(&self) -> Option<mpsc::Receiver<DesktopClipboardEvent>> {
+        None
+    }
+
+    /// Dynamically update the session's effective clipboard and file transfer policies.
+    fn set_clipboard_policy(
+        &self,
+        _mode: RdpClipboardMode,
+        _file_mode: RdpClipboardFileMode,
+    ) -> CoreResult<()> {
+        Err(crate::CoreError::Unsupported(
+            "desktop clipboard policy".into(),
+        ))
+    }
+
+    /// Cancel an in-flight clipboard file transfer, if one is active.
+    fn cancel_clipboard_transfer(&self) -> CoreResult<()> {
+        Err(crate::CoreError::Unsupported(
+            "desktop clipboard transfer cancel".into(),
+        ))
+    }
+
+    /// Dispatch plain text as paced keyboard input events (bypassing CLIPRDR).
+    fn type_clipboard_text(&self, _text: String) -> CoreResult<()> {
+        Err(crate::CoreError::Unsupported(
+            "desktop type clipboard".into(),
+        ))
     }
 
     /// Current framebuffer geometry.
@@ -180,6 +286,30 @@ impl DesktopSessionHandle {
 
     pub fn send_input(&self, event: DesktopInputEvent) -> CoreResult<()> {
         self.transport.send_input(event)
+    }
+
+    pub fn clipboard_status(&self) -> Option<DesktopClipboardStatus> {
+        self.transport.clipboard_status()
+    }
+
+    pub fn take_clipboard_event_rx(&self) -> Option<mpsc::Receiver<DesktopClipboardEvent>> {
+        self.transport.take_clipboard_event_rx()
+    }
+
+    pub fn set_clipboard_policy(
+        &self,
+        mode: RdpClipboardMode,
+        file_mode: RdpClipboardFileMode,
+    ) -> CoreResult<()> {
+        self.transport.set_clipboard_policy(mode, file_mode)
+    }
+
+    pub fn cancel_clipboard_transfer(&self) -> CoreResult<()> {
+        self.transport.cancel_clipboard_transfer()
+    }
+
+    pub fn type_clipboard_text(&self, text: String) -> CoreResult<()> {
+        self.transport.type_clipboard_text(text)
     }
 
     pub fn close(&self) -> CoreResult<()> {

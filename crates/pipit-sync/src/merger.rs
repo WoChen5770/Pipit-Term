@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use pipit_core::{VaultRecordKind, VaultRecordMeta, now_ms};
+use pipit_core::{HostGroup, VaultRecordKind, VaultRecordMeta, now_ms};
 use pipit_vault::VaultSyncSnapshot;
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
@@ -69,6 +69,7 @@ impl ThreeWayMerger {
         decisions: &Decisions,
     ) -> MergeOutcome {
         let mut conflicts = Vec::new();
+        let mut resolved_order_groups = BTreeSet::new();
         macro_rules! records {
             ($field:ident, $kind:ident, $ty:ty, $label:expr) => {
                 merge_map(
@@ -81,6 +82,7 @@ impl ThreeWayMerger {
                     |record: &$ty| &record.meta,
                     $label,
                     &mut conflicts,
+                    &mut resolved_order_groups,
                 )
             };
         }
@@ -103,9 +105,15 @@ impl ThreeWayMerger {
             &local.mcp_fixed_token,
             &remote.mcp_fixed_token,
         );
-        let merged = VaultSyncSnapshot {
+        let host_manual_order = merge_value(
+            &base.host_manual_order,
+            &local.host_manual_order,
+            &remote.host_manual_order,
+        );
+        let mut merged = VaultSyncSnapshot {
             groups: records!(groups, Group, pipit_core::HostGroup, |g| g.name.clone()),
             hosts: records!(hosts, Host, pipit_core::HostProfile, |h| h.name.clone()),
+            host_manual_order,
             credentials: records!(credentials, Credential, pipit_core::CredentialRecord, |c| c
                 .name
                 .clone()),
@@ -134,6 +142,13 @@ impl ThreeWayMerger {
             ai_secrets,
             mcp_fixed_token,
         };
+        resolve_conflicted_group_orders(
+            &mut merged.groups,
+            &base.groups,
+            &local.groups,
+            &remote.groups,
+            &resolved_order_groups,
+        );
         MergeOutcome {
             changed_vs_remote: merged != *remote,
             changed_vs_local: merged != *local,
@@ -181,6 +196,10 @@ fn merge_optional<V: Clone + PartialEq>(
     local: &Option<V>,
     remote: &Option<V>,
 ) -> Option<V> {
+    merge_value(base, local, remote)
+}
+
+fn merge_value<V: Clone + PartialEq>(base: &V, local: &V, remote: &V) -> V {
     if local == remote {
         local.clone()
     } else if local == base {
@@ -188,6 +207,8 @@ fn merge_optional<V: Clone + PartialEq>(
     } else if remote == base {
         local.clone()
     } else {
+        // Settings-level values carry no per-entry revision metadata. If both
+        // sides changed the same value, keep the local value deterministically.
         local.clone()
     }
 }
@@ -203,6 +224,7 @@ fn merge_map<T: Clone + PartialEq + Serialize + DeserializeOwned>(
     get_meta: impl Fn(&T) -> &VaultRecordMeta,
     label: impl Fn(&T) -> String,
     conflicts: &mut Vec<SyncConflict>,
+    resolved_orders: &mut BTreeSet<Uuid>,
 ) -> HashMap<Uuid, T> {
     let ids: BTreeSet<_> = base
         .keys()
@@ -257,6 +279,9 @@ fn merge_map<T: Clone + PartialEq + Serialize + DeserializeOwned>(
                         && !rm.is_deleted())
             })
             .or_else(|| (policy == ConflictPolicy::LastWriteWins).then_some(preferred));
+        let order_choice = (kind == VaultRecordKind::Group)
+            .then(|| decision.unwrap_or_else(|| newer_record_side(lm, rm)));
+        let mut order_resolved = false;
         let mut lv = serde_json::to_value(l).unwrap_or_default();
         let mut rv = serde_json::to_value(r).unwrap_or_default();
         let mut bv = b
@@ -288,6 +313,8 @@ fn merge_map<T: Clone + PartialEq + Serialize + DeserializeOwned>(
                 "",
                 kind,
                 decision.unwrap_or(Resolution::Local),
+                order_choice,
+                &mut order_resolved,
                 &mut fields,
             )
             .unwrap_or_default()
@@ -299,10 +326,15 @@ fn merge_map<T: Clone + PartialEq + Serialize + DeserializeOwned>(
                 "",
                 kind,
                 decision.unwrap_or(Resolution::Local),
+                order_choice,
+                &mut order_resolved,
                 &mut fields,
             )
             .unwrap_or_default()
         };
+        if order_resolved {
+            resolved_orders.insert(id);
+        }
         if fields.is_empty() && lv == rv {
             result.insert(
                 id,
@@ -374,6 +406,8 @@ fn diff(
     name: &str,
     kind: VaultRecordKind,
     choice: Resolution,
+    order_choice: Option<Resolution>,
+    order_conflict: &mut bool,
     out: &mut Vec<FieldDiff>,
 ) -> Option<Value> {
     if local == remote || base == remote {
@@ -403,12 +437,24 @@ fn diff(
                     &path,
                     kind,
                     choice,
+                    order_choice,
+                    order_conflict,
                     out,
                 )
                 .map(|value| (key.clone(), value))
             })
             .collect();
         return Some(Value::Object(merged));
+    }
+    if kind == VaultRecordKind::Group && name == "sort_order" && order_choice.is_some() {
+        // Group ordering is presentation metadata: resolve concurrent reorders
+        // instead of reporting a conflict that blocks synchronization.
+        *order_conflict = true;
+        return if order_choice == Some(Resolution::Remote) {
+            remote.cloned()
+        } else {
+            local.cloned()
+        };
     }
     if out.len() < 100 {
         out.push(FieldDiff {
@@ -422,6 +468,111 @@ fn diff(
     } else {
         local.cloned()
     }
+}
+
+fn newer_record_side(local: &VaultRecordMeta, remote: &VaultRecordMeta) -> Resolution {
+    let key = |meta: &VaultRecordMeta| (meta.updated_at_ms, meta.revision, meta.device_id);
+    if key(local) >= key(remote) {
+        Resolution::Local
+    } else {
+        Resolution::Remote
+    }
+}
+
+fn resolve_conflicted_group_orders(
+    merged: &mut HashMap<Uuid, HostGroup>,
+    base: &HashMap<Uuid, HostGroup>,
+    local: &HashMap<Uuid, HostGroup>,
+    remote: &HashMap<Uuid, HostGroup>,
+    resolved: &BTreeSet<Uuid>,
+) {
+    if resolved.is_empty() {
+        return;
+    }
+    let parents: BTreeSet<Option<Uuid>> = resolved
+        .iter()
+        .filter_map(|id| merged.get(id))
+        .filter(|group| !group.meta.is_deleted())
+        .map(|group| group.parent_id)
+        .collect();
+    for parent in parents {
+        let local_order = sibling_order(local, parent);
+        let remote_order = sibling_order(remote, parent);
+        let local_key = (reorder_rank(local, base, parent), &local_order);
+        let remote_key = (reorder_rank(remote, base, parent), &remote_order);
+        let winner = if local_key >= remote_key {
+            &local_order
+        } else {
+            &remote_order
+        };
+        let mut ordered: Vec<Uuid> = winner
+            .iter()
+            .copied()
+            .filter(|id| {
+                merged
+                    .get(id)
+                    .is_some_and(|group| !group.meta.is_deleted() && group.parent_id == parent)
+            })
+            .collect();
+        let mut remaining: Vec<&HostGroup> = merged
+            .values()
+            .filter(|group| {
+                !group.meta.is_deleted()
+                    && group.parent_id == parent
+                    && !ordered.contains(&group.meta.id)
+            })
+            .collect();
+        remaining.sort_by(|a, b| {
+            a.sort_order
+                .cmp(&b.sort_order)
+                .then_with(|| a.name.cmp(&b.name))
+                .then_with(|| a.meta.id.cmp(&b.meta.id))
+        });
+        ordered.extend(remaining.into_iter().map(|group| group.meta.id));
+        for (position, id) in ordered.into_iter().enumerate() {
+            if let Some(group) = merged.get_mut(&id) {
+                group.sort_order = position as i32;
+            }
+        }
+    }
+}
+
+fn sibling_order(groups: &HashMap<Uuid, HostGroup>, parent: Option<Uuid>) -> Vec<Uuid> {
+    let mut siblings: Vec<&HostGroup> = groups
+        .values()
+        .filter(|group| !group.meta.is_deleted() && group.parent_id == parent)
+        .collect();
+    siblings.sort_by(|a, b| {
+        a.sort_order
+            .cmp(&b.sort_order)
+            .then_with(|| a.name.cmp(&b.name))
+            .then_with(|| a.meta.id.cmp(&b.meta.id))
+    });
+    siblings.into_iter().map(|group| group.meta.id).collect()
+}
+
+fn reorder_rank(
+    groups: &HashMap<Uuid, HostGroup>,
+    base: &HashMap<Uuid, HostGroup>,
+    parent: Option<Uuid>,
+) -> Option<(i64, u64, Uuid)> {
+    groups
+        .values()
+        .filter(|group| !group.meta.is_deleted() && group.parent_id == parent)
+        .filter_map(|group| {
+            let before = base.get(&group.meta.id)?;
+            if before.meta.is_deleted()
+                || (before.parent_id == group.parent_id && before.sort_order == group.sort_order)
+            {
+                return None;
+            }
+            Some((
+                group.meta.updated_at_ms,
+                group.meta.revision,
+                group.meta.device_id,
+            ))
+        })
+        .max()
 }
 
 fn cloud_copy_label(base: &str) -> String {
@@ -614,5 +765,195 @@ mod tests {
                 .values()
                 .any(|record| record.body_markdown.expose() == "remote" && record.meta.id != id)
         );
+    }
+
+    #[test]
+    fn host_manual_order_merges_changed_side_and_prefers_local_on_concurrent_change() {
+        let a = Uuid::new_v4();
+        let b = Uuid::new_v4();
+        let c = Uuid::new_v4();
+        let base = VaultSyncSnapshot::default();
+
+        let mut local = base.clone();
+        local.host_manual_order = vec![b, a];
+        let merged = ThreeWayMerger::merge(&base, &local, &base, ConflictPolicy::Report);
+        assert_eq!(merged.merged.host_manual_order, vec![b, a]);
+        assert!(merged.changed_vs_remote);
+        assert!(!merged.changed_vs_local);
+
+        let mut remote = base.clone();
+        remote.host_manual_order = vec![b, a];
+        let merged = ThreeWayMerger::merge(&base, &base, &remote, ConflictPolicy::Report);
+        assert_eq!(merged.merged.host_manual_order, vec![b, a]);
+        assert!(!merged.changed_vs_remote);
+        assert!(merged.changed_vs_local);
+
+        let mut base = base;
+        base.host_manual_order = vec![a, b];
+        let mut local = base.clone();
+        local.host_manual_order = vec![b, a];
+        let mut remote = base.clone();
+        remote.host_manual_order = vec![a, c, b];
+        let merged = ThreeWayMerger::merge(&base, &local, &remote, ConflictPolicy::Report);
+        assert_eq!(merged.merged.host_manual_order, vec![b, a]);
+    }
+
+    #[test]
+    fn concurrent_group_reorders_resolve_to_the_latest_order_without_conflicts() {
+        let device_a = Uuid::new_v4();
+        let device_b = Uuid::new_v4();
+        let a = Uuid::new_v4();
+        let b = Uuid::new_v4();
+        let c = Uuid::new_v4();
+        let build = |orders: &[(Uuid, &str, i32)],
+                     revision: u64,
+                     updated_at_ms: i64,
+                     device_id: Uuid| {
+            let mut snapshot = VaultSyncSnapshot::default();
+            for (id, name, sort_order) in orders {
+                snapshot.groups.insert(
+                    *id,
+                    HostGroup {
+                        meta: VaultRecordMeta {
+                            id: *id,
+                            revision,
+                            updated_at_ms,
+                            device_id,
+                            deleted_at_ms: None,
+                        },
+                        name: (*name).into(),
+                        parent_id: None,
+                        sort_order: *sort_order,
+                    },
+                );
+            }
+            snapshot
+        };
+        let base = build(&[(a, "A", 0), (b, "B", 1), (c, "C", 2)], 1, 100, device_a);
+        let local = build(&[(a, "A", 1), (b, "B", 2), (c, "C", 0)], 2, 200, device_a);
+        let remote = build(&[(a, "A", 1), (b, "B", 0), (c, "C", 2)], 2, 300, device_b);
+
+        let merged = ThreeWayMerger::merge(&base, &local, &remote, ConflictPolicy::Report);
+        assert!(merged.conflicts.is_empty());
+        let mut groups: Vec<&HostGroup> = merged.merged.groups.values().collect();
+        groups.sort_by_key(|group| group.sort_order);
+        let names: Vec<&str> = groups.iter().map(|group| group.name.as_str()).collect();
+        assert_eq!(names, ["B", "A", "C"]);
+        let sort_orders: BTreeSet<i32> = groups.iter().map(|group| group.sort_order).collect();
+        assert_eq!(sort_orders, BTreeSet::from([0, 1, 2]));
+
+        let swapped = ThreeWayMerger::merge(&base, &remote, &local, ConflictPolicy::Report);
+        assert!(swapped.conflicts.is_empty());
+        for id in [a, b, c] {
+            assert_eq!(
+                swapped.merged.groups[&id].sort_order,
+                merged.merged.groups[&id].sort_order
+            );
+        }
+    }
+
+    #[test]
+    fn overlapping_group_swaps_take_one_whole_order_and_stay_contiguous() {
+        let device_a = Uuid::new_v4();
+        let device_b = Uuid::new_v4();
+        let a = Uuid::new_v4();
+        let b = Uuid::new_v4();
+        let c = Uuid::new_v4();
+        let d = Uuid::new_v4();
+        let build = |orders: &[(Uuid, &str, i32)],
+                     revision: u64,
+                     updated_at_ms: i64,
+                     device_id: Uuid| {
+            let mut snapshot = VaultSyncSnapshot::default();
+            for (id, name, sort_order) in orders {
+                snapshot.groups.insert(
+                    *id,
+                    HostGroup {
+                        meta: VaultRecordMeta {
+                            id: *id,
+                            revision,
+                            updated_at_ms,
+                            device_id,
+                            deleted_at_ms: None,
+                        },
+                        name: (*name).into(),
+                        parent_id: None,
+                        sort_order: *sort_order,
+                    },
+                );
+            }
+            snapshot
+        };
+        let base = build(
+            &[(a, "A", 0), (b, "B", 1), (c, "C", 2), (d, "D", 3)],
+            1,
+            100,
+            device_a,
+        );
+        let local = build(
+            &[(a, "A", 1), (b, "B", 0), (c, "C", 2), (d, "D", 3)],
+            2,
+            200,
+            device_a,
+        );
+        let remote = build(
+            &[(a, "A", 0), (b, "B", 2), (c, "C", 1), (d, "D", 3)],
+            2,
+            300,
+            device_b,
+        );
+
+        let merged = ThreeWayMerger::merge(&base, &local, &remote, ConflictPolicy::Report);
+        assert!(merged.conflicts.is_empty());
+        let mut groups: Vec<&HostGroup> = merged.merged.groups.values().collect();
+        groups.sort_by_key(|group| group.sort_order);
+        let names: Vec<&str> = groups.iter().map(|group| group.name.as_str()).collect();
+        assert_eq!(names, ["A", "C", "B", "D"]);
+        for (position, group) in groups.iter().enumerate() {
+            assert_eq!(group.sort_order, position as i32);
+        }
+    }
+
+    #[test]
+    fn group_rename_conflicts_still_report_while_order_is_auto_resolved() {
+        let device_a = Uuid::new_v4();
+        let device_b = Uuid::new_v4();
+        let id = Uuid::new_v4();
+        let build = |name: &str,
+                     sort_order: i32,
+                     revision: u64,
+                     updated_at_ms: i64,
+                     device_id: Uuid| {
+            let mut snapshot = VaultSyncSnapshot::default();
+            snapshot.groups.insert(
+                id,
+                HostGroup {
+                    meta: VaultRecordMeta {
+                        id,
+                        revision,
+                        updated_at_ms,
+                        device_id,
+                        deleted_at_ms: None,
+                    },
+                    name: name.into(),
+                    parent_id: None,
+                    sort_order,
+                },
+            );
+            snapshot
+        };
+        let base = build("Ops", 0, 1, 100, device_a);
+        let local = build("Ops local", 1, 2, 200, device_a);
+        let remote = build("Ops remote", 0, 2, 300, device_b);
+
+        let merged = ThreeWayMerger::merge(&base, &local, &remote, ConflictPolicy::Report);
+        assert_eq!(merged.conflicts.len(), 1);
+        assert_eq!(merged.conflicts[0].kind, VaultRecordKind::Group);
+        let fields: Vec<&str> = merged.conflicts[0]
+            .fields
+            .iter()
+            .map(|field| field.name.as_str())
+            .collect();
+        assert_eq!(fields, ["name"]);
     }
 }

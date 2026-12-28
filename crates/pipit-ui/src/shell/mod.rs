@@ -4025,7 +4025,8 @@ impl AppShell {
                 });
             }
             ProtocolConfig::Rdp(rdp) => {
-                let sess = RdpSession::new(rdp.clone(), 1280, 720);
+                let policy = rdp.resolve_clipboard_policy(&self.settings_store.snapshot().rdp_defaults);
+                let sess = RdpSession::new_with_policy(rdp.clone(), 1280, 720, policy);
                 if let Some(sid) = self.mount_desktop_session(
                     host.name.clone(),
                     group_name.or_else(|| Some("RDP".to_string())),

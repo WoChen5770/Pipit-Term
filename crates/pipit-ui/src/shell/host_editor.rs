@@ -13,9 +13,10 @@ use pipit_android::{Adb, AdbDevice};
 use pipit_core::RgbColor;
 use pipit_core::{
     AdbConfig, AdbTarget, AuthMethod, DesktopScalingMode, HostAppearance, HostColor, HostOs,
-    HostProfile, MoshConfig, MoshPredictionPolicy, ProtocolConfig, ProxyJumpSpec, RdpConfig,
-    ResolvedLanguage, SecretText, SerialConfig, SshHostConfig, SshProxyConfig, TelnetConfig,
-    TerminalSize, TotpConfig, VaultRecordMeta, VncConfig,
+    HostProfile, MoshConfig, MoshPredictionPolicy, ProtocolConfig, ProxyJumpSpec,
+    RdpClipboardFileMode, RdpClipboardMode, RdpConfig, ResolvedLanguage, SecretText, SerialConfig,
+    SshHostConfig, SshProxyConfig, TelnetConfig, TerminalSize, TotpConfig, VaultRecordMeta,
+    VncConfig,
 };
 use pipit_transport::{SshAttempt, SshFailure, SshProgress, SshTransport, discover_serial_ports};
 use pipit_ui_controls::Button;
@@ -47,6 +48,9 @@ enum EditorDropdown {
     Keepalive,
     SerialDevice,
     SerialBaud,
+    RdpClipboardMode,
+    RdpClipboardFileTransfer,
+    RdpMapCmdShortcuts,
 }
 
 const EDITOR_FIELD_MAX_WIDTH: f32 = 296.0;
@@ -362,6 +366,9 @@ pub(crate) struct HostEditor {
     password: Entity<InputState>,
     key_file: Entity<InputState>,
     rdp_password: Entity<InputState>,
+    rdp_clipboard_mode: Option<RdpClipboardMode>,
+    rdp_clipboard_file_transfer: Option<RdpClipboardFileMode>,
+    rdp_map_cmd_clipboard_shortcuts: Option<bool>,
     vnc_password: Entity<InputState>,
     proxy_jumps: Vec<ProxyJumpSpec>,
     proxy: Entity<InputState>,
@@ -614,12 +621,8 @@ impl HostEditor {
                 telnet.port = port;
                 Ok(ProtocolConfig::Telnet(telnet))
             }
-            EditorProtocolKind::Rdp => Ok(ProtocolConfig::Rdp(RdpConfig {
-                hostname: hostname.to_owned(),
-                port,
-                username: username.to_owned(),
-                password: password(&self.rdp_password),
-                ..match original {
+            EditorProtocolKind::Rdp => {
+                let base_rdp = match original {
                     Some(ProtocolConfig::Rdp(rdp)) => rdp.clone(),
                     _ => RdpConfig {
                         hostname: String::new(),
@@ -630,9 +633,28 @@ impl HostEditor {
                         enable_nla: true,
                         scaling_mode: DesktopScalingMode::FitToPane,
                         via_ssh_jump: None,
+                        clipboard_mode: None,
+                        clipboard_file_transfer: None,
+                        map_cmd_clipboard_shortcuts: None,
                     },
-                }
-            })),
+                };
+                let effective_mode = self
+                    .rdp_clipboard_mode
+                    .unwrap_or(settings.rdp_defaults.default_clipboard_mode);
+                let clipboard_file_transfer = self
+                    .rdp_clipboard_file_transfer
+                    .map(|mode| mode.clamped_for_mode(effective_mode));
+                Ok(ProtocolConfig::Rdp(RdpConfig {
+                    hostname: hostname.to_owned(),
+                    port,
+                    username: username.to_owned(),
+                    password: password(&self.rdp_password),
+                    clipboard_mode: self.rdp_clipboard_mode,
+                    clipboard_file_transfer,
+                    map_cmd_clipboard_shortcuts: self.rdp_map_cmd_clipboard_shortcuts,
+                    ..base_rdp
+                }))
+            }
             EditorProtocolKind::Vnc => Ok(ProtocolConfig::Vnc(VncConfig {
                 hostname: hostname.to_owned(),
                 port,
@@ -1320,6 +1342,9 @@ impl AppShell {
         let mut serial_device = serial_ports.first().map_or("", String::as_str);
         let mut baud = SerialConfig::default().baud_rate;
         let mut rdp_password = "";
+        let mut rdp_clipboard_mode = None;
+        let mut rdp_clipboard_file_transfer = None;
+        let mut rdp_map_cmd_clipboard_shortcuts = None;
         let mut vnc_password = "";
         let mut username = "root";
         let (adb_wireless, adb_serial, adb_host, adb_port) = match original {
@@ -1356,6 +1381,9 @@ impl AppShell {
             Some(ProtocolConfig::Rdp(rdp)) => {
                 username = &rdp.username;
                 rdp_password = rdp.password.as_ref().map_or("", SecretText::expose);
+                rdp_clipboard_mode = rdp.clipboard_mode;
+                rdp_clipboard_file_transfer = rdp.clipboard_file_transfer;
+                rdp_map_cmd_clipboard_shortcuts = rdp.map_cmd_clipboard_shortcuts;
                 (
                     EditorProtocolKind::Rdp,
                     rdp.hostname.as_str(),
@@ -1521,6 +1549,9 @@ impl AppShell {
             password: input(password, "", true),
             key_file: input(key_file, "~/.ssh/id_ed25519", false),
             rdp_password: input(rdp_password, "", true),
+            rdp_clipboard_mode,
+            rdp_clipboard_file_transfer,
+            rdp_map_cmd_clipboard_shortcuts,
             vnc_password: input(vnc_password, "", true),
             proxy_jumps,
             proxy: input(&proxy_address, "socks5://user@proxy:1080", false),
@@ -2244,6 +2275,19 @@ impl AppShell {
                     )
                 },
             )
+            .when(protocol == EditorProtocolKind::Rdp, |el| {
+                el.child(
+                    div()
+                        .id("host-editor-rdp-clipboard-section")
+                        .child(self.render_editor_rdp_clipboard(
+                            editor,
+                            palette,
+                            dropdown_width,
+                            cx,
+                        ))
+                        .test_support(),
+                )
+            })
             .when(protocol.uses_ssh(), |el| {
                 el.child(
                     div()
@@ -3060,6 +3104,380 @@ impl AppShell {
                     palette,
                 ))
             })
+    }
+
+    fn render_editor_rdp_clipboard(
+        &self,
+        editor: &HostEditor,
+        palette: &UiSemanticPalette,
+        dropdown_width: Pixels,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        use crate::settings_window::remote_desktop::{
+            rdp_clipboard_file_mode_label, rdp_clipboard_mode_label,
+        };
+
+        let lang = self.lang();
+        let global = &self.settings.rdp_defaults;
+        let global_mode_label = rdp_clipboard_mode_label(lang, global.default_clipboard_mode);
+        let global_file_label =
+            rdp_clipboard_file_mode_label(lang, global.default_clipboard_file_transfer);
+        let global_cmd_label = if global.default_map_cmd_clipboard_shortcuts {
+            tr(lang, "On", "开启")
+        } else {
+            tr(lang, "Off", "关闭")
+        };
+
+        let effective_mode = editor
+            .rdp_clipboard_mode
+            .unwrap_or(global.default_clipboard_mode);
+        let file_disabled = effective_mode == RdpClipboardMode::Disabled;
+
+        let follow_mode_text = if lang.is_zh() {
+            format!("跟随全局默认（当前：{global_mode_label}）")
+        } else {
+            format!("Follow Global Default (currently: {global_mode_label})")
+        };
+        let current_mode_label = match editor.rdp_clipboard_mode {
+            None => follow_mode_text.clone(),
+            Some(mode) => rdp_clipboard_mode_label(lang, mode).to_string(),
+        };
+        let mode_open = editor.open_dropdown == Some(EditorDropdown::RdpClipboardMode);
+        let mode_picker = editor_dropdown(
+            "host-editor-rdp-clipboard-popover",
+            dropdown_trigger(
+                "host-editor-rdp-clipboard-trigger",
+                current_mode_label,
+                mode_open,
+                palette,
+                |_, _, _| {},
+            )
+            .test_support(),
+            mode_open,
+            EditorDropdown::RdpClipboardMode,
+            cx,
+        )
+        .when(mode_open, |popover| {
+            let mut list = v_flex().id("host-editor-rdp-clipboard-menu").gap(px(2.0));
+            let choices = [
+                (None, follow_mode_text.clone(), "follow"),
+                (
+                    Some(RdpClipboardMode::Bidirectional),
+                    rdp_clipboard_mode_label(lang, RdpClipboardMode::Bidirectional).to_string(),
+                    "bidirectional",
+                ),
+                (
+                    Some(RdpClipboardMode::LocalToRemoteOnly),
+                    rdp_clipboard_mode_label(lang, RdpClipboardMode::LocalToRemoteOnly).to_string(),
+                    "local-to-remote",
+                ),
+                (
+                    Some(RdpClipboardMode::Disabled),
+                    rdp_clipboard_mode_label(lang, RdpClipboardMode::Disabled).to_string(),
+                    "disabled",
+                ),
+            ];
+            for (choice, label, key) in choices {
+                let active = editor.rdp_clipboard_mode == choice;
+                list = list.child(
+                    dropdown_option_row(
+                        SharedString::from(format!("host-editor-rdp-clipboard-opt-{key}")),
+                        label,
+                        None,
+                        active,
+                        palette,
+                        cx.listener(move |this, _, _, cx| {
+                            if let Some(ActiveModal::HostEditor(editor)) = this.active_modal.as_mut()
+                            {
+                                editor.rdp_clipboard_mode = choice;
+                                let next_effective =
+                                    choice.unwrap_or(this.settings.rdp_defaults.default_clipboard_mode);
+                                if let Some(file_override) = editor.rdp_clipboard_file_transfer {
+                                    let clamped = file_override.clamped_for_mode(next_effective);
+                                    if clamped != file_override {
+                                        editor.rdp_clipboard_file_transfer = Some(clamped);
+                                    }
+                                }
+                                editor.open_dropdown = None;
+                                editor.clear_test();
+                                editor.error = None;
+                                cx.notify();
+                            }
+                        }),
+                    )
+                    .test_support(),
+                );
+            }
+            let menu = v_flex()
+                .w(dropdown_width.max(px(260.0)))
+                .p(px(4.0))
+                .rounded(palette.radius_control())
+                .bg(palette.popover)
+                .border_1()
+                .border_color(palette.border_strong)
+                .shadow_sm()
+                .child(list.test_support());
+            popover.content(move |_, _, _| menu)
+        });
+
+        let follow_file_text = if lang.is_zh() {
+            format!("跟随全局默认（当前：{global_file_label}）")
+        } else {
+            format!("Follow Global Default (currently: {global_file_label})")
+        };
+        let current_file_label = match editor.rdp_clipboard_file_transfer {
+            None => follow_file_text.clone(),
+            Some(mode) => rdp_clipboard_file_mode_label(lang, mode).to_string(),
+        };
+        let file_open = !file_disabled
+            && editor.open_dropdown == Some(EditorDropdown::RdpClipboardFileTransfer);
+        let file_control: AnyElement = if file_disabled {
+            dropdown_trigger(
+                "host-editor-rdp-file-trigger",
+                tr(lang, "Disabled (clipboard sync off)", "已禁用（剪贴板未启用）"),
+                false,
+                palette,
+                |_, _, _| {},
+            )
+            .opacity(0.55)
+            .cursor_not_allowed()
+            .test_support()
+            .into_any_element()
+        } else {
+            editor_dropdown(
+                "host-editor-rdp-file-popover",
+                dropdown_trigger(
+                    "host-editor-rdp-file-trigger",
+                    current_file_label,
+                    file_open,
+                    palette,
+                    |_, _, _| {},
+                )
+                .test_support(),
+                file_open,
+                EditorDropdown::RdpClipboardFileTransfer,
+                cx,
+            )
+            .when(file_open, |popover| {
+                let mut list = v_flex().id("host-editor-rdp-file-menu").gap(px(2.0));
+                let mut choices = vec![
+                    (None, follow_file_text.clone(), "follow"),
+                    (
+                        Some(RdpClipboardFileMode::Disabled),
+                        rdp_clipboard_file_mode_label(lang, RdpClipboardFileMode::Disabled)
+                            .to_string(),
+                        "disabled",
+                    ),
+                    (
+                        Some(RdpClipboardFileMode::LocalToRemoteOnly),
+                        rdp_clipboard_file_mode_label(
+                            lang,
+                            RdpClipboardFileMode::LocalToRemoteOnly,
+                        )
+                        .to_string(),
+                        "local-to-remote",
+                    ),
+                ];
+                if effective_mode == RdpClipboardMode::Bidirectional {
+                    choices.push((
+                        Some(RdpClipboardFileMode::Bidirectional),
+                        rdp_clipboard_file_mode_label(lang, RdpClipboardFileMode::Bidirectional)
+                            .to_string(),
+                        "bidirectional",
+                    ));
+                }
+                for (choice, label, key) in choices {
+                    let active = editor.rdp_clipboard_file_transfer == choice;
+                    list = list.child(
+                        dropdown_option_row(
+                            SharedString::from(format!("host-editor-rdp-file-opt-{key}")),
+                            label,
+                            None,
+                            active,
+                            palette,
+                            cx.listener(move |this, _, _, cx| {
+                                if let Some(ActiveModal::HostEditor(editor)) =
+                                    this.active_modal.as_mut()
+                                {
+                                    editor.rdp_clipboard_file_transfer = choice;
+                                    editor.open_dropdown = None;
+                                    editor.clear_test();
+                                    editor.error = None;
+                                    cx.notify();
+                                }
+                            }),
+                        )
+                        .test_support(),
+                    );
+                }
+                let menu = v_flex()
+                    .w(dropdown_width.max(px(260.0)))
+                    .p(px(4.0))
+                    .rounded(palette.radius_control())
+                    .bg(palette.popover)
+                    .border_1()
+                    .border_color(palette.border_strong)
+                    .shadow_sm()
+                    .child(list.test_support());
+                popover.content(move |_, _, _| menu)
+            })
+            .into_any_element()
+        };
+
+        let follow_cmd_text = if lang.is_zh() {
+            format!("跟随全局默认（当前：{global_cmd_label}）")
+        } else {
+            format!("Follow Global Default (currently: {global_cmd_label})")
+        };
+        let current_cmd_label = match editor.rdp_map_cmd_clipboard_shortcuts {
+            None => follow_cmd_text.clone(),
+            Some(true) => tr(lang, "Enabled", "启用").to_string(),
+            Some(false) => tr(lang, "Disabled", "禁用").to_string(),
+        };
+        let cmd_open = editor.open_dropdown == Some(EditorDropdown::RdpMapCmdShortcuts);
+        let cmd_picker = editor_dropdown(
+            "host-editor-rdp-cmd-popover",
+            dropdown_trigger(
+                "host-editor-rdp-cmd-trigger",
+                current_cmd_label,
+                cmd_open,
+                palette,
+                |_, _, _| {},
+            )
+            .test_support(),
+            cmd_open,
+            EditorDropdown::RdpMapCmdShortcuts,
+            cx,
+        )
+        .when(cmd_open, |popover| {
+            let mut list = v_flex().id("host-editor-rdp-cmd-menu").gap(px(2.0));
+            for (choice, label, key) in [
+                (None, follow_cmd_text.clone(), "follow"),
+                (Some(true), tr(lang, "Enabled", "启用").to_string(), "enabled"),
+                (
+                    Some(false),
+                    tr(lang, "Disabled", "禁用").to_string(),
+                    "disabled",
+                ),
+            ] {
+                let active = editor.rdp_map_cmd_clipboard_shortcuts == choice;
+                list = list.child(
+                    dropdown_option_row(
+                        SharedString::from(format!("host-editor-rdp-cmd-opt-{key}")),
+                        label,
+                        None,
+                        active,
+                        palette,
+                        cx.listener(move |this, _, _, cx| {
+                            if let Some(ActiveModal::HostEditor(editor)) = this.active_modal.as_mut()
+                            {
+                                editor.rdp_map_cmd_clipboard_shortcuts = choice;
+                                editor.open_dropdown = None;
+                                editor.clear_test();
+                                editor.error = None;
+                                cx.notify();
+                            }
+                        }),
+                    )
+                    .test_support(),
+                );
+            }
+            let menu = v_flex()
+                .w(dropdown_width.max(px(260.0)))
+                .p(px(4.0))
+                .rounded(palette.radius_control())
+                .bg(palette.popover)
+                .border_1()
+                .border_color(palette.border_strong)
+                .shadow_sm()
+                .child(list.test_support());
+            popover.content(move |_, _, _| menu)
+        });
+
+        inset_group_card(palette)
+            .p(px(SPACE_3))
+            .gap(px(SPACE_2))
+            .child(editor_section_title(
+                tr(lang, "Clipboard & Shortcuts", "剪贴板与快捷键"),
+                palette,
+            ))
+            .child(
+                editor_row()
+                    .child(
+                        editor_field(
+                            tr(lang, "Clipboard", "剪贴板同步"),
+                            mode_picker,
+                            palette,
+                        )
+                        .id("host-editor-rdp-clipboard-field")
+                        .test_support(),
+                    )
+                    .child(
+                        editor_field(
+                            tr(lang, "File copy", "文件复制"),
+                            file_control,
+                            palette,
+                        )
+                        .id("host-editor-rdp-file-field")
+                        .test_support(),
+                    ),
+            )
+            .when(file_disabled, |card| {
+                card.child(
+                    div()
+                        .id("host-editor-rdp-file-disabled-hint")
+                        .pl(px(EDITOR_FIELD_LABEL_WIDTH + SPACE_1))
+                        .text_size(palette.font_caption())
+                        .text_color(palette.text_muted)
+                        .child(tr(
+                            lang,
+                            "Clipboard file copy (Ctrl+C / Ctrl+V) requires clipboard sync to be enabled.",
+                            "剪贴板文件复制粘贴（Ctrl+C / Ctrl+V）需要开启剪贴板同步。",
+                        ))
+                        .test_support(),
+                )
+            })
+            .when(
+                !file_disabled && effective_mode == RdpClipboardMode::LocalToRemoteOnly,
+                |card| {
+                    card.child(
+                        div()
+                            .id("host-editor-rdp-file-cap-hint")
+                            .pl(px(EDITOR_FIELD_LABEL_WIDTH + SPACE_1))
+                            .text_size(palette.font_caption())
+                            .text_color(palette.text_muted)
+                            .child(tr(
+                                lang,
+                                "Bidirectional file copy is unavailable while clipboard sync is Local → Remote Only.",
+                                "剪贴板仅允许本地 → 远端时，文件复制最高仅支持本地 → 远端。",
+                            ))
+                            .test_support(),
+                    )
+                },
+            )
+            .child(inset_group_divider(palette))
+            .child(
+                editor_row().child(
+                    editor_field(
+                        tr(lang, "Cmd+C/X/V", "Cmd+C/X/V"),
+                        cmd_picker,
+                        palette,
+                    )
+                    .id("host-editor-rdp-cmd-field")
+                    .test_support(),
+                ),
+            )
+            .child(
+                div()
+                    .pl(px(EDITOR_FIELD_LABEL_WIDTH + SPACE_1))
+                    .text_size(palette.font_caption())
+                    .text_color(palette.text_muted)
+                    .child(tr(
+                        lang,
+                        "macOS only: map Cmd+C/X/V to remote Ctrl+C/X/V while the RDP canvas is focused.",
+                        "仅 macOS：RDP 画布聚焦时将 Cmd+C/X/V 映射为远端 Ctrl+C/X/V。",
+                    )),
+            )
     }
 
     fn render_editor_advanced(
@@ -4721,6 +5139,9 @@ mod tests {
                     enable_nla: true,
                     scaling_mode: DesktopScalingMode::FitToPane,
                     via_ssh_jump: None,
+                    clipboard_mode: None,
+                    clipboard_file_transfer: None,
+                    map_cmd_clipboard_shortcuts: None,
                 });
                 assert_eq!(shell.host_os(&rdp), Some(HostOs::Windows));
                 rdp.appearance.icon = Some(HostOs::Linux);
@@ -5296,5 +5717,153 @@ mod tests {
             jump_host_option_label(&make_host("", "10.0.230.5")),
             "10.0.230.5"
         );
+    }
+
+    #[gpui_kit::test]
+    fn rdp_host_editor_persists_follow_global_default_and_explicit_overrides(
+        cx: &mut TestAppContext,
+    ) {
+        use gpui_kit::test::TestWindowExt;
+        use parking_lot::RwLock;
+        use pipit_core::{AppLanguage, SessionRegistry, SettingsStore};
+        use pipit_vault::VaultService;
+        use std::sync::Arc;
+
+        cx.update(gpui_kit::init);
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Arc::new(VaultService::open(&dir.path().join("vault.db")).unwrap());
+        vault.initialize("fixture master password").unwrap();
+        let settings = Arc::new(SettingsStore::open(dir.path().join("settings.json")));
+        settings
+            .update(|s| {
+                s.language = AppLanguage::En;
+                s.reduce_motion = true;
+                s.rdp_defaults.default_clipboard_mode = RdpClipboardMode::Bidirectional;
+                s.rdp_defaults.default_clipboard_file_transfer = RdpClipboardFileMode::Bidirectional;
+                s.rdp_defaults.default_map_cmd_clipboard_shortcuts = false;
+            })
+            .unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let (window_handle, shell) = cx.update(|cx| {
+            let bounds = Bounds::centered(None, size(px(960.0), px(720.0)), cx);
+            gpui_kit::open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(bounds)),
+                    ..Default::default()
+                },
+                cx,
+                |window, cx| {
+                    cx.new(|cx| {
+                        AppShell::new(
+                            Arc::new(SessionRegistry::new()),
+                            vault.clone(),
+                            settings.clone(),
+                            Arc::new(RwLock::new(crate::ThemeRegistry::new())),
+                            runtime.handle().clone(),
+                            window,
+                            cx,
+                        )
+                    })
+                },
+            )
+            .unwrap()
+        });
+
+        cx.update_window(window_handle, |_, window, cx| {
+            // 1. Create a new RDP host leaving all 3 controls on "Follow Global Default" -> None
+            shell.update(cx, |shell, cx| {
+                shell.open_host_editor(None, window, cx);
+                shell.switch_editor_protocol(EditorProtocolKind::Rdp, window, cx);
+                let Some(ActiveModal::HostEditor(editor)) = shell.active_modal.as_ref() else {
+                    panic!("expected host editor");
+                };
+                editor.name.update(cx, |inp, cx| inp.set_value("rdp-inherit", window, cx));
+                editor.host.update(cx, |inp, cx| inp.set_value("192.0.2.10", window, cx));
+            });
+            window.render_frame(cx);
+            assert!(window.find("host-editor-rdp-clipboard-section").visible());
+            assert!(window.try_find("host-editor-rdp-file-disabled-hint").is_none());
+            shell.update(cx, |shell, cx| shell.submit_host_editor(false, window, cx));
+            let inherited = vault
+                .list_hosts()
+                .unwrap()
+                .into_iter()
+                .find(|h| h.name == "rdp-inherit")
+                .unwrap();
+            let ProtocolConfig::Rdp(rdp) = &inherited.protocol else {
+                panic!("expected RDP host");
+            };
+            assert_eq!(rdp.clipboard_mode, None);
+            assert_eq!(rdp.clipboard_file_transfer, None);
+            assert_eq!(rdp.map_cmd_clipboard_shortcuts, None);
+
+            // 2. Reopen and apply explicit overrides via dropdowns
+            shell.update(cx, |shell, cx| shell.open_host_editor(Some(&inherited), window, cx));
+            window.render_frame(cx);
+            window.click("host-editor-rdp-clipboard-trigger", cx);
+            window.render_frame(cx);
+            window.click("host-editor-rdp-clipboard-opt-local-to-remote", cx);
+            window.render_frame(cx);
+            assert!(window.find("host-editor-rdp-file-cap-hint").visible());
+
+            window.click("host-editor-rdp-file-trigger", cx);
+            window.render_frame(cx);
+            assert!(window.try_find("host-editor-rdp-file-opt-bidirectional").is_none());
+            window.click("host-editor-rdp-file-opt-local-to-remote", cx);
+            window.render_frame(cx);
+
+            window.scroll(
+                "host-editor-workspace",
+                ScrollDelta::Pixels(point(px(0.0), px(-240.0))),
+                cx,
+            );
+            window.render_frame(cx);
+            window.click("host-editor-rdp-cmd-trigger", cx);
+            window.render_frame(cx);
+            window.click("host-editor-rdp-cmd-opt-enabled", cx);
+            window.render_frame(cx);
+
+            shell.update(cx, |shell, cx| shell.submit_host_editor(false, window, cx));
+            let overridden = vault.get_host(inherited.meta.id).unwrap();
+            let ProtocolConfig::Rdp(rdp) = &overridden.protocol else {
+                panic!("expected RDP host");
+            };
+            assert_eq!(rdp.clipboard_mode, Some(RdpClipboardMode::LocalToRemoteOnly));
+            assert_eq!(
+                rdp.clipboard_file_transfer,
+                Some(RdpClipboardFileMode::LocalToRemoteOnly)
+            );
+            assert_eq!(rdp.map_cmd_clipboard_shortcuts, Some(true));
+
+            // 3. Disabling clipboard sync disables file copy control and avoids conflicting state
+            shell.update(cx, |shell, cx| shell.open_host_editor(Some(&overridden), window, cx));
+            window.render_frame(cx);
+            window.click("host-editor-rdp-clipboard-trigger", cx);
+            window.render_frame(cx);
+            window.click("host-editor-rdp-clipboard-opt-disabled", cx);
+            window.render_frame(cx);
+            assert!(window.find("host-editor-rdp-file-disabled-hint").visible());
+            window.click("host-editor-rdp-file-trigger", cx);
+            window.render_frame(cx);
+            assert!(window.try_find("host-editor-rdp-file-menu").is_none());
+
+            shell.update(cx, |shell, cx| shell.submit_host_editor(false, window, cx));
+            let disabled = vault.get_host(inherited.meta.id).unwrap();
+            let ProtocolConfig::Rdp(rdp) = &disabled.protocol else {
+                panic!("expected RDP host");
+            };
+            assert_eq!(rdp.clipboard_mode, Some(RdpClipboardMode::Disabled));
+            assert_eq!(
+                rdp.clipboard_file_transfer,
+                Some(RdpClipboardFileMode::Disabled)
+            );
+            assert_eq!(rdp.map_cmd_clipboard_shortcuts, Some(true));
+
+            window.remove_window();
+        })
+        .unwrap();
     }
 }

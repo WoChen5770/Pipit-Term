@@ -2183,6 +2183,7 @@ checksum = "1e0e367e4e7da84520dedcac1901e4da967309406d1e51017ae1abfb97adbd38"
 dependencies = [
  "bitflags 2.13.2",
  "block2 0.6.2",
+ "libc",
  "objc2 0.6.5",
 ]
 
@@ -4879,12 +4880,14 @@ version = "0.17.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0f910b8dc8e7b8e001c61fd742be442e8604fb2499ded713cadf911e7645ade4"
 dependencies = [
+ "ironrdp-cliprdr",
  "ironrdp-connector",
  "ironrdp-core",
  "ironrdp-graphics",
  "ironrdp-input",
  "ironrdp-pdu",
  "ironrdp-session",
+ "ironrdp-svc",
 ]
 
 [[package]]
@@ -4905,6 +4908,19 @@ name = "ironrdp-bulk"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2e548d9fd162558a5a8aaed72e528556ce88e77773634e3722b8d01d6f170388"
+
+[[package]]
+name = "ironrdp-cliprdr"
+version = "0.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cb9050999a1e032f4313788ac5a6d06e897a4f672f1de2ed98683001fc1abf56"
+dependencies = [
+ "bitflags 2.13.2",
+ "ironrdp-core",
+ "ironrdp-pdu",
+ "ironrdp-svc",
+ "tracing",
+]
 
 [[package]]
 name = "ironrdp-connector"
@@ -7197,14 +7213,22 @@ dependencies = [
  "async-channel",
  "base64 0.22.1",
  "bytes",
+ "dispatch2",
+ "image",
  "ironrdp",
  "ironrdp-tokio",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
  "parking_lot",
  "pipit-core",
  "sha2 0.10.9",
+ "thiserror 2.0.21",
  "tokio",
  "tokio-rustls",
  "tracing",
+ "uuid",
+ "windows-sys 0.61.2",
  "x509-cert",
 ]
 
@@ -7212,6 +7236,7 @@ dependencies = [
 name = "pipit-desktop-gpui"
 version = "0.5.4"
 dependencies = [
+ "bytes",
  "gpui-kit",
  "image",
  "pipit-core",

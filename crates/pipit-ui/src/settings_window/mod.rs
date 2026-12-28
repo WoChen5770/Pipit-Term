@@ -3,6 +3,7 @@ mod cloud;
 mod highlighting;
 mod icons;
 mod panes;
+pub(crate) mod remote_desktop;
 mod remote_monitoring;
 mod search;
 mod typography;
@@ -139,6 +140,7 @@ pub enum SettingsSection {
     Highlighting,
     Interaction,
     SshNetwork,
+    RemoteDesktop,
     ExternalTools,
     VaultSecurity,
     Cloud,
@@ -150,13 +152,14 @@ pub enum SettingsSection {
 }
 
 impl SettingsSection {
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 15] = [
         Self::General,
         Self::Appearance,
         Self::Terminal,
         Self::Highlighting,
         Self::Interaction,
         Self::SshNetwork,
+        Self::RemoteDesktop,
         Self::VaultSecurity,
         Self::Cloud,
         Self::SessionHistory,
@@ -173,9 +176,11 @@ impl SettingsSection {
             Self::Terminal | Self::Highlighting | Self::Interaction => {
                 SettingsNavGroup::TerminalExperience
             }
-            Self::SshNetwork | Self::VaultSecurity | Self::Cloud | Self::SessionHistory => {
-                SettingsNavGroup::ConnectionData
-            }
+            Self::SshNetwork
+            | Self::RemoteDesktop
+            | Self::VaultSecurity
+            | Self::Cloud
+            | Self::SessionHistory => SettingsNavGroup::ConnectionData,
             Self::Ai | Self::Mcp | Self::ExternalTools => SettingsNavGroup::AiPlugins,
             Self::Keybindings | Self::About => SettingsNavGroup::System,
         }
@@ -189,6 +194,7 @@ impl SettingsSection {
             Self::Highlighting => tr(lang, "Keyword Highlighting", "关键词高亮"),
             Self::Interaction => tr(lang, "Input & Interaction", "输入与交互"),
             Self::SshNetwork => tr(lang, "SSH & Monitoring", "SSH 与监控"),
+            Self::RemoteDesktop => tr(lang, "Remote Desktop", "远程桌面"),
             Self::ExternalTools => tr(lang, "Plugin Management", "插件管理"),
             Self::VaultSecurity => tr(lang, "Workspace Security", "工作台安全"),
             Self::Cloud => tr(lang, "Cloud Sync", "云同步"),
@@ -208,6 +214,7 @@ impl SettingsSection {
             Self::Highlighting => "highlighting",
             Self::Interaction => "interaction",
             Self::SshNetwork => "ssh",
+            Self::RemoteDesktop => "remote-desktop",
             Self::ExternalTools => "external-tools",
             Self::VaultSecurity => "vault",
             Self::Cloud => "cloud",
@@ -227,6 +234,7 @@ impl SettingsSection {
             Self::Highlighting => SettingsIcon::Highlighting,
             Self::Interaction => SettingsIcon::Interaction,
             Self::SshNetwork => SettingsIcon::Network,
+            Self::RemoteDesktop => SettingsIcon::RemoteDesktop,
             Self::ExternalTools => SettingsIcon::Plugins,
             Self::VaultSecurity => SettingsIcon::Vault,
             Self::Cloud => SettingsIcon::Cloud,
@@ -261,6 +269,9 @@ impl SettingsSection {
             }
             Self::SshNetwork => {
                 "ssh network keepalive reconnect sftp auto open auto upload editor remote monitor docker podman cpu memory disk processes ports gpu npu poll interval 网络 心跳 重连 编辑器 远程监控 采样 轮询 频率 SSH, SFTP & Monitoring SSH、SFTP 与监控"
+            }
+            Self::RemoteDesktop => {
+                "rdp remote desktop cliprdr clipboard file copy paste transfer type clipboard keystroke cmd ctrl macos limit size count 远程桌面 剪贴板 文件 复制粘贴 模拟键入 快捷键 上限"
             }
             Self::ExternalTools => "plugin management plugins xshell putty securecrt winscp filezilla xftp bastion offline import upgrade enable disable remove path github 插件 管理 外部工具 导入 升级 启用 停用 删除 路径",
             Self::VaultSecurity => {
@@ -639,6 +650,7 @@ pub struct SettingsWindow {
     pub(crate) accent_picker: Entity<ColorPickerState>,
     pub(crate) available_ui_fonts: Vec<String>,
     typography: typography::TypographyControls,
+    remote_desktop: remote_desktop::RemoteDesktopControls,
     // Highlighting form inputs & modal state
     pub(crate) hl_editor_open: bool,
     pub(crate) hl_editing_rule_id: Option<uuid::Uuid>,
@@ -758,6 +770,7 @@ impl SettingsWindow {
             state
         });
         let typography = typography::TypographyControls::new(&settings, window, cx);
+        let remote_desktop = remote_desktop::RemoteDesktopControls::new(&settings, window, cx);
         let available_ui_fonts = pipit_terminal_gpui::fonts::refresh_font_names(window, cx);
         let ui_font_picker = cx.new(|cx| {
             let mut state = SelectState::new(
@@ -1063,6 +1076,8 @@ impl SettingsWindow {
                         win.reapply_theme_now(window, cx);
                     }
                     win.typography.sync_from_settings(&win.settings, window, cx);
+                    win.remote_desktop
+                        .sync_from_settings(&win.settings, window, cx);
                     cx.notify();
                 });
                 if alive.is_err() {
@@ -1190,6 +1205,7 @@ impl SettingsWindow {
             accent_picker,
             available_ui_fonts,
             typography,
+            remote_desktop,
             hl_editor_open: false,
             hl_editing_rule_id: None,
             hl_name_input,
@@ -1714,6 +1730,7 @@ impl SettingsWindow {
         self.pw_change_disable_unlock = false;
         self.mcp_host_dropdown_open = false;
         self.typography.sync_from_settings(&s, window, cx);
+        self.remote_desktop.sync_from_settings(&s, window, cx);
         self.close_cloud_editors(window, cx);
         self.close_ai_editor(window, cx);
         self.pending_auto_record_consent = false;
@@ -1739,6 +1756,8 @@ impl SettingsWindow {
         self.refresh_input_placeholders(window, cx);
         self.refresh_shell_picker(window, cx);
         self.refresh_ui_font_picker(window, cx);
+        self.remote_desktop
+            .sync_from_settings(&self.settings, window, cx);
         if !self.embedded {
             window.set_window_title(tr(resolved, "Settings", "Pipit Term 偏好设置"));
         }

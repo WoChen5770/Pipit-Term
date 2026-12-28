@@ -5,6 +5,7 @@
 pub mod des;
 pub mod framebuffer;
 pub mod rdp;
+pub mod rdp_clipboard;
 pub mod vnc;
 
 pub use framebuffer::{DesktopFrameBuffer, FrameBufferSnapshot, clamp_pointer};

@@ -406,6 +406,9 @@ fn nested_groups_and_compact_host_rows(cx: &mut TestAppContext) {
                 enable_nla: true,
                 scaling_mode: DesktopScalingMode::FitToPane,
                 via_ssh_jump: None,
+                clipboard_mode: None,
+                clipboard_file_transfer: None,
+                map_cmd_clipboard_shortcuts: None,
             }),
             notes: None,
             appearance: HostAppearance {

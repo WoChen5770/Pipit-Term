@@ -72,6 +72,7 @@ impl SyncEngine {
                 .map(|provider| (provider.id, provider.clone()))
                 .collect();
             snapshot.ai_active_provider = settings.ai.active_provider;
+            snapshot.host_manual_order = settings.host_manual_order.clone();
         }
         Ok(snapshot)
     }
@@ -101,11 +102,16 @@ impl SyncEngine {
             let next_active = snapshot
                 .ai_active_provider
                 .filter(|id| snapshot.ai_providers.contains_key(id));
-            if current.ai.providers != ordered || current.ai.active_provider != next_active {
+            let next_host_order = snapshot.host_manual_order.clone();
+            if current.ai.providers != ordered
+                || current.ai.active_provider != next_active
+                || current.host_manual_order != next_host_order
+            {
                 settings_store
                     .update(|settings| {
                         settings.ai.providers = ordered;
                         settings.ai.active_provider = next_active;
+                        settings.host_manual_order = next_host_order;
                     })
                     .map_err(|error| SyncError::Config(error.to_string()))?;
             }
@@ -1419,6 +1425,195 @@ mod tests {
             Some("source-fixed-token")
         );
     }
+
+    #[tokio::test]
+    async fn host_manual_order_syncs_with_hosts_scope_in_both_directions() {
+        use pipit_core::SettingsStore;
+
+        let directory = tempdir().unwrap();
+        let remote = Arc::new(MockWebDavServer::new());
+        let scope_id = Uuid::new_v4();
+        let passphrase = "shared sync passphrase";
+        let hosts_scope = CloudSyncScope {
+            hosts: true,
+            credentials: false,
+            known_hosts: false,
+            snippets: false,
+            notes: false,
+            ai_keys: false,
+            mcp_token: false,
+        };
+
+        let source = make_vault(&directory.path().join("source.db"), "source password");
+        let first = source
+            .save_host(make_host("first", "first.example.com"))
+            .unwrap();
+        let second = source
+            .save_host(make_host("second", "second.example.com"))
+            .unwrap();
+        let source_settings = Arc::new(SettingsStore::open(
+            directory.path().join("source-settings.json"),
+        ));
+        source_settings
+            .update(|settings| {
+                settings.host_manual_order = vec![second.meta.id, first.meta.id];
+            })
+            .unwrap();
+        SyncEngine::new(source.clone(), remote.clone(), ConflictPolicy::Report)
+            .with_passphrase(scope_id, SecretText::new(passphrase))
+            .with_sync_scope(hosts_scope)
+            .with_settings_store(source_settings.clone())
+            .push_to_remote()
+            .await
+            .unwrap();
+
+        let target = make_vault(&directory.path().join("target.db"), "target password");
+        let target_settings = Arc::new(SettingsStore::open(
+            directory.path().join("target-settings.json"),
+        ));
+        SyncEngine::new(target.clone(), remote.clone(), ConflictPolicy::Report)
+            .with_passphrase(scope_id, SecretText::new(passphrase))
+            .with_sync_scope(hosts_scope)
+            .with_settings_store(target_settings.clone())
+            .restore_from_remote()
+            .await
+            .unwrap();
+        assert_eq!(
+            target_settings.snapshot().host_manual_order,
+            vec![second.meta.id, first.meta.id]
+        );
+
+        let third = target
+            .save_host(make_host("third", "third.example.com"))
+            .unwrap();
+        let reordered = vec![third.meta.id, second.meta.id, first.meta.id];
+        target_settings
+            .update(|settings| settings.host_manual_order = reordered.clone())
+            .unwrap();
+        let uploaded = SyncEngine::new(target.clone(), remote.clone(), ConflictPolicy::Report)
+            .with_passphrase(scope_id, SecretText::new(passphrase))
+            .with_sync_scope(hosts_scope)
+            .with_settings_store(target_settings.clone())
+            .sync_once()
+            .await
+            .unwrap();
+        assert!(uploaded.uploaded);
+        assert!(uploaded.conflicts.is_empty());
+
+        let synced = SyncEngine::new(source.clone(), remote.clone(), ConflictPolicy::Report)
+            .with_passphrase(scope_id, SecretText::new(passphrase))
+            .with_sync_scope(hosts_scope)
+            .with_settings_store(source_settings.clone())
+            .sync_once()
+            .await
+            .unwrap();
+        assert!(synced.conflicts.is_empty());
+        assert_eq!(source_settings.snapshot().host_manual_order, reordered);
+        assert_eq!(source.list_hosts().unwrap().len(), 3);
+
+        // Manual order stays local when the hosts scope is disabled.
+        let notes_remote = Arc::new(MockWebDavServer::new());
+        let notes_scope = CloudSyncScope {
+            hosts: false,
+            notes: true,
+            ..hosts_scope
+        };
+        let excluded_settings = Arc::new(SettingsStore::open(
+            directory.path().join("excluded-settings.json"),
+        ));
+        excluded_settings
+            .update(|settings| {
+                settings.host_manual_order = vec![first.meta.id, second.meta.id];
+            })
+            .unwrap();
+        SyncEngine::new(source.clone(), notes_remote.clone(), ConflictPolicy::Report)
+            .with_passphrase(scope_id, SecretText::new(passphrase))
+            .with_sync_scope(notes_scope)
+            .with_settings_store(excluded_settings)
+            .push_to_remote()
+            .await
+            .unwrap();
+        let blob = notes_remote.blob.lock().await.clone().unwrap();
+        let (_, _, snapshot) =
+            VaultContainerCodec::decode_with_password(&blob, passphrase).unwrap();
+        assert!(snapshot.host_manual_order.is_empty());
+
+        let kept_settings = Arc::new(SettingsStore::open(
+            directory.path().join("kept-settings.json"),
+        ));
+        kept_settings
+            .update(|settings| settings.host_manual_order = vec![first.meta.id])
+            .unwrap();
+        SyncEngine::new(target.clone(), notes_remote.clone(), ConflictPolicy::Report)
+            .with_passphrase(scope_id, SecretText::new(passphrase))
+            .with_sync_scope(notes_scope)
+            .with_settings_store(kept_settings.clone())
+            .restore_from_remote()
+            .await
+            .unwrap();
+        assert_eq!(
+            kept_settings.snapshot().host_manual_order,
+            vec![first.meta.id]
+        );
+    }
+
+    #[tokio::test]
+    async fn concurrent_group_reorders_converge_without_blocking_sync() {
+        let directory = tempdir().unwrap();
+        let remote = Arc::new(MockWebDavServer::new());
+        let scope_id = Uuid::new_v4();
+        let passphrase = "shared sync passphrase";
+        let device_a = make_vault(&directory.path().join("device-a.db"), "device a password");
+        device_a.create_group_in("Alpha", None).unwrap();
+        let beta = device_a.create_group_in("Beta", None).unwrap();
+        let gamma = device_a.create_group_in("Gamma", None).unwrap();
+
+        let device_b = make_vault(&directory.path().join("device-b.db"), "device b password");
+        let sync = |vault: Arc<VaultService>| {
+            SyncEngine::new(vault, remote.clone(), ConflictPolicy::Report)
+                .with_passphrase(scope_id, SecretText::new(passphrase))
+        };
+        let group_names = |vault: &VaultService| -> Vec<String> {
+            vault
+                .list_groups()
+                .unwrap()
+                .into_iter()
+                .map(|group| group.name)
+                .collect()
+        };
+
+        assert!(sync(device_a.clone()).sync_once().await.unwrap().uploaded);
+        let initial = sync(device_b.clone()).sync_once().await.unwrap();
+        assert!(initial.conflicts.is_empty());
+        assert_eq!(group_names(&device_b), ["Alpha", "Beta", "Gamma"]);
+
+        // Device A moves Gamma to the front; the later edit on device B moves Beta
+        // to the front. Both reorders must sync without raising a conflict.
+        device_a.reorder_group(gamma.meta.id, None, 0).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        device_b.reorder_group(beta.meta.id, None, 0).unwrap();
+
+        let report_a = sync(device_a.clone()).sync_once().await.unwrap();
+        assert!(report_a.conflicts.is_empty());
+        assert_eq!(group_names(&device_a), ["Gamma", "Alpha", "Beta"]);
+
+        let report_b = sync(device_b.clone()).sync_once().await.unwrap();
+        assert!(report_b.conflicts.is_empty());
+        assert!(report_b.uploaded);
+        assert_eq!(group_names(&device_b), ["Beta", "Alpha", "Gamma"]);
+
+        let report_a2 = sync(device_a.clone()).sync_once().await.unwrap();
+        assert!(report_a2.conflicts.is_empty());
+        assert_eq!(group_names(&device_a), ["Beta", "Alpha", "Gamma"]);
+        assert_eq!(group_names(&device_b), ["Beta", "Alpha", "Gamma"]);
+        let sort_orders: Vec<i32> = device_a
+            .list_groups()
+            .unwrap()
+            .into_iter()
+            .map(|group| group.sort_order)
+            .collect();
+        assert_eq!(sort_orders, [0, 1, 2]);
+    }
 }
 
 fn filter_snapshot(snapshot: &VaultSyncSnapshot, scope: CloudSyncScope) -> VaultSyncSnapshot {
@@ -1430,6 +1625,11 @@ fn filter_snapshot(snapshot: &VaultSyncSnapshot, scope: CloudSyncScope) -> Vault
         },
         hosts: if scope.hosts {
             snapshot.hosts.clone()
+        } else {
+            Default::default()
+        },
+        host_manual_order: if scope.hosts {
+            snapshot.host_manual_order.clone()
         } else {
             Default::default()
         },
@@ -1506,6 +1706,11 @@ fn overlay_snapshot(
             incoming.hosts.clone()
         } else {
             base.hosts.clone()
+        },
+        host_manual_order: if scope.hosts {
+            incoming.host_manual_order.clone()
+        } else {
+            base.host_manual_order.clone()
         },
         credentials: if scope.credentials {
             incoming.credentials.clone()

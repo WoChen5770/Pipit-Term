@@ -686,6 +686,7 @@ fn spawn_auto_sync_loop(
         let mut settings_rx = settings_store.subscribe();
         let mut vault_rx = vault.subscribe();
         let mut schedules: HashMap<Uuid, DestinationSchedule> = HashMap::new();
+        let mut last_host_order = settings_store.snapshot().host_manual_order.clone();
 
         const DEBOUNCE: Duration = Duration::from_secs(3);
         const SELF_DOWNLOAD_GRACE: Duration = Duration::from_secs(2);
@@ -698,6 +699,10 @@ fn spawn_auto_sync_loop(
             let settings = settings_store.snapshot();
             let destinations = settings.cloud_destinations.clone();
             let default_scope = settings.cloud_sync_scope;
+            let host_order_changed = settings.host_manual_order != last_host_order;
+            if host_order_changed {
+                last_host_order = settings.host_manual_order.clone();
+            }
             let keep_ids: std::collections::HashSet<Uuid> =
                 destinations.iter().map(|d| d.id).collect();
             schedules.retain(|id, _| keep_ids.contains(id));
@@ -738,6 +743,15 @@ fn spawn_auto_sync_loop(
 
                 let just_enabled = !entry.was_auto_enabled;
                 entry.was_auto_enabled = true;
+
+                if host_order_changed {
+                    let recently_downloaded = entry
+                        .last_download_at
+                        .is_some_and(|t| t.elapsed() < SELF_DOWNLOAD_GRACE);
+                    if !recently_downloaded && entry.dirty_since.is_none() {
+                        entry.dirty_since = Some(Instant::now());
+                    }
+                }
 
                 let failures = shared
                     .snapshot()
