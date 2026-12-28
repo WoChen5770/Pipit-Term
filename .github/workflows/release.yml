@@ -88,7 +88,7 @@ jobs:
 
   build-windows:
     name: Package Windows Installer and Portable (x86_64)
-    needs: preflight
+    needs: [preflight, verify]
     runs-on: windows-2025
     timeout-minutes: 60
     steps:
@@ -121,9 +121,12 @@ jobs:
 
   build-macos:
     name: Package macOS DMG (arm64)
-    needs: preflight
+    needs: [preflight, verify]
     runs-on: macos-15-intel
     timeout-minutes: 60
+    concurrency:
+      group: hosted-macos-serial
+      cancel-in-progress: false
     steps:
       - name: Checkout repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0

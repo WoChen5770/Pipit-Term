@@ -29,6 +29,9 @@ jobs:
     name: Build & Test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
+    concurrency:
+      group: ${{ matrix.os == 'macos-15-intel' && 'hosted-macos-serial' || format('hosted-{0}-{1}', matrix.os, github.run_id) }}
+      cancel-in-progress: false
     strategy:
       fail-fast: false
       matrix:
