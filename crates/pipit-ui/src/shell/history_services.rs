@@ -468,19 +468,19 @@ impl AppShell {
                 0,
                 tr(
                     lang,
-                    "Save verified commands on this device",
-                    "在本机保存已核实命令",
+                    "Save command history locally",
+                    "在本机保存命令历史",
                 ),
                 settings.save_commands,
             ),
             (
                 1,
-                tr(lang, "Show command suggestions", "显示命令候选"),
+                tr(lang, "Command history suggestions", "历史命令候选提示"),
                 settings.show_suggestions,
             ),
             (
                 2,
-                tr(lang, "Automatically record new sessions", "自动录制新会话"),
+                tr(lang, "Auto-record new sessions", "自动录制新会话"),
                 settings.auto_record,
             ),
         ] {

@@ -413,6 +413,13 @@ impl AppShell {
                 })
                 .test_support()
         });
+        let has_any_hosts = if !unlocked {
+            false
+        } else if matches!(filter, HomeGroupFilter::All) {
+            !scope_hosts.is_empty()
+        } else {
+            !self.vault.list_hosts().unwrap_or_default().is_empty()
+        };
         let header = v_flex()
             .w_full()
             .min_w_0()
@@ -464,6 +471,28 @@ impl AppShell {
                             h_flex()
                                 .flex_shrink_0()
                                 .gap(px(SPACE_2))
+                                .when(has_any_hosts, |actions| {
+                                    actions.child(
+                                        Button::new("home-export-hosts")
+                                            .preserve_layout()
+                                            .ghost()
+                                            .small()
+                                            .h(palette.style.omnibox_h())
+                                            .px(px(12.0))
+                                            .bg(palette.card)
+                                            .rounded(palette.radius_control())
+                                            .icon(Icon::new(LucideIcon::Upload).size(px(14.0)))
+                                            .label(tr(lang, "Export", "导出"))
+                                            .tooltip(tr(
+                                                lang,
+                                                "Export saved hosts and groups as a credential-free JSON bundle",
+                                                "导出已保存主机与分组为无凭证 JSON 配置包",
+                                            ))
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.export_portable_hosts_json(cx)
+                                            })),
+                                    )
+                                })
                                 .child(
                                     Button::new("home-import-hosts")
                                         .preserve_layout()

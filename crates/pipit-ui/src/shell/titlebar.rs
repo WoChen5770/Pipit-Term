@@ -3,7 +3,7 @@
 use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::component::button::ButtonVariants;
 use pipit_ui_controls::Button;
-use gpui_kit::component::{Sizable, TitleBar, h_flex};
+use gpui_kit::component::{Icon, Sizable, TitleBar, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -17,6 +17,8 @@ use crate::settings_window::{SettingsSection, UpdateNotice, UpdatePanel};
 use crate::ui_theme::UiSemanticPalette;
 
 use super::AppShell;
+use super::McpRuntimeStatus;
+use super::command_control::McpPanelTab;
 use super::drawers::RightRailTool;
 
 const BRAND_BUTTON_SIZE_PX: f32 = 30.0;
@@ -105,7 +107,13 @@ impl AppShell {
             WorkspaceTool::SyncGroup => self.show_sync_group(cx),
             WorkspaceTool::Notes => self.show_notes_library(cx),
             WorkspaceTool::Android => self.open_android(window, cx),
-            WorkspaceTool::Assistant => self.toggle_right_tool(Some(RightRailTool::Assistant), cx),
+            WorkspaceTool::Assistant => {
+                let closing = self.is_right_tool_selected(RightRailTool::Assistant);
+                self.toggle_right_tool(Some(RightRailTool::Assistant), cx);
+                if !closing {
+                    self.focus_ai_prompt(window, cx);
+                }
+            }
         }
     }
 
@@ -130,17 +138,331 @@ impl AppShell {
             cx,
         );
         let command_jobs_active = self.is_right_tool_selected(RightRailTool::CommandJobs);
-        let command_jobs_badge = if self.command_control.has_background_hosts() {
-            Some((p.danger_dot, true))
-        } else if self.command_control.has_pending_approvals() {
-            Some((p.warning_dot, false))
-        } else if self.command_control.has_running_jobs() {
-            Some((p.info_dot, false))
+        let pending_count = self.command_control.pending_count();
+        let running_count = self.command_control.running_task_count();
+        let has_active_ops = self.command_control.has_active_mcp_operations();
+        let has_bg_hosts = self.command_control.has_background_hosts();
+        let runtime_status = self.command_control.runtime_status();
+
+        enum McpTriggerState {
+            Pending {
+                dot: Hsla,
+                fg: Hsla,
+                bg: Hsla,
+                border: Hsla,
+                label: String,
+                pulse: bool,
+            },
+            Error {
+                dot: Hsla,
+                fg: Hsla,
+                bg: Hsla,
+                border: Hsla,
+                label: String,
+            },
+            Active {
+                dot: Hsla,
+                fg: Hsla,
+                bg: Hsla,
+                border: Hsla,
+                label: Option<String>,
+                pulse: bool,
+            },
+            Ready,
+            Inactive,
+        }
+
+        let mcp_trigger = if pending_count > 0 {
+            let label = if lang.is_zh() {
+                format!("{pending_count} 待审")
+            } else {
+                format!("{pending_count} pending")
+            };
+            McpTriggerState::Pending {
+                dot: p.warning_dot,
+                fg: p.warning_fg,
+                bg: p.warning_bg,
+                border: p.warning_dot.opacity(if command_jobs_active { 0.65 } else { 0.35 }),
+                label,
+                pulse: true,
+            }
+        } else if matches!(
+            runtime_status,
+            McpRuntimeStatus::PortInUse(_) | McpRuntimeStatus::Error(_)
+        ) {
+            let label = match runtime_status {
+                McpRuntimeStatus::PortInUse(_) => tr(lang, "Port Busy", "端口占用").to_owned(),
+                _ => tr(lang, "Error", "MCP 异常").to_owned(),
+            };
+            McpTriggerState::Error {
+                dot: p.danger_dot,
+                fg: p.danger_fg,
+                bg: p.danger_bg,
+                border: p.danger_dot.opacity(if command_jobs_active { 0.65 } else { 0.35 }),
+                label,
+            }
+        } else if has_active_ops || has_bg_hosts {
+            let pill_bg = p.accent_soft;
+            let label = (running_count > 0).then(|| {
+                if lang.is_zh() {
+                    format!("{running_count} 运行中")
+                } else {
+                    format!("{running_count} running")
+                }
+            });
+            McpTriggerState::Active {
+                dot: p.info_dot,
+                fg: p.accent_ink(p.title_bar.blend(pill_bg)),
+                bg: pill_bg,
+                border: p.accent_line,
+                label,
+                pulse: true,
+            }
+        } else if matches!(runtime_status, McpRuntimeStatus::Listening { .. }) {
+            McpTriggerState::Ready
         } else {
-            None
+            McpTriggerState::Inactive
+        };
+
+        let mcp_tooltip = RightRailTool::CommandJobs.tooltip(lang);
+        let command_jobs_control: AnyElement = match mcp_trigger {
+            McpTriggerState::Pending {
+                dot,
+                fg,
+                bg,
+                border,
+                label,
+                pulse,
+            } if !narrow => {
+                let pulse_bright = !pulse || reduced || self.mcp_host_pulse_on;
+                let dot_opacity = if pulse && !pulse_bright { 0.45 } else { 1.0 };
+                pill_button("titlebar-command-jobs", p)
+                    .occlude()
+                    .bg(bg)
+                    .border_1()
+                    .border_color(border)
+                    .text_color(fg)
+                    .accessibility_label(mcp_tooltip.clone())
+                    .tooltip(mcp_tooltip)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        let closing = this.is_right_tool_selected(RightRailTool::CommandJobs);
+                        if !closing && this.command_control.has_pending_approvals() {
+                            this.command_control.select_tab(Some(McpPanelTab::Approvals));
+                        }
+                        this.toggle_right_tool(Some(RightRailTool::CommandJobs), cx);
+                        if closing {
+                            this.restore_workspace_focus(window, cx);
+                        }
+                    }))
+                    .child(
+                        div()
+                            .id("titlebar-command-jobs-dot")
+                            .flex_shrink_0()
+                            .size(px(8.0))
+                            .rounded_full()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .when(pulse && pulse_bright, |d| d.bg(dot.opacity(0.28)))
+                            .child(
+                                div()
+                                    .size(px(6.0))
+                                    .rounded_full()
+                                    .bg(dot)
+                                    .opacity(dot_opacity),
+                            )
+                            .test_support(),
+                    )
+                    .child(Icon::new(LucideIcon::Waypoints).xsmall().text_color(fg))
+                    .child(
+                        div()
+                            .text_size(p.font_micro())
+                            .font_weight(FontWeight::MEDIUM)
+                            .whitespace_nowrap()
+                            .text_color(fg)
+                            .child(label),
+                    )
+                    .into_any_element()
+            }
+            McpTriggerState::Error {
+                dot,
+                fg,
+                bg,
+                border,
+                label,
+            } if !narrow => pill_button("titlebar-command-jobs", p)
+                .occlude()
+                .bg(bg)
+                .border_1()
+                .border_color(border)
+                .text_color(fg)
+                .accessibility_label(mcp_tooltip.clone())
+                .tooltip(mcp_tooltip)
+                .on_click(cx.listener(|this, _, window, cx| {
+                    let closing = this.is_right_tool_selected(RightRailTool::CommandJobs);
+                    this.toggle_right_tool(Some(RightRailTool::CommandJobs), cx);
+                    if closing {
+                        this.restore_workspace_focus(window, cx);
+                    }
+                }))
+                .child(
+                    div()
+                        .id("titlebar-command-jobs-dot")
+                        .flex_shrink_0()
+                        .size(px(6.0))
+                        .rounded_full()
+                        .bg(dot)
+                        .test_support(),
+                )
+                .child(Icon::new(LucideIcon::Waypoints).xsmall().text_color(fg))
+                .child(
+                    div()
+                        .text_size(p.font_micro())
+                        .font_weight(FontWeight::MEDIUM)
+                        .whitespace_nowrap()
+                        .text_color(fg)
+                        .child(label),
+                )
+                .into_any_element(),
+            McpTriggerState::Active {
+                dot,
+                fg,
+                bg,
+                border,
+                label: Some(label),
+                pulse,
+            } if !narrow => {
+                let pulse_bright = !pulse || reduced || self.mcp_host_pulse_on;
+                let dot_opacity = if pulse && !pulse_bright { 0.45 } else { 1.0 };
+                pill_button("titlebar-command-jobs", p)
+                    .occlude()
+                    .bg(bg)
+                    .border_1()
+                    .border_color(if command_jobs_active {
+                        p.accent
+                    } else {
+                        border
+                    })
+                    .text_color(fg)
+                    .accessibility_label(mcp_tooltip.clone())
+                    .tooltip(mcp_tooltip)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        let closing = this.is_right_tool_selected(RightRailTool::CommandJobs);
+                        this.toggle_right_tool(Some(RightRailTool::CommandJobs), cx);
+                        if closing {
+                            this.restore_workspace_focus(window, cx);
+                        }
+                    }))
+                    .child(
+                        div()
+                            .id("titlebar-command-jobs-dot")
+                            .flex_shrink_0()
+                            .size(px(8.0))
+                            .rounded_full()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .when(pulse && pulse_bright, |d| d.bg(dot.opacity(0.28)))
+                            .child(
+                                div()
+                                    .size(px(6.0))
+                                    .rounded_full()
+                                    .bg(dot)
+                                    .opacity(dot_opacity),
+                            )
+                            .test_support(),
+                    )
+                    .child(Icon::new(LucideIcon::Waypoints).xsmall().text_color(fg))
+                    .child(
+                        div()
+                            .text_size(p.font_micro())
+                            .font_weight(FontWeight::MEDIUM)
+                            .whitespace_nowrap()
+                            .text_color(fg)
+                            .child(label),
+                    )
+                    .into_any_element()
+            }
+            state => {
+                let (alert_dot, is_inactive) = match state {
+                    McpTriggerState::Pending { dot, pulse, .. } => (Some((dot, pulse)), false),
+                    McpTriggerState::Error { dot, .. } => (Some((dot, false)), false),
+                    McpTriggerState::Active { dot, pulse, .. } => (Some((dot, pulse)), false),
+                    McpTriggerState::Ready => (None, false),
+                    McpTriggerState::Inactive => (None, true),
+                };
+                div()
+                    .relative()
+                    .flex_shrink_0()
+                    .child(
+                        chrome_button("titlebar-command-jobs", p)
+                            .occlude()
+                            .icon(LucideIcon::Waypoints)
+                            .border_1()
+                            .border_color(if command_jobs_active {
+                                p.border_subtle
+                            } else {
+                                Hsla::transparent_black()
+                            })
+                            .when(command_jobs_active, |button| {
+                                button.bg(p.active_pill).text_color(p.active_pill_fg)
+                            })
+                            .when(is_inactive && !command_jobs_active, |button| {
+                                button.text_color(p.text_muted).opacity(0.72)
+                            })
+                            .accessibility_label(mcp_tooltip.clone())
+                            .tooltip(mcp_tooltip)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                let closing =
+                                    this.is_right_tool_selected(RightRailTool::CommandJobs);
+                                if !closing && this.command_control.has_pending_approvals() {
+                                    this.command_control
+                                        .select_tab(Some(McpPanelTab::Approvals));
+                                }
+                                this.toggle_right_tool(Some(RightRailTool::CommandJobs), cx);
+                                if closing {
+                                    this.restore_workspace_focus(window, cx);
+                                }
+                            })),
+                    )
+                    .when_some(alert_dot, |el, (dot_color, pulse)| {
+                        let pulse_bright = !pulse || reduced || self.mcp_host_pulse_on;
+                        let dot_opacity = if pulse && !pulse_bright { 0.28 } else { 1.0 };
+                        let cutout_color = if command_jobs_active {
+                            p.active_pill
+                        } else {
+                            p.title_bar
+                        };
+                        el.child(
+                            div()
+                                .id("titlebar-command-jobs-dot")
+                                .absolute()
+                                .top(px(2.0))
+                                .right(px(2.0))
+                                .size(px(10.0))
+                                .rounded_full()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .when(pulse && pulse_bright, |dot| dot.bg(dot_color.opacity(0.22)))
+                                .child(
+                                    div()
+                                        .size(px(8.0))
+                                        .rounded_full()
+                                        .bg(dot_color)
+                                        .border_1()
+                                        .border_color(cutout_color)
+                                        .opacity(dot_opacity),
+                                )
+                                .test_support(),
+                        )
+                    })
+                    .into_any_element()
+            }
         };
         let assistant_active = self.is_right_tool_selected(RightRailTool::Assistant);
         let assistant_busy = self.ai_panel.is_busy();
+        let assistant_pending_approval = self.ai_panel.has_pending_approval();
         let assistant_available = !self.workspace_ui_locked();
         let update_notice = UpdatePanel::get(cx).and_then(|panel| panel.read(cx).titlebar_notice());
         #[cfg(target_os = "macos")]
@@ -211,67 +533,7 @@ impl AppShell {
                     .items_center()
                     .gap(px(4.0))
                     .mr(px(8.0))
-                    .child(
-                        div()
-                            .relative()
-                            .flex_shrink_0()
-                            .child(
-                                chrome_button("titlebar-command-jobs", p)
-                                    .occlude()
-                                    .icon(LucideIcon::ListTodo)
-                                    .border_1()
-                                    .border_color(if command_jobs_active {
-                                        p.border_subtle
-                                    } else {
-                                        Hsla::transparent_black()
-                                    })
-                                    .when(command_jobs_active, |button| {
-                                        button.bg(p.active_pill).text_color(p.active_pill_fg)
-                                    })
-                                    .accessibility_label(RightRailTool::CommandJobs.tooltip(lang))
-                                    .tooltip(RightRailTool::CommandJobs.tooltip(lang))
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        let closing =
-                                            this.is_right_tool_selected(RightRailTool::CommandJobs);
-                                        this.toggle_right_tool(
-                                            Some(RightRailTool::CommandJobs),
-                                            cx,
-                                        );
-                                        if closing {
-                                            this.restore_workspace_focus(window, cx);
-                                        }
-                                    })),
-                            )
-                            .when_some(command_jobs_badge, |el, (dot_color, pulse)| {
-                                let pulse_bright = !pulse || reduced || self.mcp_host_pulse_on;
-                                let dot_opacity = if pulse && !pulse_bright { 0.28 } else { 1.0 };
-                                el.child(
-                                    div()
-                                        .id("titlebar-command-jobs-dot")
-                                        .absolute()
-                                        .top(px(2.0))
-                                        .right(px(2.0))
-                                        .size(px(10.0))
-                                        .rounded_full()
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .when(pulse && pulse_bright, |dot| {
-                                            dot.bg(dot_color.opacity(0.22))
-                                        })
-                                        .child(
-                                            div()
-                                                .size(px(8.0))
-                                                .rounded_full()
-                                                .bg(dot_color)
-                                                .border_1()
-                                                .border_color(p.title_bar)
-                                                .opacity(dot_opacity),
-                                        )
-                                        .test_support(),
-                                )
-                            }),
-                    )
+                    .child(command_jobs_control)
                     .when(assistant_available, |row| {
                         row.child(
                             div()
@@ -301,10 +563,12 @@ impl AppShell {
                                             );
                                             if closing {
                                                 this.restore_workspace_focus(window, cx);
+                                            } else {
+                                                this.focus_ai_prompt(window, cx);
                                             }
                                         })),
                                 )
-                                .when(assistant_busy, |el| {
+                                .when(assistant_busy || assistant_pending_approval, |el| {
                                     el.child(
                                         div()
                                             .id("titlebar-ai-assistant-dot")
@@ -320,7 +584,11 @@ impl AppShell {
                                                 div()
                                                     .size(px(8.0))
                                                     .rounded_full()
-                                                    .bg(p.info_dot)
+                                                    .bg(if assistant_pending_approval {
+                                                        p.warning_dot
+                                                    } else {
+                                                        p.info_dot
+                                                    })
                                                     .border_1()
                                                     .border_color(p.title_bar),
                                             )
@@ -363,6 +631,21 @@ fn chrome_button(id: &'static str, p: UiSemanticPalette) -> Button {
         .size(px(30.0))
         .flex_shrink_0()
         .p_0()
+        .rounded(p.radius_control())
+        .tab_stop(true)
+}
+
+fn pill_button(id: &'static str, p: UiSemanticPalette) -> Button {
+    Button::new(id)
+        .preserve_layout()
+        .ghost()
+        .xsmall()
+        .h(px(28.0))
+        .min_h(px(28.0))
+        .max_h(px(28.0))
+        .px(px(8.0))
+        .gap(px(5.0))
+        .flex_shrink_0()
         .rounded(p.radius_control())
         .tab_stop(true)
 }

@@ -31,7 +31,7 @@ use crate::i18n::tr;
 use crate::ui_kit::{
     ConfirmAction, ConfirmTone, StatusChip, inset_group_card, inset_group_divider,
     modal_header_title, modal_shell, protocol_badge, reset_secret_input, segmented_option,
-    segmented_shell, setting_group_title, setting_row, small_switch, status_chip, truncate_text,
+    segmented_shell, setting_group_title, small_switch, status_chip, truncate_text,
 };
 use crate::ui_theme::UiSemanticPalette;
 
@@ -1518,8 +1518,8 @@ impl SettingsWindow {
                 tr(lang, "AI Assistant", "AI 助手"),
                 tr(
                     lang,
-                    "Model providers, privacy redaction, and audit.",
-                    "模型服务、脱敏策略与审计。",
+                    "AI model providers, privacy redaction, context length, and command audit.",
+                    "AI 模型提供商、隐私脱敏、上下文长度与命令审计。",
                 ),
                 &palette,
             ))
@@ -1531,7 +1531,7 @@ impl SettingsWindow {
                         .w_full()
                         .min_w_0()
                         .child(setting_group_title(
-                            tr(lang, "Model Providers", "模型服务"),
+                            tr(lang, "Model Providers", "模型提供商"),
                             &palette,
                         ))
                         .child(providers_card),
@@ -1974,7 +1974,7 @@ impl SettingsWindow {
         };
         let has_ai_provider = self.settings.ai.has_enabled_model();
 
-        // --- Card 1: Service & Port (including Access Policy) ---
+        // --- Card 1: Service & Connection ---
         let mut service_card = inset_group_card(&palette)
             .child(
                 self.searchable_inset_row(
@@ -2024,307 +2024,182 @@ impl SettingsWindow {
                 )
             })
             .child(inset_group_divider(&palette))
-            .child(
-                div()
-                    .w_full()
-                    .min_w_0()
-                    .px(palette.style.inset_row_px())
-                    .py(palette.style.inset_row_py())
-                    .child(setting_row(
-                        tr(lang, "Transport Mode", "传输模式"),
-                        "",
-                        &palette,
-                        is_narrow,
-                        segmented_shell(&palette)
-                            .child(
-                                segmented_option(
-                                    "mcp-mode-both",
-                                    tr(lang, "HTTP + Stdio", "HTTP + Stdio"),
-                                    mcp.transport_mode == McpTransportMode::HttpAndStdio,
-                                    &palette,
-                                )
-                                .on_click(cx.listener(
-                                    |this, _, _, cx| {
-                                        this.mutate_settings(cx, |s| {
-                                            s.mcp.transport_mode = McpTransportMode::HttpAndStdio;
-                                        });
-                                    },
-                                )),
-                            )
-                            .child(
-                                segmented_option(
-                                    "mcp-mode-http",
-                                    tr(lang, "HTTP Only", "仅 HTTP"),
-                                    mcp.transport_mode == McpTransportMode::StreamableHttp,
-                                    &palette,
-                                )
-                                .on_click(cx.listener(
-                                    |this, _, _, cx| {
-                                        this.mutate_settings(cx, |s| {
-                                            s.mcp.transport_mode = McpTransportMode::StreamableHttp;
-                                        });
-                                    },
-                                )),
-                            )
-                            .child(
-                                segmented_option(
-                                    "mcp-mode-stdio",
-                                    tr(lang, "Stdio Only", "仅 Stdio"),
-                                    mcp.transport_mode == McpTransportMode::StdioOnly,
-                                    &palette,
-                                )
-                                .on_click(cx.listener(
-                                    |this, _, _, cx| {
-                                        this.mutate_settings(cx, |s| {
-                                            s.mcp.transport_mode = McpTransportMode::StdioOnly;
-                                        });
-                                    },
-                                )),
-                            ),
-                    )),
-            );
+            .child(self.searchable_inset_row(
+                SettingItem::McpTransportMode,
+                "",
+                &palette,
+                is_narrow,
+                segmented_shell(&palette)
+                    .child(
+                        segmented_option(
+                            "mcp-mode-both",
+                            tr(lang, "HTTP + Stdio", "HTTP + Stdio"),
+                            mcp.transport_mode == McpTransportMode::HttpAndStdio,
+                            &palette,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.mutate_settings(cx, |s| {
+                                s.mcp.transport_mode = McpTransportMode::HttpAndStdio;
+                            });
+                        })),
+                    )
+                    .child(
+                        segmented_option(
+                            "mcp-mode-http",
+                            tr(lang, "HTTP Only", "仅 HTTP"),
+                            mcp.transport_mode == McpTransportMode::StreamableHttp,
+                            &palette,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.mutate_settings(cx, |s| {
+                                s.mcp.transport_mode = McpTransportMode::StreamableHttp;
+                            });
+                        })),
+                    )
+                    .child(
+                        segmented_option(
+                            "mcp-mode-stdio",
+                            tr(lang, "Stdio Only", "仅 Stdio"),
+                            mcp.transport_mode == McpTransportMode::StdioOnly,
+                            &palette,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.mutate_settings(cx, |s| {
+                                s.mcp.transport_mode = McpTransportMode::StdioOnly;
+                            });
+                        })),
+                    ),
+            ));
 
         if mcp.transport_mode.http_enabled() {
             let masked_token_str = pipit_mcp::mask_token(&token_for_export);
+            let token_desc = format!(
+                "{} {}",
+                tr(lang, "Current:", "当前："),
+                masked_token_str
+            );
             service_card = service_card
                 .child(inset_group_divider(&palette))
-                .child(
-                    div()
-                        .w_full()
-                        .min_w_0()
-                        .px(palette.style.inset_row_px())
-                        .py(palette.style.inset_row_py())
+                .child(self.searchable_inset_row(
+                    SettingItem::McpListeningPort,
+                    tr(lang, "Loopback only.", "仅本机回环。"),
+                    &palette,
+                    is_narrow,
+                    h_flex()
+                        .items_center()
+                        .gap(px(SPACE_1))
                         .child(
-                            setting_row(
-                                tr(lang, "Listening Port", "监听端口"),
-                                tr(lang, "Loopback only.", "仅本机回环。"),
-                                &palette,
-                                is_narrow,
-                            h_flex()
-                                .items_center()
-                                .gap(px(SPACE_1))
-                                .child(
-                                    div()
-                                        .w(px(84.0))
-                                        .child(settings_input(&self.mcp_port_input, &palette)),
-                                )
-                                .child(
-                                    Button::new("mcp-apply-port")
-                                        .small()
-                                        .outline()
-                                        .label(tr(lang, "Apply", "应用"))
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            let raw = this
-                                                .mcp_port_input
-                                                .read(cx)
-                                                .value()
-                                                .trim()
-                                                .to_owned();
-                                            match raw.parse::<u16>() {
-                                                Ok(port) if port >= 1024 => {
-                                                    this.mutate_settings(cx, |s| s.mcp.port = port);
-                                                    this.show_toast(
-                                                        BannerTone::Success,
-                                                        if this.lang().is_zh() {
-                                                            "端口已更新".to_owned()
-                                                        } else {
-                                                            "Port updated".to_owned()
-                                                        },
-                                                        cx,
-                                                    );
-                                                }
-                                                _ => {
-                                                    this.set_banner(
-                                                        BannerTone::Danger,
-                                                        tr(
-                                                            this.lang(),
-                                                            "Port must be a number between 1024 and 65535.",
-                                                            "端口必须为 1024 到 65535 之间的数字。",
-                                                        ),
-                                                    );
-                                                }
-                                            }
-                                            cx.notify();
-                                        })),
-                                ),
-                        ),
-                    ),
-                )
-                .child(inset_group_divider(&palette))
-                .child(
-                    div()
-                        .w_full()
-                        .min_w_0()
-                        .px(palette.style.inset_row_px())
-                        .py(palette.style.inset_row_py())
+                            div()
+                                .w(px(84.0))
+                                .child(settings_input(&self.mcp_port_input, &palette)),
+                        )
                         .child(
-                            setting_row(
-                                tr(lang, "Bearer Token", "访问令牌"),
-                                &format!(
-                                    "{} {}",
-                                    tr(lang, "Current:", "当前："),
-                                    masked_token_str
-                                ),
-                                &palette,
-                                is_narrow,
-                            h_flex()
-                                .items_center()
-                                .gap(px(SPACE_2))
-                                .child(
-                                    segmented_shell(&palette)
-                                        .child(
-                                            segmented_option(
-                                                "mcp-token-rotate",
-                                                tr(lang, "Rotate", "重启轮换"),
-                                                mcp.token_mode == McpTokenMode::RotateOnStart,
-                                                &palette,
-                                            )
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.mutate_settings(cx, |s| {
-                                                    s.mcp.token_mode = McpTokenMode::RotateOnStart;
-                                                });
-                                            })),
-                                        )
-                                        .child(
-                                            segmented_option(
-                                                "mcp-token-fixed",
-                                                tr(lang, "Workspace Fixed", "固定令牌"),
-                                                mcp.token_mode == McpTokenMode::FixedVault,
-                                                &palette,
-                                            )
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.mutate_settings(cx, |s| {
-                                                    s.mcp.token_mode = McpTokenMode::FixedVault;
-                                                });
-                                            })),
-                                        ),
-                                )
-                                .child(
-                                    Button::new("mcp-regen-token")
-                                        .small()
-                                        .outline()
-                                        .label(tr(lang, "Regenerate", "重新生成"))
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            if this.vault.status() != VaultStatus::Unlocked
-                                                && this.settings.mcp.token_mode
-                                                    == McpTokenMode::FixedVault
-                                            {
-                                                let l = this.lang();
-                                                this.show_toast(
-                                                    BannerTone::Warning,
-                                                    tr(
-                                                        l,
-                                                        "Unlock first",
-                                                        "请先解锁",
-                                                    ),
-                                                    cx,
-                                                );
-                                                return;
-                                            }
-                                            crate::shell::regenerate_mcp_token(cx);
+                            Button::new("mcp-apply-port")
+                                .small()
+                                .outline()
+                                .label(tr(lang, "Apply", "应用"))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    let raw = this
+                                        .mcp_port_input
+                                        .read(cx)
+                                        .value()
+                                        .trim()
+                                        .to_owned();
+                                    match raw.parse::<u16>() {
+                                        Ok(port) if port >= 1024 => {
+                                            this.mutate_settings(cx, |s| s.mcp.port = port);
                                             this.show_toast(
                                                 BannerTone::Success,
-                                                tr(
-                                                    this.lang(),
-                                                    "Token generated",
-                                                    "已生成令牌",
-                                                ),
+                                                if this.lang().is_zh() {
+                                                    "端口已更新".to_owned()
+                                                } else {
+                                                    "Port updated".to_owned()
+                                                },
                                                 cx,
                                             );
-                                        })),
-                                ),
+                                        }
+                                        _ => {
+                                            this.set_banner(
+                                                BannerTone::Danger,
+                                                tr(
+                                                    this.lang(),
+                                                    "Port must be a number between 1024 and 65535.",
+                                                    "端口必须为 1024 到 65535 之间的数字。",
+                                                ),
+                                            );
+                                        }
+                                    }
+                                    cx.notify();
+                                })),
                         ),
-                    ),
-                );
+                ))
+                .child(inset_group_divider(&palette))
+                .child(self.searchable_inset_row(
+                    SettingItem::McpBearerToken,
+                    &token_desc,
+                    &palette,
+                    is_narrow,
+                    h_flex()
+                        .items_center()
+                        .gap(px(SPACE_2))
+                        .child(
+                            segmented_shell(&palette)
+                                .child(
+                                    segmented_option(
+                                        "mcp-token-rotate",
+                                        tr(lang, "Rotate", "重启轮换"),
+                                        mcp.token_mode == McpTokenMode::RotateOnStart,
+                                        &palette,
+                                    )
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.mutate_settings(cx, |s| {
+                                            s.mcp.token_mode = McpTokenMode::RotateOnStart;
+                                        });
+                                    })),
+                                )
+                                .child(
+                                    segmented_option(
+                                        "mcp-token-fixed",
+                                        tr(lang, "Workspace Fixed", "固定令牌"),
+                                        mcp.token_mode == McpTokenMode::FixedVault,
+                                        &palette,
+                                    )
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.mutate_settings(cx, |s| {
+                                            s.mcp.token_mode = McpTokenMode::FixedVault;
+                                        });
+                                    })),
+                                ),
+                        )
+                        .child(
+                            Button::new("mcp-regen-token")
+                                .small()
+                                .outline()
+                                .label(tr(lang, "Regenerate", "重新生成"))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    if this.vault.status() != VaultStatus::Unlocked
+                                        && this.settings.mcp.token_mode == McpTokenMode::FixedVault
+                                    {
+                                        let l = this.lang();
+                                        this.show_toast(
+                                            BannerTone::Warning,
+                                            tr(l, "Unlock first", "请先解锁"),
+                                            cx,
+                                        );
+                                        return;
+                                    }
+                                    crate::shell::regenerate_mcp_token(cx);
+                                    this.show_toast(
+                                        BannerTone::Success,
+                                        tr(this.lang(), "Token generated", "已生成令牌"),
+                                        cx,
+                                    );
+                                })),
+                        ),
+                ));
         }
 
-        // Access Policy inside Service & Port card!
-        service_card = service_card
-            .child(inset_group_divider(&palette))
-            .child(
-                v_flex()
-                    .w_full()
-                    .min_w_0()
-                    .px(palette.style.inset_row_px())
-                    .py(palette.style.inset_row_py())
-                    .gap(px(SPACE_2))
-                    .child(setting_row(
-                        tr(lang, "Access Policy", "调用策略"),
-                        access_policy_desc,
-                        &palette,
-                        is_narrow,
-                        segmented_shell(&palette)
-                            .child(
-                                segmented_option(
-                                    "mcp-policy-readonly",
-                                    tr(lang, "Read-Only", "只读"),
-                                    mcp.access_level == McpAccessLevel::ReadOnly,
-                                    &palette,
-                                )
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.mutate_settings(cx, |s| {
-                                        s.mcp.access_level = McpAccessLevel::ReadOnly;
-                                    });
-                                })),
-                            )
-                            .child(
-                                segmented_option(
-                                    "mcp-policy-ask",
-                                    tr(lang, "Ask Every Time", "每次审批"),
-                                    mcp.access_level == McpAccessLevel::AskEveryTime,
-                                    &palette,
-                                )
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.mutate_settings(cx, |s| {
-                                        s.mcp.access_level = McpAccessLevel::AskEveryTime;
-                                    });
-                                })),
-                            )
-                            .child(
-                                segmented_option(
-                                    "mcp-policy-ai",
-                                    tr(lang, "AI Approve", "AI 审批"),
-                                    mcp.access_level == McpAccessLevel::AiApprove,
-                                    &palette,
-                                )
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.mutate_settings(cx, |s| {
-                                        s.mcp.access_level = McpAccessLevel::AiApprove;
-                                    });
-                                })),
-                            )
-                            .child(
-                                segmented_option(
-                                    "mcp-policy-allowall",
-                                    tr(lang, "Allow All", "全部允许"),
-                                    mcp.access_level == McpAccessLevel::AllowAll,
-                                    &palette,
-                                )
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.mutate_settings(cx, |s| {
-                                        s.mcp.access_level = McpAccessLevel::AllowAll;
-                                    });
-                                })),
-                            ),
-                    ))
-                    .when(
-                        mcp.access_level == McpAccessLevel::AiApprove && !has_ai_provider,
-                        |el| {
-                            el.child(
-                                div()
-                                    .text_size(palette.font_caption())
-                                    .text_color(palette.warning_fg)
-                                    .child(tr(
-                                        lang,
-                                        "No active AI model configured in AI Assistant settings; calls will safely fall back to the manual approval queue in MCP Tasks.",
-                                        "尚未在「AI 助手」中配置可用模型；当前请求将自动回退到右上角「MCP 任务」人工审批队列。",
-                                    )),
-                            )
-                        },
-                    ),
-            );
-
-        // --- Card 2: Authorized Scope (3 Radio Cards + Selected Hosts Multi-Select Dropdown + Headless) ---
+        // --- Card 2: Permissions & Scope (Access Policy + Host Scope + Headless) ---
         let current_scope = mcp.authorization_scope();
         let selected_count = saved_hosts
             .iter()
@@ -2489,7 +2364,7 @@ impl SettingsWindow {
                             .text_size(palette.font_item())
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(palette.text_primary)
-                            .child(tr(lang, "Host Authorization Mode", "主机授权模式")),
+                            .child(tr(lang, "Host Authorization Scope", "主机授权范围")),
                     )
                     .when(!mcp.enabled, |row| {
                         row.child(status_chip(
@@ -2664,96 +2539,158 @@ impl SettingsWindow {
             scope_body = scope_body.child(dropdown_box);
         }
 
-        let mut scope_card = inset_group_card(&palette).child(
-            div()
-                .id(SettingItem::McpAllowAllSessions.id())
-                .w_full()
-                .min_w_0()
-                .child(scope_body),
-        );
-
-        // Headless CLI direct-connect toggle
-        scope_card = scope_card
-            .child(inset_group_divider(&palette))
-            .child(
-                div()
-                    .w_full()
-                    .min_w_0()
-                    .px(palette.style.inset_row_px())
-                    .py(palette.style.inset_row_py())
+        let scope_card = inset_group_card(&palette)
+            .child(self.searchable_inset_row(
+                SettingItem::McpAccessPolicy,
+                access_policy_desc,
+                &palette,
+                is_narrow,
+                segmented_shell(&palette)
                     .child(
-                        setting_row(
-                            tr(lang, "Headless CLI Direct-Connect", "无界面直连模式"),
-                            tr(
-                                lang,
-                                "Allow pipit-mcp serve without UI.",
-                                "允许独立运行 pipit-mcp serve。",
-                            ),
+                        segmented_option(
+                            "mcp-policy-readonly",
+                            tr(lang, "Read-Only", "只读"),
+                            mcp.access_level == McpAccessLevel::ReadOnly,
                             &palette,
-                            is_narrow,
-                        h_flex()
-                            .items_center()
-                            .gap(px(SPACE_2))
-                            .when(mcp.headless.enabled, |row| {
-                                row.child(
-                                    segmented_shell(&palette)
-                                        .child(
-                                            segmented_option(
-                                                "mcp-hl-ro",
-                                                tr(lang, "Read-Only", "只读"),
-                                                mcp.headless.max_mode == McpHeadlessMode::ReadOnly,
-                                                &palette,
-                                            )
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.mutate_settings(cx, |s| {
-                                                    s.mcp.headless.max_mode =
-                                                        McpHeadlessMode::ReadOnly;
-                                                });
-                                            })),
-                                        )
-                                        .child(
-                                            segmented_option(
-                                                "mcp-hl-low",
-                                                tr(lang, "Low-Risk", "低风险"),
-                                                mcp.headless.max_mode
-                                                    == McpHeadlessMode::LowRiskCommands,
-                                                &palette,
-                                            )
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.mutate_settings(cx, |s| {
-                                                    s.mcp.headless.max_mode =
-                                                        McpHeadlessMode::LowRiskCommands;
-                                                });
-                                            })),
-                                        )
-                                        .child(
-                                            segmented_option(
-                                                "mcp-hl-all",
-                                                tr(lang, "Allow All", "全部允许"),
-                                                mcp.headless.max_mode == McpHeadlessMode::AllowAll,
-                                                &palette,
-                                            )
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.mutate_settings(cx, |s| {
-                                                    s.mcp.headless.max_mode =
-                                                        McpHeadlessMode::AllowAll;
-                                                });
-                                            })),
-                                        ),
-                                )
-                            })
-                            .child(
-                                small_switch("mcp-headless-enabled")
-                                    .checked(mcp.headless.enabled)
-                                    .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.mutate_settings(cx, |s| {
+                                s.mcp.access_level = McpAccessLevel::ReadOnly;
+                            });
+                        })),
+                    )
+                    .child(
+                        segmented_option(
+                            "mcp-policy-ask",
+                            tr(lang, "Ask Every Time", "每次审批"),
+                            mcp.access_level == McpAccessLevel::AskEveryTime,
+                            &palette,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.mutate_settings(cx, |s| {
+                                s.mcp.access_level = McpAccessLevel::AskEveryTime;
+                            });
+                        })),
+                    )
+                    .child(
+                        segmented_option(
+                            "mcp-policy-ai",
+                            tr(lang, "AI Approve", "AI 审批"),
+                            mcp.access_level == McpAccessLevel::AiApprove,
+                            &palette,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.mutate_settings(cx, |s| {
+                                s.mcp.access_level = McpAccessLevel::AiApprove;
+                            });
+                        })),
+                    )
+                    .child(
+                        segmented_option(
+                            "mcp-policy-allowall",
+                            tr(lang, "Allow All", "全部允许"),
+                            mcp.access_level == McpAccessLevel::AllowAll,
+                            &palette,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.mutate_settings(cx, |s| {
+                                s.mcp.access_level = McpAccessLevel::AllowAll;
+                            });
+                        })),
+                    ),
+            ))
+            .when(
+                mcp.access_level == McpAccessLevel::AiApprove && !has_ai_provider,
+                |el| {
+                    el.child(
+                        div()
+                            .w_full()
+                            .px(palette.style.inset_row_px())
+                            .pb(px(10.0))
+                            .text_size(palette.font_caption())
+                            .text_color(palette.warning_fg)
+                            .child(tr(
+                                lang,
+                                "No active AI model configured in AI Assistant settings; calls will safely fall back to the manual approval queue in MCP Tasks.",
+                                "尚未在「AI 助手」中配置可用模型；当前请求将自动回退到右上角「MCP 任务」人工审批队列。",
+                            )),
+                    )
+                },
+            )
+            .child(inset_group_divider(&palette))
+            .child(self.searchable_block(
+                SettingItem::McpAllowAllSessions,
+                &palette,
+                scope_body,
+            ))
+            .child(inset_group_divider(&palette))
+            .child(self.searchable_inset_row(
+                SettingItem::McpHeadlessMode,
+                tr(
+                    lang,
+                    "Allow pipit-mcp serve without UI.",
+                    "允许独立运行 pipit-mcp serve。",
+                ),
+                &palette,
+                is_narrow,
+                h_flex()
+                    .items_center()
+                    .gap(px(SPACE_2))
+                    .when(mcp.headless.enabled, |row| {
+                        row.child(
+                            segmented_shell(&palette)
+                                .child(
+                                    segmented_option(
+                                        "mcp-hl-ro",
+                                        tr(lang, "Read-Only", "只读"),
+                                        mcp.headless.max_mode == McpHeadlessMode::ReadOnly,
+                                        &palette,
+                                    )
+                                    .on_click(cx.listener(|this, _, _, cx| {
                                         this.mutate_settings(cx, |s| {
-                                            s.mcp.headless.enabled = *checked;
+                                            s.mcp.headless.max_mode = McpHeadlessMode::ReadOnly;
                                         });
                                     })),
-                            ),
+                                )
+                                .child(
+                                    segmented_option(
+                                        "mcp-hl-low",
+                                        tr(lang, "Low-Risk", "低风险"),
+                                        mcp.headless.max_mode == McpHeadlessMode::LowRiskCommands,
+                                        &palette,
+                                    )
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.mutate_settings(cx, |s| {
+                                            s.mcp.headless.max_mode =
+                                                McpHeadlessMode::LowRiskCommands;
+                                        });
+                                    })),
+                                )
+                                .child(
+                                    segmented_option(
+                                        "mcp-hl-all",
+                                        tr(lang, "Allow All", "全部允许"),
+                                        mcp.headless.max_mode == McpHeadlessMode::AllowAll,
+                                        &palette,
+                                    )
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.mutate_settings(cx, |s| {
+                                            s.mcp.headless.max_mode = McpHeadlessMode::AllowAll;
+                                        });
+                                    })),
+                                ),
+                        )
+                    })
+                    .child(
+                        small_switch("mcp-headless-enabled")
+                            .checked(mcp.headless.enabled)
+                            .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                                this.mutate_settings(cx, |s| {
+                                    s.mcp.headless.enabled = *checked;
+                                });
+                            })),
                     ),
-                ),
-            );
+            ));
 
         // --- Card 3: Redesigned Client Configuration Export (4 Primary Clients — Item 13) ---
         let copy_snippet = full_copy_snippet.clone();
@@ -2863,7 +2800,11 @@ impl SettingsWindow {
             .gap(palette.style.section_gap())
             .child(section_header(
                 tr(lang, "MCP Service", "MCP 服务"),
-                tr(lang, "Local HTTP & Stdio MCP server and client config.", "本地 HTTP / Stdio MCP 服务与客户端配置。"),
+                tr(
+                    lang,
+                    "Local HTTP & Stdio MCP server, access permissions, and client configuration.",
+                    "本地 HTTP / Stdio MCP 服务、访问权限与客户端接入配置。",
+                ),
                 &palette,
             ))
             .child(
@@ -2871,24 +2812,24 @@ impl SettingsWindow {
                     .w_full()
                     .min_w_0()
                     .child(setting_group_title(
-                        tr(lang, "Service & Port", "服务与端口"),
+                        tr(lang, "Service & Connection", "服务与连接"),
                         &palette,
                     ))
                     .child(service_card),
             )
-            .child(self.searchable_block(
-                SettingItem::McpAuthorizedSessions,
-                &palette,
+            .child(
                 v_flex()
                     .w_full()
                     .min_w_0()
                     .child(setting_group_title(
-                        tr(lang, "Authorized Scope", "授权范围"),
+                        tr(lang, "Permissions & Scope", "权限与授权"),
                         &palette,
                     ))
                     .child(scope_card),
-            ))
-            .child(
+            )
+            .child(self.searchable_block(
+                SettingItem::McpClientConfig,
+                &palette,
                 v_flex()
                     .w_full()
                     .min_w_0()
@@ -3060,7 +3001,7 @@ impl SettingsWindow {
                                 ),
                         ),
                     ),
-            )
+            ))
     }
 
     pub(super) fn render_ai_provider_modal(

@@ -644,8 +644,8 @@ impl SettingsWindow {
                 tr(lang, "Remote Desktop", "远程桌面"),
                 tr(
                     lang,
-                    "Default RDP clipboard policies, macOS shortcut mapping, and safety limits.",
-                    "RDP 剪贴板默认策略、macOS 快捷键映射与传输安全上限。",
+                    "Default RDP clipboard policies, shortcut mapping, and safety limits.",
+                    "RDP 默认剪贴板策略、快捷键映射与传输安全上限。",
                 ),
                 &palette,
             ))
@@ -654,7 +654,7 @@ impl SettingsWindow {
                     .w_full()
                     .min_w_0()
                     .child(setting_group_title(
-                        tr(lang, "Default Clipboard Policy", "剪贴板默认策略"),
+                        tr(lang, "Default Clipboard Policy", "默认剪贴板策略"),
                         &palette,
                     ))
                     .child(policy_card),

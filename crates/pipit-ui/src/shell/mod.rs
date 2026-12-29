@@ -85,12 +85,12 @@ use uuid::Uuid;
 use crate::actions::{
     CloseTab, CycleSidebarMode, CycleTheme, FillCredential, FocusHostsHome, NewGroup, NewHost,
     NewTab, OpenSettings, OpenSyncSettings, QuickConnect, Quit, SplitDown, SplitRight,
-    ToggleAppearance, ToggleBroadcast, ToggleCommandPalette, ToggleRecording, ToggleSearch,
-    ToggleSftpDrawer, ToggleSidebar, ToggleVaultLock, ZoomIn, ZoomOut, ZoomReset,
+    ToggleAppearance, ToggleAssistant, ToggleBroadcast, ToggleCommandPalette, ToggleRecording,
+    ToggleSearch, ToggleSftpDrawer, ToggleSidebar, ToggleVaultLock, ZoomIn, ZoomOut, ZoomReset,
 };
 use crate::design_tokens::{
-    HOSTS_HUB_NAV_WIDTH_PX, RIGHT_INSPECTOR_DEFAULT_WIDTH_PX, RIGHT_INSPECTOR_MAX_WIDTH_PX,
-    RIGHT_INSPECTOR_MIN_WIDTH_PX, RIGHT_UTILITY_RAIL_WIDTH_PX,
+    HOSTS_HUB_NAV_WIDTH_PX, RIGHT_INSPECTOR_MAX_WIDTH_PX, RIGHT_INSPECTOR_MIN_WIDTH_PX,
+    RIGHT_UTILITY_RAIL_WIDTH_PX,
 };
 use crate::i18n::tr;
 use crate::motion::{self, PresenceKind};
@@ -153,6 +153,10 @@ pub fn build_app_menus(
                 MenuItem::action(
                     tr(lang, "Open Remote Files", "打开远程文件"),
                     ToggleSftpDrawer,
+                ),
+                MenuItem::action(
+                    tr(lang, "Toggle AI Assistant", "显示 / 隐藏 AI 助手"),
+                    ToggleAssistant,
                 ),
                 MenuItem::action(
                     tr(lang, "Start / Stop Recording", "开始 / 停止会话录制"),
@@ -323,6 +327,8 @@ pub(crate) enum ShellAsyncMessage {
     },
     AiReply(ai_panel::ReplyFrame),
     AiTitle(ai_panel::TitleFrame),
+    AiToolReviewed(ai_panel::ToolReviewFrame),
+    AiToolFinished(ai_panel::ToolExecutionFrame),
     VaultPasswordChecked {
         attempt: VaultUnlockAttempt,
         entry: VaultPasswordEntry,
@@ -1116,7 +1122,8 @@ impl AppShell {
                 cx.background_executor().timer(Duration::from_secs(1)).await;
                 if this
                     .update_in(cx, |shell, window, cx| {
-                        shell.tick_sftp_auto_refresh(window, cx)
+                        shell.tick_sftp_auto_refresh(window, cx);
+                        shell.tick_mcp_approval_countdown(cx);
                     })
                     .is_err()
                 {
@@ -1125,8 +1132,8 @@ impl AppShell {
             }
         }));
 
-        // Pulse the MCP host activity indicator while a background host connection is live.
-        // In reduced-motion mode the indicator stays as a static red dot.
+        // Pulse the MCP indicator while approvals, active operations, or background host
+        // connections are live. In reduced-motion mode the indicator stays static.
         background_tasks.push(cx.spawn_in(window, async move |this, cx| {
             loop {
                 cx.background_executor()
@@ -1134,7 +1141,7 @@ impl AppShell {
                     .await;
                 if this
                     .update_in(cx, |shell, _window, cx| {
-                        let active = shell.command_control.has_background_hosts();
+                        let active = shell.command_control.has_pulsing_indicator();
                         let reduced = motion::reduced_motion(shell.settings.reduce_motion, cx);
                         let next_pulse = if active && !reduced {
                             !shell.mcp_host_pulse_on
@@ -1695,6 +1702,7 @@ impl AppShell {
             }
         }));
         let sidebar_mode = settings.sidebar_mode;
+        let initial_right_inspector_width_px = settings.clamped_right_inspector_width();
         let sync_status = SyncStatus::Disabled;
 
         let snippet_read_epoch = vault.read_epoch();
@@ -1822,7 +1830,7 @@ impl AppShell {
             mcp_host_pulse_on: false,
             left_sftp_layout_width: px(0.0),
             sftp_resizing: None,
-            right_inspector_width_px: RIGHT_INSPECTOR_DEFAULT_WIDTH_PX,
+            right_inspector_width_px: initial_right_inspector_width_px,
             right_inspector_resizing: None,
             right_inspector_layout_width: px(0.0),
             tab_counter: 0,
@@ -2438,6 +2446,9 @@ impl AppShell {
                 }
                 _ => {}
             }
+        } else if ev.keystroke.key == "escape" && self.handle_ai_escape(window, cx) {
+            window.prevent_default();
+            cx.stop_propagation();
         } else if ev.keystroke.key == "enter"
             && self
                 .host_filter_input
@@ -2645,13 +2656,19 @@ impl AppShell {
     }
 
     pub(super) fn finish_right_inspector_resize(&mut self, cx: &mut Context<Self>) {
-        if self.right_inspector_resizing.take().is_none() {
+        let Some((_, start_w)) = self.right_inspector_resizing.take() else {
             return;
-        }
+        };
         let width = self.clamped_right_inspector_width();
         self.right_inspector_layout_width = px(width);
+        self.settings.right_inspector_width_px = width;
         for panel in self.panels.values() {
             panel.update(cx, |p, cx| p.set_defer_resize(false, cx));
+        }
+        if (width - start_w).abs() >= 0.5 {
+            let _ = self
+                .settings_store
+                .update(|settings| settings.right_inspector_width_px = width);
         }
         cx.notify();
     }
@@ -3059,6 +3076,12 @@ impl AppShell {
             ShellAsyncMessage::SshLive(event) => self.handle_ssh_event(event, window, cx),
             ShellAsyncMessage::AiReply(frame) => self.receive_ai_frame(frame, cx),
             ShellAsyncMessage::AiTitle(frame) => self.receive_ai_title(frame, cx),
+            ShellAsyncMessage::AiToolReviewed(frame) => {
+                self.receive_ai_tool_review(frame, window, cx)
+            }
+            ShellAsyncMessage::AiToolFinished(frame) => {
+                self.receive_ai_tool_result(frame, window, cx)
+            }
             ShellAsyncMessage::TelnetConnected {
                 title,
                 group,
@@ -4704,6 +4727,25 @@ impl AppShell {
         self.open_remote_files(window, cx);
     }
 
+    fn on_toggle_assistant(
+        &mut self,
+        _: &ToggleAssistant,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.workspace_ui_locked() {
+            self.focus_vault_unlock_entry(window, cx);
+            return;
+        }
+        let closing = self.is_right_tool_selected(RightRailTool::Assistant);
+        self.toggle_right_tool(Some(RightRailTool::Assistant), cx);
+        if closing {
+            self.restore_workspace_focus(window, cx);
+        } else {
+            self.focus_ai_prompt(window, cx);
+        }
+    }
+
     fn on_toggle_recording(
         &mut self,
         _: &ToggleRecording,
@@ -5310,6 +5352,7 @@ impl Render for AppShell {
                 this.run_workspace_tool(titlebar::WorkspaceTool::Snippets, window, cx);
             }))
             .on_action(cx.listener(Self::on_toggle_sftp_drawer))
+            .on_action(cx.listener(Self::on_toggle_assistant))
             .on_action(cx.listener(Self::on_toggle_recording))
             .on_action(cx.listener(Self::on_open_settings))
             .on_action(cx.listener(Self::on_toggle_vault_lock))

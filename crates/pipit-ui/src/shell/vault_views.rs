@@ -174,20 +174,20 @@ impl PaletteCommand {
         ),
         (
             Self::OpenPreferences,
-            "Open Settings Window",
-            "打开偏好设置窗口",
+            "Open Settings",
+            "打开偏好设置",
             shortcut_label("⌘,", "Ctrl+,"),
         ),
         (
             Self::OpenPreferencesAppearance,
-            "Settings: Appearance & Themes",
-            "偏好设置：外观与主题",
+            "Settings: Appearance",
+            "偏好设置：外观",
             "",
         ),
         (
             Self::OpenPreferencesSync,
-            "Settings: WebDAV E2EE Sync",
-            "偏好设置：WebDAV 端到端加密同步",
+            "Settings: Cloud Sync",
+            "偏好设置：云同步",
             "",
         ),
         (
@@ -293,7 +293,11 @@ impl AppShell {
                 self.toggle_right_tool(Some(RightRailTool::Sessions), cx)
             }
             PaletteCommand::ToggleAssistantDrawer => {
-                self.toggle_right_tool(Some(RightRailTool::Assistant), cx)
+                let closing = self.is_right_tool_selected(RightRailTool::Assistant);
+                self.toggle_right_tool(Some(RightRailTool::Assistant), cx);
+                if !closing {
+                    self.focus_ai_prompt(window, cx);
+                }
             }
             PaletteCommand::ToggleCommandJobsDrawer => {
                 self.toggle_right_tool(Some(RightRailTool::CommandJobs), cx)

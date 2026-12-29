@@ -3520,6 +3520,7 @@ fn inventory_t15_vault_states_and_selected_transition_lock_do_not_reveal_old_inv
             assert!(rendered_groups(window).is_empty());
             for removed in [
                 "home-toolbar",
+                "home-export-hosts",
                 "home-import-hosts",
                 "home-empty-import",
                 "home-title-count",

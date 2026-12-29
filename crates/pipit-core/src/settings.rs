@@ -889,6 +889,8 @@ pub struct AppSettings {
     pub hosts_telemetry: HostsTelemetrySettings,
     pub auto_open_sftp_on_ssh: bool,
     pub sftp_width_px: f32,
+    #[serde(default = "default_right_inspector_width")]
+    pub right_inspector_width_px: f32,
     pub sftp_bookmarks: BTreeMap<String, Vec<String>>,
     pub sftp_columns: SftpColumnsSettings,
     pub file_workspace_columns: SftpColumnsSettings,
@@ -980,6 +982,7 @@ impl Default for AppSettings {
             hosts_telemetry: HostsTelemetrySettings::default(),
             auto_open_sftp_on_ssh: true,
             sftp_width_px: 280.0,
+            right_inspector_width_px: Self::DEFAULT_RIGHT_INSPECTOR_WIDTH,
             sftp_bookmarks: BTreeMap::new(),
             sftp_columns: SftpColumnsSettings::default(),
             file_workspace_columns: SftpColumnsSettings {
@@ -1063,6 +1066,9 @@ impl AppSettings {
     pub const MAX_SIDEBAR_WIDTH: f32 = 380.0;
     pub const MIN_SFTP_WIDTH: f32 = 200.0;
     pub const MAX_SFTP_WIDTH: f32 = 600.0;
+    pub const MIN_RIGHT_INSPECTOR_WIDTH: f32 = 240.0;
+    pub const MAX_RIGHT_INSPECTOR_WIDTH: f32 = 560.0;
+    pub const DEFAULT_RIGHT_INSPECTOR_WIDTH: f32 = 336.0;
 
     pub fn zoom_in(&mut self) {
         self.font_size = (self.font_size + 1.0).min(Self::MAX_FONT_SIZE);
@@ -1112,6 +1118,13 @@ impl AppSettings {
             .clamp(Self::MIN_SFTP_WIDTH, Self::MAX_SFTP_WIDTH)
     }
 
+    pub fn clamped_right_inspector_width(&self) -> f32 {
+        self.right_inspector_width_px.clamp(
+            Self::MIN_RIGHT_INSPECTOR_WIDTH,
+            Self::MAX_RIGHT_INSPECTOR_WIDTH,
+        )
+    }
+
     /// Return the active theme id based on whether the resolved UI is currently dark.
     pub fn active_theme_id(&self, is_dark: bool) -> &str {
         if is_dark {
@@ -1154,6 +1167,10 @@ pub struct SettingsStore {
 
 fn default_ui_font_size() -> f32 {
     AppSettings::DEFAULT_UI_FONT_SIZE
+}
+
+fn default_right_inspector_width() -> f32 {
+    AppSettings::DEFAULT_RIGHT_INSPECTOR_WIDTH
 }
 
 fn sanitize_settings(settings: &mut AppSettings) -> bool {
@@ -1216,6 +1233,11 @@ fn sanitize_settings(settings: &mut AppSettings) -> bool {
         settings.clamped_sftp_width()
     } else {
         280.0
+    };
+    settings.right_inspector_width_px = if settings.right_inspector_width_px.is_finite() {
+        settings.clamped_right_inspector_width()
+    } else {
+        AppSettings::DEFAULT_RIGHT_INSPECTOR_WIDTH
     };
     settings.line_height_multiplier = if settings.line_height_multiplier.is_finite() {
         settings

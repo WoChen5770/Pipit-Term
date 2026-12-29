@@ -114,7 +114,8 @@ where
 pub enum SettingsNavGroup {
     GeneralAppearance,
     TerminalExperience,
-    ConnectionData,
+    Connections,
+    SecurityData,
     AiPlugins,
     System,
 }
@@ -124,7 +125,8 @@ impl SettingsNavGroup {
         match self {
             Self::GeneralAppearance => tr(lang, "App", "应用"),
             Self::TerminalExperience => tr(lang, "Terminal", "终端"),
-            Self::ConnectionData => tr(lang, "Connections & Data", "连接与数据"),
+            Self::Connections => tr(lang, "Connections", "连接"),
+            Self::SecurityData => tr(lang, "Security & Data", "安全与数据"),
             Self::AiPlugins => tr(lang, "AI & Plugins", "智能与插件"),
             Self::System => tr(lang, "System", "系统"),
         }
@@ -141,6 +143,7 @@ pub enum SettingsSection {
     Interaction,
     SshNetwork,
     RemoteDesktop,
+    RemoteMonitoring,
     ExternalTools,
     VaultSecurity,
     Cloud,
@@ -152,14 +155,15 @@ pub enum SettingsSection {
 }
 
 impl SettingsSection {
-    pub const ALL: [Self; 15] = [
+    pub const ALL: [Self; 16] = [
         Self::General,
         Self::Appearance,
         Self::Terminal,
-        Self::Highlighting,
         Self::Interaction,
+        Self::Highlighting,
         Self::SshNetwork,
         Self::RemoteDesktop,
+        Self::RemoteMonitoring,
         Self::VaultSecurity,
         Self::Cloud,
         Self::SessionHistory,
@@ -173,14 +177,15 @@ impl SettingsSection {
     pub fn nav_group(self) -> SettingsNavGroup {
         match self {
             Self::General | Self::Appearance => SettingsNavGroup::GeneralAppearance,
-            Self::Terminal | Self::Highlighting | Self::Interaction => {
+            Self::Terminal | Self::Interaction | Self::Highlighting => {
                 SettingsNavGroup::TerminalExperience
             }
-            Self::SshNetwork
-            | Self::RemoteDesktop
-            | Self::VaultSecurity
-            | Self::Cloud
-            | Self::SessionHistory => SettingsNavGroup::ConnectionData,
+            Self::SshNetwork | Self::RemoteDesktop | Self::RemoteMonitoring => {
+                SettingsNavGroup::Connections
+            }
+            Self::VaultSecurity | Self::Cloud | Self::SessionHistory => {
+                SettingsNavGroup::SecurityData
+            }
             Self::Ai | Self::Mcp | Self::ExternalTools => SettingsNavGroup::AiPlugins,
             Self::Keybindings | Self::About => SettingsNavGroup::System,
         }
@@ -193,8 +198,9 @@ impl SettingsSection {
             Self::Terminal => tr(lang, "Fonts & Display", "字体与显示"),
             Self::Highlighting => tr(lang, "Keyword Highlighting", "关键词高亮"),
             Self::Interaction => tr(lang, "Input & Interaction", "输入与交互"),
-            Self::SshNetwork => tr(lang, "SSH & Monitoring", "SSH 与监控"),
+            Self::SshNetwork => tr(lang, "SSH & SFTP", "SSH 与 SFTP"),
             Self::RemoteDesktop => tr(lang, "Remote Desktop", "远程桌面"),
+            Self::RemoteMonitoring => tr(lang, "Remote Monitoring", "远程监控"),
             Self::ExternalTools => tr(lang, "Plugin Management", "插件管理"),
             Self::VaultSecurity => tr(lang, "Workspace Security", "工作台安全"),
             Self::Cloud => tr(lang, "Cloud Sync", "云同步"),
@@ -215,6 +221,7 @@ impl SettingsSection {
             Self::Interaction => "interaction",
             Self::SshNetwork => "ssh",
             Self::RemoteDesktop => "remote-desktop",
+            Self::RemoteMonitoring => "remote-monitoring",
             Self::ExternalTools => "external-tools",
             Self::VaultSecurity => "vault",
             Self::Cloud => "cloud",
@@ -235,6 +242,7 @@ impl SettingsSection {
             Self::Interaction => SettingsIcon::Interaction,
             Self::SshNetwork => SettingsIcon::Network,
             Self::RemoteDesktop => SettingsIcon::RemoteDesktop,
+            Self::RemoteMonitoring => SettingsIcon::Monitoring,
             Self::ExternalTools => SettingsIcon::Plugins,
             Self::VaultSecurity => SettingsIcon::Vault,
             Self::Cloud => SettingsIcon::Cloud,
@@ -253,29 +261,32 @@ impl SettingsSection {
     pub fn search_keywords(self) -> &'static str {
         match self {
             Self::General => {
-                "general layout language 语言 中文 english sidebar icon rail hidden 侧边栏 status bar 状态栏 shell local terminal 本地终端 confirm close 通用"
+                "general layout language 语言 中文 english sidebar icon rail hidden 侧边栏 status bar 状态栏 shell local terminal 本地终端 confirm close minimize tray 托盘 窗口 标签页 通用"
             }
             Self::Appearance => {
                 "appearance theme dark light system 外观 主题 深色 浅色 配色 color scheme cloud stone linen graphite abyss 云白 素石 石墨 深海 accent 强调色 ui font family size 界面字体 字号 缩放 corner radius sharp subtle rounded 直角 微圆角 圆角 边角 density compact comfortable 密度 紧凑 舒适 reduce motion animation 减弱动态效果 动画"
             }
             Self::Terminal => {
-                "terminal font family size line height padding ligatures cursor timestamps zebra 终端 字体 字号 行高 内边距 连字 光标 时间戳 斑马纹 block beam underline blink scrollback 缓冲区 bell"
+                "terminal font family size line height padding ligatures cursor timestamps zebra 终端 字体 字号 字体大小 行高 内边距 连字 光标 时间戳 斑马纹 block beam underline blink scrollback 缓冲区 bell"
             }
             Self::Highlighting => {
                 "highlighting regex keyword log error warn ipv4 高亮 关键词 正则 规则"
             }
             Self::Interaction => {
-                "interaction copy on select middle click right click paste multiline guard delay 交互 复制 中键 右键 粘贴 多行保护 延迟 option meta osc52 clipboard 剪贴板 url command blocks osc 133 suggestions ghost history image 命令块 候选 幽灵提示 图片"
+                "interaction copy on select middle click right click paste multiline guard delay 交互 输入 鼠标 复制 中键 右键 粘贴 多行保护 延迟 option meta osc52 clipboard 剪贴板 url command blocks osc 133 suggestions ghost history image 命令块 候选 补全 幽灵提示 图片"
             }
             Self::SshNetwork => {
-                "ssh network keepalive reconnect sftp auto open auto upload editor remote monitor docker podman cpu memory disk processes ports gpu npu poll interval 网络 心跳 重连 编辑器 远程监控 采样 轮询 频率 SSH, SFTP & Monitoring SSH、SFTP 与监控"
+                "ssh sftp network keepalive reconnect auto open auto upload editor archive tar upload concurrency 网络 心跳 重连 编辑器 打包 加速 上传 SSH, SFTP & Monitoring SSH、SFTP 与监控 SSH 与监控"
             }
             Self::RemoteDesktop => {
                 "rdp remote desktop cliprdr clipboard file copy paste transfer type clipboard keystroke cmd ctrl macos limit size count 远程桌面 剪贴板 文件 复制粘贴 模拟键入 快捷键 上限"
             }
+            Self::RemoteMonitoring => {
+                "remote monitor monitoring telemetry docker podman cpu memory disk network processes ports gpu npu poll interval 远程监控 监控 采样 轮询 频率 容器 进程 端口 显卡 加速器"
+            }
             Self::ExternalTools => "plugin management plugins xshell putty securecrt winscp filezilla xftp bastion offline import upgrade enable disable remove path github 插件 管理 外部工具 导入 升级 启用 停用 删除 路径",
             Self::VaultSecurity => {
-                "vault security workspace lock auto lock timeout sleep wake biometric touch id windows hello master password known hosts fingerprint revoke 保险库 工作台与安全 工作台锁定 自动锁定 休眠 生物识别 主密码 指纹 主机密钥"
+                "vault security workspace lock auto lock timeout sleep wake biometric touch id windows hello master password known hosts fingerprint revoke 保险库 安全与保险库 工作台与安全 工作台锁定 自动锁定 休眠 生物识别 主密码 指纹 主机密钥"
             }
             Self::Cloud => {
                 "data cloud sync webdav gist s3 r2 minio gitlab gitea forgejo gogs google drive auto sync interval push restore scope hosts credentials snippets notes 数据与云同步 多云 自动同步 定时同步 同步到远端 恢复 同步内容"
@@ -284,10 +295,10 @@ impl SettingsSection {
                 "session history recording command cast retention capacity 会话历史与录制 命令历史 录制 录像 留存 容量"
             }
             Self::Ai => {
-                "ai assistant provider openai anthropic gemini deepseek ollama model api key proxy context approval redact audit 助手 审批 模型 脱敏 审计"
+                "ai assistant provider openai anthropic gemini deepseek ollama model api key proxy context approval redact audit 助手 模型服务 提供商 审批 模型 脱敏 审计"
             }
             Self::Mcp => {
-                "mcp service port http stdio token policy approve headless scope hosts 服务 端口 审批 策略 授权 主机"
+                "mcp service port http stdio token policy approve headless scope hosts client claude cursor codex 服务 桥接 端口 令牌 审批 策略 授权 主机 客户端"
             }
             Self::Keybindings => "keybindings keyboard shortcuts hotkeys 快捷键 键盘快捷键",
             Self::About => {

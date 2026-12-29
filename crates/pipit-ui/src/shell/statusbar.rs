@@ -11,7 +11,7 @@ use pipit_transport::{TransferOperation, TransferState};
 
 use crate::actions::ui_mono_font;
 use crate::design_tokens::TERMINAL_STATUS_BAR_HEIGHT_PX;
-use crate::i18n::{sync_status_label, tr};
+use crate::i18n::tr;
 use crate::settings_window::SettingsSection;
 use crate::ui_theme::UiSemanticPalette;
 
@@ -79,63 +79,9 @@ impl AppShell {
         } else {
             sync_color
         };
-        let sync_label: SharedString = if cloud_snapshot.enabled_count > 1 {
-            match &self.sync_status {
-                SyncStatus::Conflict(count) => {
-                    if lang.is_zh() {
-                        format!("同步冲突 ({count})")
-                    } else {
-                        format!("Conflict ({count})")
-                    }
-                    .into()
-                }
-                SyncStatus::Offline(_) => {
-                    let ok = cloud_snapshot.synced_count;
-                    let total = cloud_snapshot.enabled_count;
-                    if lang.is_zh() {
-                        format!("部分异常 ({ok}/{total})")
-                    } else {
-                        format!("Sync Error ({ok}/{total})")
-                    }
-                    .into()
-                }
-                SyncStatus::Synced => {
-                    let total = cloud_snapshot.enabled_count;
-                    if lang.is_zh() {
-                        format!("已同步 ({total})")
-                    } else {
-                        format!("Synced ({total})")
-                    }
-                    .into()
-                }
-                SyncStatus::Syncing => sync_status_label(lang, &self.sync_status).into(),
-                SyncStatus::Disabled => {
-                    let total = cloud_snapshot.enabled_count;
-                    if lang.is_zh() {
-                        format!("云同步 ({total})")
-                    } else {
-                        format!("Sync ({total})")
-                    }
-                    .into()
-                }
-            }
-        } else {
-            sync_status_label(lang, &self.sync_status).into()
-        };
-        let sync_tooltip: SharedString = if cloud_snapshot.enabled_count > 0 {
-            let mut lines = Vec::with_capacity(cloud_snapshot.enabled_count + 1);
-            for state in cloud_snapshot.destinations.values() {
-                if !state.destination.enabled {
-                    continue;
-                }
-                let st_label = sync_status_label(lang, &state.status);
-                lines.push(format!("{}: {}", state.destination.display_name(), st_label));
-            }
-            lines.push(tr(lang, "Open Cloud Sync Settings", "打开云同步设置").to_owned());
-            lines.join("\n").into()
-        } else {
-            tr(lang, "Open Cloud Sync Settings", "打开云同步设置").into()
-        };
+        let sync_label =
+            crate::cloud_sync::sync_indicator_label(lang, &self.sync_status, &cloud_snapshot);
+        let sync_tooltip = crate::cloud_sync::sync_indicator_tooltip(lang, &cloud_snapshot);
         let theme_tooltip = tr(lang, "Switch Theme", "切换主题");
         let font_tooltip = tr(lang, "Change Font Size", "切换字体大小");
         let encoding_tooltip = tr(lang, "Change Character Encoding", "切换字符编码");

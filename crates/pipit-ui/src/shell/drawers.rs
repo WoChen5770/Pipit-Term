@@ -122,7 +122,7 @@ impl RightRailTool {
             Self::Sessions => LucideIcon::ScrollText,
             Self::Workspaces => LucideIcon::Layers,
             Self::Assistant => LucideIcon::Sparkles,
-            Self::CommandJobs => LucideIcon::ListTodo,
+            Self::CommandJobs => LucideIcon::Waypoints,
             Self::Containers => LucideIcon::Container,
             Self::Processes => LucideIcon::Activity,
             Self::Notes => LucideIcon::FileText,
@@ -134,6 +134,12 @@ impl RightRailTool {
 
     pub fn tooltip(self, lang: pipit_core::ResolvedLanguage) -> SharedString {
         match self {
+            Self::Assistant => format!(
+                "{} ({})",
+                self.title(lang),
+                crate::actions::shortcut_label("⌘⇧A", "Ctrl+Shift+A")
+            )
+            .into(),
             Self::Recordings => format!(
                 "{} ({})",
                 self.title(lang),
@@ -1238,6 +1244,7 @@ impl AppShell {
                 | RightRailTool::Processes
         );
 
+        let flush_body = matches!(tool, RightRailTool::CommandJobs | RightRailTool::Assistant);
         let content_area: AnyElement = if self_scrolling {
             v_flex()
                 .flex_1()
@@ -1245,7 +1252,7 @@ impl AppShell {
                 .min_w_0()
                 .w_full()
                 .overflow_hidden()
-                .p(px(SPACE_2))
+                .when(!flush_body, |area| area.p(px(SPACE_2)))
                 .text_color(palette.text_primary)
                 .child(body)
                 .into_any_element()
@@ -1285,6 +1292,16 @@ impl AppShell {
                 | RightRailTool::Tunnels
                 | RightRailTool::Recordings
         );
+
+        let header_title = if tool == RightRailTool::CommandJobs {
+            tr(lang, "MCP Control Center", "MCP 控制中心")
+        } else {
+            tool.title(lang)
+        };
+        let command_jobs_header_extras = (tool == RightRailTool::CommandJobs)
+            .then(|| self.render_command_jobs_header_extras(cx).into_any_element());
+        let assistant_header_extras = (tool == RightRailTool::Assistant)
+            .then(|| self.render_assistant_header_extras(cx).into_any_element());
 
         v_flex()
             .relative()
@@ -1332,21 +1349,27 @@ impl AppShell {
                                     .text_size(palette.font_item())
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(palette.text_primary)
-                                    .child(tool.title(lang)),
+                                    .child(header_title),
                             ),
                     )
                     .child(
-                        div().flex_shrink_0().child(
-                            Button::new("right-inspector-close")
-                                .ghost()
-                                .xsmall()
-                                .icon(IconName::Close)
-                                .tooltip(tr(lang, "Close Inspector", "收起检查器"))
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.toggle_right_tool(None, cx);
-                                    this.restore_workspace_focus(window, cx);
-                                })),
-                        ),
+                        h_flex()
+                            .flex_shrink_0()
+                            .items_center()
+                            .gap(px(2.0))
+                            .when_some(command_jobs_header_extras, |row, extras| row.child(extras))
+                            .when_some(assistant_header_extras, |row, extras| row.child(extras))
+                            .child(
+                                Button::new("right-inspector-close")
+                                    .ghost()
+                                    .xsmall()
+                                    .icon(IconName::Close)
+                                    .tooltip(tr(lang, "Close Inspector", "收起检查器"))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.toggle_right_tool(None, cx);
+                                        this.restore_workspace_focus(window, cx);
+                                    })),
+                            ),
                     ),
             )
             .when(show_target_bar, |panel| {

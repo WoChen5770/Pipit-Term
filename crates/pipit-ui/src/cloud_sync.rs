@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use async_channel::Sender;
-use gpui_kit::{App, Global};
+use gpui_kit::{App, Global, SharedString};
 use parking_lot::RwLock;
 use pipit_core::cloud::{CloudDestination, CloudSyncMode, CloudSyncScope};
 use pipit_core::{
@@ -20,6 +20,7 @@ use tokio::sync::{Mutex as TokioMutex, Notify};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
+use crate::i18n::{sync_status_label, tr};
 use crate::shell::ShellAsyncMessage;
 
 /// Live runtime status for a single configured `CloudDestination`.
@@ -130,6 +131,82 @@ fn recompute_snapshot(snapshot: &mut CloudSyncSnapshot) {
     } else {
         SyncStatus::Disabled
     };
+}
+
+/// Aggregated Cloud Sync label shared by the status bar and the sidebar footer.
+pub(crate) fn sync_indicator_label(
+    lang: ResolvedLanguage,
+    status: &SyncStatus,
+    snapshot: &CloudSyncSnapshot,
+) -> SharedString {
+    if snapshot.enabled_count > 1 {
+        match status {
+            SyncStatus::Conflict(count) => {
+                let label = if lang.is_zh() {
+                    format!("同步冲突 ({count})")
+                } else {
+                    format!("Conflict ({count})")
+                };
+                label.into()
+            }
+            SyncStatus::Offline(_) => {
+                let ok = snapshot.synced_count;
+                let total = snapshot.enabled_count;
+                if lang.is_zh() {
+                    format!("部分异常 ({ok}/{total})")
+                } else {
+                    format!("Sync Error ({ok}/{total})")
+                }
+                .into()
+            }
+            SyncStatus::Synced => {
+                let total = snapshot.enabled_count;
+                if lang.is_zh() {
+                    format!("已同步 ({total})")
+                } else {
+                    format!("Synced ({total})")
+                }
+                .into()
+            }
+            SyncStatus::Syncing => sync_status_label(lang, status).into(),
+            SyncStatus::Disabled => {
+                let total = snapshot.enabled_count;
+                if lang.is_zh() {
+                    format!("云同步 ({total})")
+                } else {
+                    format!("Sync ({total})")
+                }
+                .into()
+            }
+        }
+    } else {
+        sync_status_label(lang, status).into()
+    }
+}
+
+/// Per-destination Cloud Sync tooltip shared by the status bar and the sidebar footer.
+pub(crate) fn sync_indicator_tooltip(
+    lang: ResolvedLanguage,
+    snapshot: &CloudSyncSnapshot,
+) -> SharedString {
+    if snapshot.enabled_count > 0 {
+        let mut lines = Vec::with_capacity(snapshot.enabled_count + 1);
+        for state in snapshot.destinations.values() {
+            if !state.destination.enabled {
+                continue;
+            }
+            let st_label = sync_status_label(lang, &state.status);
+            lines.push(format!(
+                "{}: {}",
+                state.destination.display_name(),
+                st_label
+            ));
+        }
+        lines.push(tr(lang, "Open Cloud Sync Settings", "打开云同步设置").to_owned());
+        lines.join("\n").into()
+    } else {
+        tr(lang, "Open Cloud Sync Settings", "打开云同步设置").into()
+    }
 }
 
 /// Compute failure backoff duration so broken remotes do not hammer the network.

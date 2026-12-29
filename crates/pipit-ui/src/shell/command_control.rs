@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 
 use chrono::{Local, TimeZone};
 use gpui_kit::assets::IconName as LucideIcon;
+use gpui_kit::base::Disableable;
 use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, Sizable, h_flex, v_flex};
@@ -15,7 +16,8 @@ use pipit_ai::{
     McpDecision, assess_mcp_action, classify, redact, review_mcp_action,
 };
 use pipit_core::ai_settings::{
-    CommandRisk, McpAccessLevel, McpAuthorizationScope, McpSettings, McpTokenMode,
+    CommandRisk, McpAccessLevel, McpAuthorizationScope, McpClientExport, McpExportTransport,
+    McpSettings, McpTokenMode,
 };
 use pipit_core::{
     DesktopInputEvent, HostProfile, NoteRecord, SecretText, SessionId, SessionKind,
@@ -46,7 +48,10 @@ use super::drawers::RightRailTool;
 use super::{AppShell, McpRuntimeSnapshot, McpRuntimeStatus, WorkspaceServices};
 use crate::i18n::tr;
 use crate::settings_window::SettingsSection;
-use crate::ui_kit::{StatusChip, protocol_badge, status_chip};
+use crate::ui_kit::{
+    ProgressTone, StatusChip, inset_group_card, progress_bar, protocol_badge, segmented_shell,
+    small_switch, status_chip,
+};
 use crate::ui_theme::UiSemanticPalette;
 
 const MAX_PENDING_QUEUE: usize = 8;
@@ -58,6 +63,21 @@ const MAX_CAPTURE_BYTES: usize = 256 * 1024;
 const HUMAN_TAKEOVER_WINDOW_MS: u64 = 5_000;
 
 type McpReply = oneshot::Sender<Result<McpCallOutput, String>>;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum McpPanelTab {
+    Approvals,
+    Activity,
+    History,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum McpHistoryFilter {
+    #[default]
+    All,
+    Completed,
+    Blocked,
+}
 
 pub(super) struct CommandControl {
     sender: mpsc::Sender<Incoming>,
@@ -75,6 +95,10 @@ pub(super) struct CommandControl {
     approved_sessions: HashSet<SessionId>,
     jobs: VecDeque<Job>,
     mcp_history: VecDeque<McpHistoryEntry>,
+    selected_tab: Option<McpPanelTab>,
+    history_filter: McpHistoryFilter,
+    expanded_history: HashSet<Uuid>,
+    collapsed_job_outputs: HashSet<Uuid>,
     transfers: Arc<parking_lot::Mutex<HashMap<Uuid, McpTransferRecord>>>,
     active_host_ops: Arc<parking_lot::Mutex<HashMap<Uuid, ActiveHostOp>>>,
     active_exec_cancels:
@@ -274,18 +298,73 @@ enum PendingAction {
     },
 }
 
+fn extract_host_endpoint(address: &str) -> Option<String> {
+    let trimmed = address.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if matches!(
+        trimmed.to_ascii_lowercase().as_str(),
+        "local" | "local pty" | "local terminal"
+    ) {
+        return None;
+    }
+    let host_port = trimmed
+        .rsplit_once('@')
+        .map_or(trimmed, |(_, rest)| rest)
+        .trim();
+    if host_port.is_empty() {
+        return None;
+    }
+    if let Some(rest) = host_port.strip_prefix('[')
+        && let Some((ipv6, after)) = rest.split_once(']')
+    {
+        return if after.is_empty() || after == ":22" {
+            Some(ipv6.to_owned())
+        } else {
+            Some(format!("[{ipv6}]{after}"))
+        };
+    }
+    if let Some(stripped) = host_port.strip_suffix(":22")
+        && !stripped.contains(':')
+    {
+        return (!stripped.is_empty()).then(|| stripped.to_owned());
+    }
+    Some(host_port.to_owned())
+}
+
+fn target_ips_for_target(target: &ResolvedTarget) -> Vec<String> {
+    extract_host_endpoint(&target.host_info().address)
+        .into_iter()
+        .collect()
+}
+
+fn target_ips_for_targets(targets: &[ResolvedTarget]) -> Vec<String> {
+    let mut ips = Vec::new();
+    for target in targets {
+        if let Some(ip) = extract_host_endpoint(&target.host_info().address)
+            && !ips.contains(&ip)
+        {
+            ips.push(ip);
+        }
+    }
+    ips
+}
+
 struct PendingApproval {
     id: Uuid,
     source: CommandSource,
     client_name: Option<String>,
     tool_name: String,
     target_labels: Vec<String>,
+    target_ips: Vec<String>,
     audit_target: String,
     session_id: SessionId,
     summary: String,
     assessment: Assessment,
     ai_note: Option<String>,
     deadline: Instant,
+    timeout_secs: u64,
     action: PendingAction,
     reply: Option<McpReply>,
 }
@@ -297,6 +376,7 @@ struct McpHistoryEntry {
     client_name: Option<String>,
     tool_name: String,
     target_labels: Vec<String>,
+    target_ips: Vec<String>,
     summary: String,
     risk: CommandRisk,
     state: &'static str,
@@ -313,6 +393,7 @@ impl McpHistoryEntry {
             client_name: pending.client_name.clone(),
             tool_name: pending.tool_name.clone(),
             target_labels: pending.target_labels.clone(),
+            target_ips: pending.target_ips.clone(),
             summary,
             risk: pending.assessment.level,
             state,
@@ -366,7 +447,6 @@ struct JobCardView {
 struct TransferCardView {
     id: Uuid,
     direction: String,
-    target_label: String,
     remote_path: String,
     bytes_done: u64,
     bytes_total: u64,
@@ -442,10 +522,31 @@ impl CommandControl {
             approved_sessions: HashSet::new(),
             jobs: VecDeque::new(),
             mcp_history: VecDeque::new(),
+            selected_tab: None,
+            history_filter: McpHistoryFilter::All,
+            expanded_history: HashSet::new(),
+            collapsed_job_outputs: HashSet::new(),
             transfers: Arc::new(parking_lot::Mutex::new(HashMap::new())),
             active_host_ops: Arc::new(parking_lot::Mutex::new(HashMap::new())),
             active_exec_cancels: Arc::new(parking_lot::Mutex::new(HashMap::new())),
         }
+    }
+
+    pub(super) fn runtime_status(&self) -> &McpRuntimeStatus {
+        &self.runtime_status
+    }
+
+    pub(super) fn running_task_count(&self) -> usize {
+        self.jobs
+            .iter()
+            .filter(|job| job.info.state == "running")
+            .count()
+            + self
+                .transfers
+                .lock()
+                .values()
+                .filter(|t| t.state == "transferring")
+                .count()
     }
 
     pub(super) fn has_running_jobs(&self) -> bool {
@@ -470,9 +571,33 @@ impl CommandControl {
         self.host_pool.has_active_connections() || !self.active_host_ops.lock().is_empty()
     }
 
-    #[cfg(test)]
+    pub(super) fn has_pulsing_indicator(&self) -> bool {
+        self.has_pending_approvals()
+            || self.has_active_mcp_operations()
+            || self.has_background_hosts()
+    }
+
     pub(super) fn pending_count(&self) -> usize {
         self.pending_queue.len()
+    }
+
+    pub(super) fn select_tab(&mut self, tab: Option<McpPanelTab>) {
+        self.selected_tab = tab;
+    }
+
+    fn active_tab(&self, has_host_groups: bool, has_history: bool) -> McpPanelTab {
+        if let Some(tab) = self.selected_tab {
+            return tab;
+        }
+        if !self.pending_queue.is_empty() {
+            McpPanelTab::Approvals
+        } else if has_host_groups {
+            McpPanelTab::Activity
+        } else if has_history {
+            McpPanelTab::History
+        } else {
+            McpPanelTab::Activity
+        }
     }
 }
 
@@ -746,7 +871,6 @@ mod host_activity_tests {
             card: TransferCardView {
                 id: Uuid::new_v4(),
                 direction: "upload".into(),
-                target_label: "prod-web".into(),
                 remote_path: "/root/upload.bin".into(),
                 bytes_done: 42,
                 bytes_total: 100,
@@ -847,6 +971,7 @@ mod mcp_history_tests {
             client_name: None,
             tool_name: "terminal_exec".into(),
             target_labels: Vec::new(),
+            target_ips: Vec::new(),
             summary: String::new(),
             risk: CommandRisk::Low,
             state,
@@ -1849,6 +1974,7 @@ impl AppShell {
                             client_name.clone(),
                             "session_open",
                             Vec::new(),
+                            Vec::new(),
                             "Missing host_id",
                             risk,
                             "failed",
@@ -1865,6 +1991,7 @@ impl AppShell {
                             client_name.clone(),
                             "session_open",
                             Vec::new(),
+                            Vec::new(),
                             &e,
                             risk,
                             "failed",
@@ -1874,7 +2001,11 @@ impl AppShell {
                         return;
                     }
                 };
-                let target_label = format!("{} ({})", target.name, target.connection_address());
+                let target_address = target.connection_address();
+                let target_ips: Vec<String> = extract_host_endpoint(&target_address)
+                    .into_iter()
+                    .collect();
+                let target_label = format!("{} ({target_address})", target.name);
                 // Reuse existing live session for this host if already open
                 if let Some(existing) = self.registry.list().into_iter().find(|m| {
                     m.state == SessionState::Running
@@ -1885,6 +2016,7 @@ impl AppShell {
                         client_name.clone(),
                         "session_open",
                         vec![target_label.clone()],
+                        target_ips,
                         &format!("session_open {target_label} (reused)"),
                         risk,
                         "completed",
@@ -1913,6 +2045,7 @@ impl AppShell {
                     client_name,
                     "session_open",
                     vec![target_label.clone()],
+                    target_ips,
                     &format!("session_open {target_label}"),
                     risk,
                     "completed",
@@ -2021,11 +2154,13 @@ impl AppShell {
                     .unwrap_or(30)
                     .clamp(1, 120);
                 let assessment = classify(&command);
+                let target_ips = target_ips_for_target(&target);
                 self.evaluate_and_enqueue_mcp(
                     config,
                     client_name,
                     "terminal_exec",
                     vec![target.label()],
+                    target_ips,
                     target.audit_target(),
                     target.session_id(),
                     command.clone(),
@@ -2072,6 +2207,7 @@ impl AppShell {
                     }
                 }
                 let labels: Vec<String> = targets.iter().map(ResolvedTarget::label).collect();
+                let target_ips = target_ips_for_targets(&targets);
                 let audit_target = targets
                     .iter()
                     .map(ResolvedTarget::audit_target)
@@ -2087,6 +2223,7 @@ impl AppShell {
                     client_name,
                     "terminal_exec_many",
                     labels,
+                    target_ips,
                     audit_target,
                     primary_session,
                     command.clone(),
@@ -2122,11 +2259,13 @@ impl AppShell {
                     .unwrap_or(30)
                     .clamp(1, 3600);
                 let assessment = classify(&command);
+                let target_ips = target_ips_for_target(&target);
                 self.evaluate_and_enqueue_mcp(
                     config,
                     client_name,
                     "terminal_start",
                     vec![target.label()],
+                    target_ips,
                     target.audit_target(),
                     target.session_id(),
                     command.clone(),
@@ -2227,11 +2366,13 @@ impl AppShell {
                 }
                 let preview = String::from_utf8_lossy(&data).into_owned();
                 let assessment = assess_mcp_action(McpActionKind::TerminalSend);
+                let target_ips = target_ips_for_target(&target);
                 self.evaluate_and_enqueue_mcp(
                     config,
                     client_name,
                     "terminal_send",
                     vec![target.label()],
+                    target_ips,
                     target.audit_target(),
                     sid,
                     format!("send {} bytes: {}", data.len(), redact(&preview).text),
@@ -2372,11 +2513,13 @@ impl AppShell {
                     "write {path} ({} bytes, overwrite={overwrite})",
                     content.len()
                 );
+                let target_ips = target_ips_for_target(&target);
                 self.evaluate_and_enqueue_mcp(
                     config,
                     client_name,
                     "sftp_write",
                     vec![target.label()],
+                    target_ips,
                     target.audit_target(),
                     target.session_id(),
                     summary,
@@ -2420,11 +2563,13 @@ impl AppShell {
                 let mode = args.get("mode").and_then(|v| v.as_u64()).map(|m| m as u32);
                 let assessment = assess_mcp_action(McpActionKind::SftpManage { action: &action });
                 let summary = format!("{action} {path}");
+                let target_ips = target_ips_for_target(&target);
                 self.evaluate_and_enqueue_mcp(
                     config,
                     client_name,
                     "sftp_manage",
                     vec![target.label()],
+                    target_ips,
                     target.audit_target(),
                     target.session_id(),
                     summary,
@@ -2491,11 +2636,13 @@ impl AppShell {
                     overwrite,
                 });
                 let summary = format!("{direction} {} <-> {remote_path}", local_path.display());
+                let target_ips = target_ips_for_target(&target);
                 self.evaluate_and_enqueue_mcp(
                     config,
                     client_name,
                     "file_transfer_start",
                     vec![target.label()],
+                    target_ips,
                     target.audit_target(),
                     target.session_id(),
                     summary,
@@ -2678,11 +2825,13 @@ impl AppShell {
                     };
                     let assessment =
                         assess_mcp_action(McpActionKind::ProcessSignal { signal: &sig_str });
+                    let target_ips = target_ips_for_target(&target);
                     self.evaluate_and_enqueue_mcp(
                         config,
                         client_name,
                         "remote_system",
                         vec![target.label()],
+                        target_ips,
                         target.audit_target(),
                         target.session_id(),
                         format!("signal {sig_str} pid={pid}"),
@@ -2785,11 +2934,13 @@ impl AppShell {
                         _ => ContainerAction::Restart,
                     };
                     let assessment = assess_mcp_action(McpActionKind::ContainerAction { action });
+                    let target_ips = target_ips_for_target(&target);
                     self.evaluate_and_enqueue_mcp(
                         config,
                         client_name,
                         "remote_containers",
                         vec![target.label()],
+                        target_ips,
                         target.audit_target(),
                         target.session_id(),
                         format!("container {action} {cid}"),
@@ -2894,6 +3045,7 @@ impl AppShell {
                     client_name,
                     "note_edit",
                     vec!["Workspace Notes".into()],
+                    Vec::new(),
                     "workspace:notes".into(),
                     SessionId(Uuid::nil()),
                     format!("note_edit {action}"),
@@ -2983,11 +3135,13 @@ impl AppShell {
                     .unwrap_or("standard")
                     .to_owned();
                 let assessment = assess_mcp_action(McpActionKind::DesktopAct { has_system_chord });
+                let target_ips = target_ips_for_target(&target);
                 self.evaluate_and_enqueue_mcp(
                     config,
                     client_name,
                     "desktop_act",
                     vec![target.label()],
+                    target_ips,
                     target.audit_target(),
                     sid,
                     format!("desktop_act ({} step(s))", actions.len()),
@@ -3017,6 +3171,7 @@ impl AppShell {
         client_name: Option<String>,
         tool_name: &str,
         target_labels: Vec<String>,
+        target_ips: Vec<String>,
         audit_target: String,
         session_id: SessionId,
         summary: String,
@@ -3029,19 +3184,22 @@ impl AppShell {
         let session_low_approved =
             !session_id.0.is_nil() && self.command_control.approved_sessions.contains(&session_id);
         let decision = assessment.mcp_decision(config.access_level, session_low_approved, true);
-        let timeout = Duration::from_secs(config.approval_timeout_secs.clamp(15, 300));
+        let timeout_secs = config.approval_timeout_secs.clamp(15, 300);
+        let timeout = Duration::from_secs(timeout_secs);
         let pending = PendingApproval {
             id: Uuid::new_v4(),
             source: CommandSource::Mcp,
             client_name,
             tool_name: tool_name.to_owned(),
             target_labels,
+            target_ips,
             audit_target,
             session_id,
             summary,
             assessment,
             ai_note: None,
             deadline: Instant::now() + timeout,
+            timeout_secs,
             action,
             reply: Some(tx),
         };
@@ -3129,6 +3287,7 @@ impl AppShell {
                             let mut escalated = pending;
                             escalated.ai_note = Some(reason);
                             escalated.deadline = Instant::now() + timeout;
+                            escalated.timeout_secs = timeout.as_secs().max(1);
                             this.update_mcp_history(escalated.id, "pending", None, None);
                             this.enqueue_human_approval(escalated, timeout, window, cx);
                         }
@@ -3156,7 +3315,8 @@ impl AppShell {
         }
         let id = pending.id;
         self.command_control.pending_queue.push_back(pending);
-        // Surface the Right Rail approval queue non-blockingly!
+        // Surface the Right Rail approval queue and Approvals tab non-blockingly!
+        self.command_control.selected_tab = Some(McpPanelTab::Approvals);
         if self.active_right_tool != Some(RightRailTool::CommandJobs) {
             self.active_right_tool = Some(RightRailTool::CommandJobs);
         }
@@ -4328,6 +4488,7 @@ impl AppShell {
         client_name: Option<String>,
         tool_name: &str,
         target_labels: Vec<String>,
+        target_ips: Vec<String>,
         summary: &str,
         risk: CommandRisk,
         state: &'static str,
@@ -4340,6 +4501,7 @@ impl AppShell {
             client_name,
             tool_name: tool_name.to_owned(),
             target_labels,
+            target_ips,
             summary,
             risk,
             state,
@@ -4424,20 +4586,17 @@ impl AppShell {
         let palette = UiSemanticPalette::current(cx);
         let copy_hint = tr(lang, "Click to copy", "点击复制");
         let hover_bg = palette.hover;
-        let copy_icon_color = palette.accent_ink(palette.popover);
+        let copy_icon_color = palette.text_muted;
         let scroll_id = SharedString::from(format!("{id}-scroll"));
-        h_flex()
+        div()
             .id(id)
+            .relative()
             .role(Role::Button)
             .aria_label(copy_hint)
             .focusable()
             .tab_stop(true)
             .w_full()
             .min_w_0()
-            .items_center()
-            .gap(px(8.0))
-            .px(px(8.0))
-            .py(px(6.0))
             .rounded(palette.radius_control())
             .bg(style.code_bg)
             .border_1()
@@ -4447,6 +4606,7 @@ impl AppShell {
             .focus_visible(move |surface| surface.bg(hover_bg).border_color(palette.accent))
             .tooltip(move |window, cx| Tooltip::new(copy_hint).build(window, cx))
             .on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
                 cx.write_to_clipboard(ClipboardItem::new_string(copy_text.clone()));
                 this.toast_message =
                     Some(tr(this.lang(), "Copied to clipboard", "已复制到剪贴板").into());
@@ -4455,8 +4615,11 @@ impl AppShell {
             .child(
                 div()
                     .id(scroll_id)
-                    .flex_1()
+                    .w_full()
                     .min_w_0()
+                    .px(px(8.0))
+                    .py(px(6.0))
+                    .pr(px(28.0))
                     .overflow_x_scroll()
                     .when_some(style.max_height, |text_area, max_height| {
                         text_area.max_h(max_height).overflow_y_scroll()
@@ -4468,26 +4631,256 @@ impl AppShell {
             )
             .child(
                 div()
-                    .flex_shrink_0()
-                    .size(px(24.0))
+                    .absolute()
+                    .top(px(4.0))
+                    .right(px(4.0))
+                    .size(px(20.0))
                     .flex()
                     .items_center()
                     .justify_center()
                     .rounded(palette.radius_badge())
-                    .bg(palette.popover)
+                    .bg(palette.popover.opacity(0.88))
                     .border_1()
                     .border_color(palette.border_hairline)
                     .text_color(copy_icon_color)
-                    .child(Icon::new(LucideIcon::Copy).xsmall()),
+                    .child(Icon::new(LucideIcon::Copy).size(px(11.0))),
             )
     }
 
-    /// Render the MCP-dedicated Right Rail panel:
-    /// **Status Header** + **Pending Approvals** + **MCP Background Hosts** + **Background Tasks & Transfers**.
+    pub(super) fn tick_mcp_approval_countdown(&mut self, cx: &mut Context<Self>) {
+        if self.active_right_tool == Some(RightRailTool::CommandJobs)
+            && self.command_control.has_pending_approvals()
+        {
+            cx.notify();
+        }
+    }
+
+    fn set_mcp_enabled(&mut self, enabled: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.workspace_ui_locked() {
+            return;
+        }
+        let _ = self
+            .settings_store
+            .update(|settings| settings.mcp.enabled = enabled);
+        self.settings = (*self.settings_store.snapshot()).clone();
+        self.refresh_command_control(window, cx);
+        cx.notify();
+    }
+
+    fn set_mcp_access_level(
+        &mut self,
+        level: McpAccessLevel,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.workspace_ui_locked() || !self.settings.mcp.enabled {
+            return;
+        }
+        let _ = self
+            .settings_store
+            .update(|settings| settings.mcp.access_level = level);
+        self.settings = (*self.settings_store.snapshot()).clone();
+        self.refresh_command_control(window, cx);
+        cx.notify();
+    }
+
+    fn deny_all_pending_approvals(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let ids: Vec<Uuid> = self
+            .command_control
+            .pending_queue
+            .iter()
+            .map(|pending| pending.id)
+            .collect();
+        for id in ids {
+            self.resolve_approval_by_id(id, Approval::Denied, window, cx);
+        }
+        cx.notify();
+    }
+
+    fn clear_mcp_history(&mut self, cx: &mut Context<Self>) {
+        self.command_control
+            .mcp_history
+            .retain(|entry| matches!(entry.state, "pending" | "reviewing" | "running"));
+        let retained: HashSet<Uuid> = self
+            .command_control
+            .mcp_history
+            .iter()
+            .map(|entry| entry.id)
+            .collect();
+        self.command_control
+            .expanded_history
+            .retain(|id| retained.contains(id));
+        cx.notify();
+    }
+
+    fn copy_mcp_endpoint(&mut self, cx: &mut Context<Self>) {
+        if self.workspace_ui_locked() {
+            return;
+        }
+        let port = self
+            .command_control
+            .http_port
+            .unwrap_or(self.settings.mcp.port);
+        let url = pipit_mcp::endpoint_url(port);
+        cx.write_to_clipboard(ClipboardItem::new_string(url));
+        self.toast_message = Some(tr(self.lang(), "Copied to clipboard", "已复制到剪贴板").into());
+        cx.notify();
+    }
+
+    fn copy_mcp_client_snippet(&mut self, client: McpClientExport, cx: &mut Context<Self>) {
+        if self.workspace_ui_locked() {
+            return;
+        }
+        let mcp = &self.settings.mcp;
+        let transport = if mcp.transport_mode.http_enabled() {
+            McpExportTransport::Http
+        } else {
+            McpExportTransport::Stdio
+        };
+        if transport == McpExportTransport::Http && self.command_control.token.is_empty() {
+            self.toast_message = Some(
+                tr(
+                    self.lang(),
+                    "Unlock workspace to copy token.",
+                    "请先解锁工作台以复制令牌。",
+                )
+                .into(),
+            );
+            cx.notify();
+            return;
+        }
+        let current = std::env::current_exe().unwrap_or_else(|_| std::path::PathBuf::from("pipit-term"));
+        let binary = current.with_file_name(if cfg!(windows) {
+            "pipit-mcp.exe"
+        } else {
+            "pipit-mcp"
+        });
+        let port = self.command_control.http_port.unwrap_or(mcp.port);
+        let snippet = pipit_mcp::export_client_config(
+            client,
+            transport,
+            port,
+            &self.command_control.token,
+            false,
+            &binary,
+            mcp.headless.max_mode,
+        );
+        cx.write_to_clipboard(ClipboardItem::new_string(snippet));
+        self.toast_message = Some(tr(self.lang(), "Copied to clipboard", "已复制到剪贴板").into());
+        cx.notify();
+    }
+
+    fn mcp_scope_summary(&self, lang: pipit_core::ResolvedLanguage) -> String {
+        let mcp = &self.settings.mcp;
+        let transport = match mcp.transport_mode {
+            pipit_core::ai_settings::McpTransportMode::HttpAndStdio => "HTTP + Stdio",
+            pipit_core::ai_settings::McpTransportMode::StreamableHttp => "HTTP",
+            pipit_core::ai_settings::McpTransportMode::StdioOnly => "Stdio",
+        };
+        let saved_hosts = if self.vault.status() == VaultStatus::Unlocked {
+            self.vault
+                .list_hosts()
+                .ok()
+                .map(|hosts| hosts.into_iter().filter(|h| !h.meta.is_deleted()).collect::<Vec<_>>())
+        } else {
+            None
+        };
+        let scope = match mcp.authorization_scope() {
+            McpAuthorizationScope::AllHosts => match saved_hosts {
+                Some(hosts) if lang.is_zh() => format!("{} 台主机", hosts.len()),
+                Some(hosts) if hosts.len() == 1 => "1 host".to_owned(),
+                Some(hosts) => format!("{} hosts", hosts.len()),
+                None => tr(lang, "All hosts", "全部主机").to_owned(),
+            },
+            McpAuthorizationScope::AllConnectedHosts => {
+                let connected = self
+                    .registry
+                    .list()
+                    .into_iter()
+                    .filter(|meta| {
+                        meta.kind == SessionKind::Terminal && meta.state == SessionState::Running
+                    })
+                    .count();
+                if lang.is_zh() {
+                    format!("{connected} 个已连接")
+                } else {
+                    format!("{connected} connected")
+                }
+            }
+            McpAuthorizationScope::SelectedHosts => match saved_hosts {
+                Some(hosts) => {
+                    let selected = hosts
+                        .iter()
+                        .filter(|h| mcp.allowed_hosts.contains(&h.meta.id))
+                        .count();
+                    if lang.is_zh() {
+                        format!("{selected}/{} 台主机", hosts.len())
+                    } else {
+                        format!("{selected}/{} hosts", hosts.len())
+                    }
+                }
+                None => {
+                    let selected = mcp.allowed_hosts.len();
+                    if lang.is_zh() {
+                        format!("已选 {selected} 台")
+                    } else {
+                        format!("{selected} selected")
+                    }
+                }
+            },
+        };
+        format!("{transport} · {scope}")
+    }
+
+    pub(super) fn render_command_jobs_header_extras(
+        &self,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let lang = self.lang();
+        let palette = UiSemanticPalette::current(cx);
+        let (chip_label, chip_tone) = if !self.settings.mcp.enabled {
+            (tr(lang, "Off", "已停用"), StatusChip::Neutral)
+        } else {
+            match &self.command_control.runtime_status {
+                McpRuntimeStatus::Listening {
+                    http_port: Some(_), ..
+                } => (tr(lang, "Listening", "监听中"), StatusChip::Ok),
+                McpRuntimeStatus::Listening {
+                    http_port: None, ..
+                } => (tr(lang, "Stdio", "Stdio"), StatusChip::Ok),
+                McpRuntimeStatus::PortInUse(_) => (tr(lang, "Port Busy", "端口冲突"), StatusChip::Error),
+                McpRuntimeStatus::Error(_) => (tr(lang, "Error", "异常"), StatusChip::Error),
+                McpRuntimeStatus::WaitingForVault => (tr(lang, "Paused", "已暂停"), StatusChip::Warn),
+                McpRuntimeStatus::Stopped => (tr(lang, "Off", "已停用"), StatusChip::Neutral),
+            }
+        };
+        h_flex()
+            .flex_shrink_0()
+            .items_center()
+            .gap(px(4.0))
+            .child(status_chip(chip_label, chip_tone, &palette))
+            .child(
+                Button::new("mcp-panel-open-settings")
+                    .ghost()
+                    .xsmall()
+                    .icon(LucideIcon::Settings2)
+                    .tooltip(tr(lang, "MCP Settings", "MCP 服务设置"))
+                    .accessibility_label(tr(lang, "MCP Settings", "MCP 服务设置"))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.toggle_right_tool(None, cx);
+                        this.open_settings_tab(SettingsSection::Mcp, window, cx);
+                    })),
+            )
+    }
+
+    /// Render the MCP Control Center Right Rail panel:
+    /// **Compact Control Cockpit** + **3-Tab Segmented Body (Approvals / Activity / History)** + **Sticky Emergency Stop Footer**.
     pub(super) fn render_command_jobs(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let lang = self.lang();
         let palette = UiSemanticPalette::current(cx);
         let mcp = &self.settings.mcp;
+        let locked = self.workspace_ui_locked();
+        let has_ai_provider = self.settings.ai.has_enabled_model();
         let pending_count = self.command_control.pending_queue.len();
         let active_ops = self.command_control.active_host_ops.lock().clone();
         let pooled_hosts = self.command_control.host_pool.active_connections();
@@ -4531,7 +4924,6 @@ impl AppShell {
                 card: TransferCardView {
                     id: transfer.id,
                     direction: transfer.direction.clone(),
-                    target_label: transfer.target_label.clone(),
                     remote_path: transfer.remote_path.clone(),
                     bytes_done: transfer.bytes_done.load(Ordering::Relaxed),
                     bytes_total: transfer.bytes_total,
@@ -4564,116 +4956,256 @@ impl AppShell {
                         .count()
             })
             .sum::<usize>();
-
-        let (mcp_label, status_dot_color) = match &self.command_control.runtime_status {
-            McpRuntimeStatus::Listening {
-                http_port: Some(port),
-                ..
-            } => (format!("MCP 127.0.0.1:{port}"), palette.success_dot),
-            McpRuntimeStatus::Listening {
-                http_port: None, ..
-            } => (
-                tr(lang, "MCP Stdio", "MCP Stdio").to_owned(),
-                palette.success_dot,
-            ),
-            McpRuntimeStatus::PortInUse(p) => (
-                if lang.is_zh() {
-                    format!("端口 {p} 占用")
-                } else {
-                    format!("Port {p} Busy")
-                },
-                palette.danger_dot,
-            ),
-            McpRuntimeStatus::Error(_) => (
-                tr(lang, "MCP Error", "MCP 异常").to_owned(),
-                palette.danger_dot,
-            ),
-            McpRuntimeStatus::Stopped => (
-                tr(lang, "MCP Off", "MCP 未启用").to_owned(),
-                palette.border_strong,
-            ),
-            McpRuntimeStatus::WaitingForVault => (
-                tr(lang, "MCP Paused", "MCP 已暂停").to_owned(),
-                palette.warning_dot,
-            ),
-        };
-
-        let (policy_label, policy_tone) = match mcp.access_level {
-            McpAccessLevel::ReadOnly => (tr(lang, "Read-Only", "只读"), StatusChip::Neutral),
-            McpAccessLevel::AskEveryTime => {
-                (tr(lang, "Ask Every Time", "每次审批"), StatusChip::Warn)
-            }
-            McpAccessLevel::AiApprove => (tr(lang, "AI Approve", "AI 审批"), StatusChip::Accent),
-            McpAccessLevel::AllowAll => (tr(lang, "Allow All", "全部允许"), StatusChip::Ok),
-        };
-
-        let show_approval_section =
-            pending_count > 0 || mcp.access_level == McpAccessLevel::AskEveryTime;
-        let show_host_activity_section = !host_groups.is_empty();
-        let history_entries: Vec<McpHistoryEntry> = self
+        let all_history: Vec<McpHistoryEntry> = self
             .command_control
             .mcp_history
             .iter()
             .filter(|entry| entry.state != "pending")
             .cloned()
             .collect();
-        let history_count = history_entries.len();
-        let show_history_section = history_count > 0;
-        let show_idle_notice =
-            !show_approval_section && !show_host_activity_section && !show_history_section;
-        let has_active_or_pending = pending_count > 0 || self.command_control.has_running_jobs();
+        let history_count = all_history.len();
+        let clearable_history_count = all_history
+            .iter()
+            .filter(|entry| !matches!(entry.state, "reviewing" | "running"))
+            .count();
+        let history_filter = self.command_control.history_filter;
+        let filtered_history: Vec<McpHistoryEntry> = all_history
+            .into_iter()
+            .filter(|entry| match history_filter {
+                McpHistoryFilter::All => true,
+                McpHistoryFilter::Completed => {
+                    matches!(entry.state, "completed" | "running" | "reviewing")
+                }
+                McpHistoryFilter::Blocked => matches!(
+                    entry.state,
+                    "denied" | "expired" | "cancelled" | "timed-out" | "failed"
+                ),
+            })
+            .collect();
 
-        let section_header = |title: &'static str,
-                              count: Option<usize>,
-                              hint: Option<&'static str>| {
-            h_flex()
-                .w_full()
-                .min_w_0()
-                .items_center()
-                .justify_between()
-                .gap(px(6.0))
-                .px(px(2.0))
-                .child(
-                    h_flex()
-                        .items_center()
-                        .gap(px(6.0))
-                        .child(
-                            div()
-                                .text_size(palette.font_micro())
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(palette.text_secondary)
-                                .child(title),
+        let (endpoint_text, status_dot_color, issue_banner) = if !mcp.enabled {
+            (
+                tr(lang, "MCP Off", "MCP 未启用").to_owned(),
+                palette.border_strong,
+                Some((
+                    palette.bg_2,
+                    palette.border_subtle,
+                    palette.text_secondary,
+                    tr(
+                        lang,
+                        "MCP service is turned off. Existing tasks remain visible below.",
+                        "MCP 服务已停用，现有任务记录仍可在此查看。",
+                    )
+                    .to_owned(),
+                )),
+            )
+        } else {
+            match &self.command_control.runtime_status {
+                McpRuntimeStatus::Listening {
+                    http_port: Some(port),
+                    ..
+                } => (format!("127.0.0.1:{port}"), palette.success_dot, None),
+                McpRuntimeStatus::Listening {
+                    http_port: None, ..
+                } => (
+                    tr(lang, "Stdio Only", "仅 Stdio").to_owned(),
+                    palette.success_dot,
+                    None,
+                ),
+                McpRuntimeStatus::PortInUse(p) => (
+                    if lang.is_zh() {
+                        format!("端口 {p} 占用")
+                    } else {
+                        format!("Port {p} Busy")
+                    },
+                    palette.danger_dot,
+                    Some((
+                        palette.danger_bg,
+                        palette.danger_dot.opacity(0.35),
+                        palette.danger_fg,
+                        if lang.is_zh() {
+                            format!("端口 {p} 已被占用，请在 MCP 设置中更换端口。")
+                        } else {
+                            format!("Port {p} is already in use. Change it in MCP Settings.")
+                        },
+                    )),
+                ),
+                McpRuntimeStatus::Error(msg) => (
+                    tr(lang, "MCP Error", "MCP 异常").to_owned(),
+                    palette.danger_dot,
+                    Some((
+                        palette.danger_bg,
+                        palette.danger_dot.opacity(0.35),
+                        palette.danger_fg,
+                        msg.clone(),
+                    )),
+                ),
+                McpRuntimeStatus::Stopped => (
+                    tr(lang, "MCP Off", "MCP 未启用").to_owned(),
+                    palette.border_strong,
+                    None,
+                ),
+                McpRuntimeStatus::WaitingForVault => (
+                    tr(lang, "MCP Paused", "MCP 已暂停").to_owned(),
+                    palette.warning_dot,
+                    Some((
+                        palette.warning_bg,
+                        palette.warning_dot.opacity(0.35),
+                        palette.warning_fg,
+                        tr(
+                            lang,
+                            "Unlock workspace to resume the fixed-token HTTP bridge.",
+                            "解锁工作台以恢复固定令牌 HTTP 服务。",
                         )
-                        .when_some(count, |row, n| {
-                            let count_ink =
-                                palette.accent_ink(palette.card.blend(palette.accent_soft));
-                            row.child(
-                                div()
-                                    .px(px(5.0))
-                                    .py(px(1.0))
-                                    .rounded(palette.radius_badge())
-                                    .bg(if n > 0 {
-                                        palette.accent_soft
-                                    } else {
-                                        palette.bg_4
-                                    })
-                                    .font_family(crate::actions::ui_mono_font())
-                                    .text_size(palette.font_micro())
-                                    .text_color(if n > 0 { count_ink } else { palette.text_muted })
-                                    .child(n.to_string()),
-                            )
-                        }),
+                        .to_owned(),
+                    )),
+                ),
+            }
+        };
+
+        let scope_summary = self.mcp_scope_summary(lang);
+        let has_any_content = pending_count > 0 || host_group_count > 0 || history_count > 0;
+        let show_full_status_card = issue_banner.is_some() && !has_any_content;
+        let active_tab = self
+            .command_control
+            .active_tab(host_group_count > 0, history_count > 0);
+        let has_active_or_pending = pending_count > 0 || self.command_control.has_running_jobs();
+        let can_copy_endpoint =
+            mcp.enabled && mcp.transport_mode.http_enabled() && !locked;
+        let code_bg = if palette.is_dark {
+            palette.term_bg
+        } else {
+            palette.bg_2
+        };
+
+        let segmented_track_bg = if palette.is_dark {
+            palette.bg_2
+        } else {
+            palette.hover.opacity(0.65)
+        };
+        let policy_disabled = !mcp.enabled || locked;
+        let active_policy_surface = if palette.is_dark {
+            palette.hover
+        } else {
+            palette.card
+        };
+        let policy_options = [
+            (
+                "mcp-panel-policy-readonly",
+                McpAccessLevel::ReadOnly,
+                tr(lang, "Read-Only", "只读"),
+                tr(
+                    lang,
+                    "Read-only queries; blocks writes.",
+                    "仅允许读取与查询，拦截写入。",
+                ),
+                palette.text_primary,
+            ),
+            (
+                "mcp-panel-policy-ask",
+                McpAccessLevel::AskEveryTime,
+                tr(lang, "Ask", "审批"),
+                tr(
+                    lang,
+                    "Queue mutating calls for manual approval.",
+                    "写操作进入人工审批队列。",
+                ),
+                palette.warning_fg,
+            ),
+            (
+                "mcp-panel-policy-ai",
+                McpAccessLevel::AiApprove,
+                tr(lang, "AI", "AI审"),
+                tr(
+                    lang,
+                    "AI reviews risk; escalates critical calls.",
+                    "AI 自动审核，高危转人工。",
+                ),
+                palette.accent_ink(active_policy_surface),
+            ),
+            (
+                "mcp-panel-policy-allowall",
+                McpAccessLevel::AllowAll,
+                tr(lang, "Allow All", "放行"),
+                tr(
+                    lang,
+                    "Auto-allow within authorized scope.",
+                    "授权范围内自动放行。",
+                ),
+                palette.success_fg,
+            ),
+        ];
+
+        let tab_item = |id: &'static str,
+                        tab: McpPanelTab,
+                        label: &'static str,
+                        count: usize,
+                        badge_bg: Hsla,
+                        badge_fg: Hsla,
+                        cx: &mut Context<Self>| {
+            let active = active_tab == tab;
+            let active_surface = if palette.is_dark {
+                palette.hover
+            } else {
+                palette.card
+            };
+            let hover_bg = palette.hover.opacity(if palette.is_dark { 0.65 } else { 0.75 });
+            h_flex()
+                .id(id)
+                .test_support()
+                .role(Role::Tab)
+                .aria_label(label)
+                .flex_1()
+                .min_w_0()
+                .h(px(26.0))
+                .px(px(4.0))
+                .gap(px(4.0))
+                .items_center()
+                .justify_center()
+                .rounded(palette.radius_control_inner())
+                .bg(if active {
+                    active_surface
+                } else {
+                    transparent_black()
+                })
+                .when(active && !palette.is_dark, |el| el.shadow_xs())
+                .cursor_pointer()
+                .hover(move |s| if active { s } else { s.bg(hover_bg) })
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.command_control.selected_tab = Some(tab);
+                    cx.notify();
+                }))
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .whitespace_nowrap()
+                        .text_size(palette.font_micro())
+                        .font_weight(if active {
+                            FontWeight::SEMIBOLD
+                        } else {
+                            FontWeight::MEDIUM
+                        })
+                        .text_color(if active {
+                            palette.text_primary
+                        } else {
+                            palette.text_secondary
+                        })
+                        .child(label),
                 )
-                .when_some(hint, |row, h| {
+                .when(count > 0, |row| {
                     row.child(
                         div()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .truncate()
-                            .text_size(palette.font_micro())
-                            .text_color(palette.text_muted)
-                            .child(h),
+                            .flex_shrink_0()
+                            .px(px(4.0))
+                            .py(px(0.5))
+                            .rounded(palette.radius_badge())
+                            .bg(badge_bg)
+                            .font_family(crate::actions::ui_mono_font())
+                            .text_size(px(10.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(badge_fg)
+                            .child(count.to_string()),
                     )
                 })
         };
@@ -4683,7 +5215,7 @@ impl AppShell {
             .min_h_0()
             .min_w_0()
             .overflow_hidden()
-            // Top sleek MCP status header
+            // Top Compact Control Cockpit (flush, sidebar surface)
             .child(
                 v_flex()
                     .flex_shrink_0()
@@ -4691,29 +5223,29 @@ impl AppShell {
                     .min_w_0()
                     .px(px(10.0))
                     .py(px(8.0))
-                    .gap(px(6.0))
+                    .gap(px(8.0))
+                    .bg(palette.sidebar)
                     .border_b_1()
                     .border_color(palette.border_hairline)
+                    // Row 1: Service Vitals & Power Toggle
                     .child(
                         h_flex()
                             .w_full()
                             .min_w_0()
                             .items_center()
-                            .justify_between()
-                            .gap(px(6.0))
+                            .gap(px(8.0))
                             .child(
-                                h_flex()
+                                div()
+                                    .flex_shrink_0()
+                                    .size(px(7.0))
+                                    .rounded_full()
+                                    .bg(status_dot_color),
+                            )
+                            .child(
+                                v_flex()
                                     .flex_1()
                                     .min_w_0()
-                                    .items_center()
-                                    .gap(px(6.0))
-                                    .child(
-                                        div()
-                                            .flex_shrink_0()
-                                            .size(px(7.0))
-                                            .rounded_full()
-                                            .bg(status_dot_color),
-                                    )
+                                    .gap(px(1.0))
                                     .child(
                                         div()
                                             .min_w_0()
@@ -4724,90 +5256,213 @@ impl AppShell {
                                             .text_size(palette.font_caption())
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(palette.text_primary)
-                                            .child(mcp_label),
+                                            .child(endpoint_text),
+                                    )
+                                    .child(
+                                        div()
+                                            .min_w_0()
+                                            .overflow_hidden()
+                                            .whitespace_nowrap()
+                                            .truncate()
+                                            .text_size(palette.font_micro())
+                                            .text_color(palette.text_muted)
+                                            .child(scope_summary),
                                     ),
                             )
+                            .when(can_copy_endpoint, |row| {
+                                row.child(
+                                    Button::new("mcp-panel-copy-endpoint")
+                                        .ghost()
+                                        .xsmall()
+                                        .icon(LucideIcon::Copy)
+                                        .tooltip(tr(lang, "Copy Endpoint URL", "复制服务地址"))
+                                        .accessibility_label(tr(
+                                            lang,
+                                            "Copy Endpoint URL",
+                                            "复制服务地址",
+                                        ))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.copy_mcp_endpoint(cx);
+                                        })),
+                                )
+                            })
                             .child(
-                                h_flex()
-                                    .flex_shrink_0()
-                                    .items_center()
-                                    .gap(px(4.0))
-                                    .child(status_chip(policy_label, policy_tone, &palette))
-                                    .child(
-                                        Button::new("mcp-panel-open-settings")
-                                            .ghost()
-                                            .xsmall()
-                                            .icon(LucideIcon::Settings2)
-                                            .tooltip(tr(lang, "MCP Settings", "MCP 服务设置"))
-                                            .on_click(cx.listener(|this, _, window, cx| {
-                                                this.open_settings_tab(
-                                                    SettingsSection::Mcp,
-                                                    window,
-                                                    cx,
-                                                )
-                                            })),
-                                    ),
+                                small_switch("mcp-panel-enabled-toggle")
+                                    .checked(mcp.enabled)
+                                    .disabled(locked)
+                                    .on_click(cx.listener(|this, checked: &bool, window, cx| {
+                                        this.set_mcp_enabled(*checked, window, cx);
+                                    })),
                             ),
                     )
-                    .when(has_active_or_pending || host_group_count > 0, |bar| {
-                        bar.child(
-                            h_flex()
+                    // Row 2: 4-Level Access Policy Quick-Switcher
+                    .child(
+                        segmented_shell(&palette)
+                            .w_full()
+                            .min_w_0()
+                            .bg(segmented_track_bg)
+                            .border_1()
+                            .border_color(palette.border_hairline)
+                            .children(policy_options.into_iter().map(
+                                |(id, level, label, desc, active_fg)| {
+                                    let active = mcp.access_level == level;
+                                    let hover_bg = palette
+                                        .hover
+                                        .opacity(if palette.is_dark { 0.65 } else { 0.75 });
+                                    h_flex()
+                                        .id(id)
+                                        .test_support()
+                                        .role(Role::Button)
+                                        .aria_label(label)
+                                        .flex_1()
+                                        .min_w_0()
+                                        .h(px(24.0))
+                                        .px(px(3.0))
+                                        .rounded(palette.radius_control_inner())
+                                        .items_center()
+                                        .justify_center()
+                                        .bg(if active {
+                                            active_policy_surface
+                                        } else {
+                                            transparent_black()
+                                        })
+                                        .when(active && !palette.is_dark, |el| el.shadow_xs())
+                                        .when(policy_disabled, |el| el.opacity(0.45).cursor_default())
+                                        .when(!policy_disabled, |el| {
+                                            el.cursor_pointer()
+                                                .hover(move |s| {
+                                                    if active { s } else { s.bg(hover_bg) }
+                                                })
+                                                .tooltip(move |window, cx| {
+                                                    Tooltip::new(desc).build(window, cx)
+                                                })
+                                                .on_click(cx.listener(
+                                                    move |this, _, window, cx| {
+                                                        this.set_mcp_access_level(
+                                                            level, window, cx,
+                                                        );
+                                                    },
+                                                ))
+                                        })
+                                        .child(
+                                            div()
+                                                .min_w_0()
+                                                .truncate()
+                                                .whitespace_nowrap()
+                                                .text_size(palette.font_micro())
+                                                .font_weight(if active {
+                                                    FontWeight::SEMIBOLD
+                                                } else {
+                                                    FontWeight::MEDIUM
+                                                })
+                                                .text_color(if active {
+                                                    active_fg
+                                                } else {
+                                                    palette.text_secondary
+                                                })
+                                                .child(label),
+                                        )
+                                },
+                            )),
+                    )
+                    .when(
+                        mcp.enabled
+                            && mcp.access_level == McpAccessLevel::AiApprove
+                            && !has_ai_provider,
+                        |cockpit| {
+                            cockpit.child(
+                                div()
+                                    .w_full()
+                                    .px(px(7.0))
+                                    .py(px(4.0))
+                                    .rounded(palette.radius_badge())
+                                    .bg(palette.warning_bg)
+                                    .text_size(palette.font_micro())
+                                    .line_height(palette.style.line_height(14.5))
+                                    .text_color(palette.warning_fg)
+                                    .child(tr(
+                                        lang,
+                                        "No AI model configured; calls fall back to manual approval.",
+                                        "未配置 AI 模型，请求将回退至人工审批。",
+                                    )),
+                            )
+                        },
+                    ),
+            )
+            // Compact banner when service is stopped/errored but tasks/history exist
+            .when_some(
+                issue_banner.clone().filter(|_| !show_full_status_card),
+                |panel, (bg, border, fg, msg)| {
+                    panel.child(
+                        div()
+                            .flex_shrink_0()
+                            .w_full()
+                            .px(px(10.0))
+                            .py(px(6.0))
+                            .bg(bg)
+                            .border_b_1()
+                            .border_color(border)
+                            .text_size(palette.font_micro())
+                            .line_height(palette.style.line_height(15.0))
+                            .text_color(fg)
+                            .child(msg),
+                    )
+                },
+            )
+            // 3-Tab Segmented Navigation
+            .when(!show_full_status_card, |panel| {
+                let activity_badge_count = if running_tasks > 0 {
+                    running_tasks
+                } else {
+                    host_group_count
+                };
+                let accent_ink = palette.accent_ink(palette.card.blend(palette.accent_soft));
+                panel.child(
+                    div()
+                        .flex_shrink_0()
+                        .w_full()
+                        .px(px(10.0))
+                        .pt(px(8.0))
+                        .pb(px(6.0))
+                        .border_b_1()
+                        .border_color(palette.border_hairline)
+                        .child(
+                            segmented_shell(&palette)
                                 .w_full()
                                 .min_w_0()
-                                .items_center()
-                                .justify_between()
-                                .gap(px(6.0))
-                                .child(
-                                    h_flex()
-                                        .flex_wrap()
-                                        .items_center()
-                                        .gap(px(6.0))
-                                        .text_size(palette.font_micro())
-                                        .text_color(palette.text_muted)
-                                        .when(pending_count > 0, |row| {
-                                            row.child(
-                                                div()
-                                                    .text_color(palette.warning_fg)
-                                                    .font_weight(FontWeight::MEDIUM)
-                                                    .child(if lang.is_zh() {
-                                                        format!("待审批 {pending_count}")
-                                                    } else {
-                                                        format!("{pending_count} pending")
-                                                    }),
-                                            )
-                                        })
-                                        .when(host_group_count > 0, |row| {
-                                            row.child(if lang.is_zh() {
-                                                format!("主机 {host_group_count}")
-                                            } else if host_group_count == 1 {
-                                                "1 host".to_owned()
-                                            } else {
-                                                format!("{host_group_count} hosts")
-                                            })
-                                        })
-                                        .when(running_tasks > 0, |row| {
-                                            row.child(if lang.is_zh() {
-                                                format!("运行中 {running_tasks}")
-                                            } else {
-                                                format!("{running_tasks} running")
-                                            })
-                                        }),
-                                )
-                                .when(has_active_or_pending, |row| {
-                                    row.child(
-                                        Button::new("mcp-emergency-stop-all")
-                                            .xsmall()
-                                            .danger()
-                                            .icon(Icon::new(LucideIcon::SquareStop).xsmall())
-                                            .label(tr(lang, "Stop All", "全部中止"))
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.emergency_stop_all_mcp(cx);
-                                            })),
-                                    )
-                                }),
-                        )
-                    }),
-            )
+                                .bg(segmented_track_bg)
+                                .border_1()
+                                .border_color(palette.border_hairline)
+                                .child(tab_item(
+                                    "mcp-tab-approvals",
+                                    McpPanelTab::Approvals,
+                                    tr(lang, "Approvals", "审批"),
+                                    pending_count,
+                                    palette.warning_bg,
+                                    palette.warning_fg,
+                                    cx,
+                                ))
+                                .child(tab_item(
+                                    "mcp-tab-activity",
+                                    McpPanelTab::Activity,
+                                    tr(lang, "Activity", "活动"),
+                                    activity_badge_count,
+                                    palette.accent_soft,
+                                    accent_ink,
+                                    cx,
+                                ))
+                                .child(tab_item(
+                                    "mcp-tab-history",
+                                    McpPanelTab::History,
+                                    tr(lang, "History", "记录"),
+                                    history_count,
+                                    palette.bg_4,
+                                    palette.text_secondary,
+                                    cx,
+                                )),
+                        ),
+                )
+            })
             // Main scrollable body
             .child(
                 v_flex()
@@ -4818,81 +5473,274 @@ impl AppShell {
                     .overflow_y_scroll()
                     .overflow_x_hidden()
                     .p(px(10.0))
-                    .gap(px(12.0))
-                    // --- Section 1: Pending Approvals (MCP Ask Every Time / Escalated) ---
-                    .when(show_approval_section, |el| {
+                    .gap(px(8.0))
+                    // Full-body Disabled / PortInUse / Error / Vault-Locked guidance card
+                    .when(show_full_status_card, |el| {
+                        let (icon, icon_fg, title, desc, show_enable) = if !mcp.enabled {
+                            (
+                                LucideIcon::ServerOff,
+                                palette.text_muted,
+                                tr(lang, "MCP service is disabled", "MCP 服务已停用").to_owned(),
+                                tr(
+                                    lang,
+                                    "Enable MCP to let Claude Code, Codex, or other clients inspect and operate authorized sessions.",
+                                    "启用 MCP 后，外部客户端（Claude Code、Codex 等）可接入授权主机与会话。",
+                                )
+                                .to_owned(),
+                                true,
+                            )
+                        } else {
+                            match &self.command_control.runtime_status {
+                                McpRuntimeStatus::PortInUse(p) => (
+                                    LucideIcon::ServerCrash,
+                                    palette.danger_fg,
+                                    if lang.is_zh() {
+                                        format!("端口 {p} 已被占用")
+                                    } else {
+                                        format!("Port {p} is in use")
+                                    },
+                                    tr(
+                                        lang,
+                                        "Choose another local port in MCP Settings to start the HTTP bridge.",
+                                        "请在 MCP 服务设置中更换本地监听端口后重新应用。",
+                                    )
+                                    .to_owned(),
+                                    false,
+                                ),
+                                McpRuntimeStatus::WaitingForVault => (
+                                    LucideIcon::ShieldAlert,
+                                    palette.warning_fg,
+                                    tr(lang, "Waiting for workspace unlock", "等待工作台解锁")
+                                        .to_owned(),
+                                    tr(
+                                        lang,
+                                        "The fixed Bearer token is stored in the Vault. Unlock to resume HTTP listening.",
+                                        "固定访问令牌保存在保险库中，解锁后将自动恢复 HTTP 监听。",
+                                    )
+                                    .to_owned(),
+                                    false,
+                                ),
+                                McpRuntimeStatus::Error(msg) => (
+                                    LucideIcon::ServerCrash,
+                                    palette.danger_fg,
+                                    tr(lang, "Failed to start MCP service", "MCP 服务启动失败")
+                                        .to_owned(),
+                                    msg.clone(),
+                                    false,
+                                ),
+                                _ => (
+                                    LucideIcon::ServerOff,
+                                    palette.text_muted,
+                                    tr(lang, "MCP service is stopped", "MCP 服务未运行").to_owned(),
+                                    String::new(),
+                                    true,
+                                ),
+                            }
+                        };
                         el.child(
                             v_flex()
+                                .id("mcp-status-empty-card")
+                                .test_support()
+                                .w_full()
+                                .min_w_0()
+                                .px(px(14.0))
+                                .py(px(24.0))
+                                .items_center()
+                                .gap(px(8.0))
+                                .rounded(palette.radius_card())
+                                .bg(palette.card)
+                                .border_1()
+                                .border_color(palette.border_hairline)
+                                .child(Icon::new(icon).size(px(22.0)).text_color(icon_fg))
+                                .child(
+                                    div()
+                                        .text_center()
+                                        .text_size(palette.font_item())
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(palette.text_primary)
+                                        .child(title),
+                                )
+                                .when(!desc.is_empty(), |card| {
+                                    card.child(
+                                        div()
+                                            .text_center()
+                                            .text_size(palette.font_micro())
+                                            .line_height(palette.style.line_height(15.5))
+                                            .text_color(palette.text_muted)
+                                            .child(desc),
+                                    )
+                                })
+                                .child(
+                                    h_flex()
+                                        .flex_wrap()
+                                        .justify_center()
+                                        .gap(px(6.0))
+                                        .pt(px(4.0))
+                                        .when(show_enable && !locked, |row| {
+                                            row.child(
+                                                Button::new("mcp-empty-enable")
+                                                    .xsmall()
+                                                    .primary()
+                                                    .label(tr(lang, "Enable MCP", "启用 MCP"))
+                                                    .on_click(cx.listener(|this, _, window, cx| {
+                                                        this.set_mcp_enabled(true, window, cx);
+                                                    })),
+                                            )
+                                        })
+                                        .when(!locked, |row| {
+                                            row.child(
+                                                Button::new("mcp-empty-open-settings")
+                                                    .xsmall()
+                                                    .outline()
+                                                    .label(tr(lang, "Open Settings", "打开设置"))
+                                                    .on_click(cx.listener(|this, _, window, cx| {
+                                                        this.toggle_right_tool(None, cx);
+                                                        this.open_settings_tab(
+                                                            SettingsSection::Mcp,
+                                                            window,
+                                                            cx,
+                                                        );
+                                                    })),
+                                            )
+                                        }),
+                                ),
+                        )
+                    })
+                    // --- Tab 1: Approvals ---
+                    .when(!show_full_status_card && active_tab == McpPanelTab::Approvals, |el| {
+                        let now = Instant::now();
+                        el.child(
+                            v_flex()
+                                .id("mcp-approvals-section")
+                                .test_support()
                                 .w_full()
                                 .min_w_0()
                                 .gap(px(8.0))
-                                .child(section_header(
-                                    tr(lang, "APPROVAL QUEUE", "待审批队列"),
-                                    Some(pending_count),
-                                    if mcp.access_level == McpAccessLevel::AskEveryTime {
-                                        Some(tr(lang, "Ask every time", "每次审批"))
-                                    } else {
-                                        Some(tr(lang, "Escalated", "需人工确认"))
-                                    },
-                                ))
+                                .child(
+                                    h_flex()
+                                        .w_full()
+                                        .min_w_0()
+                                        .items_center()
+                                        .justify_between()
+                                        .gap(px(6.0))
+                                        .child(
+                                            div()
+                                                .text_size(palette.font_micro())
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(palette.text_secondary)
+                                                .child(if lang.is_zh() {
+                                                    format!("待审批队列 · {pending_count}")
+                                                } else {
+                                                    format!("Queue · {pending_count}")
+                                                }),
+                                        )
+                                        .when(pending_count > 1, |row| {
+                                            row.child(
+                                                Button::new("mcp-deny-all-approvals")
+                                                    .xsmall()
+                                                    .ghost()
+                                                    .text_color(palette.danger_fg)
+                                                    .label(tr(lang, "Deny All", "全部拒绝"))
+                                                    .on_click(cx.listener(
+                                                        |this, _, window, cx| {
+                                                            this.deny_all_pending_approvals(
+                                                                window, cx,
+                                                            );
+                                                        },
+                                                    )),
+                                            )
+                                        }),
+                                )
                                 .when(self.command_control.pending_queue.is_empty(), |sec| {
+                                    let policy_hint = match mcp.access_level {
+                                        McpAccessLevel::ReadOnly => tr(
+                                            lang,
+                                            "Read-Only mode blocks mutating calls automatically.",
+                                            "当前为只读模式，写操作将被自动拦截。",
+                                        ),
+                                        McpAccessLevel::AskEveryTime => tr(
+                                            lang,
+                                            "No pending approvals. Mutating calls will queue here.",
+                                            "暂无待审批请求，写操作将在此等待确认。",
+                                        ),
+                                        McpAccessLevel::AiApprove => tr(
+                                            lang,
+                                            "AI Approve handles low/medium risk; escalated calls appear here.",
+                                            "AI 审批将处理常规操作，高危请求将转至此处。",
+                                        ),
+                                        McpAccessLevel::AllowAll => tr(
+                                            lang,
+                                            "Allow All executes authorized calls without prompting.",
+                                            "当前为全部放行模式，授权操作将直接执行。",
+                                        ),
+                                    };
                                     sec.child(
-                                        h_flex()
+                                        v_flex()
                                             .w_full()
                                             .min_w_0()
-                                            .px(px(10.0))
-                                            .py(px(10.0))
-                                            .gap(px(8.0))
+                                            .px(px(12.0))
+                                            .py(px(20.0))
                                             .items_center()
+                                            .gap(px(6.0))
                                             .rounded(palette.radius_card())
-                                            .bg(palette.bg_2)
+                                            .bg(palette.card)
                                             .border_1()
                                             .border_color(palette.border_hairline)
                                             .child(
-                                                div()
-                                                    .flex_shrink_0()
-                                                    .size(px(6.0))
-                                                    .rounded_full()
-                                                    .bg(palette.warning_dot),
+                                                Icon::new(LucideIcon::ShieldCheck)
+                                                    .size(px(18.0))
+                                                    .text_color(palette.text_muted),
                                             )
                                             .child(
                                                 div()
-                                                    .flex_1()
-                                                    .min_w_0()
                                                     .text_size(palette.font_caption())
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(palette.text_secondary)
+                                                    .child(tr(lang, "All clear", "暂无待审请求")),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_center()
+                                                    .text_size(palette.font_micro())
+                                                    .line_height(palette.style.line_height(15.0))
                                                     .text_color(palette.text_muted)
-                                                    .child(tr(
-                                                        lang,
-                                                        "No pending MCP approvals. Mutating calls will appear here for confirmation.",
-                                                        "暂无待审批请求，MCP 发起的写操作将在此等待确认。",
-                                                    )),
+                                                    .child(policy_hint),
                                             ),
                                     )
                                 })
                                 .children(self.command_control.pending_queue.iter().map(|pending| {
                                     let id = pending.id;
-                                    let (risk_label, risk_tone, stripe_color) = match pending.assessment.level {
-                                        CommandRisk::Low => (
-                                            tr(lang, "Low", "低风险"),
-                                            StatusChip::Ok,
-                                            palette.success_dot,
-                                        ),
-                                        CommandRisk::Medium => (
-                                            tr(lang, "Medium", "中风险"),
-                                            StatusChip::Warn,
-                                            palette.warning_dot,
-                                        ),
-                                        CommandRisk::High => (
-                                            tr(lang, "High", "高风险"),
-                                            StatusChip::Error,
-                                            palette.danger_dot,
-                                        ),
-                                        CommandRisk::Critical => (
-                                            tr(lang, "Critical", "高危"),
-                                            StatusChip::Error,
-                                            palette.danger_dot,
-                                        ),
-                                    };
+                                    let remaining_secs = pending
+                                        .deadline
+                                        .saturating_duration_since(now)
+                                        .as_secs();
+                                    let total_secs = pending.timeout_secs.max(1);
+                                    let countdown_fraction =
+                                        (remaining_secs as f32 / total_secs as f32).clamp(0.0, 1.0);
+                                    let urgent = remaining_secs <= 15;
+                                    let (risk_label, risk_tone, stripe_color) =
+                                        match pending.assessment.level {
+                                            CommandRisk::Low => (
+                                                tr(lang, "Low", "低风险"),
+                                                StatusChip::Ok,
+                                                palette.success_dot,
+                                            ),
+                                            CommandRisk::Medium => (
+                                                tr(lang, "Medium", "中风险"),
+                                                StatusChip::Warn,
+                                                palette.warning_dot,
+                                            ),
+                                            CommandRisk::High => (
+                                                tr(lang, "High", "高风险"),
+                                                StatusChip::Error,
+                                                palette.danger_dot,
+                                            ),
+                                            CommandRisk::Critical => (
+                                                tr(lang, "Critical", "高危"),
+                                                StatusChip::Error,
+                                                palette.danger_dot,
+                                            ),
+                                        };
                                     let allow_session = matches!(pending.source, CommandSource::Mcp)
                                         && pending.assessment.level == CommandRisk::Low
                                         && !pending.session_id.0.is_nil();
@@ -4904,35 +5752,43 @@ impl AppShell {
                                         .as_deref()
                                         .unwrap_or(tr(lang, "MCP Client", "MCP 客户端"))
                                         .to_owned();
+                                    let approval_ip_text = pending.target_ips.join(", ");
+                                    let client_meta = if !approval_ip_text.is_empty()
+                                        && !targets_text.contains(&approval_ip_text)
+                                    {
+                                        format!("{client_text} · {approval_ip_text}")
+                                    } else {
+                                        client_text
+                                    };
                                     let approval_summary = redact(&pending.summary).text;
                                     let approval_summary_copy = approval_summary.clone();
-                                    let code_bg = if palette.is_dark {
-                                        palette.term_bg
-                                    } else {
-                                        palette.bg_1
-                                    };
 
                                     h_flex()
+                                        .id(SharedString::from(format!("mcp-approval-{id}")))
+                                        .test_support()
                                         .w_full()
                                         .min_w_0()
-                                        .overflow_hidden()
+                                        .pl(px(8.0))
+                                        .py(px(10.0))
+                                        .pr(px(10.0))
+                                        .gap(px(8.0))
                                         .rounded(palette.radius_card())
-                                        .bg(palette.bg_2)
+                                        .bg(palette.card)
                                         .border_1()
                                         .border_color(palette.border_subtle)
-                                        // Crisp 3px risk accent stripe
+                                        // Inset rounded 3px risk indicator bar (never clips outside card radius)
                                         .child(
                                             div()
                                                 .w(px(3.0))
                                                 .flex_shrink_0()
                                                 .self_stretch()
+                                                .rounded_full()
                                                 .bg(stripe_color),
                                         )
                                         .child(
                                             v_flex()
                                                 .flex_1()
                                                 .min_w_0()
-                                                .p(px(10.0))
                                                 .gap(px(6.0))
                                                 .child(
                                                     h_flex()
@@ -4940,29 +5796,86 @@ impl AppShell {
                                                         .min_w_0()
                                                         .items_center()
                                                         .gap(px(5.0))
-                                                        .child(status_chip(risk_label, risk_tone, &palette))
+                                                        .child(status_chip(
+                                                            risk_label, risk_tone, &palette,
+                                                        ))
                                                         .child(
                                                             div()
+                                                                .min_w_0()
+                                                                .truncate()
                                                                 .px(px(5.0))
                                                                 .py(px(1.0))
                                                                 .rounded(palette.radius_badge())
                                                                 .bg(palette.bg_4)
-                                                                .font_family(crate::actions::ui_mono_font())
+                                                                .font_family(
+                                                                    crate::actions::ui_mono_font(),
+                                                                )
                                                                 .text_size(palette.font_micro())
                                                                 .text_color(palette.text_secondary)
                                                                 .child(pending.tool_name.clone()),
                                                         )
                                                         .child(
-                                                            div()
+                                                            h_flex()
                                                                 .flex_1()
                                                                 .min_w_0()
-                                                                .overflow_hidden()
-                                                                .whitespace_nowrap()
-                                                                .truncate()
-                                                                .text_right()
-                                                                .text_size(palette.font_micro())
-                                                                .text_color(palette.text_muted)
-                                                                .child(client_text),
+                                                                .justify_end()
+                                                                .items_center()
+                                                                .gap(px(3.0))
+                                                                .child(
+                                                                    Icon::new(LucideIcon::Clock)
+                                                                        .size(px(10.0))
+                                                                        .text_color(if urgent {
+                                                                            palette.danger_fg
+                                                                        } else {
+                                                                            palette.text_muted
+                                                                        }),
+                                                                )
+                                                                .child(
+                                                                    div()
+                                                                        .id(SharedString::from(
+                                                                            format!(
+                                                                                "mcp-approval-countdown-{id}"
+                                                                            ),
+                                                                        ))
+                                                                        .font_family(
+                                                                            crate::actions::ui_mono_font(),
+                                                                        )
+                                                                        .text_size(
+                                                                            palette.font_micro(),
+                                                                        )
+                                                                        .font_weight(if urgent {
+                                                                            FontWeight::SEMIBOLD
+                                                                        } else {
+                                                                            FontWeight::MEDIUM
+                                                                        })
+                                                                        .text_color(if urgent {
+                                                                            palette.danger_fg
+                                                                        } else {
+                                                                            palette.text_muted
+                                                                        })
+                                                                        .child(format!(
+                                                                            "{remaining_secs}s"
+                                                                        )),
+                                                                ),
+                                                        ),
+                                                )
+                                                // Thin 2px countdown progress bar
+                                                .child(
+                                                    div()
+                                                        .w_full()
+                                                        .h(px(2.0))
+                                                        .rounded_full()
+                                                        .bg(palette.bg_4)
+                                                        .overflow_hidden()
+                                                        .child(
+                                                            div()
+                                                                .h_full()
+                                                                .w(relative(countdown_fraction))
+                                                                .bg(if urgent {
+                                                                    palette.danger_dot
+                                                                } else {
+                                                                    stripe_color
+                                                                }),
                                                         ),
                                                 )
                                                 .child(
@@ -4973,16 +5886,40 @@ impl AppShell {
                                                         .justify_between()
                                                         .gap(px(6.0))
                                                         .child(
-                                                            div()
+                                                            v_flex()
                                                                 .flex_1()
                                                                 .min_w_0()
-                                                                .overflow_hidden()
-                                                                .whitespace_nowrap()
-                                                                .truncate()
-                                                                .text_size(palette.font_caption())
-                                                                .font_weight(FontWeight::SEMIBOLD)
-                                                                .text_color(palette.text_primary)
-                                                                .child(targets_text),
+                                                                .child(
+                                                                    div()
+                                                                        .min_w_0()
+                                                                        .overflow_hidden()
+                                                                        .whitespace_nowrap()
+                                                                        .truncate()
+                                                                        .text_size(
+                                                                            palette.font_caption(),
+                                                                        )
+                                                                        .font_weight(
+                                                                            FontWeight::SEMIBOLD,
+                                                                        )
+                                                                        .text_color(
+                                                                            palette.text_primary,
+                                                                        )
+                                                                        .child(targets_text),
+                                                                )
+                                                                .child(
+                                                                    div()
+                                                                        .min_w_0()
+                                                                        .overflow_hidden()
+                                                                        .whitespace_nowrap()
+                                                                        .truncate()
+                                                                        .text_size(
+                                                                            palette.font_micro(),
+                                                                        )
+                                                                        .text_color(
+                                                                            palette.text_muted,
+                                                                        )
+                                                                        .child(client_meta),
+                                                                ),
                                                         )
                                                         .child(
                                                             div()
@@ -4996,15 +5933,25 @@ impl AppShell {
                                                                     palette.info_bg
                                                                 })
                                                                 .text_size(palette.font_micro())
-                                                                .text_color(if runs_in_open_terminal {
-                                                                    palette.success_fg
-                                                                } else {
-                                                                    palette.info_fg
-                                                                })
+                                                                .text_color(
+                                                                    if runs_in_open_terminal {
+                                                                        palette.success_fg
+                                                                    } else {
+                                                                        palette.info_fg
+                                                                    },
+                                                                )
                                                                 .child(if runs_in_open_terminal {
-                                                                    tr(lang, "In Terminal", "终端内执行")
+                                                                    tr(
+                                                                        lang,
+                                                                        "In Terminal",
+                                                                        "终端内",
+                                                                    )
                                                                 } else {
-                                                                    tr(lang, "Background", "后台主机")
+                                                                    tr(
+                                                                        lang,
+                                                                        "Background",
+                                                                        "后台池",
+                                                                    )
                                                                 }),
                                                         ),
                                                 )
@@ -5025,18 +5972,30 @@ impl AppShell {
                                                     card.child(
                                                         div()
                                                             .w_full()
+                                                            .px(px(7.0))
+                                                            .py(px(4.0))
+                                                            .rounded(palette.radius_badge())
+                                                            .bg(palette.accent_soft)
                                                             .text_size(palette.font_micro())
-                                                            .text_color(palette.text_muted)
+                                                            .text_color(palette.accent_ink(
+                                                                palette
+                                                                    .card
+                                                                    .blend(palette.accent_soft),
+                                                            ))
                                                             .child(format!(
                                                                 "{}{note}",
-                                                                tr(lang, "AI Review: ", "AI 审批建议：")
+                                                                tr(
+                                                                    lang,
+                                                                    "AI Review: ",
+                                                                    "AI 建议："
+                                                                )
                                                             )),
                                                     )
                                                 })
                                                 .child(
                                                     h_flex()
                                                         .w_full()
-                                                        .flex_wrap()
+                                                        .items_center()
                                                         .gap(px(6.0))
                                                         .pt(px(2.0))
                                                         .child(
@@ -5045,6 +6004,7 @@ impl AppShell {
                                                             )))
                                                             .xsmall()
                                                             .primary()
+                                                            .flex_1()
                                                             .label(tr(lang, "Allow", "允许"))
                                                             .on_click(cx.listener(
                                                                 move |this, _, window, cx| {
@@ -5059,12 +6019,18 @@ impl AppShell {
                                                         )
                                                         .when(allow_session, |row| {
                                                             row.child(
-                                                                Button::new(SharedString::from(format!(
-                                                                    "approve-session-{id}"
-                                                                )))
+                                                                Button::new(SharedString::from(
+                                                                    format!(
+                                                                        "approve-session-{id}"
+                                                                    ),
+                                                                ))
                                                                 .xsmall()
                                                                 .outline()
-                                                                .label(tr(lang, "Allow Low", "会话放行"))
+                                                                .label(tr(
+                                                                    lang,
+                                                                    "Allow Low",
+                                                                    "会话放行",
+                                                                ))
                                                                 .on_click(cx.listener(
                                                                     move |this, _, window, cx| {
                                                                         this.resolve_approval_by_id(
@@ -5083,6 +6049,7 @@ impl AppShell {
                                                             )))
                                                             .xsmall()
                                                             .ghost()
+                                                            .text_color(palette.danger_fg)
                                                             .label(tr(lang, "Deny", "拒绝"))
                                                             .on_click(cx.listener(
                                                                 move |this, _, window, cx| {
@@ -5100,413 +6067,559 @@ impl AppShell {
                                 })),
                         )
                     })
-                    // --- Unified Host Activity: background connections, jobs, and transfers grouped by host ---
-                    .when(show_host_activity_section, |el| {
-                        let code_bg = if palette.is_dark {
-                            palette.term_bg
-                        } else {
-                            palette.bg_1
-                        };
-                        el.child(
-                            v_flex()
-                                .id("mcp-host-activity-section")
-                                .test_support()
-                                .w_full()
-                                .min_w_0()
-                                .gap(px(8.0))
-                                .child(section_header(
-                                    tr(lang, "MCP HOSTS & TASKS", "MCP 主机与任务"),
-                                    Some(host_group_count),
-                                    Some(tr(lang, "Grouped by host", "按主机分组")),
-                                ))
-                                .children(host_groups.into_iter().map(|group| {
-                                    let HostActivityGroup {
-                                        key,
-                                        host_id,
-                                        name,
-                                        address,
-                                        protocol,
-                                        has_pool,
-                                        pool_idle_secs,
-                                        active_op,
-                                        live_session,
-                                        jobs,
-                                        transfers,
-                                    } = group;
-                                    let group_key = key.element_slug();
-                                    let running_count = jobs
-                                        .iter()
-                                        .filter(|job| job.info.state == "running")
-                                        .count()
-                                        + transfers
+                    // --- Tab 2: Activity (Hosts, Jobs, Transfers) ---
+                    .when(!show_full_status_card && active_tab == McpPanelTab::Activity, |el| {
+                        el.when(host_groups.is_empty(), |area| {
+                            area.child(
+                                v_flex()
+                                    .id("mcp-activity-idle-card")
+                                    .test_support()
+                                    .w_full()
+                                    .min_w_0()
+                                    .px(px(12.0))
+                                    .py(px(20.0))
+                                    .items_center()
+                                    .gap(px(8.0))
+                                    .rounded(palette.radius_card())
+                                    .bg(palette.card)
+                                    .border_1()
+                                    .border_color(palette.border_hairline)
+                                    .child(
+                                        Icon::new(LucideIcon::Server)
+                                            .size(px(18.0))
+                                            .text_color(palette.success_fg),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_center()
+                                            .text_size(palette.font_caption())
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(palette.text_primary)
+                                            .child(tr(
+                                                lang,
+                                                "MCP Ready · No active background tasks",
+                                                "服务就绪 · 当前无后台活动",
+                                            )),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_center()
+                                            .text_size(palette.font_micro())
+                                            .line_height(palette.style.line_height(15.0))
+                                            .text_color(palette.text_muted)
+                                            .child(tr(
+                                                lang,
+                                                "Copy a quick client setup snippet to connect:",
+                                                "复制客户端配置即可快速接入：",
+                                            )),
+                                    )
+                                    .child(
+                                        h_flex()
+                                            .w_full()
+                                            .justify_center()
+                                            .gap(px(6.0))
+                                            .pt(px(2.0))
+                                            .child(
+                                                Button::new("mcp-quick-copy-claude")
+                                                    .xsmall()
+                                                    .outline()
+                                                    .disabled(locked)
+                                                    .icon(LucideIcon::Copy)
+                                                    .label("Claude Code")
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        this.copy_mcp_client_snippet(
+                                                            McpClientExport::ClaudeCode,
+                                                            cx,
+                                                        );
+                                                    })),
+                                            )
+                                            .child(
+                                                Button::new("mcp-quick-copy-codex")
+                                                    .xsmall()
+                                                    .outline()
+                                                    .disabled(locked)
+                                                    .icon(LucideIcon::Copy)
+                                                    .label("Codex CLI")
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        this.copy_mcp_client_snippet(
+                                                            McpClientExport::Codex,
+                                                            cx,
+                                                        );
+                                                    })),
+                                            ),
+                                    ),
+                            )
+                        })
+                        .when(!host_groups.is_empty(), |area| {
+                            area.child(
+                                v_flex()
+                                    .id("mcp-host-activity-section")
+                                    .test_support()
+                                    .w_full()
+                                    .min_w_0()
+                                    .gap(px(8.0))
+                                    .children(host_groups.into_iter().map(|group| {
+                                        let HostActivityGroup {
+                                            key,
+                                            host_id,
+                                            name,
+                                            address,
+                                            protocol,
+                                            has_pool,
+                                            pool_idle_secs,
+                                            active_op,
+                                            live_session,
+                                            jobs,
+                                            transfers,
+                                        } = group;
+                                        let group_key = key.element_slug();
+                                        let running_count = jobs
                                             .iter()
-                                            .filter(|transfer| transfer.state == "transferring")
-                                            .count();
-                                    let is_busy = active_op.is_some() || running_count > 0;
-                                    let item_count = jobs.len() + transfers.len();
-                                    let status_dot = if is_busy {
-                                        palette.info_dot
-                                    } else if has_pool {
-                                        palette.success_dot
-                                    } else {
-                                        palette.text_muted
-                                    };
-                                    let status_text = if let Some(active_op) = active_op {
-                                        active_op
-                                    } else if running_count > 0 {
-                                        if lang.is_zh() {
-                                            format!("MCP 正在处理 · {running_count} 项运行中")
-                                        } else {
-                                            format!("MCP active · {running_count} running")
-                                        }
-                                    } else if let Some(idle_secs) = pool_idle_secs {
-                                        if lang.is_zh() {
-                                            format!("MCP 后台连接 · 空闲 {idle_secs}s")
-                                        } else {
-                                            format!("MCP background · idle {idle_secs}s")
-                                        }
-                                    } else if live_session.is_some() && item_count > 0 {
-                                        if lang.is_zh() {
-                                            format!("终端已打开 · {item_count} 项任务")
-                                        } else if item_count == 1 {
-                                            "Terminal open · 1 task".to_owned()
-                                        } else {
-                                            format!("Terminal open · {item_count} tasks")
-                                        }
-                                    } else if live_session.is_some() {
-                                        tr(lang, "Terminal open", "终端已打开").to_owned()
-                                    } else if item_count > 0 {
-                                        if lang.is_zh() {
-                                            format!("{item_count} 项任务记录")
-                                        } else if item_count == 1 {
-                                            "1 task record".to_owned()
-                                        } else {
-                                            format!("{item_count} task records")
-                                        }
-                                    } else {
-                                        tr(lang, "MCP host activity", "MCP 主机活动").to_owned()
-                                    };
-                                    let show_address = !address.is_empty() && address != name;
-
-                                    v_flex()
-                                        .id(SharedString::from(format!(
-                                            "mcp-host-group-{group_key}"
-                                        )))
-                                        .test_support()
-                                        .w_full()
-                                        .min_w_0()
-                                        .overflow_hidden()
-                                        .p(px(8.0))
-                                        .gap(px(6.0))
-                                        .rounded(palette.radius_card())
-                                        .bg(palette.bg_1)
-                                        .border_1()
-                                        .border_color(if is_busy {
-                                            palette.accent_line
+                                            .filter(|job| job.info.state == "running")
+                                            .count()
+                                            + transfers
+                                                .iter()
+                                                .filter(|transfer| transfer.state == "transferring")
+                                                .count();
+                                        let is_busy = active_op.is_some() || running_count > 0;
+                                        let item_count = jobs.len() + transfers.len();
+                                        let status_dot = if is_busy {
+                                            palette.info_dot
                                         } else if has_pool {
-                                            palette.border_subtle
+                                            palette.success_dot
                                         } else {
-                                            palette.border_hairline
-                                        })
-                                        .child(
-                                            h_flex()
-                                                .w_full()
-                                                .min_w_0()
-                                                .items_center()
-                                                .gap(px(6.0))
-                                                .child(
+                                            palette.text_muted
+                                        };
+                                        let status_text = if let Some(active_op) = active_op {
+                                            active_op
+                                        } else if running_count > 0 {
+                                            if lang.is_zh() {
+                                                format!("处理中 · {running_count} 项运行中")
+                                            } else {
+                                                format!("Active · {running_count} running")
+                                            }
+                                        } else if let Some(idle_secs) = pool_idle_secs {
+                                            if lang.is_zh() {
+                                                format!("后台连接 · 空闲 {idle_secs}s")
+                                            } else {
+                                                format!("Background pool · idle {idle_secs}s")
+                                            }
+                                        } else if live_session.is_some() && item_count > 0 {
+                                            if lang.is_zh() {
+                                                format!("终端已打开 · {item_count} 项任务")
+                                            } else if item_count == 1 {
+                                                "Terminal open · 1 task".to_owned()
+                                            } else {
+                                                format!("Terminal open · {item_count} tasks")
+                                            }
+                                        } else if live_session.is_some() {
+                                            tr(lang, "Terminal open", "终端已打开").to_owned()
+                                        } else if item_count > 0 {
+                                            if lang.is_zh() {
+                                                format!("{item_count} 项任务")
+                                            } else if item_count == 1 {
+                                                "1 task".to_owned()
+                                            } else {
+                                                format!("{item_count} tasks")
+                                            }
+                                        } else {
+                                            tr(lang, "MCP host activity", "MCP 主机活动").to_owned()
+                                        };
+                                        let show_address = !address.is_empty() && address != name;
+
+                                        v_flex()
+                                            .id(SharedString::from(format!(
+                                                "mcp-host-group-{group_key}"
+                                            )))
+                                            .test_support()
+                                            .w_full()
+                                            .min_w_0()
+                                            .overflow_hidden()
+                                            .p(px(9.0))
+                                            .gap(px(6.0))
+                                            .rounded(palette.radius_card())
+                                            .bg(palette.card)
+                                            .border_1()
+                                            .border_color(if is_busy {
+                                                palette.accent_line
+                                            } else if has_pool {
+                                                palette.border_subtle
+                                            } else {
+                                                palette.border_hairline
+                                            })
+                                            .child(
+                                                h_flex()
+                                                    .w_full()
+                                                    .min_w_0()
+                                                    .items_center()
+                                                    .gap(px(5.0))
+                                                    .child(
+                                                        div()
+                                                            .flex_shrink_0()
+                                                            .size(px(7.0))
+                                                            .rounded_full()
+                                                            .bg(status_dot),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .id(SharedString::from(format!(
+                                                                "mcp-host-group-name-{group_key}"
+                                                            )))
+                                                            .flex_1()
+                                                            .min_w_0()
+                                                            .overflow_hidden()
+                                                            .whitespace_nowrap()
+                                                            .truncate()
+                                                            .text_size(palette.font_item())
+                                                            .font_weight(FontWeight::SEMIBOLD)
+                                                            .text_color(palette.text_primary)
+                                                            .child(name),
+                                                    )
+                                                    .child(protocol_badge(&protocol, &palette))
+                                                    .when_some(live_session, |row, session_id| {
+                                                        let button_id = host_id.map_or_else(
+                                                            || {
+                                                                SharedString::from(format!(
+                                                                    "mcp-host-open-{group_key}"
+                                                                ))
+                                                            },
+                                                            |host_id| {
+                                                                SharedString::from(format!(
+                                                                    "mcp-bg-open-{host_id}"
+                                                                ))
+                                                            },
+                                                        );
+                                                        row.child(
+                                                            Button::new(button_id)
+                                                                .ghost()
+                                                                .xsmall()
+                                                                .icon(LucideIcon::Terminal)
+                                                                .tooltip(tr(
+                                                                    lang,
+                                                                    "Show Terminal",
+                                                                    "查看终端",
+                                                                ))
+                                                                .accessibility_label(tr(
+                                                                    lang,
+                                                                    "Show Terminal",
+                                                                    "查看终端",
+                                                                ))
+                                                                .on_click(cx.listener(
+                                                                    move |this, _, window, cx| {
+                                                                        this.select_session_tab(
+                                                                            session_id,
+                                                                            window,
+                                                                            cx,
+                                                                        )
+                                                                    },
+                                                                )),
+                                                        )
+                                                    })
+                                                    .when(
+                                                        live_session.is_none() && host_id.is_some(),
+                                                        |row| {
+                                                            let host_id =
+                                                                host_id.expect("checked above");
+                                                            row.child(
+                                                                Button::new(SharedString::from(
+                                                                    format!(
+                                                                        "mcp-bg-open-{host_id}"
+                                                                    ),
+                                                                ))
+                                                                .ghost()
+                                                                .xsmall()
+                                                                .icon(LucideIcon::Terminal)
+                                                                .tooltip(tr(
+                                                                    lang,
+                                                                    "Open Terminal",
+                                                                    "打开终端",
+                                                                ))
+                                                                .accessibility_label(tr(
+                                                                    lang,
+                                                                    "Open Terminal",
+                                                                    "打开终端",
+                                                                ))
+                                                                .on_click(cx.listener(
+                                                                    move |this, _, window, cx| {
+                                                                        this.open_mcp_host_terminal(
+                                                                            host_id,
+                                                                            window,
+                                                                            cx,
+                                                                        );
+                                                                    },
+                                                                )),
+                                                            )
+                                                        },
+                                                    )
+                                                    .when(has_pool && host_id.is_some(), |row| {
+                                                        let host_id =
+                                                            host_id.expect("checked above");
+                                                        row.child(
+                                                            Button::new(SharedString::from(
+                                                                format!(
+                                                                    "mcp-bg-disconnect-{host_id}"
+                                                                ),
+                                                            ))
+                                                            .ghost()
+                                                            .xsmall()
+                                                            .icon(LucideIcon::Unplug)
+                                                            .tooltip(tr(
+                                                                lang,
+                                                                "Disconnect",
+                                                                "断开后台连接",
+                                                            ))
+                                                            .accessibility_label(tr(
+                                                                lang,
+                                                                "Disconnect",
+                                                                "断开后台连接",
+                                                            ))
+                                                            .on_click(cx.listener(
+                                                                move |this, _, _, cx| {
+                                                                    this.disconnect_mcp_host(
+                                                                        host_id, cx,
+                                                                    );
+                                                                },
+                                                            )),
+                                                        )
+                                                    }),
+                                            )
+                                            .when(show_address, |card| {
+                                                card.child(
                                                     div()
-                                                        .flex_shrink_0()
-                                                        .size(px(7.0))
-                                                        .rounded_full()
-                                                        .bg(status_dot),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .id(SharedString::from(format!(
-                                                            "mcp-host-group-name-{group_key}"
-                                                        )))
-                                                        .flex_1()
+                                                        .w_full()
                                                         .min_w_0()
                                                         .overflow_hidden()
                                                         .whitespace_nowrap()
                                                         .truncate()
-                                                        .text_size(palette.font_item())
-                                                        .font_weight(FontWeight::SEMIBOLD)
-                                                        .text_color(palette.text_primary)
-                                                        .child(name),
+                                                        .font_family(crate::actions::ui_mono_font())
+                                                        .text_size(palette.font_micro())
+                                                        .text_color(palette.text_muted)
+                                                        .child(address),
                                                 )
-                                                .child(protocol_badge(&protocol, &palette)),
-                                        )
-                                        .when(show_address, |card| {
-                                            card.child(
+                                            })
+                                            .child(
                                                 div()
                                                     .w_full()
                                                     .min_w_0()
                                                     .overflow_hidden()
                                                     .whitespace_nowrap()
                                                     .truncate()
-                                                    .font_family(crate::actions::ui_mono_font())
                                                     .text_size(palette.font_micro())
-                                                    .text_color(palette.text_muted)
-                                                    .child(address),
+                                                    .text_color(if is_busy {
+                                                        palette.accent_ink(palette.card)
+                                                    } else {
+                                                        palette.text_muted
+                                                    })
+                                                    .child(status_text),
                                             )
-                                        })
-                                        .child(
-                                            h_flex()
-                                                .w_full()
-                                                .min_w_0()
-                                                .flex_wrap()
-                                                .items_center()
-                                                .justify_between()
-                                                .gap(px(6.0))
-                                                .child(
+                                            .when(item_count > 0, |card| {
+                                                card.child(
                                                     div()
-                                                        .flex_1()
-                                                        .min_w_0()
-                                                        .overflow_hidden()
-                                                        .whitespace_nowrap()
-                                                        .truncate()
-                                                        .text_size(palette.font_micro())
-                                                        .text_color(if is_busy {
-                                                            palette.accent_ink(palette.bg_1)
-                                                        } else {
-                                                            palette.text_muted
-                                                        })
-                                                        .child(status_text),
+                                                        .w_full()
+                                                        .h(px(1.0))
+                                                        .bg(palette.border_hairline),
                                                 )
                                                 .child(
-                                                    h_flex()
-                                                        .flex_shrink_0()
-                                                        .items_center()
-                                                        .gap(px(4.0))
-                                                        .when_some(live_session, |row, session_id| {
-                                                            let button_id = host_id.map_or_else(
-                                                                || {
-                                                                    SharedString::from(format!(
-                                                                        "mcp-host-open-{group_key}"
-                                                                    ))
-                                                                },
-                                                                |host_id| {
-                                                                    SharedString::from(format!(
-                                                                        "mcp-bg-open-{host_id}"
-                                                                    ))
-                                                                },
-                                                            );
-                                                            row.child(
-                                                                Button::new(button_id)
-                                                                    .xsmall()
-                                                                    .outline()
-                                                                    .label(tr(
-                                                                        lang,
-                                                                        "Show Terminal",
-                                                                        "查看终端",
-                                                                    ))
-                                                                    .on_click(cx.listener(
-                                                                        move |this,
-                                                                              _,
-                                                                              window,
-                                                                              cx| {
-                                                                            this.select_session_tab(
-                                                                                session_id,
-                                                                                window,
-                                                                                cx,
-                                                                            )
-                                                                        },
-                                                                    )),
-                                                            )
-                                                        })
-                                                        .when(
-                                                            live_session.is_none()
-                                                                && host_id.is_some(),
-                                                            |row| {
-                                                                let host_id = host_id.expect("checked above");
-                                                                row.child(
-                                                                    Button::new(SharedString::from(
-                                                                        format!(
-                                                                            "mcp-bg-open-{host_id}"
+                                                    v_flex()
+                                                        .w_full()
+                                                        .min_w_0()
+                                                        .gap(px(6.0))
+                                                        .children(jobs.into_iter().map(|job| {
+                                                            let JobCardView { info, label } = job;
+                                                            let id = info.job_id;
+                                                            let session = info.session_id;
+                                                            let output_collapsed = self
+                                                                .command_control
+                                                                .collapsed_job_outputs
+                                                                .contains(&id);
+                                                            let has_output =
+                                                                !info.output.is_empty();
+                                                            let (job_state_label, state_chip) =
+                                                                match info.state {
+                                                                    "running" => (
+                                                                        tr(lang, "Running", "运行中"),
+                                                                        StatusChip::Accent,
+                                                                    ),
+                                                                    "finished" => (
+                                                                        tr(
+                                                                            lang,
+                                                                            "Finished",
+                                                                            "已完成",
                                                                         ),
-                                                                    ))
-                                                                    .xsmall()
-                                                                    .outline()
-                                                                    .label(tr(
-                                                                        lang,
-                                                                        "Open Terminal",
-                                                                        "打开终端",
-                                                                    ))
-                                                                    .on_click(cx.listener(
-                                                                        move |this,
-                                                                              _,
-                                                                              window,
-                                                                              cx| {
-                                                                            this.open_mcp_host_terminal(
-                                                                                host_id,
-                                                                                window,
-                                                                                cx,
-                                                                            );
-                                                                        },
-                                                                    )),
-                                                                )
-                                                            },
-                                                        )
-                                                        .when(
-                                                            has_pool && host_id.is_some(),
-                                                            |row| {
-                                                                let host_id = host_id.expect("checked above");
-                                                                row.child(
-                                                                    Button::new(SharedString::from(
-                                                                        format!(
-                                                                            "mcp-bg-disconnect-{host_id}"
+                                                                        StatusChip::Ok,
+                                                                    ),
+                                                                    "stopped" => (
+                                                                        tr(lang, "Stopped", "已停止"),
+                                                                        StatusChip::Neutral,
+                                                                    ),
+                                                                    "timed-out" => (
+                                                                        tr(
+                                                                            lang,
+                                                                            "Timed Out",
+                                                                            "已超时",
                                                                         ),
-                                                                    ))
-                                                                    .xsmall()
-                                                                    .ghost()
-                                                                    .label(tr(
-                                                                        lang,
-                                                                        "Disconnect",
-                                                                        "断开",
-                                                                    ))
-                                                                    .on_click(cx.listener(
-                                                                        move |this, _, _, cx| {
-                                                                            this.disconnect_mcp_host(
-                                                                                host_id, cx,
-                                                                            );
-                                                                        },
-                                                                    )),
+                                                                        StatusChip::Error,
+                                                                    ),
+                                                                    "failed" => (
+                                                                        tr(lang, "Failed", "失败"),
+                                                                        StatusChip::Error,
+                                                                    ),
+                                                                    _ => (
+                                                                        info.state,
+                                                                        StatusChip::Warn,
+                                                                    ),
+                                                                };
+                                                            let job_output_copy =
+                                                                info.output.clone();
+                                                            v_flex()
+                                                                .id(SharedString::from(format!(
+                                                                    "mcp-job-{id}"
+                                                                )))
+                                                                .test_support()
+                                                                .w_full()
+                                                                .min_w_0()
+                                                                .overflow_hidden()
+                                                                .gap(px(6.0))
+                                                                .p(px(8.0))
+                                                                .rounded(palette.radius_control())
+                                                                .bg(palette.bg_2)
+                                                                .border_1()
+                                                                .border_color(
+                                                                    palette.border_hairline,
                                                                 )
-                                                            },
-                                                        ),
-                                                ),
-                                        )
-                                        .when(item_count > 0, |card| {
-                                            card.child(
-                                                div()
-                                                    .w_full()
-                                                    .h(px(1.0))
-                                                    .bg(palette.border_hairline),
-                                            )
-                                            .child(
-                                                v_flex()
-                                                    .w_full()
-                                                    .min_w_0()
-                                                    .gap(px(6.0))
-                                                    .children(jobs.into_iter().map(|job| {
-                                                        let JobCardView { info, label } = job;
-                                                        let id = info.job_id;
-                                                        let session = info.session_id;
-                                                        let (job_state_label, state_chip) = match info.state {
-                                                            "running" => (
-                                                                tr(lang, "Running", "运行中"),
-                                                                StatusChip::Accent,
-                                                            ),
-                                                            "finished" => (
-                                                                tr(lang, "Finished", "已完成"),
-                                                                StatusChip::Ok,
-                                                            ),
-                                                            "stopped" => (
-                                                                tr(lang, "Stopped", "已停止"),
-                                                                StatusChip::Neutral,
-                                                            ),
-                                                            "timed-out" => (
-                                                                tr(lang, "Timed Out", "已超时"),
-                                                                StatusChip::Error,
-                                                            ),
-                                                            "failed" => (
-                                                                tr(lang, "Failed", "失败"),
-                                                                StatusChip::Error,
-                                                            ),
-                                                            _ => (
-                                                                info.state,
-                                                                StatusChip::Warn,
-                                                            ),
-                                                        };
-                                                        let job_output_copy = info.output.clone();
-                                                        v_flex()
-                                                            .id(SharedString::from(format!(
-                                                                "mcp-job-{id}"
-                                                            )))
-                                                            .test_support()
-                                                            .w_full()
-                                                            .min_w_0()
-                                                            .overflow_hidden()
-                                                            .gap(px(6.0))
-                                                            .p(px(9.0))
-                                                            .rounded(palette.radius_control())
-                                                            .bg(palette.bg_2)
-                                                            .border_1()
-                                                            .border_color(palette.border_hairline)
-                                                            .child(
-                                                                h_flex()
-                                                                    .w_full()
-                                                                    .min_w_0()
-                                                                    .items_center()
-                                                                    .gap(px(6.0))
-                                                                    .child(
-                                                                        div()
-                                                                            .flex_1()
-                                                                            .min_w_0()
-                                                                            .overflow_hidden()
-                                                                            .whitespace_nowrap()
-                                                                            .truncate()
-                                                                            .text_size(palette.font_caption())
-                                                                            .font_weight(FontWeight::SEMIBOLD)
-                                                                            .text_color(palette.text_primary)
-                                                                            .child(label),
-                                                                    )
-                                                                    .child(status_chip(
-                                                                        info.exit_code.map_or_else(
-                                                                            || job_state_label.to_owned(),
-                                                                            |code| {
-                                                                                format!(
-                                                                                    "{job_state_label} · {code}"
+                                                                .child(
+                                                                    h_flex()
+                                                                        .id(SharedString::from(
+                                                                            format!(
+                                                                                "mcp-job-toggle-{id}"
+                                                                            ),
+                                                                        ))
+                                                                        .w_full()
+                                                                        .min_w_0()
+                                                                        .items_center()
+                                                                        .gap(px(5.0))
+                                                                        .when(has_output, |hdr| {
+                                                                            hdr.cursor_pointer()
+                                                                                .on_click(
+                                                                                    cx.listener(
+                                                                                        move |this,
+                                                                                              _,
+                                                                                              _,
+                                                                                              cx| {
+                                                                                            if !this
+                                                                                                .command_control
+                                                                                                .collapsed_job_outputs
+                                                                                                .remove(&id)
+                                                                                            {
+                                                                                                this.command_control
+                                                                                                    .collapsed_job_outputs
+                                                                                                    .insert(id);
+                                                                                            }
+                                                                                            cx.notify();
+                                                                                        },
+                                                                                    ),
+                                                                                )
+                                                                                .child(
+                                                                                    Icon::new(
+                                                                                        if output_collapsed {
+                                                                                            LucideIcon::ChevronRight
+                                                                                        } else {
+                                                                                            LucideIcon::ChevronDown
+                                                                                        },
+                                                                                    )
+                                                                                    .size(px(12.0))
+                                                                                    .text_color(
+                                                                                        palette
+                                                                                            .text_muted,
+                                                                                    ),
+                                                                                )
+                                                                        })
+                                                                        .child(
+                                                                            div()
+                                                                                .flex_1()
+                                                                                .min_w_0()
+                                                                                .overflow_hidden()
+                                                                                .whitespace_nowrap()
+                                                                                .truncate()
+                                                                                .text_size(
+                                                                                    palette
+                                                                                        .font_caption(),
+                                                                                )
+                                                                                .font_weight(
+                                                                                    FontWeight::SEMIBOLD,
+                                                                                )
+                                                                                .text_color(
+                                                                                    palette
+                                                                                        .text_primary,
+                                                                                )
+                                                                                .child(label),
+                                                                        )
+                                                                        .child(status_chip(
+                                                                            info.exit_code
+                                                                                .map_or_else(
+                                                                                    || {
+                                                                                        job_state_label
+                                                                                            .to_owned()
+                                                                                    },
+                                                                                    |code| {
+                                                                                        format!(
+                                                                                            "{job_state_label} · {code}"
+                                                                                        )
+                                                                                    },
+                                                                                ),
+                                                                            state_chip,
+                                                                            &palette,
+                                                                        ))
+                                                                        .when(
+                                                                            info.state == "running",
+                                                                            |hdr| {
+                                                                                hdr.child(
+                                                                                    Button::new(
+                                                                                        SharedString::from(
+                                                                                            format!(
+                                                                                                "stop-command-job-{id}"
+                                                                                            ),
+                                                                                        ),
+                                                                                    )
+                                                                                    .xsmall()
+                                                                                    .ghost()
+                                                                                    .text_color(
+                                                                                        palette
+                                                                                            .danger_fg,
+                                                                                    )
+                                                                                    .label(tr(
+                                                                                        lang,
+                                                                                        "Stop",
+                                                                                        "停止",
+                                                                                    ))
+                                                                                    .on_click(
+                                                                                        cx.listener(
+                                                                                            move |this,
+                                                                                                  _,
+                                                                                                  _,
+                                                                                                  cx| {
+                                                                                                cx.stop_propagation();
+                                                                                                if let Some(job) = this
+                                                                                                    .command_control
+                                                                                                    .jobs
+                                                                                                    .iter()
+                                                                                                    .find(|job| {
+                                                                                                        job.info.job_id == id
+                                                                                                    })
+                                                                                                {
+                                                                                                    job.cancel.cancel();
+                                                                                                }
+                                                                                                cx.notify();
+                                                                                            },
+                                                                                        ),
+                                                                                    ),
                                                                                 )
                                                                             },
-                                                                        ),
-                                                                        state_chip,
-                                                                        &palette,
-                                                                    )),
-                                                            )
-                                                            .when(!info.output.is_empty(), |card| {
-                                                                card.child(self.copy_code_block(
-                                                                    SharedString::from(format!(
-                                                                        "mcp-job-output-{id}"
-                                                                    )),
-                                                                    job_output_copy,
-                                                                    info.output.clone(),
-                                                                    CopyCodeStyle {
-                                                                        max_height: Some(px(
-                                                                            120.0,
-                                                                        )),
-                                                                        text_color: palette
-                                                                            .text_secondary,
-                                                                        code_bg,
-                                                                    },
-                                                                    cx,
-                                                                ))
-                                                            })
-                                                            .when(info.truncated, |card| {
-                                                                card.child(status_chip(
-                                                                    tr(
-                                                                        lang,
-                                                                        "Output limit reached",
-                                                                        "已达到输出上限",
-                                                                    ),
-                                                                    StatusChip::Warn,
-                                                                    &palette,
-                                                                ))
-                                                            })
-                                                            .when(
-                                                                !session.0.is_nil()
-                                                                    || info.state == "running",
-                                                                |card| {
-                                                                    card.child(
-                                                                        h_flex()
-                                                                            .w_full()
-                                                                            .flex_wrap()
-                                                                            .gap(px(6.0))
-                                                                            .justify_end()
-                                                                            .when(!session.0.is_nil(), |row| {
-                                                                                row.child(
+                                                                        )
+                                                                        .when(
+                                                                            !session.0.is_nil(),
+                                                                            |hdr| {
+                                                                                hdr.child(
                                                                                     Button::new(
                                                                                         SharedString::from(
                                                                                             format!(
@@ -5515,8 +6628,14 @@ impl AppShell {
                                                                                         ),
                                                                                     )
                                                                                     .xsmall()
-                                                                                    .outline()
-                                                                                    .label(tr(
+                                                                                    .ghost()
+                                                                                    .icon(LucideIcon::Terminal)
+                                                                                    .tooltip(tr(
+                                                                                        lang,
+                                                                                        "Show Terminal",
+                                                                                        "查看终端",
+                                                                                    ))
+                                                                                    .accessibility_label(tr(
                                                                                         lang,
                                                                                         "Show Terminal",
                                                                                         "查看终端",
@@ -5527,6 +6646,7 @@ impl AppShell {
                                                                                                   _,
                                                                                                   window,
                                                                                                   cx| {
+                                                                                                cx.stop_propagation();
                                                                                                 this.select_session_tab(
                                                                                                     session,
                                                                                                     window,
@@ -5536,24 +6656,238 @@ impl AppShell {
                                                                                         ),
                                                                                     ),
                                                                                 )
-                                                                            })
+                                                                            },
+                                                                        ),
+                                                                )
+                                                                .when(
+                                                                    has_output && !output_collapsed,
+                                                                    |card| {
+                                                                        card.child(
+                                                                            self.copy_code_block(
+                                                                                SharedString::from(
+                                                                                    format!(
+                                                                                        "mcp-job-output-{id}"
+                                                                                    ),
+                                                                                ),
+                                                                                job_output_copy,
+                                                                                info.output.clone(),
+                                                                                CopyCodeStyle {
+                                                                                    max_height: Some(
+                                                                                        px(120.0),
+                                                                                    ),
+                                                                                    text_color: palette
+                                                                                        .text_secondary,
+                                                                                    code_bg,
+                                                                                },
+                                                                                cx,
+                                                                            ),
+                                                                        )
+                                                                    },
+                                                                )
+                                                                .when(info.truncated, |card| {
+                                                                    card.child(status_chip(
+                                                                        tr(
+                                                                            lang,
+                                                                            "Output limit reached",
+                                                                            "已达到输出上限",
+                                                                        ),
+                                                                        StatusChip::Warn,
+                                                                        &palette,
+                                                                    ))
+                                                                })
+                                                        }))
+                                                        .children(transfers.into_iter().map(
+                                                            |transfer| {
+                                                                let TransferCardView {
+                                                                    id: tid,
+                                                                    direction: dir,
+                                                                    remote_path,
+                                                                    bytes_done,
+                                                                    bytes_total,
+                                                                    state,
+                                                                    error,
+                                                                } = transfer;
+                                                                let fraction = if bytes_total > 0 {
+                                                                    (bytes_done as f32
+                                                                        / bytes_total as f32)
+                                                                        .clamp(0.0, 1.0)
+                                                                } else {
+                                                                    0.0
+                                                                };
+                                                                let pct_label = (bytes_total > 0)
+                                                                    .then(|| {
+                                                                        format!(
+                                                                            "{:.0}%",
+                                                                            fraction * 100.0
+                                                                        )
+                                                                    });
+                                                                let size = if bytes_total > 0 {
+                                                                    format!(
+                                                                        "{} / {}",
+                                                                        super::drawers::format_bytes(
+                                                                            bytes_done
+                                                                        ),
+                                                                        super::drawers::format_bytes(
+                                                                            bytes_total
+                                                                        )
+                                                                    )
+                                                                } else {
+                                                                    super::drawers::format_bytes(
+                                                                        bytes_done,
+                                                                    )
+                                                                };
+                                                                let (
+                                                                    transfer_state_label,
+                                                                    chip_tone,
+                                                                    bar_tone,
+                                                                ) = match state.as_str() {
+                                                                    "transferring" => (
+                                                                        tr(
+                                                                            lang,
+                                                                            "Transferring",
+                                                                            "传输中",
+                                                                        ),
+                                                                        StatusChip::Accent,
+                                                                        ProgressTone::Default,
+                                                                    ),
+                                                                    "completed" => (
+                                                                        tr(
+                                                                            lang,
+                                                                            "Completed",
+                                                                            "已完成",
+                                                                        ),
+                                                                        StatusChip::Ok,
+                                                                        ProgressTone::Ok,
+                                                                    ),
+                                                                    "cancelled" => (
+                                                                        tr(
+                                                                            lang,
+                                                                            "Cancelled",
+                                                                            "已取消",
+                                                                        ),
+                                                                        StatusChip::Neutral,
+                                                                        ProgressTone::Warn,
+                                                                    ),
+                                                                    _ => (
+                                                                        tr(lang, "Failed", "失败"),
+                                                                        StatusChip::Error,
+                                                                        ProgressTone::Error,
+                                                                    ),
+                                                                };
+                                                                let is_upload = dir == "upload";
+                                                                let file_name = remote_path
+                                                                    .rsplit('/')
+                                                                    .find(|seg| !seg.is_empty())
+                                                                    .unwrap_or(&remote_path)
+                                                                    .to_owned();
+                                                                v_flex()
+                                                                    .id(SharedString::from(format!(
+                                                                        "mcp-transfer-{tid}"
+                                                                    )))
+                                                                    .test_support()
+                                                                    .w_full()
+                                                                    .min_w_0()
+                                                                    .overflow_hidden()
+                                                                    .p(px(8.0))
+                                                                    .gap(px(5.0))
+                                                                    .rounded(
+                                                                        palette.radius_control(),
+                                                                    )
+                                                                    .bg(palette.bg_2)
+                                                                    .border_1()
+                                                                    .border_color(
+                                                                        palette.border_hairline,
+                                                                    )
+                                                                    .child(
+                                                                        h_flex()
+                                                                            .w_full()
+                                                                            .min_w_0()
+                                                                            .items_center()
+                                                                            .gap(px(5.0))
+                                                                            .child(
+                                                                                Icon::new(
+                                                                                    if is_upload {
+                                                                                        LucideIcon::ArrowUp
+                                                                                    } else {
+                                                                                        LucideIcon::ArrowDown
+                                                                                    },
+                                                                                )
+                                                                                .size(px(12.0))
+                                                                                .text_color(
+                                                                                    palette
+                                                                                        .text_secondary,
+                                                                                ),
+                                                                            )
+                                                                            .child(
+                                                                                div()
+                                                                                    .flex_1()
+                                                                                    .min_w_0()
+                                                                                    .overflow_hidden()
+                                                                                    .whitespace_nowrap()
+                                                                                    .truncate()
+                                                                                    .text_size(
+                                                                                        palette
+                                                                                            .font_caption(),
+                                                                                    )
+                                                                                    .font_weight(
+                                                                                        FontWeight::SEMIBOLD,
+                                                                                    )
+                                                                                    .text_color(
+                                                                                        palette
+                                                                                            .text_primary,
+                                                                                    )
+                                                                                    .child(
+                                                                                        file_name,
+                                                                                    ),
+                                                                            )
+                                                                            .when_some(
+                                                                                pct_label,
+                                                                                |row, pct| {
+                                                                                    row.child(
+                                                                                        div()
+                                                                                            .flex_shrink_0()
+                                                                                            .font_family(
+                                                                                                crate::actions::ui_mono_font(),
+                                                                                            )
+                                                                                            .text_size(
+                                                                                                palette
+                                                                                                    .font_micro(),
+                                                                                            )
+                                                                                            .font_weight(
+                                                                                                FontWeight::MEDIUM,
+                                                                                            )
+                                                                                            .text_color(
+                                                                                                palette
+                                                                                                    .text_secondary,
+                                                                                            )
+                                                                                            .child(
+                                                                                                pct,
+                                                                                            ),
+                                                                                    )
+                                                                                },
+                                                                            )
                                                                             .when(
-                                                                                info.state == "running",
+                                                                                state
+                                                                                    == "transferring",
                                                                                 |row| {
                                                                                     row.child(
                                                                                         Button::new(
                                                                                             SharedString::from(
                                                                                                 format!(
-                                                                                                    "stop-command-job-{id}"
+                                                                                                    "cancel-mcp-transfer-{tid}"
                                                                                                 ),
                                                                                             ),
                                                                                         )
                                                                                         .xsmall()
                                                                                         .ghost()
+                                                                                        .text_color(
+                                                                                            palette
+                                                                                                .danger_fg,
+                                                                                        )
                                                                                         .label(tr(
                                                                                             lang,
-                                                                                            "Stop",
-                                                                                            "停止",
+                                                                                            "Cancel",
+                                                                                            "取消",
                                                                                         ))
                                                                                         .on_click(
                                                                                             cx.listener(
@@ -5561,16 +6895,14 @@ impl AppShell {
                                                                                                       _,
                                                                                                       _,
                                                                                                       cx| {
-                                                                                                    if let Some(job) = this
+                                                                                                    if let Some(rec) = this
                                                                                                         .command_control
-                                                                                                        .jobs
-                                                                                                        .iter()
-                                                                                                        .find(|job| {
-                                                                                                            job.info.job_id
-                                                                                                                == id
-                                                                                                        })
+                                                                                                        .transfers
+                                                                                                        .lock()
+                                                                                                        .get(&tid)
                                                                                                     {
-                                                                                                        job.cancel.cancel();
+                                                                                                        rec.cancel
+                                                                                                            .cancel();
                                                                                                     }
                                                                                                     cx.notify();
                                                                                                 },
@@ -5578,176 +6910,131 @@ impl AppShell {
                                                                                         ),
                                                                                     )
                                                                                 },
+                                                                            )
+                                                                            .when(
+                                                                                state
+                                                                                    != "transferring",
+                                                                                |row| {
+                                                                                    row.child(
+                                                                                        status_chip(
+                                                                                            transfer_state_label,
+                                                                                            chip_tone,
+                                                                                            &palette,
+                                                                                        ),
+                                                                                    )
+                                                                                },
                                                                             ),
                                                                     )
-                                                                },
-                                                            )
-                                                    }))
-                                                    .children(transfers.into_iter().map(|transfer| {
-                                                        let TransferCardView {
-                                                            id: tid,
-                                                            direction: dir,
-                                                            target_label,
-                                                            remote_path,
-                                                            bytes_done,
-                                                            bytes_total,
-                                                            state,
-                                                            error,
-                                                        } = transfer;
-                                                        let size = if bytes_total > 0 {
-                                                            format!(
-                                                                "{} / {}",
-                                                                super::drawers::format_bytes(bytes_done),
-                                                                super::drawers::format_bytes(bytes_total)
-                                                            )
-                                                        } else {
-                                                            super::drawers::format_bytes(bytes_done)
-                                                        };
-                                                        let (transfer_state_label, tone) =
-                                                            match state.as_str() {
-                                                                "transferring" => (
-                                                                    tr(
-                                                                        lang,
-                                                                        "Transferring",
-                                                                        "传输中",
-                                                                    ),
-                                                                    StatusChip::Accent,
-                                                                ),
-                                                                "completed" => (
-                                                                    tr(lang, "Completed", "已完成"),
-                                                                    StatusChip::Ok,
-                                                                ),
-                                                                "cancelled" => (
-                                                                    tr(lang, "Cancelled", "已取消"),
-                                                                    StatusChip::Neutral,
-                                                                ),
-                                                                _ => (
-                                                                    tr(lang, "Failed", "失败"),
-                                                                    StatusChip::Error,
-                                                                ),
-                                                            };
-                                                        let dir_label = match dir.as_str() {
-                                                            "upload" => tr(lang, "Upload", "上传"),
-                                                            "download" => {
-                                                                tr(lang, "Download", "下载")
-                                                            }
-                                                            other => other,
-                                                        };
-                                                        v_flex()
-                                                            .id(SharedString::from(format!(
-                                                                "mcp-transfer-{tid}"
-                                                            )))
-                                                                .test_support()
-                                                            .w_full()
-                                                            .min_w_0()
-                                                            .overflow_hidden()
-                                                            .p(px(9.0))
-                                                            .gap(px(5.0))
-                                                            .rounded(palette.radius_control())
-                                                            .bg(palette.bg_2)
-                                                            .border_1()
-                                                            .border_color(palette.border_hairline)
-                                                            .child(
-                                                                h_flex()
-                                                                    .w_full()
-                                                                    .min_w_0()
-                                                                    .items_center()
-                                                                    .justify_between()
-                                                                    .gap(px(6.0))
+                                                                    .child(progress_bar(
+                                                                        fraction, bar_tone, &palette,
+                                                                    ))
                                                                     .child(
-                                                                        div()
-                                                                            .flex_1()
+                                                                        h_flex()
+                                                                            .w_full()
                                                                             .min_w_0()
-                                                                            .overflow_hidden()
-                                                                            .whitespace_nowrap()
-                                                                            .truncate()
-                                                                            .text_size(palette.font_caption())
-                                                                            .font_weight(FontWeight::SEMIBOLD)
-                                                                            .text_color(palette.text_primary)
-                                                                            .child(format!(
-                                                                                "{dir_label} · {target_label}"
-                                                                            )),
+                                                                            .items_center()
+                                                                            .justify_between()
+                                                                            .gap(px(6.0))
+                                                                            .child(
+                                                                                div()
+                                                                                    .flex_1()
+                                                                                    .min_w_0()
+                                                                                    .overflow_hidden()
+                                                                                    .whitespace_nowrap()
+                                                                                    .truncate()
+                                                                                    .font_family(
+                                                                                        crate::actions::ui_mono_font(),
+                                                                                    )
+                                                                                    .text_size(
+                                                                                        palette
+                                                                                            .font_micro(),
+                                                                                    )
+                                                                                    .text_color(
+                                                                                        palette
+                                                                                            .text_muted,
+                                                                                    )
+                                                                                    .child(
+                                                                                        remote_path,
+                                                                                    ),
+                                                                            )
+                                                                            .child(
+                                                                                div()
+                                                                                    .flex_shrink_0()
+                                                                                    .font_family(
+                                                                                        crate::actions::ui_mono_font(),
+                                                                                    )
+                                                                                    .text_size(
+                                                                                        palette
+                                                                                            .font_micro(),
+                                                                                    )
+                                                                                    .text_color(
+                                                                                        palette
+                                                                                            .text_muted,
+                                                                                    )
+                                                                                    .child(size),
+                                                                            ),
                                                                     )
-                                                                    .child(status_chip(
-                                                                        transfer_state_label,
-                                                                        tone,
-                                                                        &palette,
-                                                                    )),
-                                                            )
-                                                            .child(
-                                                                div()
-                                                                    .w_full()
-                                                                    .min_w_0()
-                                                                    .overflow_hidden()
-                                                                    .whitespace_nowrap()
-                                                                    .truncate()
-                                                                    .font_family(
-                                                                        crate::actions::ui_mono_font(),
-                                                                    )
-                                                                    .text_size(palette.font_micro())
-                                                                    .text_color(palette.text_muted)
-                                                                    .child(format!(
-                                                                        "{remote_path} ({})",
-                                                                        size
-                                                                    )),
-                                                            )
-                                                            .when_some(error, |card, msg| {
-                                                                card.child(
-                                                                    div()
-                                                                        .text_size(palette.font_micro())
-                                                                        .text_color(palette.danger_fg)
-                                                                        .child(msg),
-                                                                )
-                                                            })
-                                                            .when(
-                                                                state == "transferring",
-                                                                |card| {
-                                                                    card.child(
-                                                                        h_flex().w_full().justify_end().child(
-                                                                            Button::new(SharedString::from(format!(
-                                                                                "cancel-mcp-transfer-{tid}"
-                                                                            )))
-                                                                            .xsmall()
-                                                                            .ghost()
-                                                                            .label(tr(
-                                                                                lang,
-                                                                                "Cancel",
-                                                                                "取消",
-                                                                            ))
-                                                                            .on_click(cx.listener(
-                                                                                move |this,
-                                                                                      _,
-                                                                                      _,
-                                                                                      cx| {
-                                                                                    if let Some(rec) = this
-                                                                                        .command_control
-                                                                                        .transfers
-                                                                                        .lock()
-                                                                                        .get(&tid)
-                                                                                    {
-                                                                                        rec.cancel
-                                                                                            .cancel();
-                                                                                    }
-                                                                                    cx.notify();
-                                                                                },
-                                                                            )),
-                                                                        ),
-                                                                    )
-                                                                },
-                                                            )
-                                                    })),
-                                            )
-                                        })
-                                })),
-                        )
+                                                                    .when_some(error, |card, msg| {
+                                                                        card.child(
+                                                                            div()
+                                                                                .text_size(
+                                                                                    palette
+                                                                                        .font_micro(),
+                                                                                )
+                                                                                .text_color(
+                                                                                    palette
+                                                                                        .danger_fg,
+                                                                                )
+                                                                                .child(msg),
+                                                                        )
+                                                                    })
+                                                            },
+                                                        )),
+                                                )
+                                            })
+                                    })),
+                            )
+                        })
                     })
-                    // --- MCP History: resolved approvals and actions, kept in memory until restart ---
-                    .when(show_history_section, |el| {
-                        let code_bg = if palette.is_dark {
-                            palette.term_bg
-                        } else {
-                            palette.bg_1
+                    // --- Tab 3: History (Filterable Compact Accordion Timeline) ---
+                    .when(!show_full_status_card && active_tab == McpPanelTab::History, |el| {
+                        let filter_pill_btn = |id: &'static str,
+                                               filter: McpHistoryFilter,
+                                               label: &'static str,
+                                               cx: &mut Context<Self>| {
+                            let active = history_filter == filter;
+                            let hover_bg = palette.hover;
+                            h_flex()
+                                .id(id)
+                                .test_support()
+                                .role(Role::Button)
+                                .aria_label(label)
+                                .h(px(22.0))
+                                .px(px(8.0))
+                                .items_center()
+                                .justify_center()
+                                .rounded(palette.radius_badge())
+                                .bg(if active {
+                                    palette.text_primary
+                                } else {
+                                    palette.bg_2
+                                })
+                                .text_color(if active {
+                                    palette.bg_0
+                                } else {
+                                    palette.text_secondary
+                                })
+                                .text_size(palette.font_micro())
+                                .font_weight(FontWeight::MEDIUM)
+                                .cursor_pointer()
+                                .hover(move |s| if active { s } else { s.bg(hover_bg) })
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.command_control.history_filter = filter;
+                                    cx.notify();
+                                }))
+                                .child(label)
                         };
+                        let filtered_count = filtered_history.len();
                         el.child(
                             v_flex()
                                 .id("mcp-history-section")
@@ -5755,264 +7042,585 @@ impl AppShell {
                                 .w_full()
                                 .min_w_0()
                                 .gap(px(8.0))
-                                .child(section_header(
-                                    tr(lang, "MCP HISTORY", "MCP 历史记录"),
-                                    Some(history_count),
-                                    Some(tr(lang, "Kept until restart", "保留至程序重启")),
-                                ))
-                                .children(history_entries.into_iter().map(|entry| {
-                                    let (state_label, state_tone) = match entry.state {
-                                        "reviewing" => {
-                                            (tr(lang, "AI Review", "AI 审核"), StatusChip::Accent)
+                                // Filter pills + Clear action toolbar
+                                .child(
+                                    h_flex()
+                                        .w_full()
+                                        .min_w_0()
+                                        .items_center()
+                                        .justify_between()
+                                        .gap(px(4.0))
+                                        .child(
+                                            h_flex()
+                                                .flex_wrap()
+                                                .items_center()
+                                                .gap(px(4.0))
+                                                .child(filter_pill_btn(
+                                                    "mcp-history-filter-all",
+                                                    McpHistoryFilter::All,
+                                                    tr(lang, "All", "全部"),
+                                                    cx,
+                                                ))
+                                                .child(filter_pill_btn(
+                                                    "mcp-history-filter-completed",
+                                                    McpHistoryFilter::Completed,
+                                                    tr(lang, "Completed", "已执行"),
+                                                    cx,
+                                                ))
+                                                .child(filter_pill_btn(
+                                                    "mcp-history-filter-blocked",
+                                                    McpHistoryFilter::Blocked,
+                                                    tr(lang, "Blocked", "拦截异常"),
+                                                    cx,
+                                                )),
+                                        )
+                                        .child(
+                                            Button::new("mcp-history-clear")
+                                                .ghost()
+                                                .xsmall()
+                                                .disabled(clearable_history_count == 0)
+                                                .icon(LucideIcon::Trash)
+                                                .tooltip(tr(lang, "Clear history", "清空历史记录"))
+                                                .accessibility_label(tr(
+                                                    lang,
+                                                    "Clear history",
+                                                    "清空历史记录",
+                                                ))
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.clear_mcp_history(cx);
+                                                })),
+                                        ),
+                                )
+                                .when(filtered_history.is_empty(), |sec| {
+                                    sec.child(
+                                        v_flex()
+                                            .w_full()
+                                            .min_w_0()
+                                            .px(px(12.0))
+                                            .py(px(20.0))
+                                            .items_center()
+                                            .gap(px(4.0))
+                                            .rounded(palette.radius_card())
+                                            .bg(palette.card)
+                                            .border_1()
+                                            .border_color(palette.border_hairline)
+                                            .child(
+                                                div()
+                                                    .text_size(palette.font_caption())
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(palette.text_secondary)
+                                                    .child(tr(
+                                                        lang,
+                                                        "No matching history",
+                                                        "暂无匹配记录",
+                                                    )),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_size(palette.font_micro())
+                                                    .text_color(palette.text_muted)
+                                                    .child(tr(
+                                                        lang,
+                                                        "Resolved actions are kept until restart.",
+                                                        "历史记录保留至程序重启。",
+                                                    )),
+                                            ),
+                                    )
+                                })
+                                .when(!filtered_history.is_empty(), |sec| {
+                                    let mut timeline = inset_group_card(&palette)
+                                        .border_1()
+                                        .border_color(palette.border_hairline);
+                                    for (idx, entry) in filtered_history.into_iter().enumerate() {
+                                        if idx > 0 {
+                                            timeline = timeline.child(
+                                                div()
+                                                    .w_full()
+                                                    .h(px(1.0))
+                                                    .bg(palette.border_hairline),
+                                            );
                                         }
-                                        "running" => {
-                                            (tr(lang, "Running", "执行中"), StatusChip::Accent)
-                                        }
-                                        "completed" => {
-                                            (tr(lang, "Completed", "已完成"), StatusChip::Ok)
-                                        }
-                                        "denied" => {
-                                            (tr(lang, "Denied", "已拒绝"), StatusChip::Error)
-                                        }
-                                        "expired" => {
-                                            (tr(lang, "Expired", "已过期"), StatusChip::Warn)
-                                        }
-                                        "cancelled" => {
-                                            (tr(lang, "Cancelled", "已中止"), StatusChip::Neutral)
-                                        }
-                                        "timed-out" => {
-                                            (tr(lang, "Timed out", "已超时"), StatusChip::Error)
-                                        }
-                                        _ => (tr(lang, "Failed", "失败"), StatusChip::Error),
-                                    };
-                                    let (risk_label, risk_tone) = match entry.risk {
-                                        CommandRisk::Low => {
-                                            (tr(lang, "Low", "低风险"), StatusChip::Ok)
-                                        }
-                                        CommandRisk::Medium => {
-                                            (tr(lang, "Medium", "中风险"), StatusChip::Warn)
-                                        }
-                                        CommandRisk::High => {
-                                            (tr(lang, "High", "高风险"), StatusChip::Error)
-                                        }
-                                        CommandRisk::Critical => {
-                                            (tr(lang, "Critical", "高危"), StatusChip::Error)
-                                        }
-                                    };
-                                    let state_text = match entry.exit_code {
-                                        Some(code) => format!("{state_label} · {code}"),
-                                        None => state_label.to_owned(),
-                                    };
-                                    let client_text = entry
-                                        .client_name
-                                        .clone()
-                                        .unwrap_or_else(|| {
-                                            tr(lang, "MCP Client", "MCP 客户端").to_owned()
-                                        });
-                                    let targets_text = entry.target_labels.join(" · ");
-                                    let time_text = Local
-                                        .timestamp_millis_opt(entry.timestamp_ms)
-                                        .single()
-                                        .map(|dt| dt.format("%H:%M").to_string())
-                                        .unwrap_or_default();
-                                    let decision_text = entry.decision.and_then(|decision| {
-                                        match decision {
-                                            "allowed-once" => {
-                                                Some(tr(lang, "Allowed once", "允许一次"))
+                                        let entry_id = entry.id;
+                                        let expanded = self
+                                            .command_control
+                                            .expanded_history
+                                            .contains(&entry_id);
+                                        let (dot_color, outcome_base) = match entry.state {
+                                            "reviewing" => (
+                                                palette.info_dot,
+                                                tr(lang, "AI Review", "AI 审核"),
+                                            ),
+                                            "running" => (
+                                                palette.info_dot,
+                                                tr(lang, "Running", "执行中"),
+                                            ),
+                                            "completed" => (
+                                                palette.success_dot,
+                                                tr(lang, "Completed", "已完成"),
+                                            ),
+                                            "denied" => (
+                                                palette.danger_dot,
+                                                tr(lang, "Denied", "已拦截"),
+                                            ),
+                                            "expired" => (
+                                                palette.warning_dot,
+                                                tr(lang, "Expired", "已过期"),
+                                            ),
+                                            "cancelled" => (
+                                                palette.border_strong,
+                                                tr(lang, "Cancelled", "已中止"),
+                                            ),
+                                            "timed-out" => (
+                                                palette.danger_dot,
+                                                tr(lang, "Timed out", "已超时"),
+                                            ),
+                                            _ => (
+                                                palette.danger_dot,
+                                                tr(lang, "Failed", "失败"),
+                                            ),
+                                        };
+                                        let outcome_label = match entry.exit_code {
+                                            Some(code) => format!("exit {code}"),
+                                            None => outcome_base.to_owned(),
+                                        };
+                                        let (risk_label, risk_tone) = match entry.risk {
+                                            CommandRisk::Low => {
+                                                (tr(lang, "Low", "低风险"), StatusChip::Ok)
                                             }
-                                            "allowed-for-session" => {
-                                                Some(tr(lang, "Allowed for session", "本会话允许"))
+                                            CommandRisk::Medium => {
+                                                (tr(lang, "Medium", "中风险"), StatusChip::Warn)
                                             }
-                                            "allowed-automatically" => {
-                                                Some(tr(lang, "Auto-allowed", "自动允许"))
+                                            CommandRisk::High => {
+                                                (tr(lang, "High", "高风险"), StatusChip::Error)
                                             }
-                                            "read-only-denied" => {
-                                                Some(tr(lang, "Read-Only blocked", "只读策略拦截"))
+                                            CommandRisk::Critical => {
+                                                (tr(lang, "Critical", "高危"), StatusChip::Error)
                                             }
-                                            "ai-denied" => {
-                                                Some(tr(lang, "AI denied", "AI 拒绝"))
-                                            }
-                                            "approval-expired" => {
-                                                Some(tr(lang, "Approval expired", "审批超时"))
-                                            }
-                                            "approval-queue-full" => {
-                                                Some(tr(lang, "Queue full", "队列已满"))
-                                            }
-                                            "target-unavailable" => {
-                                                Some(tr(lang, "Target unavailable", "目标不可用"))
-                                            }
-                                            "vault-locked" => {
-                                                Some(tr(
+                                        };
+                                        let client_text = entry.client_name.clone().unwrap_or_else(
+                                            || tr(lang, "MCP Client", "MCP 客户端").to_owned(),
+                                        );
+                                        let targets_text = entry.target_labels.join(" · ");
+                                        let time_text = Local
+                                            .timestamp_millis_opt(entry.timestamp_ms)
+                                            .single()
+                                            .map(|dt| dt.format("%H:%M").to_string())
+                                            .unwrap_or_default();
+                                        let decision_text =
+                                            entry.decision.and_then(|decision| match decision {
+                                                "allowed-once" => {
+                                                    Some(tr(lang, "Allowed once", "允许一次"))
+                                                }
+                                                "allowed-for-session" => Some(tr(
+                                                    lang,
+                                                    "Allowed for session",
+                                                    "本会话允许",
+                                                )),
+                                                "allowed-automatically" => {
+                                                    Some(tr(lang, "Auto-allowed", "自动允许"))
+                                                }
+                                                "read-only-denied" => Some(tr(
+                                                    lang,
+                                                    "Read-Only blocked",
+                                                    "只读策略拦截",
+                                                )),
+                                                "ai-denied" => {
+                                                    Some(tr(lang, "AI denied", "AI 拒绝"))
+                                                }
+                                                "approval-expired" => {
+                                                    Some(tr(lang, "Approval expired", "审批超时"))
+                                                }
+                                                "approval-queue-full" => {
+                                                    Some(tr(lang, "Queue full", "队列已满"))
+                                                }
+                                                "target-unavailable" => Some(tr(
+                                                    lang,
+                                                    "Target unavailable",
+                                                    "目标不可用",
+                                                )),
+                                                "vault-locked" => Some(tr(
                                                     lang,
                                                     "Workspace locked",
                                                     "工作台已锁定",
-                                                ))
-                                            }
-                                            "emergency-stopped" => {
-                                                Some(tr(lang, "Stopped by user", "用户中止"))
-                                            }
-                                            "session-closed" => {
-                                                Some(tr(lang, "Session closed", "会话已关闭"))
-                                            }
-                                            "scope-changed" => {
-                                                Some(tr(lang, "Scope changed", "权限范围变更"))
-                                            }
-                                            "host-unavailable" => {
-                                                Some(tr(lang, "Host unavailable", "主机不可用"))
-                                            }
-                                            _ => None,
-                                        }
-                                    });
-                                    let meta_text = match decision_text {
-                                        Some(decision) => format!("{decision} · {time_text}"),
-                                        None => time_text,
-                                    };
-                                    let entry_summary_copy = entry.summary.clone();
-                                    let entry_id = entry.id;
-                                    v_flex()
-                                        .id(SharedString::from(format!(
-                                            "mcp-history-{}",
-                                            entry.id
-                                        )))
-                                        .test_support()
-                                        .w_full()
-                                        .min_w_0()
-                                        .overflow_hidden()
-                                        .rounded(palette.radius_card())
-                                        .bg(palette.bg_2)
-                                        .border_1()
-                                        .border_color(palette.border_hairline)
-                                        .p(px(10.0))
-                                        .gap(px(6.0))
-                                        .child(
-                                            h_flex()
-                                                .w_full()
-                                                .min_w_0()
-                                                .flex_wrap()
-                                                .items_center()
-                                                .gap(px(5.0))
-                                                .child(status_chip(
-                                                    state_text, state_tone, &palette,
-                                                ))
-                                                .child(status_chip(
-                                                    risk_label, risk_tone, &palette,
-                                                ))
-                                                .child(
-                                                    div()
-                                                        .px(px(5.0))
-                                                        .py(px(1.0))
-                                                        .rounded(palette.radius_badge())
-                                                        .bg(palette.bg_4)
-                                                        .font_family(
-                                                            crate::actions::ui_mono_font(),
-                                                        )
-                                                        .text_size(palette.font_micro())
-                                                        .text_color(palette.text_secondary)
-                                                        .child(entry.tool_name.clone()),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .flex_1()
-                                                        .min_w_0()
-                                                        .overflow_hidden()
-                                                        .whitespace_nowrap()
-                                                        .truncate()
-                                                        .text_right()
-                                                        .text_size(palette.font_micro())
-                                                        .text_color(palette.text_muted)
-                                                        .child(client_text),
-                                                ),
-                                        )
-                                        .child(
-                                            h_flex()
-                                                .w_full()
-                                                .min_w_0()
-                                                .items_center()
-                                                .justify_between()
-                                                .gap(px(6.0))
-                                                .child(
-                                                    div()
-                                                        .flex_1()
-                                                        .min_w_0()
-                                                        .overflow_hidden()
-                                                        .whitespace_nowrap()
-                                                        .truncate()
-                                                        .text_size(palette.font_caption())
-                                                        .font_weight(FontWeight::SEMIBOLD)
-                                                        .text_color(palette.text_primary)
-                                                        .child(targets_text),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .flex_shrink_0()
-                                                        .text_size(palette.font_micro())
-                                                        .text_color(palette.text_muted)
-                                                        .child(meta_text),
-                                                ),
-                                        )
-                                        .when(!entry.summary.is_empty(), |card| {
-                                            card.child(self.copy_code_block(
-                                                SharedString::from(format!(
-                                                    "mcp-history-code-{entry_id}"
                                                 )),
-                                                entry_summary_copy,
-                                                entry.summary.clone(),
-                                                CopyCodeStyle {
-                                                    max_height: Some(px(72.0)),
-                                                    text_color: palette.text_primary,
-                                                    code_bg,
-                                                },
-                                                cx,
-                                            ))
-                                        })
-                                })),
+                                                "emergency-stopped" => {
+                                                    Some(tr(lang, "Stopped by user", "用户中止"))
+                                                }
+                                                "session-closed" => {
+                                                    Some(tr(lang, "Session closed", "会话已关闭"))
+                                                }
+                                                "scope-changed" => {
+                                                    Some(tr(lang, "Scope changed", "权限范围变更"))
+                                                }
+                                                "host-unavailable" => {
+                                                    Some(tr(lang, "Host unavailable", "主机不可用"))
+                                                }
+                                                _ => None,
+                                            });
+                                        let summary_one_line = entry
+                                            .summary
+                                            .lines()
+                                            .next()
+                                            .unwrap_or("")
+                                            .trim()
+                                            .to_owned();
+                                        let ip_text = entry.target_ips.join(", ");
+                                        let show_ip = !ip_text.is_empty()
+                                            && !targets_text.contains(&ip_text);
+                                        let detail_target_text = if show_ip {
+                                            if targets_text.is_empty() {
+                                                ip_text.clone()
+                                            } else {
+                                                format!("{targets_text} ({ip_text})")
+                                            }
+                                        } else {
+                                            targets_text.clone()
+                                        };
+                                        let entry_summary_copy = entry.summary.clone();
+                                        let hover_bg = palette.hover.opacity(0.45);
+                                        timeline = timeline.child(
+                                            v_flex()
+                                                .id(SharedString::from(format!(
+                                                    "mcp-history-{entry_id}"
+                                                )))
+                                                .test_support()
+                                                .w_full()
+                                                .min_w_0()
+                                                .px(px(9.0))
+                                                .py(px(7.0))
+                                                .gap(px(4.0))
+                                                .cursor_pointer()
+                                                .when(expanded, |row| row.bg(palette.bg_2))
+                                                .hover(move |s| s.bg(hover_bg))
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    if !this
+                                                        .command_control
+                                                        .expanded_history
+                                                        .remove(&entry_id)
+                                                    {
+                                                        this.command_control
+                                                            .expanded_history
+                                                            .insert(entry_id);
+                                                    }
+                                                    cx.notify();
+                                                }))
+                                                // Line 1: dot + tool_name · target + [flex_shrink_0 IP] + HH:MM
+                                                .child(
+                                                    h_flex()
+                                                        .w_full()
+                                                        .min_w_0()
+                                                        .items_center()
+                                                        .gap(px(5.0))
+                                                        .child(
+                                                            div()
+                                                                .flex_shrink_0()
+                                                                .size(px(6.0))
+                                                                .rounded_full()
+                                                                .bg(dot_color),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .flex_1()
+                                                                .min_w_0()
+                                                                .overflow_hidden()
+                                                                .whitespace_nowrap()
+                                                                .truncate()
+                                                                .text_size(palette.font_micro())
+                                                                .child(
+                                                                    h_flex()
+                                                                        .min_w_0()
+                                                                        .gap(px(4.0))
+                                                                        .child(
+                                                                            div()
+                                                                                .flex_shrink_0()
+                                                                                .font_family(crate::actions::ui_mono_font())
+                                                                                .font_weight(FontWeight::SEMIBOLD)
+                                                                                .text_color(palette.text_primary)
+                                                                                .child(entry.tool_name.clone()),
+                                                                        )
+                                                                        .when(!targets_text.is_empty(), |r| {
+                                                                            r.child(
+                                                                                div()
+                                                                                    .min_w_0()
+                                                                                    .truncate()
+                                                                                    .text_color(palette.text_muted)
+                                                                                    .child(format!("· {targets_text}")),
+                                                                            )
+                                                                        }),
+                                                                ),
+                                                        )
+                                                        .when(show_ip, |row| {
+                                                            row.child(
+                                                                div()
+                                                                    .id(SharedString::from(format!(
+                                                                        "mcp-history-ip-{entry_id}"
+                                                                    )))
+                                                                    .test_support()
+                                                                    .flex_shrink_0()
+                                                                    .px(px(4.0))
+                                                                    .py(px(0.5))
+                                                                    .rounded(palette.radius_badge())
+                                                                    .bg(palette.bg_4)
+                                                                    .font_family(
+                                                                        crate::actions::ui_mono_font(),
+                                                                    )
+                                                                    .text_size(px(10.0))
+                                                                    .text_color(
+                                                                        palette.text_secondary,
+                                                                    )
+                                                                    .child(ip_text.clone()),
+                                                            )
+                                                        })
+                                                        .child(
+                                                            div()
+                                                                .flex_shrink_0()
+                                                                .font_family(
+                                                                    crate::actions::ui_mono_font(),
+                                                                )
+                                                                .text_size(px(10.0))
+                                                                .text_color(palette.text_muted)
+                                                                .child(time_text),
+                                                        ),
+                                                )
+                                                // Line 2: truncated command + outcome
+                                                .child(
+                                                    h_flex()
+                                                        .w_full()
+                                                        .min_w_0()
+                                                        .items_center()
+                                                        .justify_between()
+                                                        .gap(px(6.0))
+                                                        .pl(px(11.0))
+                                                        .child(
+                                                            div()
+                                                                .flex_1()
+                                                                .min_w_0()
+                                                                .overflow_hidden()
+                                                                .whitespace_nowrap()
+                                                                .truncate()
+                                                                .font_family(
+                                                                    crate::actions::ui_mono_font(),
+                                                                )
+                                                                .text_size(palette.font_micro())
+                                                                .text_color(palette.text_secondary)
+                                                                .child(if summary_one_line.is_empty() {
+                                                                    "—".to_owned()
+                                                                } else {
+                                                                    summary_one_line
+                                                                }),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .flex_shrink_0()
+                                                                .font_family(
+                                                                    crate::actions::ui_mono_font(),
+                                                                )
+                                                                .text_size(px(10.0))
+                                                                .text_color(
+                                                                    if matches!(
+                                                                        entry.state,
+                                                                        "denied"
+                                                                            | "timed-out"
+                                                                            | "failed"
+                                                                    ) {
+                                                                        palette.danger_fg
+                                                                    } else if entry.state
+                                                                        == "expired"
+                                                                    {
+                                                                        palette.warning_fg
+                                                                    } else if entry.state
+                                                                        == "completed"
+                                                                    {
+                                                                        palette.success_fg
+                                                                    } else {
+                                                                        palette.text_muted
+                                                                    },
+                                                                )
+                                                                .child(outcome_label),
+                                                        ),
+                                                )
+                                                // Expanded accordion details
+                                                .when(expanded, |row| {
+                                                    row.child(
+                                                        v_flex()
+                                                            .id(SharedString::from(format!(
+                                                                "mcp-history-detail-{entry_id}"
+                                                            )))
+                                                            .test_support()
+                                                            .w_full()
+                                                            .min_w_0()
+                                                            .pt(px(4.0))
+                                                            .pl(px(11.0))
+                                                            .gap(px(5.0))
+                                                            .child(
+                                                                h_flex()
+                                                                    .w_full()
+                                                                    .flex_wrap()
+                                                                    .items_center()
+                                                                    .gap(px(5.0))
+                                                                    .child(status_chip(
+                                                                        risk_label, risk_tone,
+                                                                        &palette,
+                                                                    ))
+                                                                    .child(
+                                                                        div()
+                                                                            .text_size(
+                                                                                palette
+                                                                                    .font_micro(),
+                                                                            )
+                                                                            .text_color(
+                                                                                palette
+                                                                                    .text_secondary,
+                                                                            )
+                                                                            .child(client_text),
+                                                                    )
+                                                                    .when_some(
+                                                                        decision_text,
+                                                                        |meta, dec| {
+                                                                            meta.child(
+                                                                                div()
+                                                                                    .text_size(
+                                                                                        palette
+                                                                                            .font_micro(),
+                                                                                    )
+                                                                                    .text_color(
+                                                                                        palette
+                                                                                            .text_muted,
+                                                                                    )
+                                                                                    .child(format!(
+                                                                                        "· {dec}"
+                                                                                    )),
+                                                                            )
+                                                                        },
+                                                                    ),
+                                                            )
+                                                            .when(
+                                                                !detail_target_text.is_empty(),
+                                                                |detail| {
+                                                                    detail.child(
+                                                                        div()
+                                                                            .w_full()
+                                                                            .min_w_0()
+                                                                            .truncate()
+                                                                            .font_family(
+                                                                                crate::actions::ui_mono_font(),
+                                                                            )
+                                                                            .text_size(px(10.0))
+                                                                            .text_color(
+                                                                                palette
+                                                                                    .text_secondary,
+                                                                            )
+                                                                            .child(detail_target_text),
+                                                                    )
+                                                                },
+                                                            )
+                                                            .when(
+                                                                !entry.summary.is_empty(),
+                                                                |detail| {
+                                                                    detail.child(
+                                                                        self.copy_code_block(
+                                                                            SharedString::from(
+                                                                                format!(
+                                                                                    "mcp-history-code-{entry_id}"
+                                                                                ),
+                                                                            ),
+                                                                            entry_summary_copy,
+                                                                            entry.summary.clone(),
+                                                                            CopyCodeStyle {
+                                                                                max_height: Some(
+                                                                                    px(100.0),
+                                                                                ),
+                                                                                text_color: palette
+                                                                                    .text_primary,
+                                                                                code_bg,
+                                                                            },
+                                                                            cx,
+                                                                        ),
+                                                                    )
+                                                                },
+                                                            ),
+                                                    )
+                                                }),
+                                        );
+                                    }
+                                    sec.child(timeline).when(filtered_count > 0, |s| {
+                                        s.child(
+                                            div()
+                                                .px(px(2.0))
+                                                .text_size(px(10.0))
+                                                .text_color(palette.text_muted)
+                                                .child(tr(
+                                                    lang,
+                                                    "Click a row to inspect details. Kept until restart.",
+                                                    "点击任意记录展开详情，保留至程序重启。",
+                                                )),
+                                        )
+                                    })
+                                }),
                         )
-                    })
-                    // --- Compact Idle Notice when there is no approval or host activity ---
-                    .when(show_idle_notice, |el| {
-                        el.child(
-                            v_flex()
-                                .w_full()
-                                .min_w_0()
-                                .py(px(24.0))
-                                .px(px(12.0))
-                                .items_center()
-                                .gap(px(6.0))
-                                .rounded(palette.radius_card())
-                                .bg(palette.bg_2)
-                                .border_1()
-                                .border_color(palette.border_hairline)
-                                .child(
-                                    Icon::new(LucideIcon::Server)
-                                        .size(px(18.0))
-                                        .text_color(palette.text_muted),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(palette.font_item())
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(palette.text_secondary)
-                                        .child(tr(
-                                            lang,
-                                            "MCP service idle",
-                                            "MCP 服务空闲中",
-                                        )),
-                                )
-                                .child(
-                                    div()
-                                        .text_center()
-                                        .text_size(palette.font_micro())
-                                        .line_height(palette.style.line_height(15.5))
-                                        .text_color(palette.text_muted)
-                                        .child(tr(
-                                            lang,
-                                            "Commands run directly in open terminals.",
-                                            "命令会直接在已打开的终端中执行。",
-                                        )),
-                                ),
-                        )
-                    })
+                    }),
             )
+            // Bottom Sticky Emergency Stop Footer (only when pending > 0 or running > 0)
+            .when(has_active_or_pending, |panel| {
+                let mut summary_parts = Vec::new();
+                if pending_count > 0 {
+                    summary_parts.push(if lang.is_zh() {
+                        format!("{pending_count} 待审批")
+                    } else {
+                        format!("{pending_count} pending")
+                    });
+                }
+                if running_tasks > 0 {
+                    summary_parts.push(if lang.is_zh() {
+                        format!("{running_tasks} 运行中")
+                    } else {
+                        format!("{running_tasks} running")
+                    });
+                }
+                if summary_parts.is_empty() {
+                    summary_parts.push(tr(lang, "Active execution", "任务执行中").to_owned());
+                }
+                panel.child(
+                    h_flex()
+                        .id("mcp-emergency-footer")
+                        .test_support()
+                        .flex_shrink_0()
+                        .w_full()
+                        .min_w_0()
+                        .px(px(10.0))
+                        .py(px(8.0))
+                        .gap(px(8.0))
+                        .items_center()
+                        .justify_between()
+                        .bg(palette.sidebar)
+                        .border_t_1()
+                        .border_color(palette.border_hairline)
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(palette.font_micro())
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(if pending_count > 0 {
+                                    palette.warning_fg
+                                } else {
+                                    palette.text_secondary
+                                })
+                                .child(summary_parts.join(" · ")),
+                        )
+                        .child(
+                            Button::new("mcp-emergency-stop-all")
+                                .xsmall()
+                                .danger()
+                                .icon(Icon::new(LucideIcon::SquareStop).xsmall())
+                                .label(tr(lang, "Stop All", "全部中止"))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.emergency_stop_all_mcp(cx);
+                                })),
+                        ),
+                )
+            })
     }
 }
 
@@ -7020,6 +8628,7 @@ mod mcp_history_ui_tests {
                         client_name: Some("Codex".into()),
                         tool_name: "terminal_exec".into(),
                         target_labels: vec!["prod-web".into()],
+                        target_ips: vec!["10.24.0.10".into()],
                         summary: "uptime".into(),
                         risk: CommandRisk::Low,
                         state: "completed",
@@ -7036,6 +8645,375 @@ mod mcp_history_ui_tests {
             window.remove_window();
         })
         .unwrap();
+    }
+}
+
+#[cfg(test)]
+mod mcp_control_center_ui_tests {
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    use gpui_kit::test::TestWindowExt;
+    use gpui_kit::{
+        AppContext, Bounds, SharedString, TestAppContext, WindowBounds, WindowOptions, px, size,
+    };
+    use parking_lot::RwLock;
+    use pipit_ai::{Assessment, CommandSource};
+    use pipit_core::ai_settings::{CommandRisk, McpAccessLevel, McpTransportMode};
+    use pipit_core::{AppLanguage, SessionId, SessionRegistry, SettingsStore};
+    use pipit_vault::VaultService;
+    use uuid::Uuid;
+
+    use super::{
+        AppShell, HostGroupKey, Job, JobInfo, McpHistoryEntry, McpHostInfo, McpPanelTab,
+        McpRuntimeStatus, PendingAction, PendingApproval, RightRailTool, extract_host_endpoint,
+    };
+    use crate::themes::ThemeRegistry;
+
+    fn make_pending(summary: &str, timeout_secs: u64) -> PendingApproval {
+        PendingApproval {
+            id: Uuid::new_v4(),
+            source: CommandSource::Mcp,
+            client_name: Some("Claude Code".into()),
+            tool_name: "terminal_exec".into(),
+            target_labels: vec!["prod-web".into()],
+            target_ips: vec!["10.24.0.10".into()],
+            audit_target: "host:test".into(),
+            session_id: SessionId(Uuid::nil()),
+            summary: summary.into(),
+            assessment: Assessment {
+                level: CommandRisk::Medium,
+                reason: "fixture approval",
+            },
+            ai_note: None,
+            deadline: Instant::now() + Duration::from_secs(timeout_secs),
+            timeout_secs,
+            action: PendingAction::NoteEdit {
+                args: serde_json::json!({}),
+            },
+            reply: None,
+        }
+    }
+
+    fn open_test_shell(
+        cx: &mut TestAppContext,
+        runtime: &tokio::runtime::Runtime,
+        enabled: bool,
+    ) -> (
+        gpui_kit::AnyWindowHandle,
+        gpui_kit::Entity<AppShell>,
+        Arc<SettingsStore>,
+    ) {
+        cx.update(gpui_kit::init);
+        let temp = tempfile::tempdir().unwrap();
+        let store = Arc::new(SettingsStore::open(temp.path().join("settings.json")));
+        store
+            .update(|settings| {
+                settings.language = AppLanguage::En;
+                settings.reduce_motion = true;
+                settings.mcp.transport_mode = McpTransportMode::StdioOnly;
+                settings.mcp.access_level = McpAccessLevel::AskEveryTime;
+                settings.mcp.enabled = enabled;
+            })
+            .unwrap();
+        let vault = Arc::new(VaultService::open(&temp.path().join("vault.db")).unwrap());
+        vault.initialize("fixture master password").unwrap();
+        let sessions = Arc::new(SessionRegistry::new());
+        let (window_handle, shell) = cx.update(|cx| {
+            let bounds = Bounds::centered(None, size(px(1200.), px(720.)), cx);
+            gpui_kit::open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(bounds)),
+                    ..Default::default()
+                },
+                cx,
+                |window, cx| {
+                    cx.new(|cx| {
+                        AppShell::new(
+                            sessions.clone(),
+                            vault.clone(),
+                            store.clone(),
+                            Arc::new(RwLock::new(ThemeRegistry::new())),
+                            runtime.handle().clone(),
+                            window,
+                            cx,
+                        )
+                    })
+                },
+            )
+            .unwrap()
+        });
+        std::mem::forget(temp);
+        (window_handle, shell, store)
+    }
+
+    #[gpui_kit::test]
+    fn mcp_titlebar_priority_and_pending_pill_open_approvals(cx: &mut TestAppContext) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let (window_handle, shell, _) = open_test_shell(cx, &runtime, false);
+
+        cx.update_window(window_handle, |_, window, cx| {
+            // Stopped -> no active dot and no ready dot
+            window.render_frame(cx);
+            assert!(window.try_find("titlebar-command-jobs-dot").is_none());
+            assert!(window.try_find("titlebar-command-jobs-ready-dot").is_none());
+
+            // Listening idle -> clean icon with neither alert dot nor ready bar
+            shell.update(cx, |this, cx| {
+                this.settings.mcp.enabled = true;
+                this.command_control.runtime_status = McpRuntimeStatus::Listening {
+                    http_port: None,
+                    ipc_active: true,
+                };
+                cx.notify();
+            });
+            window.render_frame(cx);
+            assert!(window.try_find("titlebar-command-jobs-dot").is_none());
+            assert!(window.try_find("titlebar-command-jobs-ready-dot").is_none());
+
+            // PortInUse -> error dot (no ready dot)
+            shell.update(cx, |this, cx| {
+                this.command_control.runtime_status = McpRuntimeStatus::PortInUse(19222);
+                cx.notify();
+            });
+            window.render_frame(cx);
+            assert!(window.find("titlebar-command-jobs-dot").visible());
+            assert!(window.try_find("titlebar-command-jobs-ready-dot").is_none());
+
+            // Running job -> active dot + running pill label
+            let job_id = Uuid::new_v4();
+            let host = McpHostInfo {
+                host_id: None,
+                name: "db-1".into(),
+                address: "10.0.0.9:22".into(),
+                protocol: "SSH".into(),
+            };
+            shell.update(cx, |this, cx| {
+                this.command_control.runtime_status = McpRuntimeStatus::Listening {
+                    http_port: None,
+                    ipc_active: true,
+                };
+                this.command_control.jobs.push_front(Job {
+                    info: JobInfo {
+                        job_id,
+                        session_id: SessionId(Uuid::nil()),
+                        state: "running",
+                        output: String::new(),
+                        exit_code: None,
+                        truncated: false,
+                    },
+                    label: "db-1".into(),
+                    host_key: HostGroupKey::Label("db-1".into()),
+                    host,
+                    source: CommandSource::Mcp,
+                    cancel: super::CancellationToken::new(),
+                });
+                cx.notify();
+            });
+            window.render_frame(cx);
+            let mcp_btn = window.find("titlebar-command-jobs");
+            assert_eq!(mcp_btn.label(), Some("MCP Tasks"));
+            assert!(window.find("titlebar-command-jobs-dot").visible());
+
+            // Pending approval takes highest priority and clicking opens Approvals tab
+            shell.update(cx, |this, cx| {
+                this.command_control.selected_tab = Some(McpPanelTab::History);
+                this.command_control
+                    .pending_queue
+                    .push_back(make_pending("systemctl restart nginx", 60));
+                cx.notify();
+            });
+            window.render_frame(cx);
+            window.click("titlebar-command-jobs", cx);
+            window.render_frame(cx);
+            assert!(window.find("mcp-approvals-section").visible());
+            assert!(window.find("mcp-emergency-footer").visible());
+            window.remove_window();
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn mcp_policy_toggle_history_filter_accordion_and_deny_all(cx: &mut TestAppContext) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let (window_handle, shell, store) = open_test_shell(cx, &runtime, true);
+
+        let completed_id = Uuid::new_v4();
+        let denied_id = Uuid::new_v4();
+        let running_id = Uuid::new_v4();
+
+        cx.update_window(window_handle, |_, window, cx| {
+            // Idle activity view shows quick copy buttons and hides emergency footer
+            shell.update(cx, |this, cx| {
+                this.active_right_tool = Some(RightRailTool::CommandJobs);
+                cx.notify();
+            });
+            window.render_frame(cx);
+            assert!(window.find("mcp-activity-idle-card").visible());
+            assert!(window.find("mcp-quick-copy-claude").visible());
+            assert!(window.find("mcp-quick-copy-codex").visible());
+            assert!(window.try_find("mcp-emergency-footer").is_none());
+
+            // Policy quick-switcher updates settings store
+            window.click("mcp-panel-policy-allowall", cx);
+            window.render_frame(cx);
+            assert_eq!(store.snapshot().mcp.access_level, McpAccessLevel::AllowAll);
+            assert_eq!(shell.read(cx).settings.mcp.access_level, McpAccessLevel::AllowAll);
+
+            window.click("mcp-panel-policy-readonly", cx);
+            window.render_frame(cx);
+            assert_eq!(store.snapshot().mcp.access_level, McpAccessLevel::ReadOnly);
+
+            // Power toggle turns MCP off and shows full status empty card when empty
+            window.click("mcp-panel-enabled-toggle", cx);
+            window.render_frame(cx);
+            assert!(!store.snapshot().mcp.enabled);
+            assert!(window.find("mcp-status-empty-card").visible());
+
+            // Re-enable MCP
+            window.click("mcp-panel-enabled-toggle", cx);
+            window.render_frame(cx);
+            assert!(store.snapshot().mcp.enabled);
+
+            // History filter, accordion expand, and clear (retaining running entry)
+            shell.update(cx, |this, cx| {
+                this.command_control.mcp_history.push_front(McpHistoryEntry {
+                    id: completed_id,
+                    timestamp_ms: pipit_core::now_ms(),
+                    client_name: Some("Codex".into()),
+                    tool_name: "terminal_exec".into(),
+                    target_labels: vec!["web-1".into()],
+                    target_ips: vec!["10.24.0.10".into()],
+                    summary: "uptime".into(),
+                    risk: CommandRisk::Low,
+                    state: "completed",
+                    decision: Some("allowed-once"),
+                    exit_code: Some(0),
+                });
+                this.command_control.mcp_history.push_front(McpHistoryEntry {
+                    id: denied_id,
+                    timestamp_ms: pipit_core::now_ms(),
+                    client_name: Some("Claude Code".into()),
+                    tool_name: "terminal_exec".into(),
+                    target_labels: vec!["web-1".into()],
+                    target_ips: vec!["10.24.0.11".into()],
+                    summary: "rm -rf /tmp/foo".into(),
+                    risk: CommandRisk::High,
+                    state: "denied",
+                    decision: Some("read-only-denied"),
+                    exit_code: None,
+                });
+                this.command_control.mcp_history.push_front(McpHistoryEntry {
+                    id: running_id,
+                    timestamp_ms: pipit_core::now_ms(),
+                    client_name: Some("Codex".into()),
+                    tool_name: "terminal_start".into(),
+                    target_labels: vec!["web-1".into()],
+                    target_ips: vec!["10.24.0.12".into()],
+                    summary: "tail -f /var/log/syslog".into(),
+                    risk: CommandRisk::Low,
+                    state: "running",
+                    decision: Some("allowed-once"),
+                    exit_code: None,
+                });
+                this.command_control.selected_tab = Some(McpPanelTab::History);
+                cx.notify();
+            });
+            window.render_frame(cx);
+            let completed_row = SharedString::from(format!("mcp-history-{completed_id}"));
+            let denied_row = SharedString::from(format!("mcp-history-{denied_id}"));
+            let running_row = SharedString::from(format!("mcp-history-{running_id}"));
+            let completed_detail = SharedString::from(format!("mcp-history-detail-{completed_id}"));
+
+            assert!(window.find(completed_row.clone()).visible());
+            assert!(window.find(denied_row.clone()).visible());
+            let completed_ip = SharedString::from(format!("mcp-history-ip-{completed_id}"));
+            assert!(window.find(completed_ip).visible());
+            assert!(window.try_find(completed_detail.clone()).is_none());
+
+            // Expand accordion row
+            window.click(completed_row.clone(), cx);
+            window.render_frame(cx);
+            assert!(window.find(completed_detail.clone()).visible());
+
+            // Filter Completed
+            window.click("mcp-history-filter-completed", cx);
+            window.render_frame(cx);
+            assert!(window.find(completed_row.clone()).visible());
+            assert!(window.try_find(denied_row.clone()).is_none());
+
+            // Filter Blocked
+            window.click("mcp-history-filter-blocked", cx);
+            window.render_frame(cx);
+            assert!(window.try_find(completed_row.clone()).is_none());
+            assert!(window.find(denied_row.clone()).visible());
+
+            // Back to All and clear history -> running entry stays
+            window.click("mcp-history-filter-all", cx);
+            window.click("mcp-history-clear", cx);
+            window.render_frame(cx);
+            assert!(window.try_find(completed_row).is_none());
+            assert!(window.try_find(denied_row).is_none());
+            assert!(window.find(running_row).visible());
+
+            // Multiple pending approvals -> Deny All clears queue and hides footer
+            shell.update(cx, |this, cx| {
+                this.command_control
+                    .pending_queue
+                    .push_back(make_pending("cmd1", 60));
+                this.command_control
+                    .pending_queue
+                    .push_back(make_pending("cmd2", 12));
+                this.command_control.selected_tab = Some(McpPanelTab::Approvals);
+                cx.notify();
+            });
+            window.render_frame(cx);
+            assert!(window.find("mcp-deny-all-approvals").visible());
+            assert!(window.find("mcp-emergency-footer").visible());
+            window.click("mcp-deny-all-approvals", cx);
+            window.render_frame(cx);
+            assert_eq!(shell.read(cx).command_control.pending_count(), 0);
+            assert!(window.try_find("mcp-emergency-footer").is_none());
+
+            // Clicking MCP Settings closes the MCP drawer and opens Settings
+            window.click("mcp-panel-open-settings", cx);
+            window.render_frame(cx);
+            assert!(window.try_find("mcp-panel-open-settings").is_none());
+            assert!(shell.read(cx).active_right_tool.is_none());
+            assert!(shell.read(cx).settings_tab.is_some());
+
+            window.remove_window();
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn extract_host_endpoint_normalizes_user_and_port() {
+        assert_eq!(
+            extract_host_endpoint("root@10.24.0.10:22").as_deref(),
+            Some("10.24.0.10")
+        );
+        assert_eq!(
+            extract_host_endpoint("10.24.0.10:2222").as_deref(),
+            Some("10.24.0.10:2222")
+        );
+        assert_eq!(
+            extract_host_endpoint("root@[::1]:22").as_deref(),
+            Some("::1")
+        );
+        assert_eq!(
+            extract_host_endpoint("root@[::1]:2222").as_deref(),
+            Some("[::1]:2222")
+        );
+        assert_eq!(extract_host_endpoint("Local PTY"), None);
+        assert_eq!(extract_host_endpoint("local"), None);
+        assert_eq!(extract_host_endpoint(""), None);
     }
 }
 

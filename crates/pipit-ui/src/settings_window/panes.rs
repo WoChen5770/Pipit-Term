@@ -283,18 +283,24 @@ impl SettingsWindow {
             SettingsSection::Interaction => {
                 self.render_interaction(is_narrow, cx).into_any_element()
             }
-            SettingsSection::SshNetwork => self
-                .render_ssh_network(is_narrow, content_width, cx)
-                .into_any_element(),
+            SettingsSection::SshNetwork => {
+                self.render_ssh_network(is_narrow, cx).into_any_element()
+            }
             SettingsSection::RemoteDesktop => {
                 self.render_remote_desktop(is_narrow, cx).into_any_element()
             }
+            SettingsSection::RemoteMonitoring => self
+                .render_remote_monitoring(is_narrow || content_width < 680.0, cx)
+                .into_any_element(),
             SettingsSection::ExternalTools => {
-                super::external_plugins::ExternalPluginsPanel::get_or_init(
+                let palette = UiSemanticPalette::current(cx);
+                let panel = super::external_plugins::ExternalPluginsPanel::get_or_init(
                     self.settings_store.clone(),
                     self.tokio_handle.clone(),
                     cx,
-                ).into_any_element()
+                );
+                self.searchable_block(SettingItem::PluginManagement, &palette, panel)
+                    .into_any_element()
             }
             SettingsSection::VaultSecurity => {
                 self.render_vault_security(is_narrow, cx).into_any_element()
@@ -565,18 +571,18 @@ impl SettingsWindow {
                 tr(lang, "General", "常规"),
                 tr(
                     lang,
-                    "Language, layout, and default shell.",
-                    "界面语言、布局与默认终端。",
+                    "Language, workspace layout, window behavior, and default local shell.",
+                    "界面语言、工作区布局、窗口行为与默认本地终端。",
                 ),
                 &palette,
             ))
-            // Group 1: Language & Workspace
+            // Group 1: Language & Layout
             .child(
                 v_flex()
                     .w_full()
                     .min_w_0()
                     .child(setting_group_title(
-                        tr(lang, "Language & Workspace", "语言与工作区"),
+                        tr(lang, "Language & Layout", "语言与布局"),
                         &palette,
                     ))
                     .child(
@@ -652,8 +658,20 @@ impl SettingsWindow {
                                             });
                                         })),
                                 ),
-                            )
-                            .child(inset_group_divider(&palette))
+                            ),
+                    ),
+            )
+            // Group 2: Window & Tabs
+            .child(
+                v_flex()
+                    .w_full()
+                    .min_w_0()
+                    .child(setting_group_title(
+                        tr(lang, "Window & Tabs", "窗口与标签页"),
+                        &palette,
+                    ))
+                    .child(
+                        inset_group_card(&palette)
                             .child(
                                 self.searchable_inset_row(
                                     SettingItem::ConfirmBeforeClosingActiveSession,
@@ -698,7 +716,7 @@ impl SettingsWindow {
                             }),
                     ),
             )
-            // Group 2: Local Terminal (Dropdown selector, Default first)
+            // Group 3: Local Terminal (Dropdown selector, Default first)
             .child(
                 v_flex()
                     .w_full()
@@ -1022,7 +1040,7 @@ impl SettingsWindow {
         let ui_font_size_label = format!("{:.0}px ({ui_font_pct}%)", s.ui_font_size);
         let ui_font_size_field_label = SettingItem::UiFontSize.label(lang);
 
-        // Order: 1. Appearance Mode -> 2. Color Schemes & Accent -> 3. Interface Typography & Corners -> 4. Motion
+        // Order: 1. Theme & Colors (Mode + Schemes + Accent) -> 2. Interface Typography & Style -> 3. Motion
         v_flex()
             .w_full()
             .min_w_0()
@@ -1031,70 +1049,59 @@ impl SettingsWindow {
                 tr(lang, "Appearance", "外观"),
                 tr(
                     lang,
-                    "Appearance mode, color schemes, interface typography, corners, and density.",
-                    "显示模式、主题配色、全局界面字体、边角样式与间距密度。",
+                    "Appearance mode, color schemes, interface typography, corners, and motion.",
+                    "外观模式、主题配色、全局界面字体、边角样式与动态效果。",
                 ),
                 &palette,
             ))
-            // 1. Appearance Mode
+            // 1. Theme & Colors (unified flat inset_group_card)
             .child(
                 v_flex()
                     .w_full()
                     .min_w_0()
                     .child(setting_group_title(
-                        tr(lang, "Theme & Color", "主题与显示"),
-                        &palette,
-                    ))
-                    .child(
-                        inset_group_card(&palette).child(self.searchable_inset_row(
-                            SettingItem::AppearanceMode,
-                            "",
-                            &palette,
-                            is_narrow,
-                            segmented_shell(&palette).children(
-                                [
-                                    AppearanceMode::System,
-                                    AppearanceMode::Dark,
-                                    AppearanceMode::Light,
-                                ]
-                                .map(|m| {
-                                    let active = cur_mode == m;
-                                    let d = dark_id.clone();
-                                    let l = light_id.clone();
-                                    segmented_option(
-                                        SharedString::from(format!("app-mode-{}", m.label())),
-                                        appearance_mode_label(lang, m),
-                                        active,
-                                        &palette,
-                                    )
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.apply_appearance_and_theme(
-                                            m,
-                                            d.clone(),
-                                            l.clone(),
-                                            window,
-                                            cx,
-                                        );
-                                    }))
-                                }),
-                            ),
-                        )),
-                    ),
-            )
-            // 2. Color Schemes & Accent Color (unified flat inset_group_card)
-            .child(self.searchable_block(
-                SettingItem::ThemeGallery,
-                &palette,
-                v_flex()
-                    .w_full()
-                    .min_w_0()
-                    .child(setting_group_title(
-                        tr(lang, "Color Schemes & Accent", "主题配色与强调色"),
+                        tr(lang, "Theme & Colors", "主题与配色"),
                         &palette,
                     ))
                     .child(
                         inset_group_card(&palette)
-                            .child(
+                            .child(self.searchable_inset_row(
+                                SettingItem::AppearanceMode,
+                                "",
+                                &palette,
+                                is_narrow,
+                                segmented_shell(&palette).children(
+                                    [
+                                        AppearanceMode::System,
+                                        AppearanceMode::Dark,
+                                        AppearanceMode::Light,
+                                    ]
+                                    .map(|m| {
+                                        let active = cur_mode == m;
+                                        let d = dark_id.clone();
+                                        let l = light_id.clone();
+                                        segmented_option(
+                                            SharedString::from(format!("app-mode-{}", m.label())),
+                                            appearance_mode_label(lang, m),
+                                            active,
+                                            &palette,
+                                        )
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.apply_appearance_and_theme(
+                                                m,
+                                                d.clone(),
+                                                l.clone(),
+                                                window,
+                                                cx,
+                                            );
+                                        }))
+                                    }),
+                                ),
+                            ))
+                            .child(inset_group_divider(&palette))
+                            .child(self.searchable_block(
+                                SettingItem::ThemeGallery,
+                                &palette,
                                 v_flex()
                                     .w_full()
                                     .min_w_0()
@@ -1111,7 +1118,7 @@ impl SettingsWindow {
                                         .text_color(palette.text_muted),
                                     )
                                     .children(gallery_rows),
-                            )
+                            ))
                             .child(inset_group_divider(&palette))
                             .child(self.searchable_inset_row(
                                 SettingItem::AccentColor,
@@ -1121,8 +1128,8 @@ impl SettingsWindow {
                                 accent_controls,
                             )),
                     ),
-            ))
-            // 3. Interface Typography, Corners & Density
+            )
+            // 2. Interface Typography, Corners & Density
             .child(
                 v_flex()
                     .w_full()
@@ -1335,13 +1342,13 @@ impl SettingsWindow {
                             ),
                     ),
             )
-            // 4. Motion
+            // 3. Motion
             .child(
                 v_flex()
                     .w_full()
                     .min_w_0()
                     .child(setting_group_title(
-                        tr(lang, "Accessibility & Motion", "辅助功能与动态效果"),
+                        tr(lang, "Motion", "动态效果"),
                         &palette,
                     ))
                     .child(
@@ -1361,7 +1368,7 @@ impl SettingsWindow {
     }
 
     // -----------------------------------------------------------------------
-    // 3. Terminal (Typography + Padding + Display + Buffer + Preview + Highlighting)
+    // 3. Fonts & Display (Typography + Padding + Display + Cursor + Buffer)
     // -----------------------------------------------------------------------
     fn render_terminal(
         &mut self,
@@ -1377,11 +1384,11 @@ impl SettingsWindow {
             .min_w_0()
             .gap(palette.style.section_gap())
             .child(section_header(
-                tr(lang, "Terminal", "终端"),
+                tr(lang, "Fonts & Display", "字体与显示"),
                 tr(
                     lang,
-                    "Typography, display, cursor, and scrollback.",
-                    "字体排版、显示样式、光标与缓冲区。",
+                    "Terminal typography, display style, cursor, and scrollback.",
+                    "终端字体排版、显示样式、光标与缓冲区。",
                 ),
                 &palette,
             ))
@@ -1704,11 +1711,7 @@ impl SettingsWindow {
                         .small()
                         .primary()
                         .icon(Icon::new(LucideIcon::Plus).xsmall())
-                        .label(tr(
-                            lang,
-                            "Add Highlight Rule & Regex Tester",
-                            "添加规则",
-                        ))
+                        .label(tr(lang, "Add Rule", "添加规则"))
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.open_highlight_rule_editor(None, window, cx);
                         })),
@@ -1717,7 +1720,7 @@ impl SettingsWindow {
                     Button::new("hl-restore-defaults")
                         .small()
                         .outline()
-                        .label(tr(lang, "Restore Default Rules", "恢复默认"))
+                        .label(tr(lang, "Restore Defaults", "恢复默认"))
                         .on_click(cx.listener(|this, _, window, cx| {
                             let l = this.lang();
                             let answer = this.request_confirmation(
@@ -2382,7 +2385,7 @@ impl SettingsWindow {
     }
 
     // -----------------------------------------------------------------------
-    // 4. Interaction & Command Helpers
+    // 4. Input & Interaction
     // -----------------------------------------------------------------------
     fn render_interaction(&mut self, is_narrow: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = UiSemanticPalette::current(cx);
@@ -2395,21 +2398,21 @@ impl SettingsWindow {
             .min_w_0()
             .gap(palette.style.section_gap())
             .child(section_header(
-                tr(lang, "Interaction", "交互与命令助手"),
+                tr(lang, "Input & Interaction", "输入与交互"),
                 tr(
                     lang,
-                    "Mouse actions, paste safety, and command helpers.",
-                    "鼠标行为、粘贴保护与命令辅助。",
+                    "Mouse and keyboard actions, clipboard paste safety, and command assistance.",
+                    "鼠标按键、剪贴板粘贴保护与命令辅助。",
                 ),
                 &palette,
             ))
-            // Group 1: Clipboard & Paste
+            // Group 1: Mouse & Keyboard
             .child(
                 v_flex()
                     .w_full()
                     .min_w_0()
                     .child(setting_group_title(
-                        tr(lang, "Clipboard & Paste", "剪贴板与粘贴"),
+                        tr(lang, "Mouse & Keyboard", "鼠标与按键"),
                         &palette,
                     ))
                     .child(
@@ -2496,6 +2499,77 @@ impl SettingsWindow {
                             .child(inset_group_divider(&palette))
                             .child(
                                 self.searchable_inset_row(
+                                    SettingItem::CmdClickUrls,
+                                    if cfg!(target_os = "macos") {
+                                        tr(
+                                            lang,
+                                            "Hold ⌘ and click a link in terminal output.",
+                                            "按住 ⌘ 并点击终端输出中的链接。",
+                                        )
+                                    } else {
+                                        tr(
+                                            lang,
+                                            "Hold Ctrl and click a link in terminal output.",
+                                            "按住 Ctrl 并点击终端输出中的链接。",
+                                        )
+                                    },
+                                    &palette,
+                                    false,
+                                    small_switch("int-cmd-url")
+                                        .checked(s.cmd_click_urls)
+                                        .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                                            let v = *checked;
+                                            this.mutate_settings(cx, |cfg| cfg.cmd_click_urls = v);
+                                        })),
+                                ),
+                            )
+                            .when(cfg!(target_os = "macos"), |card| {
+                                card.child(inset_group_divider(&palette)).child(
+                                    self.searchable_inset_row(
+                                        SettingItem::MacOSOptionKeyAsMeta,
+                                        "",
+                                        &palette,
+                                        is_narrow,
+                                        segmented_shell(&palette).children(
+                                            [
+                                                OptionAsMeta::None,
+                                                OptionAsMeta::LeftOnly,
+                                                OptionAsMeta::Both,
+                                            ]
+                                            .into_iter()
+                                            .enumerate()
+                                            .map(|(idx, opt)| {
+                                                segmented_option(
+                                                    ("int-opt-meta", idx),
+                                                    option_as_meta_label(lang, opt),
+                                                    option_as_meta == opt,
+                                                    &palette,
+                                                )
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.mutate_settings(cx, |cfg| {
+                                                        cfg.option_as_meta = opt;
+                                                    });
+                                                }))
+                                            }),
+                                        ),
+                                    ),
+                                )
+                            }),
+                    ),
+            )
+            // Group 2: Clipboard & Paste
+            .child(
+                v_flex()
+                    .w_full()
+                    .min_w_0()
+                    .child(setting_group_title(
+                        tr(lang, "Clipboard & Paste", "剪贴板与粘贴"),
+                        &palette,
+                    ))
+                    .child(
+                        inset_group_card(&palette)
+                            .child(
+                                self.searchable_inset_row(
                                     SettingItem::MultiLinePasteProtection,
                                     "",
                                     &palette,
@@ -2573,13 +2647,13 @@ impl SettingsWindow {
                             ),
                     ),
             )
-            // Group 2: Unified Command Assistance (both suggestion modes together + OSC 133 blocks)
+            // Group 3: Command Assistance
             .child(
                 v_flex()
                     .w_full()
                     .min_w_0()
                     .child(setting_group_title(
-                        tr(lang, "Command Assistance", "命令助手与提示"),
+                        tr(lang, "Command Assistance", "命令辅助"),
                         &palette,
                     ))
                     .child(
@@ -2587,7 +2661,11 @@ impl SettingsWindow {
                             .child(
                                 self.searchable_inset_row(
                                     SettingItem::ShowCommandSuggestions,
-                                    "",
+                                    tr(
+                                        lang,
+                                        "Suggest commands from verified local history.",
+                                        "基于本机保存的历史命令提供候选补全。",
+                                    ),
                                     &palette,
                                     false,
                                     small_switch("pref-history-show-suggestions")
@@ -2604,7 +2682,11 @@ impl SettingsWindow {
                             .child(
                                 self.searchable_inset_row(
                                     SettingItem::LocalHistorySuggestions,
-                                    "",
+                                    tr(
+                                        lang,
+                                        "Show dimmed inline hints from local shell history.",
+                                        "在本地终端输入时以淡色文本预览历史建议。",
+                                    ),
                                     &palette,
                                     false,
                                     small_switch("term-local-history")
@@ -2634,87 +2716,14 @@ impl SettingsWindow {
                             ),
                     ),
             )
-            // Group 3: Keyboard & Links
-            .child(
-                v_flex()
-                    .w_full()
-                    .min_w_0()
-                    .child(setting_group_title(
-                        tr(lang, "Keyboard & Links", "按键与链接"),
-                        &palette,
-                    ))
-                    .child(
-                        inset_group_card(&palette)
-                            .when(cfg!(target_os = "macos"), |card| {
-                                card.child(
-                                    self.searchable_inset_row(
-                                        SettingItem::MacOSOptionKeyAsMeta,
-                                        "",
-                                        &palette,
-                                        is_narrow,
-                                        segmented_shell(&palette).children(
-                                            [
-                                                OptionAsMeta::None,
-                                                OptionAsMeta::LeftOnly,
-                                                OptionAsMeta::Both,
-                                            ]
-                                            .into_iter()
-                                            .enumerate()
-                                            .map(|(idx, opt)| {
-                                                segmented_option(
-                                                    ("int-opt-meta", idx),
-                                                    option_as_meta_label(lang, opt),
-                                                    option_as_meta == opt,
-                                                    &palette,
-                                                )
-                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                    this.mutate_settings(cx, |cfg| {
-                                                        cfg.option_as_meta = opt;
-                                                    });
-                                                }))
-                                            }),
-                                        ),
-                                    ),
-                                )
-                                .child(inset_group_divider(&palette))
-                            })
-                            .child(
-                                self.searchable_inset_row(
-                                    SettingItem::CmdClickUrls,
-                                    if cfg!(target_os = "macos") {
-                                        tr(
-                                            lang,
-                                            "Hold ⌘ and click a link in terminal output.",
-                                            "按住 ⌘ 并点击终端输出中的链接。",
-                                        )
-                                    } else {
-                                        tr(
-                                            lang,
-                                            "Hold Ctrl and click a link in terminal output.",
-                                            "按住 Ctrl 并点击终端输出中的链接。",
-                                        )
-                                    },
-                                    &palette,
-                                    false,
-                                    small_switch("int-cmd-url")
-                                        .checked(s.cmd_click_urls)
-                                        .on_click(cx.listener(|this, checked: &bool, _, cx| {
-                                            let v = *checked;
-                                            this.mutate_settings(cx, |cfg| cfg.cmd_click_urls = v);
-                                        })),
-                                ),
-                            ),
-                    ),
-            )
     }
 
     // -----------------------------------------------------------------------
-    // 5. SSH, SFTP & Monitoring
+    // 5. SSH & SFTP
     // -----------------------------------------------------------------------
     fn render_ssh_network(
         &mut self,
         is_narrow: bool,
-        content_width: f32,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let palette = UiSemanticPalette::current(cx);
@@ -2739,11 +2748,11 @@ impl SettingsWindow {
             .min_w_0()
             .gap(palette.style.section_gap())
             .child(section_header(
-                tr(lang, "SSH, SFTP & Monitoring", "SSH、SFTP 与监控"),
+                tr(lang, "SSH & SFTP", "SSH 与 SFTP"),
                 tr(
                     lang,
-                    "SSH defaults, SFTP editor, and telemetry intervals.",
-                    "SSH 默认项、SFTP 编辑器与监控频率。",
+                    "SSH connection defaults, SFTP transfers, and external editor.",
+                    "SSH 连接默认项、SFTP 传输与外部编辑器。",
                 ),
                 &palette,
             ))
@@ -2950,7 +2959,7 @@ impl SettingsWindow {
                                         Button::new("ssh-editor-choose")
                                             .small()
                                             .outline()
-                                            .label(tr(lang, "Choose Editor…", "选择编辑"))
+                                            .label(tr(lang, "Choose Editor…", "选择编辑器…"))
                                             .on_click(cx.listener(|this, _, window, cx| {
                                                 this.choose_external_editor(window, cx);
                                             })),
@@ -3031,12 +3040,10 @@ impl SettingsWindow {
                             ),
                     ),
             )
-            // Group 3: Remote Monitoring Polling Intervals
-            .child(self.render_remote_monitoring_card(is_narrow || content_width < 680.0, cx))
     }
 
     // -----------------------------------------------------------------------
-    // 6. Vault & Security (unified flat inset_group_card across all groups)
+    // 6. Workspace Security (unified flat inset_group_card across all groups)
     // -----------------------------------------------------------------------
     fn render_vault_security(
         &mut self,
@@ -3086,7 +3093,7 @@ impl SettingsWindow {
                                         .text_size(palette.font_item())
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(fg)
-                                        .child(tr(lang, "Pinned Host Keys", "已信任主机密钥")),
+                                        .child(tr(lang, "Trusted Host Keys", "已信任主机密钥")),
                                 )
                                 .child(status_chip(
                                     total_count.to_string(),
@@ -3303,7 +3310,7 @@ impl SettingsWindow {
                     .w_full()
                     .min_w_0()
                     .child(setting_group_title(
-                        tr(lang, "Trusted SSH Known Hosts", "受信任的 SSH 主机密钥"),
+                        tr(lang, "SSH Known Hosts", "SSH 主机密钥"),
                         &palette,
                     ))
                     .child(card),
@@ -3315,21 +3322,21 @@ impl SettingsWindow {
             .min_w_0()
             .gap(palette.style.section_gap())
             .child(section_header(
-                tr(lang, "Vault & Security", "安全与保险库"),
+                tr(lang, "Workspace Security", "工作台安全"),
                 tr(
                     lang,
-                    "Workspace locking, biometrics, master password, and SSH keys. The Vault is always encrypted.",
-                    "工作台锁定、生物识别、主密码与主机密钥。保险库始终加密保存。",
+                    "Workspace locking, biometrics, master password, and trusted SSH host keys. Vault data is always encrypted.",
+                    "工作台锁定、生物识别、主密码与 SSH 主机密钥。保险库数据始终加密保存。",
                 ),
                 &palette,
             ))
-            // Vault Protection
+            // Workspace Lock
             .child(
                 v_flex()
                     .w_full()
                     .min_w_0()
                     .child(setting_group_title(
-                        tr(lang, "Vault Protection", "保险库保护"),
+                        tr(lang, "Workspace Lock", "工作台锁定"),
                         &palette,
                     ))
                     .child(
@@ -3543,7 +3550,7 @@ impl SettingsWindow {
                         .w_full()
                         .min_w_0()
                         .child(setting_group_title(
-                            tr(lang, "Master Password", "主密码管理"),
+                            tr(lang, "Master Password", "主密码"),
                             &palette,
                         ))
                         .child(
@@ -3562,7 +3569,7 @@ impl SettingsWindow {
                                         Button::new("sec-toggle-pw-form")
                                             .small()
                                             .primary()
-                                            .label(tr(lang, "Change Password…", "修改…"))
+                                            .label(tr(lang, "Change Password…", "修改密码…"))
                                             .on_click(cx.listener(|this, _, window, cx| {
                                                 this.pw_change_open = true;
                                                 this.pw_change_disable_unlock = false;
@@ -3935,8 +3942,12 @@ impl SettingsWindow {
             .min_w_0()
             .gap(palette.style.section_gap())
             .child(section_header(
-                tr(lang, "Session History & Recording", "会话历史与录制"),
-                tr(lang, "Local command history and .cast session recording.", "本地命令历史与 .cast 会话录制。"),
+                tr(lang, "History & Recording", "历史与录制"),
+                tr(
+                    lang,
+                    "Local command history retention and .cast session recording.",
+                    "本地命令历史留存策略与 .cast 会话录制。",
+                ),
                 &palette,
             ))
             // Card 1: Command History
@@ -3945,14 +3956,18 @@ impl SettingsWindow {
                     .w_full()
                     .min_w_0()
                     .child(setting_group_title(
-                        tr(lang, "Command History", "命令历史记录"),
+                        tr(lang, "Command History", "命令历史"),
                         &palette,
                     ))
                     .child(
                         inset_group_card(&palette)
                             .child(self.searchable_inset_row(
                                 SettingItem::SaveVerifiedCommands,
-                                tr(lang, "Stored on this device only.", "仅保存在本机。"),
+                                tr(
+                                    lang,
+                                    "Stores verified single-line commands on this device only.",
+                                    "仅保存可核实的单行命令，独立保存在本机。",
+                                ),
                                 &palette,
                                 false,
                                 small_switch("pref-history-save-commands")
@@ -3967,7 +3982,11 @@ impl SettingsWindow {
                             .child(inset_group_divider(&palette))
                             .child(self.searchable_inset_row(
                                 SettingItem::CommandHistoryLimit,
-                                "",
+                                tr(
+                                    lang,
+                                    "Maximum saved commands per host identity.",
+                                    "每个主机身份最多保留的命令条数。",
+                                ),
                                 &palette,
                                 is_narrow,
                                 segmented_shell(&palette).children(
@@ -4234,154 +4253,182 @@ impl SettingsWindow {
         let fg = palette.text_primary;
         let lang = self.lang();
 
-        let bindings = [
+        let groups: [(&str, Vec<(&str, &str)>); 3] = [
             (
-                shortcut_label("⌘,", "Ctrl+,"),
-                tr(lang, "Open Settings", "打开偏好设置"),
+                tr(lang, "Navigation & Workspace", "导航与工作区"),
+                vec![
+                    (
+                        shortcut_label("⌘,", "Ctrl+,"),
+                        tr(lang, "Open Settings", "打开偏好设置"),
+                    ),
+                    (
+                        shortcut_label("⌘K", "Ctrl+Shift+K"),
+                        tr(lang, "Quick Connect Fuzzy Palette", "快速连接模糊搜索"),
+                    ),
+                    (
+                        shortcut_label("⌘⇧P", "Ctrl+Shift+P"),
+                        tr(lang, "Command Palette", "打开命令面板"),
+                    ),
+                    (
+                        shortcut_label("⌘⇧H", "Ctrl+Shift+H"),
+                        tr(lang, "Switch to Hosts Home Page", "切换到主机首页"),
+                    ),
+                    (
+                        shortcut_label("⌘B", "Ctrl+Shift+B"),
+                        tr(
+                            lang,
+                            "Toggle Left Panel (Groups / SFTP)",
+                            "开关左侧面板（分组 / SFTP）",
+                        ),
+                    ),
+                    (
+                        shortcut_label("⌘⇧S", "Ctrl+Shift+S"),
+                        tr(lang, "Toggle Left SFTP Panel", "开关左侧 SFTP 面板"),
+                    ),
+                    (
+                        shortcut_label("⌘⇧L", "Ctrl+Shift+L"),
+                        tr(lang, "Lock / Unlock Workspace", "锁定 / 解锁工作台"),
+                    ),
+                    (
+                        shortcut_label("⌘Q", "Alt+F4"),
+                        if cfg!(windows) {
+                            tr(
+                                lang,
+                                "Close Window (or Minimize to Tray)",
+                                "关闭窗口（或最小化到托盘）",
+                            )
+                        } else {
+                            tr(lang, "Quit Pipit Term", "退出 Pipit Term")
+                        },
+                    ),
+                ],
             ),
             (
-                shortcut_label("⌘K", "Ctrl+Shift+K"),
-                tr(lang, "Quick Connect Fuzzy Palette", "快速连接模糊搜索"),
+                tr(lang, "Tabs & Panes", "标签页与分屏"),
+                vec![
+                    (
+                        shortcut_label("⌘1–⌘9", "Alt+1–Alt+9"),
+                        tr(lang, "Select Session Tab", "切换会话标签页"),
+                    ),
+                    (
+                        shortcut_label("⌘T", "Ctrl+Shift+T"),
+                        tr(lang, "New Local Terminal Tab", "新建本地终端标签页"),
+                    ),
+                    (
+                        shortcut_label("⌘D", "Ctrl+Shift+D"),
+                        tr(lang, "Split Pane Horizontally", "向右水平分屏"),
+                    ),
+                    (
+                        shortcut_label("⌘⇧D", "Alt+Shift+D"),
+                        tr(lang, "Split Pane Vertically", "向下垂直分屏"),
+                    ),
+                    (
+                        shortcut_label("⌘W", "Ctrl+Shift+W"),
+                        tr(lang, "Close Active Tab / Pane", "关闭当前标签页 / 窗格"),
+                    ),
+                    (
+                        shortcut_label("⌘⇧I", "Ctrl+Shift+I"),
+                        tr(
+                            lang,
+                            "Toggle Multi-Pane Broadcast Input",
+                            "切换多窗格广播输入",
+                        ),
+                    ),
+                ],
             ),
             (
-                shortcut_label("⌘⇧P", "Ctrl+Shift+P"),
-                tr(lang, "Command Palette", "打开命令面板"),
-            ),
-            (
-                shortcut_label("⌘⇧H", "Ctrl+Shift+H"),
-                tr(lang, "Switch to Hosts Home Page", "切换到主机首页"),
-            ),
-            (
-                shortcut_label("⌘1–⌘9", "Alt+1–Alt+9"),
-                tr(lang, "Select Session Tab", "切换会话标签页"),
-            ),
-            (
-                shortcut_label("⌘T", "Ctrl+Shift+T"),
-                tr(lang, "New Local Terminal Tab", "新建本地终端标签页"),
-            ),
-            (
-                shortcut_label("⌘D", "Ctrl+Shift+D"),
-                tr(lang, "Split Pane Horizontally", "向右水平分屏"),
-            ),
-            (
-                shortcut_label("⌘⇧D", "Alt+Shift+D"),
-                tr(lang, "Split Pane Vertically", "向下垂直分屏"),
-            ),
-            (
-                shortcut_label("⌘W", "Ctrl+Shift+W"),
-                tr(lang, "Close Active Tab / Pane", "关闭当前标签页 / 窗格"),
-            ),
-            (
-                shortcut_label("⌘S", "Ctrl+S"),
-                tr(lang, "Save File in Editor", "在编辑器中保存文件"),
-            ),
-            (
-                shortcut_label("⌘B", "Ctrl+Shift+B"),
-                tr(
-                    lang,
-                    "Toggle Left Panel (Groups / SFTP)",
-                    "开关左侧面板（分组 / SFTP）",
-                ),
-            ),
-            (
-                shortcut_label("⌘⇧S", "Ctrl+Shift+S"),
-                tr(lang, "Toggle Left SFTP Panel", "开关左侧 SFTP 面板"),
-            ),
-            (
-                shortcut_label("⌘F", "Ctrl+Shift+F"),
-                tr(lang, "Find in Active Terminal", "在当前终端内查找"),
-            ),
-            (
-                shortcut_label("⌘C / ⌘V", "Ctrl+Shift+C / Ctrl+Shift+V"),
-                tr(lang, "Copy / Paste in Terminal", "终端内复制 / 粘贴"),
-            ),
-            (
-                shortcut_label("⌘⌥P", "Ctrl+Alt+P"),
-                tr(lang, "Fill Saved Credential from Vault", "从保险库填充凭据"),
-            ),
-            (
-                shortcut_label("⌘⇧J", "Ctrl+Shift+J"),
-                tr(lang, "Open Snippets Library", "打开快捷片段库"),
-            ),
-            (
-                shortcut_label("⌘⇧R", "Ctrl+Shift+R"),
-                tr(lang, "Toggle Session Recording", "开始 / 停止会话录制"),
-            ),
-            (
-                shortcut_label("⌃⇧Space", "Ctrl+Shift+Space"),
-                tr(lang, "Show Command Suggestions", "呼出命令候选提示"),
-            ),
-            (
-                shortcut_label("⌥⇧↑ / ⌥⇧↓", "Alt+Shift+↑ / Alt+Shift+↓"),
-                tr(
-                    lang,
-                    "Jump Between Shell Command Blocks",
-                    "在 Shell 命令块间跳转",
-                ),
-            ),
-            (
-                shortcut_label("⌘⇧L", "Ctrl+Shift+L"),
-                tr(lang, "Lock / Unlock Workspace", "锁定 / 解锁工作台"),
-            ),
-            (
-                shortcut_label("⌘⇧I", "Ctrl+Shift+I"),
-                tr(
-                    lang,
-                    "Toggle Multi-Pane Broadcast Input",
-                    "切换多窗格广播输入",
-                ),
-            ),
-            (
-                shortcut_label("⌘= / ⌘- / ⌘0", "Ctrl+= / Ctrl+- / Ctrl+0"),
-                tr(
-                    lang,
-                    "Zoom In / Zoom Out / Reset Zoom",
-                    "放大 / 缩小 / 重置字号",
-                ),
-            ),
-            (
-                shortcut_label("⌘Q", "Alt+F4"),
-                if cfg!(windows) {
-                    tr(
-                        lang,
-                        "Close Window (or Minimize to Tray)",
-                        "关闭窗口（或最小化到托盘）",
-                    )
-                } else {
-                    tr(lang, "Quit Pipit Term", "退出 Pipit Term")
-                },
+                tr(lang, "Terminal & Tools", "终端与工具"),
+                vec![
+                    (
+                        shortcut_label("⌘F", "Ctrl+Shift+F"),
+                        tr(lang, "Find in Active Terminal", "在当前终端内查找"),
+                    ),
+                    (
+                        shortcut_label("⌘C / ⌘V", "Ctrl+Shift+C / Ctrl+Shift+V"),
+                        tr(lang, "Copy / Paste in Terminal", "终端内复制 / 粘贴"),
+                    ),
+                    (
+                        shortcut_label("⌘= / ⌘- / ⌘0", "Ctrl+= / Ctrl+- / Ctrl+0"),
+                        tr(
+                            lang,
+                            "Zoom In / Zoom Out / Reset Zoom",
+                            "放大 / 缩小 / 重置字号",
+                        ),
+                    ),
+                    (
+                        shortcut_label("⌘S", "Ctrl+S"),
+                        tr(lang, "Save File in Editor", "在编辑器中保存文件"),
+                    ),
+                    (
+                        shortcut_label("⌘⌥P", "Ctrl+Alt+P"),
+                        tr(lang, "Fill Saved Credential from Vault", "从保险库填充凭据"),
+                    ),
+                    (
+                        shortcut_label("⌘⇧J", "Ctrl+Shift+J"),
+                        tr(lang, "Open Snippets Library", "打开快捷片段库"),
+                    ),
+                    (
+                        shortcut_label("⌘⇧R", "Ctrl+Shift+R"),
+                        tr(lang, "Toggle Session Recording", "开始 / 停止会话录制"),
+                    ),
+                    (
+                        shortcut_label("⌃⇧Space", "Ctrl+Shift+Space"),
+                        tr(lang, "Show Command Suggestions", "呼出命令候选提示"),
+                    ),
+                    (
+                        shortcut_label("⌥⇧↑ / ⌥⇧↓", "Alt+Shift+↑ / Alt+Shift+↓"),
+                        tr(
+                            lang,
+                            "Jump Between Shell Command Blocks",
+                            "在 Shell 命令块间跳转",
+                        ),
+                    ),
+                ],
             ),
         ];
 
-        let mut kb_card = inset_group_card(&palette);
-        for (idx, (shortcut, desc)) in bindings.into_iter().enumerate() {
-            if idx > 0 {
-                kb_card = kb_card.child(inset_group_divider(&palette));
-            }
-            let parts: Vec<&str> = shortcut.split(" / ").collect();
-            let mut keycaps = h_flex().flex_shrink_0().items_center().gap(px(4.0));
-            for (part_idx, part) in parts.into_iter().enumerate() {
-                if part_idx > 0 {
-                    keycaps = keycaps.child(
-                        div()
-                            .text_size(palette.font_caption())
-                            .text_color(palette.text_muted)
-                            .child("/"),
-                    );
+        let mut cards = v_flex()
+            .w_full()
+            .min_w_0()
+            .gap(palette.style.section_gap());
+        for (group_title, bindings) in groups {
+            let mut kb_card = inset_group_card(&palette);
+            for (idx, (shortcut, desc)) in bindings.into_iter().enumerate() {
+                if idx > 0 {
+                    kb_card = kb_card.child(inset_group_divider(&palette));
                 }
-                keycaps = keycaps.child(kbd_cap(part, false, &palette));
+                let parts: Vec<&str> = shortcut.split(" / ").collect();
+                let mut keycaps = h_flex().flex_shrink_0().items_center().gap(px(4.0));
+                for (part_idx, part) in parts.into_iter().enumerate() {
+                    if part_idx > 0 {
+                        keycaps = keycaps.child(
+                            div()
+                                .text_size(palette.font_caption())
+                                .text_color(palette.text_muted)
+                                .child("/"),
+                        );
+                    }
+                    keycaps = keycaps.child(kbd_cap(part, false, &palette));
+                }
+                kb_card = kb_card.child(
+                    h_flex()
+                        .w_full()
+                        .min_w_0()
+                        .gap(px(10.0))
+                        .justify_between()
+                        .items_center()
+                        .px(palette.style.inset_row_px())
+                        .py(px(8.0))
+                        .child(truncate_text(desc).text_size(palette.font_item()).text_color(fg))
+                        .child(keycaps),
+                );
             }
-            kb_card = kb_card.child(
-                h_flex()
+            cards = cards.child(
+                v_flex()
                     .w_full()
                     .min_w_0()
-                    .gap(px(10.0))
-                    .justify_between()
-                    .items_center()
-                    .px(palette.style.inset_row_px())
-                    .py(px(8.0))
-                    .child(truncate_text(desc).text_size(palette.font_item()).text_color(fg))
-                    .child(keycaps),
+                    .child(setting_group_title(group_title, &palette))
+                    .child(kb_card),
             );
         }
 
@@ -4393,25 +4440,16 @@ impl SettingsWindow {
                 tr(lang, "Keybindings", "快捷键"),
                 tr(
                     lang,
-                    "Reference shortcuts for navigation and terminal workflows.",
-                    "常用导航与终端操作快捷键。",
+                    "Reference shortcuts for navigation, tabs, and terminal workflows.",
+                    "常用导航、标签分屏与终端操作快捷键一览。",
                 ),
                 &palette,
             ))
-            .child(
-                self.searchable_block(
-                    SettingItem::KeyboardShortcuts,
-                    &palette,
-                    v_flex()
-                        .w_full()
-                        .min_w_0()
-                        .child(setting_group_title(
-                            tr(lang, "Keyboard Shortcuts", "键盘快捷键"),
-                            &palette,
-                        ))
-                        .child(kb_card),
-                ),
-            )
+            .child(self.searchable_block(
+                SettingItem::KeyboardShortcuts,
+                &palette,
+                cards,
+            ))
     }
 
     // -----------------------------------------------------------------------
@@ -4594,11 +4632,78 @@ impl SettingsWindow {
                 tr(lang, "About", "关于"),
                 tr(
                     lang,
-                    "Version, updates, diagnostics, and configuration.",
-                    "版本、软件更新、诊断与配置。",
+                    "Application version, software updates, configuration, and diagnostics.",
+                    "应用版本、软件更新、配置目录与诊断。",
                 ),
                 &palette,
             ))
+            // Card 1: Application Identity & Version
+            .child(
+                inset_group_card(&palette).child(
+                    h_flex()
+                        .w_full()
+                        .min_w_0()
+                        .px(palette.style.inset_row_px())
+                        .py(palette.style.inset_row_py())
+                        .items_center()
+                        .justify_between()
+                        .gap(px(SPACE_3))
+                        .child(
+                            h_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .items_center()
+                                .gap(px(SPACE_3))
+                                .child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .size(px(36.0))
+                                        .overflow_hidden()
+                                        .rounded(palette.radius_control())
+                                        .border_1()
+                                        .border_color(palette.border_hairline)
+                                        .child(
+                                            img(app_logo_image())
+                                                .size(px(36.0))
+                                                .object_fit(ObjectFit::Contain),
+                                        ),
+                                )
+                                .child(
+                                    v_flex()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .gap(px(2.0))
+                                        .child(
+                                            div()
+                                                .text_size(palette.font_item())
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(fg)
+                                                .child("Pipit Term"),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(palette.font_caption())
+                                                .text_color(muted)
+                                                .child(tr(
+                                                    lang,
+                                                    "Native GPU SSH & SFTP workspace.",
+                                                    "原生 GPU 加速 SSH 与 SFTP 工作台。",
+                                                )),
+                                        ),
+                                ),
+                        )
+                        .child(status_chip(
+                            format!("v{}", pipit_updater::build_version()),
+                            StatusChip::Neutral,
+                            &palette,
+                        )),
+                ),
+            )
+            // Card 2: Software Updates (right under version)
+            .when_some(super::updates::UpdatePanel::get(cx), |view, update| {
+                view.child(self.searchable_block(SettingItem::SoftwareUpdates, &palette, update))
+            })
+            // Card 3: Configuration & Diagnostics (with Reset Defaults safely at the bottom)
             .child(
                 self.searchable_block(
                     SettingItem::AboutAndDiagnostics,
@@ -4607,108 +4712,44 @@ impl SettingsWindow {
                         .w_full()
                         .min_w_0()
                         .child(setting_group_title(
-                            tr(lang, "About & Diagnostics", "关于与诊断"),
+                            tr(lang, "Configuration & Diagnostics", "配置与诊断"),
                             &palette,
                         ))
                         .child(
-                            inset_group_card(&palette)
-                                .child(
-                                    h_flex()
-                                        .w_full()
-                                        .min_w_0()
-                                        .px(palette.style.inset_row_px())
-                                        .py(palette.style.inset_row_py())
-                                        .items_center()
-                                        .justify_between()
-                                        .gap(px(SPACE_3))
-                                        .child(
-                                            h_flex()
-                                                .flex_1()
-                                                .min_w_0()
-                                                .items_center()
-                                                .gap(px(SPACE_3))
-                                                .child(
-                                                    div()
-                                                        .flex_shrink_0()
-                                                        .size(px(36.0))
-                                                        .overflow_hidden()
-                                                        .rounded(palette.radius_control())
-                                                        .border_1()
-                                                        .border_color(palette.border_hairline)
-                                                        .child(
-                                                            img(app_logo_image())
-                                                                .size(px(36.0))
-                                                                .object_fit(ObjectFit::Contain),
-                                                        ),
-                                                )
-                                                .child(
-                                                    v_flex()
-                                                        .flex_1()
-                                                        .min_w_0()
-                                                        .gap(px(2.0))
-                                                        .child(
-                                                            div()
-                                                                .text_size(palette.font_item())
-                                                                .font_weight(FontWeight::SEMIBOLD)
-                                                                .text_color(fg)
-                                                                .child("Pipit Term"),
-                                                        )
-                                                        .child(
-                                                            div()
-                                                                .text_size(palette.font_caption())
-                                                                .text_color(muted)
-                                                                .child(tr(
-                                                                    lang,
-                                                                    "Native GPU SSH & SFTP workspace.",
-                                                                    "原生 GPU 加速 SSH 与 SFTP 工作台。",
-                                                                )),
-                                                        ),
-                                                ),
-                                        )
-                                        .child(status_chip(
-                                            format!("v{}", pipit_updater::build_version()),
-                                            StatusChip::Neutral,
-                                            &palette,
-                                        )),
-                                )
-                                .child(inset_group_divider(&palette))
-                                .child(
-                                    v_flex()
-                                        .w_full()
-                                        .min_w_0()
-                                        .px(palette.style.inset_row_px())
-                                        .py(palette.style.inset_row_py())
-                                        .gap(px(SPACE_3))
-                                        .child(
-                                            v_flex()
-                                                .w_full()
-                                                .min_w_0()
-                                                .gap(px(2.0))
-                                                .child(
-                                                    div()
-                                                        .text_size(palette.font_item())
-                                                        .font_weight(FontWeight::MEDIUM)
-                                                        .text_color(fg)
-                                                        .child(tr(
-                                                            lang,
-                                                            "Configuration Directory",
-                                                            "配置文件目录",
-                                                        )),
-                                                )
-                                                .child(
-                                                    truncate_text(cfg_dir)
-                                                        .text_size(palette.font_caption())
-                                                        .font_family(ui_mono_font())
-                                                        .text_color(muted),
-                                                ),
-                                        )
-                                        .child(action_buttons),
-                                ),
+                            inset_group_card(&palette).child(
+                                v_flex()
+                                    .w_full()
+                                    .min_w_0()
+                                    .px(palette.style.inset_row_px())
+                                    .py(palette.style.inset_row_py())
+                                    .gap(px(SPACE_3))
+                                    .child(
+                                        v_flex()
+                                            .w_full()
+                                            .min_w_0()
+                                            .gap(px(2.0))
+                                            .child(
+                                                div()
+                                                    .text_size(palette.font_item())
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(fg)
+                                                    .child(tr(
+                                                        lang,
+                                                        "Configuration Directory",
+                                                        "配置文件目录",
+                                                    )),
+                                            )
+                                            .child(
+                                                truncate_text(cfg_dir)
+                                                    .text_size(palette.font_caption())
+                                                    .font_family(ui_mono_font())
+                                                    .text_color(muted),
+                                            ),
+                                    )
+                                    .child(action_buttons),
+                            ),
                         ),
                 ),
             )
-            .when_some(super::updates::UpdatePanel::get(cx), |view, update| {
-                view.child(self.searchable_block(SettingItem::SoftwareUpdates, &palette, update))
-            })
     }
 }

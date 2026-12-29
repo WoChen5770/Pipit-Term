@@ -56,9 +56,9 @@ settings! {
     UiDensity => Appearance, "Interface Density", "界面密度", "density compact comfortable 紧凑 舒适 间距 密度",
     ReduceMotion => Appearance, "Reduce Motion", "减弱动态效果", "animation 动画",
 
-    // Terminal
+    // Terminal (Fonts & Display)
     FontFamily => Terminal, "Terminal Font", "终端字体", "jetbrains mono sf mono cascadia fira hack inconsolata plex monospace 等宽字体 字体与排版 fonts",
-    FontSize => Terminal, "Font Size", "字体大小", "zoom 字号",
+    FontSize => Terminal, "Font Size", "终端字号", "zoom 字号 字体大小",
     LineHeightMultiplier => Terminal, "Line Height", "行高", "line spacing 行距",
     CellWidthMultiplier => Terminal, "Cell Width", "字符宽度", "cell width letter spacing 字间距 字符间距",
     TerminalPadding => Terminal, "Terminal Padding", "终端内边距", "margin padding 边距",
@@ -67,83 +67,89 @@ settings! {
     ZebraStripes => Terminal, "Alternate Row Shading", "交替行底色", "zebra stripes 斑马纹",
     CursorStyle => Terminal, "Cursor Style", "光标样式", "block beam underline 方块 竖线 下划线",
     CursorBlink => Terminal, "Cursor Blink", "光标闪烁", "blink",
-    ScrollbackBuffer => Terminal, "Scrollback Buffer", "滚屏缓冲区", "lines buffer 缓冲区",
+    ScrollbackBuffer => Terminal, "Scrollback Buffer", "滚屏缓冲区", "lines buffer 缓冲区 回滚",
     TerminalBell => Terminal, "Terminal Bell", "终端响铃", "bell flash mute 响铃",
 
-    // Highlighting
-    EnableKeywordHighlighting => Highlighting, "Enable Keyword Highlighting", "启用关键词高亮", "highlight regex log error warn ipv4 高亮 正则 关键词",
-
-    // Interaction
-    CopyOnSelect => Interaction, "Copy on Select", "选中即复制", "selection clipboard",
-    MiddleClickAction => Interaction, "Middle-Click Action", "鼠标中键行为", "middle click paste context menu 中键 粘贴",
-    RightClickAction => Interaction, "Right-Click Action", "鼠标右键行为", "context menu paste 右键",
-    MultiLinePasteProtection => Interaction, "Multi-Line Paste Protection", "多行粘贴安全保护", "clipboard paste 粘贴 剪贴板",
+    // Input & Interaction
+    CopyOnSelect => Interaction, "Copy on Select", "选中即复制", "selection clipboard 鼠标",
+    MiddleClickAction => Interaction, "Middle-Click Action", "鼠标中键行为", "middle click paste context menu 中键 粘贴 鼠标",
+    RightClickAction => Interaction, "Right-Click Action", "鼠标右键行为", "context menu paste 右键 鼠标",
+    CmdClickUrls => Interaction, "Click to Open URLs", "点击打开终端链接", "cmd ctrl url link hyperlink 链接 超链接",
+    MacOSOptionKeyAsMeta => Interaction, "Option Key as Meta", "Option 键作为 Meta", "macos alt esc meta",
+    MultiLinePasteProtection => Interaction, "Multi-Line Paste Protection", "多行粘贴保护", "多行粘贴安全保护 clipboard paste 粘贴 剪贴板",
     PerLinePasteDelay => Interaction, "Per-Line Paste Delay", "逐行粘贴延迟", "paste delay 粘贴延迟",
     ClipboardImages => Interaction, "Paste Images as Local Paths", "粘贴图片为本地路径", "clipboard image 剪贴板图片",
     AllowOsc52ClipboardWrites => Interaction, "Allow OSC 52 Clipboard Writes", "允许 OSC 52 远程剪贴板", "osc52",
-    ShowCommandSuggestions => Interaction, "Show Verified Command Suggestions", "显示已核实命令候选", "history suggestions 候选 提示",
-    LocalHistorySuggestions => Interaction, "Local Session Ghost Suggestions", "本地会话命令幽灵提示", "ghost hint 幽灵提示 本地历史",
+    ShowCommandSuggestions => Interaction, "Command History Suggestions", "历史命令候选提示", "显示已核实命令候选 verified history suggestions 候选 提示 补全",
+    LocalHistorySuggestions => Interaction, "Local Inline Suggestions", "本地终端行内补全", "本地会话命令幽灵提示 ghost hint 幽灵提示 本地历史 补全",
     ShellCommandBlocks => Interaction, "Shell Command Blocks", "Shell 命令块", "OSC 133 Bash Zsh Fish",
-    MacOSOptionKeyAsMeta => Interaction, "macOS Option Key as Meta", "macOS Option 键作为 Meta", "alt esc meta",
-    CmdClickUrls => Interaction, "Click to Open URLs", "点击打开终端链接", "cmd ctrl url link hyperlink 链接 超链接",
 
-    // SSH, SFTP & Monitoring
+    // Keyword Highlighting
+    EnableKeywordHighlighting => Highlighting, "Enable Keyword Highlighting", "启用关键词高亮", "highlight regex log error warn ipv4 高亮 正则 关键词",
+
+    // SSH & SFTP
     DefaultKeepaliveInterval => SshNetwork, "Default Keepalive Interval", "默认心跳保活间隔", "ssh keepalive 心跳",
     DefaultAutoReconnect => SshNetwork, "Default Auto-Reconnect", "默认自动重连", "reconnect 自动重连 断线重连",
-    AutoOpenLeftSftpOnSsh => SshNetwork, "Auto-open Left SFTP on SSH", "连接 SSH 时自动展开左侧 SFTP", "file browser 远程文件 sftp",
+    AutoOpenLeftSftpOnSsh => SshNetwork, "Auto-Open SFTP Panel on SSH", "连接 SSH 时自动打开 SFTP 面板", "自动展开左侧 SFTP file browser 远程文件 sftp",
     SftpAutoUploadOnLocalSave => SshNetwork, "SFTP Auto-Upload on Local Save", "SFTP 本地保存后自动上传", "sftp upload",
-    SftpMaxConcurrentUploads => SshNetwork, "Max Concurrent Uploads", "同时上传文件数量", "sftp upload concurrency parallel 同时上传 并发",
+    SftpMaxConcurrentUploads => SshNetwork, "Max Concurrent Uploads", "同时上传文件数", "同时上传文件数量 sftp upload concurrency parallel 同时上传 并发",
     SftpDirectoryArchiveMode => SshNetwork, "Folder Archive Acceleration", "目录打包加速模式", "tar zip archive stream compress folder upload download 打包 压缩 加速",
     ExternalEditorCommand => SshNetwork, "External Editor", "外部编辑器", "code zed vim editor 编辑器",
-    MonitorMetricsInterval => SshNetwork, "CPU, Memory, Disk & Network", "CPU、内存、磁盘与网络", "remote monitor poll interval 远程监控 采样 轮询",
-    MonitorContainersInterval => SshNetwork, "Containers", "容器", "docker podman containers 容器 监控频率",
-    MonitorProcessesInterval => SshNetwork, "Processes & Listening Ports", "进程与监听端口", "processes ports socket 进程 端口",
-    MonitorAcceleratorsInterval => SshNetwork, "GPU & NPU", "GPU 与 NPU", "nvidia gpu npu 显卡 加速器",
 
     // Remote Desktop (RDP)
-    RdpDefaultClipboardMode => RemoteDesktop, "Default Clipboard Sync Mode", "剪贴板默认同步模式", "rdp cliprdr clipboard sync bidirectional local remote disabled 剪贴板 双向 仅本地 禁用 远程桌面",
-    RdpDefaultFileTransfer => RemoteDesktop, "Default Clipboard File Copy & Paste", "剪贴板文件复制粘贴默认值", "rdp cliprdr file copy paste transfer folder 文件复制 文件 复制粘贴 传输 远程桌面",
-    RdpDefaultMapCmdShortcuts => RemoteDesktop, "Map Cmd+C/X/V to Remote Ctrl+C/X/V (macOS)", "macOS 下将 Cmd+C/X/V 映射为远端 Ctrl+C/X/V", "rdp macos cmd ctrl shortcut copy cut paste 组合键 映射 剪贴板 远程桌面",
+    RdpDefaultClipboardMode => RemoteDesktop, "Default Clipboard Sync Mode", "默认剪贴板同步模式", "剪贴板默认同步模式 rdp cliprdr clipboard sync bidirectional local remote disabled 剪贴板 双向 仅本地 禁用 远程桌面",
+    RdpDefaultFileTransfer => RemoteDesktop, "Default File Copy & Paste", "默认文件复制粘贴", "剪贴板文件复制粘贴默认值 rdp cliprdr file copy paste transfer folder 文件复制 文件 复制粘贴 传输 远程桌面",
+    RdpDefaultMapCmdShortcuts => RemoteDesktop, "Map Cmd+C/X/V to Ctrl (macOS)", "macOS Cmd+C/X/V 映射为 Ctrl", "macOS 下将 Cmd+C/X/V 映射为远端 Ctrl+C/X/V rdp macos cmd ctrl shortcut copy cut paste 组合键 映射 剪贴板 远程桌面",
     RdpMaxTextKib => RemoteDesktop, "Max Clipboard Text Size", "单次文本剪贴板上限", "rdp cliprdr text size limit kib mib 文本 上限 剪贴板 安全 远程桌面",
     RdpMaxImageMib => RemoteDesktop, "Max Clipboard Image Size", "单次图片剪贴板上限", "rdp cliprdr image size limit mib 图片 截图 上限 剪贴板 安全 远程桌面",
     RdpMaxFileCount => RemoteDesktop, "Max Files per Batch", "单批次文件数量上限", "rdp cliprdr file count batch limit 文件 数量 上限 批次 安全 远程桌面",
     RdpMaxFileTotalMib => RemoteDesktop, "Max Total File Batch Size", "单批次文件总大小上限", "rdp cliprdr file total size limit mib 文件 总大小 上限 批次 安全 远程桌面",
-    RdpMaxTypeClipboardChars => RemoteDesktop, "Max \"Type Clipboard\" Characters", "「模拟键入粘贴」字符上限", "rdp type clipboard keystroke characters limit 模拟键入 粘贴 字符 上限 堡垒机 远程桌面",
+    RdpMaxTypeClipboardChars => RemoteDesktop, "Max \"Type Clipboard\" Characters", "模拟键入粘贴字符上限", "rdp type clipboard keystroke characters limit 模拟键入 粘贴 字符 上限 堡垒机 远程桌面",
 
-    // Vault & Security
-    WorkspaceLockEnabled => VaultSecurity, "Enable Workspace Locking", "启用工作台锁定", "workspace lock unlock auto lock idle sleep toggle 工作台锁定 启用锁定 关闭锁定 自动锁定",
-    AutoLockAfterInactivity => VaultSecurity, "Auto-Lock Workspace After Inactivity", "空闲自动锁定界面", "idle lock 空闲锁定 界面锁定",
-    LockOnSystemSleepAndWake => VaultSecurity, "Lock Workspace on System Sleep and Wake", "系统休眠与唤醒时锁定界面", "sleep wake 休眠",
+    // Remote Monitoring
+    MonitorMetricsInterval => RemoteMonitoring, "CPU, Memory, Disk & Network", "CPU、内存、磁盘与网络", "remote monitor poll interval 远程监控 采样 轮询 刷新频率",
+    MonitorContainersInterval => RemoteMonitoring, "Containers", "容器", "docker podman containers 容器 监控频率",
+    MonitorProcessesInterval => RemoteMonitoring, "Processes & Listening Ports", "进程与监听端口", "processes ports socket 进程 端口",
+    MonitorAcceleratorsInterval => RemoteMonitoring, "GPU & NPU", "GPU 与 NPU", "nvidia gpu npu 显卡 加速器",
+
+    // Workspace Security
+    WorkspaceLockEnabled => VaultSecurity, "Enable Workspace Locking", "启用工作台锁定", "workspace lock unlock auto lock idle sleep toggle 保险库 工作台锁定 启用锁定 关闭锁定 自动锁定",
+    AutoLockAfterInactivity => VaultSecurity, "Auto-Lock After Inactivity", "空闲自动锁定", "空闲自动锁定界面 idle lock 空闲锁定 界面锁定",
+    LockOnSystemSleepAndWake => VaultSecurity, "Lock on System Sleep & Wake", "休眠与唤醒时锁定", "系统休眠与唤醒时锁定界面 sleep wake 休眠",
     BiometricUnlock => VaultSecurity, "Biometric Quick Unlock", "生物识别快速解锁", "touch id windows hello biometric 指纹 生物识别",
     ChangeMasterPassword => VaultSecurity, "Change Master Password", "修改主密码", "master password rotate 主密码",
-    KnownHosts => VaultSecurity, "Trusted SSH Known Hosts", "受信任的 SSH 主机密钥", "known hosts fingerprint revoke 主机密钥 指纹",
+    KnownHosts => VaultSecurity, "SSH Known Hosts", "SSH 主机密钥", "受信任的 SSH 主机密钥 known hosts fingerprint revoke 主机密钥 指纹 ssh",
 
-    // Data & Cloud Sync
-    CloudDestinations => Cloud, "Cloud Sync Destinations", "云同步目标", "webdav gist gitlab gitea s3 r2 minio google drive 多云 同步",
-    CloudAutoSync => Cloud, "Background Auto-Sync", "后台自动同步", "auto sync background 定时同步 自动同步",
-    CloudSyncInterval => Cloud, "Auto-Sync Interval", "自动同步间隔", "sync interval 同步频率 同步间隔",
-    CloudSyncScope => Cloud, "Sync Content", "同步内容", "hosts credentials passwords snippets notes known hosts ai api key mcp token 主机 密码 凭据 快捷片段 笔记 固定令牌",
+    // Cloud Sync
+    CloudDestinations => Cloud, "Configured Cloud Services", "已配置的云服务", "云同步目标 后台自动同步 自动同步间隔 auto sync interval background 定时同步 自动同步 webdav gist gitlab gitea forgejo gogs s3 r2 minio google drive 多云 同步",
+    CloudAddDestination => Cloud, "Add Cloud Service", "添加云服务", "新增 添加 webdav gist gitlab gitea forgejo gogs s3 r2 minio google drive 云同步",
+    CloudSyncScope => Cloud, "Default Sync Content", "默认同步内容", "同步内容 hosts credentials passwords snippets notes known hosts ai api key mcp token 主机 密码 凭据 快捷片段 笔记 固定令牌",
 
-    // Session History & Recording
-    SaveVerifiedCommands => SessionHistory, "Save Verified Commands Locally", "在本机保存已核实命令", "session history command history 会话历史 命令历史",
-    AutoRecordSessions => SessionHistory, "Automatically Record New Sessions", "自动录制新会话", "recording cast 录像 录制",
-    CommandHistoryLimit => SessionHistory, "Command History Limit", "每身份命令上限", "history limit 命令上限",
+    // History & Recording
+    SaveVerifiedCommands => SessionHistory, "Save Command History Locally", "在本机保存命令历史", "在本机保存已核实命令 已核实 verified session history command history 会话历史 命令历史",
+    CommandHistoryLimit => SessionHistory, "Commands per Host", "单主机命令上限", "每身份命令上限 command history limit 命令上限",
     CommandRetentionDays => SessionHistory, "Command Retention", "命令留存天数", "retention 留存",
+    AutoRecordSessions => SessionHistory, "Auto-Record New Sessions", "自动录制新会话", "recording cast 录像 录制",
     RecordingRetentionDays => SessionHistory, "Recording Retention", "录像留存天数", "recording retention 录像留存",
-    RecordingCapacityLimit => SessionHistory, "Recording Capacity", "录像总容量上限", "recording capacity 录像容量",
+    RecordingCapacityLimit => SessionHistory, "Recording Capacity Limit", "录像总容量上限", "recording capacity 录像容量",
 
     // AI Assistant
-    AiProviders => Ai, "AI Model Providers", "AI 模型提供商", "openai anthropic gemini deepseek ollama api key model 模型",
+    AiProviders => Ai, "AI Model Providers", "AI 模型提供商", "模型服务 openai anthropic gemini deepseek ollama api key model 模型",
     AiRedactContext => Ai, "Redact Sensitive Terminal Output", "脱敏敏感终端输出", "redact privacy secret 隐私 脱敏",
-    AiContextLines => Ai, "Maximum Terminal Context Lines", "最大终端上下文行数", "context lines 上下文",
-    AiAuditRetention => Ai, "Command Audit Retention", "命令审计留存", "audit log 审计日志",
+    AiContextLines => Ai, "Max Terminal Context Lines", "终端上下文行数上限", "最大终端上下文行数 context lines 上下文",
+    AiAuditRetention => Ai, "Audit Log Retention", "审计日志留存天数", "命令审计留存 audit log 审计日志",
 
-    // MCP Bridge
-    McpEnableBridge => Mcp, "Enable Local MCP Bridge", "启用本地 MCP 桥接", "mcp server tool bridge 桥接",
-    McpAllowAllSessions => Mcp, "Host Authorization Scope", "主机授权范围", "mcp authorize hosts connected selected 授权 允许所有主机 指定主机",
-    McpAuthorizedSessions => Mcp, "Authorized Scope", "授权范围", "mcp host scope",
+    // MCP Service
+    McpEnableBridge => Mcp, "Enable Local MCP Service", "启用本地 MCP 服务", "启用本地 MCP 桥接 mcp server tool bridge 桥接",
+    McpTransportMode => Mcp, "Transport Mode", "传输模式", "mcp http stdio streamable transport 传输",
+    McpListeningPort => Mcp, "Listening Port", "监听端口", "mcp port loopback 端口",
+    McpBearerToken => Mcp, "Bearer Token", "访问令牌", "mcp token rotate fixed secret 令牌 轮换",
+    McpAccessPolicy => Mcp, "Access Policy", "调用策略", "mcp policy approval read only ai approve allow all 审批 策略 只读",
+    McpAllowAllSessions => Mcp, "Host Authorization Scope", "主机授权范围", "授权范围 主机授权模式 mcp authorize hosts connected selected 授权 允许所有主机 指定主机",
+    McpHeadlessMode => Mcp, "Headless CLI Mode", "无界面直连模式", "mcp headless cli serve 无界面 直连",
+    McpClientConfig => Mcp, "Client Configuration", "客户端接入配置", "mcp client config claude cursor codex gemini 客户端 配置 接入",
 
-    // Plugins
+    // Plugin Management
     PluginManagement => ExternalTools, "Plugin Management", "插件管理", "plugin management plugins external tools xshell putty securecrt winscp filezilla xftp bastion import upgrade online registry mirror 插件管理 插件 外部工具 导入 升级 启用 停用 卸载 在线列表 加速源 镜像",
 
     // Keybindings
@@ -151,7 +157,7 @@ settings! {
 
     // About
     SoftwareUpdates => About, "Software Updates", "软件更新", "software update auto update mirror check release official 更新 检查更新 自动更新 官方源 镜像",
-    AboutAndDiagnostics => About, "Configuration & Diagnostics", "配置目录与诊断", "about version config reveal diagnostics reset defaults 关于 版本 恢复默认 重置 诊断 配置目录",
+    AboutAndDiagnostics => About, "Configuration & Diagnostics", "配置与诊断", "配置目录与诊断 about version config reveal diagnostics reset defaults 关于 版本 恢复默认 重置 诊断 配置目录",
 }
 
 pub(super) fn normalize(text: &str) -> String {
@@ -192,6 +198,9 @@ pub(super) fn matching_settings_for(
                     s.vault_security.workspace_lock_enabled
                 }
                 SettingItem::BiometricUnlock => pipit_vault::biometric_platform_supported(),
+                SettingItem::McpListeningPort | SettingItem::McpBearerToken => {
+                    s.mcp.transport_mode.http_enabled()
+                }
                 _ => true,
             }
         })
@@ -302,9 +311,16 @@ mod tests {
         assert!(matching_settings("粘贴").contains(&SettingItem::MiddleClickAction));
         assert!(matching_settings("粘贴").contains(&SettingItem::MultiLinePasteProtection));
         assert!(matching_settings("粘贴").contains(&SettingItem::PerLinePasteDelay));
-        assert!(matching_settings("后台自动同步").contains(&SettingItem::CloudAutoSync));
+        assert!(matching_settings("后台自动同步").contains(&SettingItem::CloudDestinations));
         assert!(matching_settings("录像").contains(&SettingItem::AutoRecordSessions));
         assert!(matching_settings("mcp").contains(&SettingItem::McpEnableBridge));
+        assert!(matching_settings("监听端口").contains(&SettingItem::McpListeningPort));
+        assert!(matching_settings("调用策略").contains(&SettingItem::McpAccessPolicy));
+        assert!(matching_settings("远程监控").contains(&SettingItem::MonitorMetricsInterval));
+        assert_eq!(
+            SettingItem::MonitorMetricsInterval.section(),
+            SettingsSection::RemoteMonitoring
+        );
         assert!(matching_settings("直角").contains(&SettingItem::CornerStyle));
         assert!(matching_settings("圆角").contains(&SettingItem::CornerStyle));
         assert!(matching_settings("界面字体").contains(&SettingItem::UiFontFamily));
@@ -561,6 +577,25 @@ mod tests {
                 window.render_frame(cx);
                 assert_eq!(settings.read(cx).active_section, section);
                 match section {
+                    SettingsSection::RemoteMonitoring => {
+                        assert!(window.find(SettingItem::MonitorMetricsInterval.id()).visible());
+                        assert!(window.find(SettingItem::MonitorAcceleratorsInterval.id()).visible());
+                    }
+                    SettingsSection::Mcp => {
+                        assert!(window.find(SettingItem::McpEnableBridge.id()).visible());
+                        assert!(window.find(SettingItem::McpTransportMode.id()).visible());
+                        assert!(window.find(SettingItem::McpListeningPort.id()).visible());
+                        assert!(window.find(SettingItem::McpBearerToken.id()).visible());
+                        assert!(window.find(SettingItem::McpAccessPolicy.id()).visible());
+                        assert!(window.find(SettingItem::McpAllowAllSessions.id()).visible());
+                        assert!(window.find(SettingItem::McpHeadlessMode.id()).visible());
+                        assert!(window.find(SettingItem::McpClientConfig.id()).visible());
+                    }
+                    SettingsSection::Cloud => {
+                        assert!(window.find(SettingItem::CloudDestinations.id()).visible());
+                        assert!(window.find(SettingItem::CloudAddDestination.id()).visible());
+                        assert!(window.find(SettingItem::CloudSyncScope.id()).visible());
+                    }
                     SettingsSection::Keybindings => {
                         assert!(window.find(SettingItem::KeyboardShortcuts.id()).visible());
                         assert!(

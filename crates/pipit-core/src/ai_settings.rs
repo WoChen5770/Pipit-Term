@@ -197,10 +197,28 @@ pub enum CommandRisk {
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AiApprovalMode {
+    #[serde(alias = "chat_only")]
     SuggestOnly,
     #[default]
+    #[serde(alias = "ask_every_time")]
     Confirm,
+    #[serde(alias = "ai_approve")]
     Smart,
+    #[serde(alias = "full_access")]
+    FullAccess,
+}
+
+impl AiApprovalMode {
+    pub const ALL: [Self; 4] = [
+        Self::SuggestOnly,
+        Self::Confirm,
+        Self::Smart,
+        Self::FullAccess,
+    ];
+
+    pub const fn allows_tools(self) -> bool {
+        !matches!(self, Self::SuggestOnly)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -750,5 +768,40 @@ mod tests {
         assert_eq!(settings.active_provider, None);
         assert_eq!(settings.active_model, None);
         assert!(!settings.has_enabled_model());
+    }
+
+    #[test]
+    fn ai_approval_mode_supports_four_tiers_and_aliases() {
+        assert_eq!(
+            AiApprovalMode::ALL,
+            [
+                AiApprovalMode::SuggestOnly,
+                AiApprovalMode::Confirm,
+                AiApprovalMode::Smart,
+                AiApprovalMode::FullAccess,
+            ]
+        );
+        assert!(!AiApprovalMode::SuggestOnly.allows_tools());
+        assert!(AiApprovalMode::Confirm.allows_tools());
+        assert!(AiApprovalMode::Smart.allows_tools());
+        assert!(AiApprovalMode::FullAccess.allows_tools());
+
+        for (json, expected) in [
+            (r#""SuggestOnly""#, AiApprovalMode::SuggestOnly),
+            (r#""chat_only""#, AiApprovalMode::SuggestOnly),
+            (r#""Confirm""#, AiApprovalMode::Confirm),
+            (r#""ask_every_time""#, AiApprovalMode::Confirm),
+            (r#""Smart""#, AiApprovalMode::Smart),
+            (r#""ai_approve""#, AiApprovalMode::Smart),
+            (r#""FullAccess""#, AiApprovalMode::FullAccess),
+            (r#""full_access""#, AiApprovalMode::FullAccess),
+        ] {
+            let parsed: AiApprovalMode = serde_json::from_str(json).unwrap();
+            assert_eq!(parsed, expected, "json={json}");
+        }
+        assert_eq!(
+            AiSettings::default().approval,
+            AiApprovalMode::Confirm
+        );
     }
 }

@@ -1043,11 +1043,11 @@ impl SettingsWindow {
             .min_w_0()
             .gap(palette.style.section_gap())
             .child(section_header(
-                tr(lang, "Data & Cloud Sync", "数据与云同步"),
+                tr(lang, "Cloud Sync", "云同步"),
                 tr(
                     lang,
-                    "Configure multiple end-to-end encrypted cloud sync or backup destinations.",
-                    "支持同时配置多个端到端加密的云同步或异地备份服务。",
+                    "Configure end-to-end encrypted cloud sync and backup destinations.",
+                    "配置一个或多个端到端加密的云同步与异地备份服务。",
                 ),
                 &palette,
             ));
@@ -1765,7 +1765,7 @@ impl SettingsWindow {
 
         page = page.child(
             self.searchable_block(
-                SettingItem::CloudAutoSync,
+                SettingItem::CloudDestinations,
                 &palette,
                 v_flex()
                     .w_full()
@@ -1917,7 +1917,7 @@ impl SettingsWindow {
 
         page = page.child(
             self.searchable_block(
-                SettingItem::CloudDestinations,
+                SettingItem::CloudAddDestination,
                 &palette,
                 v_flex()
                     .w_full()

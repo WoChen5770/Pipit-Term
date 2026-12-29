@@ -1669,6 +1669,7 @@ async fn plugin_cards_keep_fixed_height_through_progress_and_errors(cx: &mut Tes
 #[test]
 fn plugin_management_section_is_available_on_every_platform() {
     assert!(SettingsSection::ALL.contains(&SettingsSection::ExternalTools));
+    assert!(SettingsSection::ALL.contains(&SettingsSection::RemoteMonitoring));
     assert_eq!(
         SettingsSection::ExternalTools.nav_group(),
         SettingsNavGroup::AiPlugins
@@ -1679,13 +1680,49 @@ fn plugin_management_section_is_available_on_every_platform() {
     );
     assert_eq!(
         SettingsSection::SshNetwork.nav_group(),
-        SettingsNavGroup::ConnectionData
+        SettingsNavGroup::Connections
+    );
+    assert_eq!(
+        SettingsSection::RemoteDesktop.nav_group(),
+        SettingsNavGroup::Connections
+    );
+    assert_eq!(
+        SettingsSection::RemoteMonitoring.nav_group(),
+        SettingsNavGroup::Connections
+    );
+    assert_eq!(
+        SettingsNavGroup::Connections.title(ResolvedLanguage::ZhCn),
+        "连接"
+    );
+    assert_eq!(
+        SettingsSection::VaultSecurity.nav_group(),
+        SettingsNavGroup::SecurityData
+    );
+    assert_eq!(
+        SettingsSection::Cloud.nav_group(),
+        SettingsNavGroup::SecurityData
+    );
+    assert_eq!(
+        SettingsSection::SessionHistory.nav_group(),
+        SettingsNavGroup::SecurityData
+    );
+    assert_eq!(
+        SettingsNavGroup::SecurityData.title(ResolvedLanguage::ZhCn),
+        "安全与数据"
     );
     assert_eq!(
         SettingsSection::Keybindings.nav_group(),
         SettingsNavGroup::System
     );
     assert_eq!(SettingsSection::About.nav_group(), SettingsNavGroup::System);
+    assert_eq!(
+        SettingsSection::SshNetwork.title(ResolvedLanguage::ZhCn),
+        "SSH 与 SFTP"
+    );
+    assert_eq!(
+        SettingsSection::RemoteMonitoring.title(ResolvedLanguage::ZhCn),
+        "远程监控"
+    );
     assert_eq!(
         SettingsSection::Keybindings.title(ResolvedLanguage::ZhCn),
         "快捷键"

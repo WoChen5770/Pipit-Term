@@ -2170,7 +2170,7 @@ impl AppShell {
             }
 
             ActiveModal::HostImport(import_modal) => {
-                self.render_host_import_modal(import_modal, viewport, cx)
+                self.render_host_import_modal(import_modal, viewport, window, cx)
             }
 
             ActiveModal::LegacyMosh(host) => {

@@ -48,6 +48,7 @@ actions!(
         QuickConnect,
         ToggleCommandPalette,
         ToggleSftpDrawer,
+        ToggleAssistant,
         ToggleRecording,
         OpenSettings,
         OpenSnippets,
