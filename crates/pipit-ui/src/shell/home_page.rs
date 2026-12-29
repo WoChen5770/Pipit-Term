@@ -32,6 +32,7 @@ use crate::design_tokens::{
 };
 use crate::i18n::tr;
 use crate::motion;
+use crate::smooth_scroll::SmoothScrollExt;
 use crate::themes::contrast_ratio;
 use crate::ui_kit::{kbd_cap, library_create_button, protocol_badge, segmented_shell, small_input};
 use crate::ui_theme::UiSemanticPalette;
@@ -868,8 +869,6 @@ impl AppShell {
                                     .size_full()
                                     .overflow_y_scroll()
                                     .overflow_x_hidden()
-                                    .restrict_scroll_to_axis()
-                                    .track_scroll(&self.home_gallery_scroll)
                                     .px(px(padding))
                                     .pb(px(if selection_dock.is_some() {
                                         88.0
@@ -879,7 +878,10 @@ impl AppShell {
                                     .top(px(4.0 * (1.0 - surface.opacity)))
                                     .opacity(surface.opacity)
                                     .child(current)
-                                    .test_support(),
+                                    .smooth_y_scroll_with(
+                                        "home-gallery-scroll",
+                                        &self.home_gallery_scroll,
+                                    ),
                             )
                             .when_some(selection_dock, |container, dock| {
                                 container.child(
@@ -1386,6 +1388,7 @@ impl AppShell {
             .id("workspace-vault-gate")
             .overflow_y_scroll()
             .child(self.render_vault_gate(status, cx))
+            .smooth_y_scroll("workspace-vault-gate")
     }
 
     pub(super) fn render_vault_gate(

@@ -19,6 +19,7 @@ use crate::design_tokens::{
     environment_colors,
 };
 use crate::i18n::tr;
+use crate::smooth_scroll::SmoothScrollExt;
 use crate::motion;
 use crate::ui_kit::clamp_popup_origin;
 use crate::ui_kit::{
@@ -1703,7 +1704,8 @@ impl AppShell {
                         el.role(Role::Menu)
                     })
                     .children(items)
-                    .when(!active, |el| el.child(motion::exiting_shield())),
+                    .when(!active, |el| el.child(motion::exiting_shield()))
+                    .smooth_y_scroll("pipit-context-menu-card"),
             )
             .into_any_element()
     }
@@ -2984,7 +2986,8 @@ impl AppShell {
                             .text_size(palette.font_caption())
                             .line_height(palette.style.line_height(17.5))
                             .text_color(fg)
-                            .child(preview),
+                            .child(preview)
+                            .smooth_y_scroll("multiline-paste-preview-scroll"),
                     )
                     .child(
                         div()

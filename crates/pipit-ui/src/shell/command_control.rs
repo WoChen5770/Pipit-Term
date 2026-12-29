@@ -47,6 +47,7 @@ use uuid::Uuid;
 use super::drawers::RightRailTool;
 use super::{AppShell, McpRuntimeSnapshot, McpRuntimeStatus, WorkspaceServices};
 use crate::i18n::tr;
+use crate::smooth_scroll::SmoothScrollExt;
 use crate::settings_window::SettingsSection;
 use crate::ui_kit::{
     ProgressTone, StatusChip, inset_group_card, progress_bar, protocol_badge, segmented_shell,
@@ -4612,9 +4613,9 @@ impl AppShell {
                     Some(tr(this.lang(), "Copied to clipboard", "已复制到剪贴板").into());
                 cx.notify();
             }))
-            .child(
-                div()
-                    .id(scroll_id)
+            .child({
+                let text_area = div()
+                    .id(scroll_id.clone())
                     .w_full()
                     .min_w_0()
                     .px(px(8.0))
@@ -4627,8 +4628,13 @@ impl AppShell {
                     .font_family(crate::actions::ui_mono_font())
                     .text_size(palette.font_micro())
                     .text_color(style.text_color)
-                    .child(content),
-            )
+                    .child(content);
+                if style.max_height.is_some() {
+                    text_area.smooth_y_scroll(scroll_id).into_any_element()
+                } else {
+                    text_area.into_any_element()
+                }
+            })
             .child(
                 div()
                     .absolute()
@@ -7558,7 +7564,8 @@ impl AppShell {
                                     })
                                 }),
                         )
-                    }),
+                    })
+                    .smooth_y_scroll("command-jobs-scroll"),
             )
             // Bottom Sticky Emergency Stop Footer (only when pending > 0 or running > 0)
             .when(has_active_or_pending, |panel| {

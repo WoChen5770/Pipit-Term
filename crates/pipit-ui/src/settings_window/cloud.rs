@@ -25,6 +25,7 @@ use crate::cloud_sync::{
 };
 use crate::design_tokens::{SPACE_1, SPACE_2, SPACE_3};
 use crate::i18n::tr;
+use crate::smooth_scroll::SmoothScrollExt;
 use crate::ui_kit::{
     ConfirmAction, ConfirmTone, StatusChip, inset_group_card, inset_group_divider,
     modal_header_title, modal_shell, reset_secret_input, segmented_option,
@@ -2223,7 +2224,11 @@ impl SettingsWindow {
                                                                 .overflow_y_scroll()
                                                                 .text_size(palette.font_item())
                                                                 .text_color(palette.text_primary)
-                                                                .child(field.local.clone()),
+                                                                .child(field.local.clone())
+                                                                .smooth_y_scroll((
+                                                                    "cloud-conflict-local",
+                                                                    index * 32 + field_idx,
+                                                                )),
                                                         ),
                                                 )
                                                 .child(
@@ -2254,7 +2259,11 @@ impl SettingsWindow {
                                                                 .overflow_y_scroll()
                                                                 .text_size(palette.font_item())
                                                                 .text_color(palette.text_primary)
-                                                                .child(field.remote.clone()),
+                                                                .child(field.remote.clone())
+                                                                .smooth_y_scroll((
+                                                                    "cloud-conflict-remote",
+                                                                    index * 32 + field_idx,
+                                                                )),
                                                         ),
                                                 ),
                                         )

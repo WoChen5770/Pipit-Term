@@ -29,6 +29,7 @@ use super::{ActiveContextMenu, ActiveModal, AppShell, DragPreview, ShellAsyncMes
 use crate::actions::ui_mono_font;
 use crate::design_tokens::{SPACE_1, SPACE_2, TERMINAL_STATUS_BAR_HEIGHT_PX};
 use crate::i18n::tr;
+use crate::smooth_scroll::{SmoothScrollExt, smooth_scroll_area};
 use crate::ui_kit::{
     ProgressTone, StatusChip, modal_shell, progress_bar, protocol_badge, segmented_option,
     segmented_shell, small_input, status_chip,
@@ -1272,14 +1273,18 @@ impl AppShell {
                 .p(px(8.0))
                 .overflow_y_scroll()
                 .child(local_list)
+                .smooth_y_scroll("files-local-scroll")
                 .into_any_element()
         } else {
             let has_parent = local_parent.is_some();
             let local_item_count = usize::from(has_parent) + visible_indices.len();
-            uniform_list(
+            smooth_scroll_area(
                 "files-local-scroll",
-                local_item_count,
-                cx.processor(move |this, range: std::ops::Range<usize>, _window, cx| {
+                &self.files.local_scroll,
+                uniform_list(
+                    "files-local-scroll",
+                    local_item_count,
+                    cx.processor(move |this, range: std::ops::Range<usize>, _window, cx| {
                     let p = UiSemanticPalette::current(cx);
                     let lang = this.lang();
                     let row_h = p.style.row_height(32.0, 28.0);
@@ -1555,12 +1560,13 @@ impl AppShell {
                     }
                     items
                 }),
+                )
+                .track_scroll(&self.files.local_scroll)
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .p(px(8.0)),
             )
-            .track_scroll(&self.files.local_scroll)
-            .flex_1()
-            .min_h_0()
-            .w_full()
-            .p(px(8.0))
             .into_any_element()
         };
         let local_error = self.files.error.clone();
@@ -2018,14 +2024,18 @@ impl AppShell {
                                 .p(px(8.0))
                                 .overflow_y_scroll()
                                 .child(remote_list)
+                                .smooth_y_scroll("files-remote-scroll")
                                 .into_any_element()
                         } else {
                             let has_parent = cwd != "/";
                             let remote_item_count = usize::from(has_parent) + remote_entries.len();
-                            uniform_list(
+                            smooth_scroll_area(
                                 "files-remote-scroll",
-                                remote_item_count,
-                                cx.processor(move |this, range: std::ops::Range<usize>, _window, cx| {
+                                &self.files.remote_scroll,
+                                uniform_list(
+                                    "files-remote-scroll",
+                                    remote_item_count,
+                                    cx.processor(move |this, range: std::ops::Range<usize>, _window, cx| {
                                     let p = UiSemanticPalette::current(cx);
                                     let lang = this.lang();
                                     let row_h = p.style.row_height(32.0, 28.0);
@@ -2303,12 +2313,13 @@ impl AppShell {
                                     }
                                     items
                                 }),
+                                )
+                                .track_scroll(&self.files.remote_scroll)
+                                .flex_1()
+                                .min_h_0()
+                                .w_full()
+                                .p(px(8.0)),
                             )
-                            .track_scroll(&self.files.remote_scroll)
-                            .flex_1()
-                            .min_h_0()
-                            .w_full()
-                            .p(px(8.0))
                             .into_any_element()
                         };
 
@@ -2346,6 +2357,7 @@ impl AppShell {
                             .p(px(8.0))
                             .overflow_y_scroll()
                             .child(self.render_sftp_drawer_with_width(Some(id), panel_width, true, cx))
+                            .smooth_y_scroll("files-remote-scroll")
                             .into_any_element()
                     }
                 }
@@ -3403,7 +3415,7 @@ impl AppShell {
                     .overflow_y_scroll()
                     .bg(palette.bg_0)
                     .child(rows)
-                    .test_support(),
+                    .smooth_y_scroll("files-transfers-scroll"),
             )
             .into_any_element()
     }

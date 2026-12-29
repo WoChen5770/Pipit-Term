@@ -30,6 +30,7 @@ use uuid::Uuid;
 use super::{AppShell, ShellAsyncMessage, drawers::RightRailTool};
 use crate::design_tokens::{SPACE_1, SPACE_2, SPACE_3, SPACE_8};
 use crate::i18n::tr;
+use crate::smooth_scroll::SmoothScrollExt;
 use crate::settings_window::SettingsSection;
 use crate::ui_kit::{ConfirmAction, ConfirmTone, StatusChip, status_chip};
 use crate::ui_theme::UiSemanticPalette;
@@ -381,6 +382,7 @@ struct ConversationTab {
     _prompt_sub: Subscription,
     scope: Option<SessionId>,
     attached: Option<(SessionId, Redaction)>,
+    attached_redacted: bool,
     show_context: bool,
     selected_model: Option<AiModelSelection>,
     session_read_only_approved: bool,
@@ -1084,6 +1086,7 @@ impl AssistantState {
             _prompt_sub: prompt_sub,
             scope,
             attached: None,
+            attached_redacted: false,
             show_context: false,
             selected_model,
             session_read_only_approved: false,
@@ -1282,6 +1285,7 @@ impl AssistantState {
                 .is_some_and(|(target, _)| *target == id)
             {
                 tab.attached = None;
+                tab.attached_redacted = false;
             }
         }
     }
@@ -1549,6 +1553,7 @@ impl AppShell {
             }
             tab.scope = Some(target);
             tab.attached = Some((target, preview));
+            tab.attached_redacted = settings.ai.redact_context;
             tab.show_context = true;
         }
         cx.notify();
@@ -1727,6 +1732,7 @@ impl AppShell {
         if let Some(tab) = self.ai_panel.tab_mut(tab_id) {
             tab.scope = Some(session);
             tab.attached = Some((session, preview));
+            tab.attached_redacted = settings.ai.redact_context;
             tab.show_context = true;
             tab.prompt_has_text = !prompt.trim().is_empty();
             tab.prompt.update(cx, |state, cx| {
@@ -1848,6 +1854,7 @@ impl AppShell {
         };
         tab.conversation.cancel_active_run();
         let attachment = tab.attached.take();
+        tab.attached_redacted = false;
         if let Some((attached_session, _)) = &attachment {
             if tab.scope != Some(*attached_session) {
                 tab.session_read_only_approved = false;
@@ -3577,7 +3584,10 @@ impl AppShell {
                                 .text_size(palette.font_micro())
                                 .line_height(palette.style.line_height(15.5))
                                 .text_color(palette.text_secondary)
-                                .child(output),
+                                .child(output)
+                                .smooth_y_scroll(SharedString::from(format!(
+                                    "ai-tool-output-{step_id}"
+                                ))),
                         ),
                 )
             })
@@ -4099,10 +4109,8 @@ impl AppShell {
             .iter()
             .rposition(|message| message.role == Role::Assistant);
 
-        let scroll_for_wheel = scroll_handle.clone();
         let mut transcript = v_flex()
             .id("ai-transcript")
-            .track_scroll(&scroll_handle)
             .flex_1()
             .min_h_0()
             .min_w_0()
@@ -4111,20 +4119,7 @@ impl AppShell {
             .overflow_x_hidden()
             .gap(px(SPACE_3))
             .px(px(SPACE_3))
-            .py(px(SPACE_2))
-            .on_scroll(cx.listener(move |this, event: &ScrollEvent, window, cx| {
-                let delta_y = f32::from(event.delta.pixel_delta(window.line_height()).y);
-                let max_y = f32::from(scroll_for_wheel.max_offset().y);
-                let offset_y = f32::from(scroll_for_wheel.offset().y);
-                let next_auto = next_auto_scroll(offset_y, max_y, delta_y);
-                if let Some(tab) = this.ai_panel.tab_mut(tab_id)
-                    && tab.auto_scroll != next_auto
-                {
-                    tab.auto_scroll = next_auto;
-                    cx.notify();
-                }
-            }))
-            .test_support();
+            .py(px(SPACE_2));
 
         if !has_messages {
             transcript = transcript.child(self.render_empty_state(
@@ -4290,7 +4285,12 @@ impl AppShell {
                                                             palette.style.line_height(15.5),
                                                         )
                                                         .text_color(palette.text_secondary)
-                                                        .child(output),
+                                                        .child(output)
+                                                        .smooth_y_scroll(SharedString::from(
+                                                            format!(
+                                                                "ai-msg-attach-body-{attach_id}"
+                                                            ),
+                                                        )),
                                                 )
                                             }),
                                     )
@@ -4533,12 +4533,15 @@ impl AppShell {
         }
 
         let packet = active.attached.as_ref().map(|(_, attachment)| {
-            let mut attachment = attachment.clone();
-            if self.settings.ai.redact_context {
-                let updated = pipit_ai::redact(&attachment.text);
-                attachment.text = updated.text;
-                attachment.replacements += updated.replacements;
-            }
+            let redacted_override = (self.settings.ai.redact_context && !active.attached_redacted)
+                .then(|| {
+                    let mut updated = attachment.clone();
+                    let extra = pipit_ai::redact(&updated.text);
+                    updated.text = extra.text;
+                    updated.replacements += extra.replacements;
+                    updated
+                });
+            let attachment = redacted_override.as_ref().unwrap_or(attachment);
             let line_count = attachment.text.lines().count();
             let masked_count = attachment.replacements;
             let header_label: SharedString = match (lang, masked_count) {
@@ -4605,6 +4608,7 @@ impl AppShell {
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     if let Some(tab) = this.ai_panel.tab_mut(tab_id) {
                                         tab.attached = None;
+                                        tab.attached_redacted = false;
                                         cx.notify();
                                     }
                                 })),
@@ -4624,7 +4628,8 @@ impl AppShell {
                             .line_height(palette.style.line_height(15.5))
                             .font_family(crate::actions::ui_mono_font())
                             .text_color(palette.text_secondary)
-                            .child(attachment.text.clone()),
+                            .child(attachment.text.clone())
+                            .smooth_y_scroll("ai-context-scroll"),
                     )
                 })
         });
@@ -5047,7 +5052,7 @@ impl AppShell {
                 .border_1()
                 .border_color(palette.border_strong)
                 .shadow_md()
-                .child(list);
+                .child(list.smooth_y_scroll("ai-tab-list-scroll"));
 
             tab_list_popover = tab_list_popover.content(move |_, _, _| menu);
         }
@@ -5068,6 +5073,8 @@ impl AppShell {
             .child(tab_strip);
 
         let jump_scroll = scroll_handle.clone();
+        let scroll_for_wheel = scroll_handle.clone();
+        let shell_for_wheel = cx.weak_entity();
         v_flex()
             .track_focus(&self.ai_panel.panel_focus)
             .size_full()
@@ -5085,7 +5092,27 @@ impl AppShell {
                     .w_full()
                     .flex()
                     .flex_col()
-                    .child(transcript)
+                    .child(
+                        transcript
+                            .smooth_y_scroll_with("ai-transcript", &scroll_handle)
+                            .on_smooth_scroll(move |_event, projected_delta_y, _window, cx| {
+                                let max_y = f32::from(scroll_for_wheel.max_offset().y);
+                                let offset_y = f32::from(scroll_for_wheel.offset().y);
+                                let next_auto = next_auto_scroll(
+                                    offset_y,
+                                    max_y,
+                                    f32::from(projected_delta_y),
+                                );
+                                let _ = shell_for_wheel.update(cx, |this, cx| {
+                                    if let Some(tab) = this.ai_panel.tab_mut(tab_id)
+                                        && tab.auto_scroll != next_auto
+                                    {
+                                        tab.auto_scroll = next_auto;
+                                        cx.notify();
+                                    }
+                                });
+                            }),
+                    )
                     .when(show_jump_to_bottom, |el| {
                         el.child(
                             div()
@@ -5433,7 +5460,11 @@ impl AppShell {
                                                 .border_1()
                                                 .border_color(palette.border_strong)
                                                 .shadow_md()
-                                                .child(list)
+                                                .child(
+                                                    list.smooth_y_scroll(
+                                                        "ai-terminal-picker-list",
+                                                    ),
+                                                )
                                                 .when(!unlink_disabled, |col| {
                                                     col.child(
                                                         div()
@@ -6077,7 +6108,7 @@ impl AppShell {
                                                             ),
                                                     )
                                                 })
-                                                .child(body)
+                                                .child(body.smooth_y_scroll("ai-model-picker-list"))
                                                 .child(
                                                     div()
                                                         .w_full()

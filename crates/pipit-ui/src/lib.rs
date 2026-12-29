@@ -11,6 +11,7 @@ mod motion;
 pub mod session_panel;
 pub mod settings_window;
 pub mod shell;
+pub(crate) mod smooth_scroll;
 pub mod themes;
 pub mod ui_kit;
 pub mod ui_theme;

@@ -14,6 +14,7 @@ use crate::design_tokens::{
     CONTROL_HEIGHT_PRIMARY_PX, MODAL_WIDTH_MD_PX, PROGRESS_BAR_HEIGHT_PX, SPACE_1, SPACE_2,
     SPACE_3, SPACE_4, SPACE_8, environment_colors, protocol_badge_colors,
 };
+use crate::smooth_scroll::SmoothScrollExt;
 use crate::ui_theme::UiSemanticPalette;
 
 /// Start a fresh secret entry, discarding its mask, preedit and edit history too.
@@ -161,6 +162,7 @@ pub fn modal_shell(
     body: impl IntoElement,
     footer: Option<AnyElement>,
 ) -> Div {
+    let scroll_id: ElementId = scroll_id.into();
     let max_w = px((f32::from(viewport.width) - SPACE_8).max(280.0));
     let max_h = px((f32::from(viewport.height) - SPACE_4 * 3.0).max(220.0));
 
@@ -187,7 +189,7 @@ pub fn modal_shell(
         )
         .child(
             v_flex()
-                .id(scroll_id)
+                .id(scroll_id.clone())
                 .flex_1()
                 .min_h_0()
                 .w_full()
@@ -196,7 +198,8 @@ pub fn modal_shell(
                 .px(px(SPACE_4))
                 .py(px(SPACE_3))
                 .gap(px(SPACE_3))
-                .child(body),
+                .child(body)
+                .smooth_y_scroll(scroll_id),
         );
 
     if let Some(footer_el) = footer {
@@ -339,7 +342,7 @@ pub(crate) fn confirm_dialog_shell(
                 .line_height(palette.style.line_height(17.5))
                 .text_color(palette.text_primary)
                 .child(code.clone())
-                .test_support(),
+                .smooth_y_scroll("confirm-dialog-code-scroll"),
         );
     }
 

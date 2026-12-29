@@ -75,7 +75,6 @@ pub struct ImportSourceSpec {
     pub supports_secondary_passwords_file: bool,
     pub supports_encoding_override: bool,
     pub supports_password_import: bool,
-    pub tier: u8,
 }
 
 impl ImportSourceKind {
@@ -117,7 +116,6 @@ impl ImportSourceKind {
                 supports_secondary_passwords_file: false,
                 supports_encoding_override: false,
                 supports_password_import: false,
-                tier: 1,
             },
             Self::Xshell => ImportSourceSpec {
                 kind: self,
@@ -131,7 +129,6 @@ impl ImportSourceKind {
                 supports_secondary_passwords_file: false,
                 supports_encoding_override: false,
                 supports_password_import: false,
-                tier: 1,
             },
             Self::MobaXterm => ImportSourceSpec {
                 kind: self,
@@ -145,7 +142,6 @@ impl ImportSourceKind {
                 supports_secondary_passwords_file: true,
                 supports_encoding_override: true,
                 supports_password_import: true,
-                tier: 1,
             },
             Self::WindTerm => ImportSourceSpec {
                 kind: self,
@@ -159,7 +155,6 @@ impl ImportSourceKind {
                 supports_secondary_passwords_file: false,
                 supports_encoding_override: false,
                 supports_password_import: true,
-                tier: 1,
             },
             Self::FinalShell => ImportSourceSpec {
                 kind: self,
@@ -173,7 +168,6 @@ impl ImportSourceKind {
                 supports_secondary_passwords_file: false,
                 supports_encoding_override: false,
                 supports_password_import: false,
-                tier: 1,
             },
             Self::SecureCrt => ImportSourceSpec {
                 kind: self,
@@ -187,7 +181,6 @@ impl ImportSourceKind {
                 supports_secondary_passwords_file: false,
                 supports_encoding_override: false,
                 supports_password_import: false,
-                tier: 1,
             },
             Self::Putty => ImportSourceSpec {
                 kind: self,
@@ -201,7 +194,6 @@ impl ImportSourceKind {
                 supports_secondary_passwords_file: false,
                 supports_encoding_override: false,
                 supports_password_import: false,
-                tier: 1,
             },
             Self::Electerm => ImportSourceSpec {
                 kind: self,
@@ -215,7 +207,6 @@ impl ImportSourceKind {
                 supports_secondary_passwords_file: false,
                 supports_encoding_override: false,
                 supports_password_import: true,
-                tier: 1,
             },
             Self::Termius => ImportSourceSpec {
                 kind: self,
@@ -229,7 +220,6 @@ impl ImportSourceKind {
                 supports_secondary_passwords_file: false,
                 supports_encoding_override: false,
                 supports_password_import: true,
-                tier: 1,
             },
             Self::Tabby => ImportSourceSpec {
                 kind: self,
@@ -243,7 +233,6 @@ impl ImportSourceKind {
                 supports_secondary_passwords_file: false,
                 supports_encoding_override: false,
                 supports_password_import: true,
-                tier: 1,
             },
             Self::WinScp => ImportSourceSpec {
                 kind: self,
@@ -257,7 +246,6 @@ impl ImportSourceKind {
                 supports_secondary_passwords_file: false,
                 supports_encoding_override: false,
                 supports_password_import: false,
-                tier: 1,
             },
             Self::Rdm => ImportSourceSpec {
                 kind: self,
@@ -271,7 +259,6 @@ impl ImportSourceKind {
                 supports_secondary_passwords_file: false,
                 supports_encoding_override: false,
                 supports_password_import: true,
-                tier: 2,
             },
             Self::FileZilla => ImportSourceSpec {
                 kind: self,
@@ -285,7 +272,6 @@ impl ImportSourceKind {
                 supports_secondary_passwords_file: false,
                 supports_encoding_override: false,
                 supports_password_import: true,
-                tier: 2,
             },
             Self::MRemoteNg => ImportSourceSpec {
                 kind: self,
@@ -299,7 +285,6 @@ impl ImportSourceKind {
                 supports_secondary_passwords_file: false,
                 supports_encoding_override: false,
                 supports_password_import: true,
-                tier: 2,
             },
             Self::Xterminal => ImportSourceSpec {
                 kind: self,
@@ -313,7 +298,6 @@ impl ImportSourceKind {
                 supports_secondary_passwords_file: false,
                 supports_encoding_override: false,
                 supports_password_import: false,
-                tier: 2,
             },
             Self::Netcatty => ImportSourceSpec {
                 kind: self,
@@ -327,7 +311,6 @@ impl ImportSourceKind {
                 supports_secondary_passwords_file: false,
                 supports_encoding_override: false,
                 supports_password_import: true,
-                tier: 2,
             },
             Self::XPipe => ImportSourceSpec {
                 kind: self,
@@ -341,7 +324,6 @@ impl ImportSourceKind {
                 supports_secondary_passwords_file: false,
                 supports_encoding_override: false,
                 supports_password_import: false,
-                tier: 2,
             },
             Self::UniTerm => ImportSourceSpec {
                 kind: self,
@@ -355,7 +337,6 @@ impl ImportSourceKind {
                 supports_secondary_passwords_file: false,
                 supports_encoding_override: false,
                 supports_password_import: true,
-                tier: 2,
             },
             Self::Motty => ImportSourceSpec {
                 kind: self,
@@ -369,7 +350,6 @@ impl ImportSourceKind {
                 supports_secondary_passwords_file: false,
                 supports_encoding_override: false,
                 supports_password_import: true,
-                tier: 2,
             },
             Self::NyaTerm => ImportSourceSpec {
                 kind: self,
@@ -383,7 +363,6 @@ impl ImportSourceKind {
                 supports_secondary_passwords_file: false,
                 supports_encoding_override: false,
                 supports_password_import: false,
-                tier: 2,
             },
             Self::PipitPortable => ImportSourceSpec {
                 kind: self,
@@ -397,7 +376,6 @@ impl ImportSourceKind {
                 supports_secondary_passwords_file: false,
                 supports_encoding_override: false,
                 supports_password_import: false,
-                tier: 2,
             },
         }
     }

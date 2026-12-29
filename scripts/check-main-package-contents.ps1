@@ -5,7 +5,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $mainPackageRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
-if (-not $InstallerSource) { $InstallerSource = Join-Path $mainPackageRoot 'packaging\windows\pipit-term.iss' }
+if (-not $InstallerSource) { $InstallerSource = [System.IO.Path]::Combine($mainPackageRoot, 'packaging', 'windows', 'pipit-term.iss') }
 
 # The same Inno payload is used by the installer and the authenticated updater.
 # Require a flat source allow-list; wildcards or new payloads need explicit review.

@@ -30,6 +30,7 @@ use crate::design_tokens::{
     RIGHT_INSPECTOR_DEFAULT_WIDTH_PX, RIGHT_UTILITY_RAIL_WIDTH_PX, SPACE_1, SPACE_2, SPACE_3,
 };
 use crate::i18n::tr;
+use crate::smooth_scroll::SmoothScrollExt;
 use crate::ui_kit::{
     ConfirmAction, ConfirmTone, ProgressTone, StatusChip, progress_bar, segmented_option,
     segmented_shell, small_input, small_switch, status_chip, surface_card,
@@ -1109,7 +1110,8 @@ impl AppShell {
                             cx.notify();
                         }),
                     )
-                    .child(self.render_sftp_drawer(cx)),
+                    .child(self.render_sftp_drawer(cx))
+                    .smooth_y_scroll("left-sftp-scroll"),
             )
             .when(cx.has_active_drag(), |panel| {
                 panel.when_some(drop_target, |panel, (_, drop_directory)| {
@@ -1259,7 +1261,6 @@ impl AppShell {
         } else {
             div()
                 .id("right-inspector-scroll")
-                .test_support()
                 .flex_1()
                 .min_h_0()
                 .min_w_0()
@@ -1280,7 +1281,7 @@ impl AppShell {
                             .into_any_element()
                     },
                 )
-                .test_support()
+                .smooth_y_scroll("right-inspector-scroll")
                 .into_any_element()
         };
 
@@ -1610,7 +1611,8 @@ impl AppShell {
             .gap(px(SPACE_1))
             .items_center()
             .children(session_tools.into_iter().map(|t| rail_btn(t, cx)))
-            .test_support()
+            .smooth_y_scroll("workspace-utility-rail")
+            .without_scrollbar()
     }
 
     #[allow(dead_code)]
@@ -1737,7 +1739,8 @@ impl AppShell {
                     .overflow_x_hidden()
                     .p(px(10.0))
                     .text_color(fg)
-                    .child(body),
+                    .child(body)
+                    .smooth_y_scroll("right-drawer-scroll"),
             )
             .when(self.active_session.is_none(), |el| {
                 el.child(
@@ -2936,7 +2939,7 @@ impl AppShell {
                     .overflow_y_scroll()
                     .overflow_x_hidden()
                     .child(list)
-                    .test_support(),
+                    .smooth_y_scroll("transfer-center-scroll"),
             )
             .into_any_element()
     }

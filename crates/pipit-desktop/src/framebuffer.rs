@@ -110,19 +110,45 @@ impl DesktopFrameBuffer {
 
     /// Blit an RGBA8888 dirty rectangle, converting to native BGRA8888 in-place during copy.
     pub fn blit_rgba_as_bgra(&self, x: u32, y: u32, rect_w: u32, rect_h: u32, src_rgba: &[u8]) {
-        let mut bgra = vec![0_u8; src_rgba.len()];
-        for (dst, src) in bgra
-            .as_chunks_mut::<4>()
-            .0
-            .iter_mut()
-            .zip(src_rgba.as_chunks::<4>().0.iter())
-        {
-            dst[0] = src[2]; // B
-            dst[1] = src[1]; // G
-            dst[2] = src[0]; // R
-            dst[3] = src[3]; // A
+        let mut g = self.inner.lock();
+        if x >= g.width || y >= g.height || rect_w == 0 || rect_h == 0 {
+            return;
         }
-        self.blit_bgra(x, y, rect_w, rect_h, &bgra);
+        let copy_w = rect_w.min(g.width - x) as usize;
+        let copy_h = rect_h.min(g.height - y) as usize;
+        let dst_stride = (g.width as usize) * 4;
+        let Some(src_stride) = (rect_w as usize).checked_mul(4) else {
+            return;
+        };
+        let byte_len = copy_w * 4;
+
+        for row in 0..copy_h {
+            let Some(src_off) = row.checked_mul(src_stride) else {
+                break;
+            };
+            let dst_off = ((y as usize) + row) * dst_stride + (x as usize) * 4;
+            if let Some(src_end) = src_off.checked_add(byte_len)
+                && src_end <= src_rgba.len()
+                && dst_off + byte_len <= g.bgra.len()
+            {
+                let dst_row = &mut g.bgra[dst_off..dst_off + byte_len];
+                let src_row = &src_rgba[src_off..src_end];
+                for (dst, src) in dst_row
+                    .as_chunks_mut::<4>()
+                    .0
+                    .iter_mut()
+                    .zip(src_row.as_chunks::<4>().0.iter())
+                {
+                    dst[0] = src[2]; // B
+                    dst[1] = src[1]; // G
+                    dst[2] = src[0]; // R
+                    dst[3] = src[3]; // A
+                }
+            }
+        }
+        g.generation += 1;
+        drop(g);
+        let _ = self.wake_tx.try_send(());
     }
 
     /// Copy a `w x h` BGRA8888 region from `(src_x, src_y)` to `(dst_x, dst_y)` atomically

@@ -4,6 +4,7 @@ use super::{ActiveWorkspaceView, AppShell};
 use crate::actions::ui_mono_font;
 use crate::design_tokens::{SPACE_1, SPACE_2, SPACE_3, protocol_badge_colors};
 use crate::i18n::tr;
+use crate::smooth_scroll::SmoothScrollExt;
 use crate::ui_kit::{
     StatusChip, segmented_option, segmented_shell, status_chip, surface_card,
 };
@@ -866,7 +867,7 @@ impl AppShell {
                         .w_full()
                         .p(px(SPACE_2))
                         .shadow_md()
-                        .child(picker_items),
+                        .child(picker_items.smooth_y_scroll("recent-host-picker")),
                 ),
             );
         }
@@ -995,7 +996,7 @@ impl AppShell {
                     ));
                 }
             }
-            page = page.child(list);
+            page = page.child(list.smooth_y_scroll("recent-timeline-list"));
         }
         if let Some(error) = self.local_history.last_error() {
             page = page.child(
@@ -2045,7 +2046,7 @@ impl AppShell {
                     .child(tr(lang, "No confirmed commands", "无已核实命令记录")),
             );
         }
-        directory = directory.child(commands);
+        directory = directory.child(commands.smooth_y_scroll("history-commands-scroll"));
 
         let reconnect_allowed = reading
             .row
@@ -2411,7 +2412,8 @@ impl AppShell {
                                     .text_color(palette.text_secondary)
                                     .child(command_label),
                             )
-                    })),
+                    }))
+                    .smooth_y_scroll("history-narrow-directory-scroll"),
             )
             .into_any_element()
     }

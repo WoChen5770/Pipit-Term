@@ -21,6 +21,7 @@ use super::library_ui::{self as library, ButtonKind, LibraryMetrics, LibraryPale
 use super::{ActiveContextMenu, AppShell};
 use crate::design_tokens::{SPACE_2, SPACE_3};
 use crate::i18n::tr;
+use crate::smooth_scroll::SmoothScrollExt;
 use crate::ui_kit::{env_badge, surface_card, truncate_text};
 
 struct Draft {
@@ -1444,7 +1445,7 @@ impl AppShell {
             .border_r_1()
             .border_color(palette.line)
             .child(list_head)
-            .child(rows)
+            .child(rows.smooth_y_scroll("note-library-list-scroll"))
             .test_support();
         let reduced = crate::motion::reduced_motion(self.settings.reduce_motion, cx);
         let detail_progress = crate::motion::enter_progress(
@@ -1477,7 +1478,9 @@ impl AppShell {
             .text_color(palette.text)
             .text_size(palette.style.font_body())
             .line_height(palette.style.line_height(20.))
-            .when(metrics.sidebar > 0., |row| row.child(nav.test_support()))
+            .when(metrics.sidebar > 0., |row| {
+                row.child(nav.smooth_y_scroll("note-library-navigation"))
+            })
             .child(
                 v_flex()
                     .flex_1()
@@ -1787,7 +1790,9 @@ impl AppShell {
                     &body,
                     cx,
                 ));
-            detail = detail.child(scroll.test_support()).child(
+            detail = detail
+                .child(scroll.smooth_y_scroll("note-document-scroll"))
+                .child(
                 library::action_bar(p)
                     .test_support()
                     .min_w_0()
@@ -2325,8 +2330,7 @@ impl AppShell {
                 .w_full()
                 .max_h(px(240.))
                 .overflow_y_scroll()
-                .gap(px(2.))
-                .test_support();
+                .gap(px(2.));
             for (i, (id, name)) in options.into_iter().enumerate() {
                 let selected = d.folder == id;
                 choices = choices.child(
@@ -2371,7 +2375,7 @@ impl AppShell {
                     .border_color(p.line2)
                     .shadow_md()
                     .occlude()
-                    .child(choices)
+                    .child(choices.smooth_y_scroll("note-folder-choices"))
                     .when(!self.notes.folder_open, |menu| {
                         menu.child(crate::motion::exiting_shield())
                     }),
@@ -2739,7 +2743,13 @@ impl AppShell {
                 p,
             ));
         }
-        content.child(rows).child(library::hint(
+        let rows_el = if modal {
+            rows.smooth_y_scroll("note-host-picker-scroll")
+                .into_any_element()
+        } else {
+            rows.into_any_element()
+        };
+        content.child(rows_el).child(library::hint(
             if modal {
                 tr(
                     lang,
@@ -2886,7 +2896,8 @@ impl AppShell {
                                         .text_color(p.red)
                                         .child(e),
                                 )
-                            }),
+                            })
+                            .smooth_y_scroll("host-drawer-scroll"),
                     )
                     .child(footer),
             )

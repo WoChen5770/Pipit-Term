@@ -96,6 +96,7 @@ use crate::i18n::tr;
 use crate::motion::{self, PresenceKind};
 use crate::session_panel::{SessionPanel, SessionPanelEvent};
 use crate::settings_window::{SettingsSection, SettingsWindow};
+use crate::smooth_scroll::CaptureScrollActivity;
 use crate::themes::ThemeRegistry;
 use crate::ui_kit::{ConfirmAction, ConfirmTone};
 use crate::ui_theme::UiSemanticPalette;
@@ -4912,6 +4913,7 @@ impl Render for AppShell {
         let popover_bg = palette.popover;
         let border_color = palette.border_strong;
         let viewport = window.viewport_size();
+        crate::smooth_scroll::set_reduced_motion(self.settings.reduce_motion, cx);
         let reduced = motion::reduced_motion(self.settings.reduce_motion, cx);
 
         // Contextual Apple Full-Height Split View Body:
@@ -5580,7 +5582,8 @@ impl Render for AppShell {
             );
         }
 
-        root
+        let vault_for_scroll = Arc::clone(&self.vault);
+        CaptureScrollActivity::new(root, move |_, _| vault_for_scroll.touch_activity())
     }
 }
 

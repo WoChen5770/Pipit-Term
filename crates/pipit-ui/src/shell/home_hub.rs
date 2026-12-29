@@ -15,6 +15,7 @@ use crate::design_tokens::{
     SPACE_1, SPACE_2, SPACE_3, SPACE_4, environment_colors,
 };
 use crate::i18n::tr;
+use crate::smooth_scroll::SmoothScrollExt;
 use crate::ui_theme::UiSemanticPalette;
 
 use super::home_page::{HomeGroupFilter, HostDrag, group_path_labels};
@@ -719,7 +720,7 @@ impl AppShell {
                         .test_support(),
                 )
             })
-            .test_support()
+            .smooth_y_scroll("hosts-hub-navigation")
     }
 
     fn move_host_group(

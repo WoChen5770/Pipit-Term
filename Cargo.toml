@@ -21,7 +21,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.5.5"
+version = "0.5.6"
 edition = "2024"
 license = "MIT"
 
@@ -93,5 +93,4 @@ gpui-kit = { version = "0.12", features = ["syntect"] }
 
 [profile.release]
 lto = "thin"
-codegen-units = 1
 strip = "symbols"

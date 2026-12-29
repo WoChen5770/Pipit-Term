@@ -21,8 +21,9 @@ use pipit_ui_controls::Button;
 use pipit_vault::{VaultError, VaultImportRequest, VaultService};
 
 use crate::actions::ui_mono_font;
-use crate::design_tokens::{AMBER, IRIS, MINT, ROSE, SKY, SPACE_1, SPACE_2, SPACE_3, SPACE_4, SPACE_8};
+use crate::design_tokens::{SPACE_1, SPACE_2, SPACE_3, SPACE_4, SPACE_8};
 use crate::i18n::tr;
+use crate::smooth_scroll::SmoothScrollExt;
 use crate::ui_kit::{
     StatusChip, form_input, inset_group_card, modal_header_title, protocol_badge,
     reset_secret_input, segmented_option, segmented_shell, small_input, small_switch, status_chip,
@@ -1166,16 +1167,7 @@ impl AppShell {
                 || item.format_hint_zh.to_lowercase().contains(&query)
         };
 
-        let popular: Vec<ImportSourceKind> = ImportSourceKind::ALL
-            .into_iter()
-            .filter(|k| k.spec().tier == 1 && matches_query(*k))
-            .collect();
-        let more: Vec<ImportSourceKind> = ImportSourceKind::ALL
-            .into_iter()
-            .filter(|k| {
-                k.spec().tier == 2 && *k != ImportSourceKind::PipitPortable && matches_query(*k)
-            })
-            .collect();
+        let clients = sorted_client_sources(lang, |k| matches_query(k));
         let native: Vec<ImportSourceKind> = [ImportSourceKind::PipitPortable]
             .into_iter()
             .filter(|k| matches_query(*k))
@@ -1193,8 +1185,7 @@ impl AppShell {
             .gap(px(2.0));
 
         let sections = [
-            (tr(lang, "POPULAR CLIENTS", "常用客户端"), popular.as_slice()),
-            (tr(lang, "MORE CLIENTS", "更多客户端"), more.as_slice()),
+            (tr(lang, "CLIENTS", "客户端"), clients.as_slice()),
             (tr(lang, "PIPIT NATIVE", "Pipit 原生"), native.as_slice()),
         ];
 
@@ -1284,7 +1275,7 @@ impl AppShell {
                         palette,
                     )),
             )
-            .child(source_list.test_support())
+            .child(source_list.smooth_y_scroll("import-source-list-scroll"))
             .child(
                 div()
                     .flex_shrink_0()
@@ -1402,7 +1393,6 @@ impl AppShell {
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.select_import_source(kind, window, cx);
             }))
-            .child(source_monogram_badge(kind, px(22.0), palette))
             .child(
                 div()
                     .flex_1()
@@ -1455,6 +1445,7 @@ impl AppShell {
             .child(hero)
             .child(config_card)
             .children(error_banner)
+            .smooth_y_scroll("import-source-detail-scroll")
             .into_any_element()
     }
 
@@ -2614,7 +2605,7 @@ impl AppShell {
             .border_1()
             .border_color(palette.border_hairline)
             .child(table_header)
-            .child(rows_scroll.test_support())
+            .child(rows_scroll.smooth_y_scroll("import-preview-rows-scroll"))
             .test_support()
             .into_any_element()
     }
@@ -3026,7 +3017,6 @@ fn render_import_source_hero(
                 .min_w_0()
                 .items_start()
                 .gap(px(SPACE_3))
-                .child(source_monogram_badge(source, px(38.0), palette))
                 .child(
                     v_flex()
                         .flex_1()
@@ -3202,7 +3192,9 @@ fn render_import_warnings_panel(
                 }),
         );
     }
-    box_el.test_support().into_any_element()
+    box_el
+        .smooth_y_scroll("import-warnings-panel")
+        .into_any_element()
 }
 
 #[inline(never)]
@@ -3477,65 +3469,24 @@ fn selection_checkbox_box(state: SelectionBoxState, palette: &UiSemanticPalette)
         })
 }
 
-fn source_monogram_badge(
-    source: ImportSourceKind,
-    size: Pixels,
-    palette: &UiSemanticPalette,
-) -> Div {
-    let (code, dark_tint, dark_fg, light_bg, light_fg) = match source {
-        ImportSourceKind::OpenSsh => ("OS", 0x94A3B8, 0xCBD5E1, 0xE2E8F0, 0x334155),
-        ImportSourceKind::Xshell => ("XS", SKY, 0xA7CFFF, 0xDBEAFE, 0x1E40AF),
-        ImportSourceKind::MobaXterm => ("MX", 0x2DD4BF, 0x75E5D7, 0xCCFBF1, 0x115E59),
-        ImportSourceKind::WindTerm => ("WT", IRIS, 0xC4BCFF, 0xEDE9FE, 0x5B21B6),
-        ImportSourceKind::FinalShell => ("FS", SKY, 0xA7CFFF, 0xE0F2FE, 0x0369A1),
-        ImportSourceKind::SecureCrt => ("SC", 0x818CF8, 0xC0C8FF, 0xE0E7FF, 0x3730A3),
-        ImportSourceKind::Putty => ("PT", AMBER, 0xFCD34D, 0xFEF3C7, 0x92400E),
-        ImportSourceKind::Electerm => ("EL", MINT, 0x99F6E4, 0xD1FAE5, 0x065F46),
-        ImportSourceKind::Termius => ("TM", 0x818CF8, 0xC0C8FF, 0xE0E7FF, 0x4338CA),
-        ImportSourceKind::Tabby => ("TB", 0xC084FC, 0xDEC6FF, 0xF3E8FF, 0x7E22CE),
-        ImportSourceKind::WinScp => ("WS", 0x4ADE80, 0x86EFAC, 0xDCFCE7, 0x166534),
-        ImportSourceKind::Rdm => ("RD", AMBER, 0xFCD34D, 0xFFEDD5, 0x9A3412),
-        ImportSourceKind::FileZilla => ("FZ", ROSE, 0xF9A8D4, 0xFCE7F3, 0x9D174D),
-        ImportSourceKind::MRemoteNg => ("MR", 0x2DD4BF, 0x75E5D7, 0xCCFBF1, 0x0F766E),
-        ImportSourceKind::Xterminal => ("XT", SKY, 0xA7CFFF, 0xDBEAFE, 0x1D4ED8),
-        ImportSourceKind::Netcatty => ("NC", IRIS, 0xC4BCFF, 0xEDE9FE, 0x5B21B6),
-        ImportSourceKind::XPipe => ("XP", 0x4ADE80, 0x86EFAC, 0xDCFCE7, 0x166534),
-        ImportSourceKind::UniTerm => ("UT", 0xC084FC, 0xDEC6FF, 0xF3E8FF, 0x7E22CE),
-        ImportSourceKind::Motty => ("MT", SKY, 0xA7CFFF, 0xE0F2FE, 0x0369A1),
-        ImportSourceKind::NyaTerm => ("NT", ROSE, 0xF9A8D4, 0xFCE7F3, 0x9D174D),
-        ImportSourceKind::PipitPortable => ("PP", IRIS, 0xC4BCFF, 0xE0E7FF, 0x3730A3),
+fn sorted_client_sources(
+    lang: ResolvedLanguage,
+    matches_query: impl Fn(ImportSourceKind) -> bool,
+) -> Vec<ImportSourceKind> {
+    let display_name = |kind: ImportSourceKind| match lang {
+        ResolvedLanguage::En => kind.spec().name_en,
+        ResolvedLanguage::ZhCn => kind.spec().name_zh,
     };
-    let (bg, fg) = if source == ImportSourceKind::PipitPortable {
-        (palette.accent_soft, palette.accent_ink(palette.accent_soft))
-    } else if palette.is_dark {
-        let tint: Hsla = rgb(dark_tint).into();
-        (tint.opacity(0.18), rgb(dark_fg).into())
-    } else {
-        (rgb(light_bg).into(), rgb(light_fg).into())
-    };
-    let font_size = if f32::from(size) >= 32.0 {
-        palette.font_body()
-    } else {
-        px(10.0)
-    };
-    let radius = if f32::from(size) >= 32.0 {
-        palette.radius_control()
-    } else {
-        palette.radius_badge()
-    };
-
-    h_flex()
-        .size(size)
-        .flex_shrink_0()
-        .items_center()
-        .justify_center()
-        .rounded(radius)
-        .bg(bg)
-        .font_family(ui_mono_font())
-        .text_size(font_size)
-        .font_weight(FontWeight::BOLD)
-        .text_color(fg)
-        .child(code)
+    let mut clients: Vec<ImportSourceKind> = ImportSourceKind::ALL
+        .into_iter()
+        .filter(|k| *k != ImportSourceKind::PipitPortable && matches_query(*k))
+        .collect();
+    clients.sort_by(|a, b| {
+        display_name(*a)
+            .to_lowercase()
+            .cmp(&display_name(*b).to_lowercase())
+    });
+    clients
 }
 
 fn source_export_guide(source: ImportSourceKind, lang: ResolvedLanguage) -> &'static str {
@@ -3829,6 +3780,20 @@ mod tests {
             .unwrap()
         });
         (vault, runtime, handle)
+    }
+
+    #[test]
+    fn client_sources_are_sorted_alphabetically_with_native_separate() {
+        let clients = super::sorted_client_sources(pipit_core::ResolvedLanguage::En, |_| true);
+        assert!(!clients.contains(&ImportSourceKind::PipitPortable));
+        let names: Vec<String> = clients
+            .iter()
+            .map(|kind| kind.spec().name_en.to_lowercase())
+            .collect();
+        let mut expected = names.clone();
+        expected.sort();
+        assert_eq!(names, expected);
+        assert_eq!(clients.len(), ImportSourceKind::ALL.len() - 1);
     }
 
     #[gpui_kit::test]
@@ -4125,7 +4090,7 @@ mod tests {
             })
             .unwrap();
 
-        // Filter sidebar via search to reveal & click lower-tier sources cleanly.
+        // Filter sidebar via search to click specific sources cleanly.
         for (query, source) in [
             ("motty", "import-source-motty"),
             ("nyaterm", "import-source-nyaterm"),

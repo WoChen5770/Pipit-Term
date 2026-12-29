@@ -15,6 +15,7 @@ use super::{ActiveContextMenu, AppShell};
 
 use crate::actions::shortcut_label;
 use crate::i18n::tr;
+use crate::smooth_scroll::SmoothScrollExt;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Scope {
@@ -1428,7 +1429,7 @@ impl AppShell {
             .border_r_1()
             .border_color(palette.line)
             .child(list_head)
-            .child(rows)
+            .child(rows.smooth_y_scroll("snippet-list-scroll"))
             .test_support();
         let reduced = crate::motion::reduced_motion(self.settings.reduce_motion, cx);
         let detail_progress = crate::motion::enter_progress(
@@ -1509,7 +1510,9 @@ impl AppShell {
             .text_color(palette.text)
             .text_size(palette.style.font_body())
             .line_height(palette.style.line_height(20.))
-            .when(metrics.sidebar > 0., |row| row.child(nav.test_support()))
+            .when(metrics.sidebar > 0., |row| {
+                row.child(nav.smooth_y_scroll("snippet-navigation"))
+            })
             .child(
                 v_flex()
                     .flex_1()
@@ -1794,8 +1797,7 @@ impl AppShell {
                 .w_full()
                 .max_h(px(240.))
                 .overflow_y_scroll()
-                .gap(px(2.))
-                .test_support();
+                .gap(px(2.));
             for (index, (id, name)) in
                 std::iter::once((None, tr(lang, "All snippets", "全部片段").to_owned()))
                     .chain(paths.iter().cloned().map(|(id, name)| (Some(id), name)))
@@ -1844,7 +1846,7 @@ impl AppShell {
                     .border_color(p.line2)
                     .shadow_md()
                     .occlude()
-                    .child(choices)
+                    .child(choices.smooth_y_scroll("snippet-folder-choices"))
                     .when(!draft.folder_open, |menu| {
                         menu.child(crate::motion::exiting_shield())
                     }),
@@ -1906,7 +1908,7 @@ impl AppShell {
                         .min_h_0()
                         .overflow_y_scroll()
                         .child(form)
-                        .test_support(),
+                        .smooth_y_scroll("snippet-editor-scroll"),
                 )
                 .child(
                     v_flex()
@@ -1917,7 +1919,7 @@ impl AppShell {
                         .flex_shrink_0()
                         .overflow_y_scroll()
                         .child(preview)
-                        .test_support(),
+                        .smooth_y_scroll("snippet-editor-preview-scroll"),
                 )
                 .into_any_element()
         } else {
@@ -1933,7 +1935,7 @@ impl AppShell {
                 .gap(px(16.))
                 .child(form)
                 .child(preview)
-                .test_support()
+                .smooth_y_scroll("snippet-editor-scroll")
                 .into_any_element()
         };
         let footer = library::action_bar(p)
@@ -2880,7 +2882,7 @@ impl AppShell {
             .h_full()
             .min_h_0()
             .min_w_0()
-            .child(scroll)
+            .child(scroll.smooth_y_scroll("snippet-detail-scroll"))
             .child(footer);
         if self.snippets.menu_open {
             detail = detail.child(

@@ -10,12 +10,19 @@ on:
         description: "Dry-run build version label (defaults to Cargo.toml version); push a v* tag to publish"
         required: false
         default: ""
+      skip_tests:
+        description: "Skip workspace tests on dry-run dispatch (ignored for tag releases)"
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 env:
   CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  CARGO_NET_RETRY: 10
 
 concurrency:
   group: release-${{ github.ref }}
@@ -25,25 +32,34 @@ jobs:
   preflight:
     name: Validate release metadata
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 95
+    permissions:
+      contents: read
+      actions: read
     outputs:
       version: ${{ steps.ver.outputs.version }}
       tag: ${{ steps.ver.outputs.tag }}
       prerelease: ${{ steps.ver.outputs.prerelease }}
       publish: ${{ steps.ver.outputs.publish }}
+      run_verify: ${{ steps.ci.outputs.run_verify }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Run distribution contract tests
+        run: python3 -m unittest discover -s scripts/tests -v
 
       - name: Resolve and validate release
         id: ver
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          PIPIT_UPDATE_SIGNING_KEY: ${{ secrets.PIPIT_UPDATE_SIGNING_KEY }}
           RELEASE_REF_TYPE: ${{ github.ref_type }}
           RELEASE_REF_NAME: ${{ github.ref_name }}
           RELEASE_INPUT_VERSION: ${{ inputs.version }}
         run: |
+          set -euo pipefail
           if [[ "$RELEASE_REF_TYPE" == "tag" ]]; then
             v="${RELEASE_REF_NAME#v}"
             tag="$RELEASE_REF_NAME"
@@ -61,6 +77,10 @@ jobs:
             exit 1
           fi
           if [[ "$publish" == "true" ]]; then
+            if [[ -z "${PIPIT_UPDATE_SIGNING_KEY:-}" ]]; then
+              echo "Missing required secret: PIPIT_UPDATE_SIGNING_KEY" >&2
+              exit 1
+            fi
             if draft=$(gh release view "$tag" --json isDraft --jq .isDraft 2>/dev/null); then
               if [[ "$draft" != "true" ]]; then
                 echo "Release $tag is already published. Published releases are immutable; use a new version." >&2
@@ -81,14 +101,89 @@ jobs:
             echo "publish=$publish"
           } >> "$GITHUB_OUTPUT"
 
+      - name: Check existing CI status for this commit
+        id: ci
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PUBLISH: ${{ steps.ver.outputs.publish }}
+          SKIP_TESTS: ${{ inputs.skip_tests }}
+        run: |
+          set -euo pipefail
+          if [[ "$PUBLISH" != "true" && "$SKIP_TESTS" == "true" ]]; then
+            echo "Dry-run requested with skip_tests=true; skipping workspace verify."
+            echo "run_verify=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if ! runs_json="$(gh api "/repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yml/runs?head_sha=${GITHUB_SHA}&event=push&per_page=20")"; then
+            echo "Could not query existing CI runs; falling back to running verify."
+            echo "run_verify=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          passed_url="$(jq -r '[.workflow_runs[] | select(.status == "completed" and .conclusion == "success")][0].html_url // empty' <<<"$runs_json")"
+          if [[ -n "$passed_url" ]]; then
+            echo "CI already passed for commit ${GITHUB_SHA}: ${passed_url}"
+            echo "run_verify=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          active_id="$(jq -r '[.workflow_runs[] | select(.status != "completed")][0].id // empty' <<<"$runs_json")"
+          active_url="$(jq -r '[.workflow_runs[] | select(.status != "completed")][0].html_url // empty' <<<"$runs_json")"
+          if [[ -n "$active_id" ]]; then
+            echo "Waiting for in-progress CI run for commit ${GITHUB_SHA} to avoid duplicate builds: ${active_url}"
+            last_status=""
+            api_errors=0
+            while true; do
+              if ! run_json="$(gh api "/repos/${GITHUB_REPOSITORY}/actions/runs/${active_id}")"; then
+                api_errors=$((api_errors + 1))
+                if [[ "$api_errors" -ge 3 ]]; then
+                  echo "Repeated errors querying CI run ${active_id}; falling back to running verify."
+                  echo "run_verify=true" >> "$GITHUB_OUTPUT"
+                  exit 0
+                fi
+                sleep 30
+                continue
+              fi
+              api_errors=0
+              status="$(jq -r '.status // empty' <<<"$run_json")"
+              conclusion="$(jq -r '.conclusion // empty' <<<"$run_json")"
+              if [[ "$status" == "completed" ]]; then
+                if [[ "$conclusion" == "success" ]]; then
+                  echo "Existing CI run succeeded (${active_url}); skipping duplicate verify."
+                  echo "run_verify=false" >> "$GITHUB_OUTPUT"
+                  exit 0
+                elif [[ "$conclusion" == "failure" || "$conclusion" == "timed_out" ]]; then
+                  echo "Existing CI run for commit ${GITHUB_SHA} failed (${conclusion}): ${active_url}" >&2
+                  exit 1
+                else
+                  echo "Existing CI run ended with '${conclusion}' (${active_url}); falling back to running verify."
+                  echo "run_verify=true" >> "$GITHUB_OUTPUT"
+                  exit 0
+                fi
+              fi
+              if [[ "$status" != "$last_status" ]]; then
+                echo "CI run ${active_id} status: ${status}"
+                last_status="$status"
+              fi
+              sleep 30
+            done
+          fi
+
+          echo "No passing or active CI push run found for commit ${GITHUB_SHA}; verify will run."
+          echo "run_verify=true" >> "$GITHUB_OUTPUT"
+
   verify:
     name: Verify workspace tests
     needs: preflight
+    if: needs.preflight.outputs.run_verify == 'true'
     uses: ./.github/workflows/ci.yml
 
   build-windows:
     name: Package Windows Installer and Portable (x86_64)
     needs: [preflight, verify]
+    if: ${{ always() && !cancelled() && needs.preflight.result == 'success' && (needs.verify.result == 'success' || needs.verify.result == 'skipped') }}
     runs-on: windows-2025
     timeout-minutes: 60
     steps:
@@ -100,6 +195,10 @@ jobs:
 
       - name: Cache Cargo dependencies
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: release-windows-x86_64
+          cache-on-failure: true
+          save-if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v') }}
 
       - name: Build and package Windows installer and portable ZIP
         shell: pwsh
@@ -111,7 +210,7 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: pipit-term-windows-x86_64
-          retention-days: 7
+          retention-days: ${{ needs.preflight.outputs.publish == 'true' && 1 || 7 }}
           path: |
             dist/Pipit-Term-*-windows-x86_64-setup.exe
             dist/Pipit-Term-*-windows-x86_64-setup.exe.sha256
@@ -122,6 +221,7 @@ jobs:
   build-macos:
     name: Package macOS DMG (arm64)
     needs: [preflight, verify]
+    if: ${{ always() && !cancelled() && needs.preflight.result == 'success' && (needs.verify.result == 'success' || needs.verify.result == 'skipped') }}
     runs-on: macos-15-intel
     timeout-minutes: 90
     concurrency:
@@ -139,16 +239,27 @@ jobs:
 
       - name: Cache Cargo dependencies
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: release-macos-arm64
+          cache-on-failure: true
+          save-if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v') }}
 
       - name: Build and package macOS DMG
+        shell: bash
         env:
           PIPIT_VERSION: ${{ needs.preflight.outputs.version }}
           PIPIT_MACOS_TARGET: aarch64-apple-darwin
         run: |
-          chmod +x scripts/package-macos.sh
-          ./scripts/package-macos.sh
+          set -euo pipefail
+          bash scripts/package-macos.sh
           cd dist
-          for f in Pipit-Term-*-macos-*.dmg; do
+          shopt -s nullglob
+          dmgs=(Pipit-Term-*-macos-*.dmg)
+          if [[ ${#dmgs[@]} -eq 0 ]]; then
+            echo "No macOS DMG produced in dist/" >&2
+            exit 1
+          fi
+          for f in "${dmgs[@]}"; do
             shasum -a 256 "$f" > "${f}.sha256"
           done
 
@@ -156,7 +267,7 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: pipit-term-macos
-          retention-days: 7
+          retention-days: ${{ needs.preflight.outputs.publish == 'true' && 1 || 7 }}
           path: |
             dist/Pipit-Term-*-macos-*.dmg
             dist/Pipit-Term-*-macos-*.dmg.sha256
@@ -165,11 +276,13 @@ jobs:
   publish-release:
     name: Publish GitHub Release
     needs: [preflight, verify, build-windows, build-macos]
-    if: needs.preflight.outputs.publish == 'true'
+    if: ${{ always() && !cancelled() && needs.preflight.result == 'success' && needs.preflight.outputs.publish == 'true' && (needs.verify.result == 'success' || needs.verify.result == 'skipped') && needs.build-windows.result == 'success' && needs.build-macos.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
       contents: write
+    env:
+      CARGO_PROFILE_DEV_DEBUG: 0
     steps:
       - name: Check out release notes
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -179,6 +292,10 @@ jobs:
 
       - name: Cache Cargo dependencies
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: release-updater-linux
+          cache-on-failure: true
+          save-if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v') }}
 
       - name: Download Windows artifacts
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0

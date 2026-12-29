@@ -13,6 +13,7 @@ use tokio::runtime::Handle;
 
 use crate::design_tokens::SPACE_2;
 use crate::i18n::tr;
+use crate::smooth_scroll::SmoothScrollExt;
 use crate::ui_kit::{
     StatusChip, inset_group_card, inset_group_divider, segmented_option_with_state,
     segmented_shell, setting_group_title, setting_row, small_switch, status_chip,
@@ -726,7 +727,6 @@ impl Render for UpdatePanel {
                         box_el.child(
                             v_flex()
                                 .id("update-notes")
-                                .test_support()
                                 .w_full()
                                 .min_w_0()
                                 .max_h(px(180.0))
@@ -750,7 +750,8 @@ impl Render for UpdatePanel {
                                 } else {
                                     palette.text_secondary
                                 })
-                                .child(status),
+                                .child(status)
+                                .smooth_y_scroll("update-notes"),
                         )
                     }),
             );

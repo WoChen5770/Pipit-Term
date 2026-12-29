@@ -18,6 +18,7 @@ use pipit_terminal::TerminalSession;
 
 use crate::design_tokens::{MODAL_WIDTH_LG_PX, MODAL_WIDTH_MD_PX, SPACE_1, SPACE_2, SPACE_3};
 use crate::i18n::tr;
+use crate::smooth_scroll::SmoothScrollExt;
 use crate::ui_kit::{inset_group_card, inset_group_divider, modal_header_title, modal_shell};
 use crate::ui_theme::UiSemanticPalette;
 
@@ -664,7 +665,8 @@ impl AppShell {
                         .text_size(palette.font_caption())
                         .line_height(palette.style.line_height(17.5))
                         .text_color(palette.text_primary)
-                        .child(preview),
+                        .child(preview)
+                        .smooth_y_scroll("snippet-lines-preview"),
                 )
             });
         let selected = request.cloned();

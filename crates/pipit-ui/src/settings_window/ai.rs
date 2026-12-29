@@ -28,6 +28,7 @@ use super::{
 use crate::actions::ui_mono_font;
 use crate::design_tokens::{SPACE_1, SPACE_2, SPACE_3};
 use crate::i18n::tr;
+use crate::smooth_scroll::SmoothScrollExt;
 use crate::ui_kit::{
     ConfirmAction, ConfirmTone, StatusChip, inset_group_card, inset_group_divider,
     modal_header_title, modal_shell, protocol_badge, reset_secret_input, segmented_option,
@@ -1224,7 +1225,9 @@ impl SettingsWindow {
                     }
 
                     panel = panel
-                        .child(list)
+                        .child(list.smooth_y_scroll(SharedString::from(format!(
+                            "ai-row-models-list-{id}"
+                        ))))
                         .child(inset_group_divider(&palette))
                         .child(
                             h_flex()
@@ -1803,7 +1806,9 @@ impl SettingsWindow {
                                             ),
                                     );
                                 }
-                                audit_list.into_any_element()
+                                audit_list
+                                    .smooth_y_scroll("ai-audit-scroll")
+                                    .into_any_element()
                             }),
                     ),
             )
@@ -3296,7 +3301,7 @@ impl SettingsWindow {
                         )
                         .cleanable(true),
                 )
-                .child(list)
+                .child(list.smooth_y_scroll("ai-editor-models-list"))
                 .child(inset_group_divider(&palette))
                 .child(
                     h_flex()

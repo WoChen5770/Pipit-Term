@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::collections::HashSet;
 use std::ops::Range;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui_kit::component::button::ButtonVariants;
 use pipit_ui_controls::Button;
@@ -268,6 +268,7 @@ pub struct TerminalView {
     dragging_selection: bool,
     scrollbar_hovered: bool,
     scrollbar_drag: Option<f32>,
+    scroll_accumulator: ScrollAccumulator,
     defer_resize: bool,
     hovered_link: Option<HoveredLink>,
     last_hover_cell: Option<(usize, usize)>,
@@ -469,6 +470,7 @@ impl TerminalView {
             dragging_selection: false,
             scrollbar_hovered: false,
             scrollbar_drag: None,
+            scroll_accumulator: ScrollAccumulator::default(),
             defer_resize: false,
             hovered_link: None,
             last_hover_cell: None,
@@ -1654,7 +1656,14 @@ impl TerminalView {
                     .test_support(),
             );
         }
-        Some(popup.test_support().into_any_element())
+        Some(
+            gpui_kit::base::ScrollBounce::new(
+                "terminal-command-suggestions-bounce",
+                &self.suggestion_scroll,
+                popup.restrict_scroll_to_axis().test_support(),
+            )
+            .into_any_element(),
+        )
     }
 
     fn try_expand_snippet(
@@ -2004,15 +2013,16 @@ impl TerminalView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let now = cx.background_executor().now();
         if let Some(engine) = &self.offline_engine {
-            let delta = match event.delta {
-                ScrollDelta::Lines(point) => point.y.round() as i32,
-                ScrollDelta::Pixels(point) => (f32::from(point.y)
-                    / f32::from(self.layout_metrics.line_height).max(1.0))
-                .round() as i32,
-            };
-            engine.scroll_display(delta);
-            cx.notify();
+            let line_h = f32::from(self.layout_metrics.line_height).max(16.0);
+            let delta = self
+                .scroll_accumulator
+                .consume(event.delta, event.touch_phase, line_h, now);
+            if delta != 0 {
+                engine.scroll_display(delta);
+                cx.notify();
+            }
             cx.stop_propagation();
             return;
         }
@@ -2022,11 +2032,11 @@ impl TerminalView {
         };
 
         let line_h = f32::from(self.layout_metrics.line_height).max(16.0);
-        let delta_lines = match event.delta {
-            ScrollDelta::Lines(pt) => pt.y.round() as i32,
-            ScrollDelta::Pixels(pt) => (f32::from(pt.y) / line_h).round() as i32,
-        };
+        let delta_lines = self
+            .scroll_accumulator
+            .consume(event.delta, event.touch_phase, line_h, now);
         if delta_lines == 0 {
+            cx.stop_propagation();
             return;
         }
 
@@ -2059,6 +2069,80 @@ impl TerminalView {
             cx.notify();
         }
         cx.stop_propagation();
+    }
+}
+
+/// Preserves sub-line scroll fractions from trackpads and slow macOS mouse wheels instead of
+/// discarding every packet smaller than half a terminal row.
+#[derive(Default)]
+struct ScrollAccumulator {
+    remainder: f32,
+    last_event_at: Option<Instant>,
+    last_line_wheel_at: Option<Instant>,
+}
+
+impl ScrollAccumulator {
+    fn consume(
+        &mut self,
+        delta: ScrollDelta,
+        touch_phase: gpui_kit::TouchPhase,
+        line_height: f32,
+        now: Instant,
+    ) -> i32 {
+        let delta_lines = match delta {
+            ScrollDelta::Lines(pt) => {
+                let gap = self
+                    .last_line_wheel_at
+                    .replace(now)
+                    .map(|prev| now.saturating_duration_since(prev));
+                normalize_line_wheel(pt.y, gap, cfg!(target_os = "macos"))
+            }
+            ScrollDelta::Pixels(pt) => f32::from(pt.y) / line_height.max(1.0),
+        };
+        if !delta_lines.is_finite() || delta_lines == 0.0 {
+            if matches!(
+                touch_phase,
+                gpui_kit::TouchPhase::Started
+                    | gpui_kit::TouchPhase::Ended
+                    | gpui_kit::TouchPhase::Cancelled
+            ) {
+                self.remainder = 0.0;
+            }
+            return 0;
+        }
+        let idle_reset = self
+            .last_event_at
+            .replace(now)
+            .is_some_and(|prev| now.saturating_duration_since(prev) > Duration::from_millis(250));
+        if idle_reset
+            || touch_phase == gpui_kit::TouchPhase::Started
+            || (self.remainder != 0.0 && self.remainder.signum() != delta_lines.signum())
+        {
+            self.remainder = 0.0;
+        }
+        self.remainder += delta_lines;
+        let whole = self.remainder.trunc() as i32;
+        self.remainder -= whole as f32;
+        whole
+    }
+}
+
+fn normalize_line_wheel(lines_y: f32, gap: Option<Duration>, is_macos: bool) -> f32 {
+    if !lines_y.is_finite() || lines_y.abs() < 1e-4 {
+        return 0.0;
+    }
+    if is_macos {
+        let discrete_gap = gap.is_none_or(|elapsed| elapsed >= Duration::from_millis(25));
+        let mag = lines_y.abs();
+        let scaled = mag * 1.5;
+        let boosted = if discrete_gap && mag < 1.0 {
+            scaled.max(1.0)
+        } else {
+            scaled
+        };
+        lines_y.signum() * boosted
+    } else {
+        lines_y
     }
 }
 
@@ -3244,5 +3328,92 @@ mod tests {
         assert_eq!(count_paste_lines(""), 0);
         assert_eq!(count_paste_lines("single"), 1);
         assert_eq!(count_paste_lines("a\nb\nc"), 3);
+    }
+
+    #[::core::prelude::v1::test]
+    fn scroll_accumulator_preserves_sub_line_pixels_and_resets_on_reversal_or_idle() {
+        let mut acc = ScrollAccumulator::default();
+        let t0 = Instant::now();
+        // Three 6px packets on an 18px line accumulate into exactly 1 line with 0 remainder.
+        assert_eq!(
+            acc.consume(
+                ScrollDelta::Pixels(point(px(0.0), px(-6.0))),
+                gpui_kit::TouchPhase::Moved,
+                18.0,
+                t0,
+            ),
+            0
+        );
+        assert_eq!(
+            acc.consume(
+                ScrollDelta::Pixels(point(px(0.0), px(-6.0))),
+                gpui_kit::TouchPhase::Moved,
+                18.0,
+                t0 + Duration::from_millis(8),
+            ),
+            0
+        );
+        assert_eq!(
+            acc.consume(
+                ScrollDelta::Pixels(point(px(0.0), px(-6.0))),
+                gpui_kit::TouchPhase::Moved,
+                18.0,
+                t0 + Duration::from_millis(16),
+            ),
+            -1
+        );
+
+        // Partial remainder is cleared when scrolling reverses direction or after an idle pause.
+        assert_eq!(
+            acc.consume(
+                ScrollDelta::Pixels(point(px(0.0), px(-12.0))),
+                gpui_kit::TouchPhase::Moved,
+                18.0,
+                t0 + Duration::from_millis(24),
+            ),
+            0
+        );
+        assert_eq!(
+            acc.consume(
+                ScrollDelta::Pixels(point(px(0.0), px(12.0))),
+                gpui_kit::TouchPhase::Moved,
+                18.0,
+                t0 + Duration::from_millis(32),
+            ),
+            0
+        );
+        assert_eq!(
+            acc.consume(
+                ScrollDelta::Pixels(point(px(0.0), px(8.0))),
+                gpui_kit::TouchPhase::Moved,
+                18.0,
+                t0 + Duration::from_millis(40),
+            ),
+            1
+        );
+        assert_eq!(
+            acc.consume(
+                ScrollDelta::Pixels(point(px(0.0), px(12.0))),
+                gpui_kit::TouchPhase::Moved,
+                18.0,
+                t0 + Duration::from_millis(400),
+            ),
+            0
+        );
+    }
+
+    #[::core::prelude::v1::test]
+    fn normalize_line_wheel_boosts_slow_macos_notches_without_amplifying_other_os() {
+        assert_eq!(
+            normalize_line_wheel(-0.1, Some(Duration::from_millis(60)), true),
+            -1.0
+        );
+        assert!(
+            (normalize_line_wheel(-0.4, Some(Duration::from_millis(8)), true) - -0.6).abs() < 1e-4
+        );
+        assert_eq!(
+            normalize_line_wheel(-3.0, Some(Duration::from_millis(60)), false),
+            -3.0
+        );
     }
 }

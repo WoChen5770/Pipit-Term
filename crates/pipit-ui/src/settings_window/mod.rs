@@ -20,7 +20,6 @@ use gpui_kit::component::button::ButtonVariants;
 use pipit_ui_controls::Button;
 use gpui_kit::component::color_picker::{ColorPickerEvent, ColorPickerState};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::select::{
     SearchableVec, Select, SelectDelegate, SelectEvent, SelectItem, SelectState,
 };
@@ -41,6 +40,7 @@ use self::search::{SettingItem, matching_settings_for, normalize};
 use crate::actions::{CloseTab, Quit};
 use crate::design_tokens::{PREFS_SIDEBAR_WIDTH_PX, SPACE_1, SPACE_2, SPACE_3, SPACE_6, SPACE_8};
 use crate::i18n::tr;
+use crate::smooth_scroll::{CaptureScrollActivity, SmoothScrollExt};
 use crate::themes::ThemeRegistry;
 use crate::ui_kit::{
     ConfirmAction, ConfirmTone, confirm_dialog_shell, kbd_cap, reset_secret_input,
@@ -2272,6 +2272,7 @@ impl Render for SettingsWindow {
             self.setting_scroll_anchor.scroll_to(window, cx);
         }
 
+        crate::smooth_scroll::set_reduced_motion(self.settings.reduce_motion, cx);
         let reduced = crate::motion::reduced_motion(self.settings.reduce_motion, cx);
         let section_progress = crate::motion::enter_progress(
             "settings-section-motion",
@@ -2334,13 +2335,10 @@ impl Render for SettingsWindow {
 
         let scroll_body = div()
             .id("pref-content-scroll")
-            .test_support()
-            .track_scroll(&self.setting_scroll)
             .flex_1()
             .min_h_0()
             .w_full()
             .overflow_y_scroll()
-            .on_scroll(cx.listener(|this, _, _, _| this.vault.touch_activity()))
             .overflow_x_hidden()
             .px(px(SPACE_6))
             .pt(px(scroll_top_padding))
@@ -2357,7 +2355,8 @@ impl Render for SettingsWindow {
                         .opacity(section_progress)
                         .child(content),
                 ),
-            );
+            )
+            .smooth_y_scroll_with("pref-content-scroll", &self.setting_scroll);
 
         let content_pane = v_flex()
             .flex_1()
@@ -2394,16 +2393,7 @@ impl Render for SettingsWindow {
                         ),
                 )
             })
-            .child(
-                v_flex()
-                    .relative()
-                    .flex_1()
-                    .min_h_0()
-                    .w_full()
-                    .overflow_hidden()
-                    .child(scroll_body)
-                    .vertical_scrollbar(&self.setting_scroll),
-            );
+            .child(scroll_body);
 
         let search_bar = div().flex_shrink_0().w_full().child(
             settings_input(&self.search_input, &palette)
@@ -2418,43 +2408,49 @@ impl Render for SettingsWindow {
                 .aria_label(tr(lang, "Search settings", "搜索偏好设置")),
         );
 
+        let nav_list = nav_list.smooth_y_scroll("pref-nav-scroll");
+        let vault_for_scroll = Arc::clone(&self.vault);
+
         if self.embedded {
-            return h_flex()
-                .id("pipit-settings-window")
-                .relative()
-                .flex_1()
-                .min_w_0()
-                .min_h_0()
-                .size_full()
-                .overflow_hidden()
-                .bg(bg)
-                .text_color(fg)
-                .track_focus(&self.focus_handle)
-                .capture_key_down(cx.listener(Self::on_key_down))
-                .capture_any_mouse_down(cx.listener(|this, _, _, _| this.vault.touch_activity()))
-                .on_scroll(cx.listener(|this, _, _, _| this.vault.touch_activity()))
-                .child(
-                    v_flex()
-                        .w(px(PREFS_SIDEBAR_WIDTH_PX))
-                        .h_full()
-                        .min_h_0()
-                        .flex_shrink_0()
-                        .overflow_hidden()
-                        .bg(sidebar_bg)
-                        .when(sidebar_bg == bg, |panel| {
-                            panel.border_r_1().border_color(border)
-                        })
-                        .px(px(10.0))
-                        .py(px(10.0))
-                        .gap(px(10.0))
-                        .child(search_bar)
-                        .child(nav_list),
-                )
-                .child(content_pane)
-                .when_some(modal_overlay, |root, modal| root.child(modal))
-                .when_some(self.render_toast(&palette), |root, toast| root.child(toast))
-                .test_support()
-                .into_any_element();
+            return CaptureScrollActivity::new(
+                h_flex()
+                    .id("pipit-settings-window")
+                    .relative()
+                    .flex_1()
+                    .min_w_0()
+                    .min_h_0()
+                    .size_full()
+                    .overflow_hidden()
+                    .bg(bg)
+                    .text_color(fg)
+                    .track_focus(&self.focus_handle)
+                    .capture_key_down(cx.listener(Self::on_key_down))
+                    .capture_any_mouse_down(cx.listener(|this, _, _, _| this.vault.touch_activity()))
+                    .on_scroll(cx.listener(|this, _, _, _| this.vault.touch_activity()))
+                    .child(
+                        v_flex()
+                            .w(px(PREFS_SIDEBAR_WIDTH_PX))
+                            .h_full()
+                            .min_h_0()
+                            .flex_shrink_0()
+                            .overflow_hidden()
+                            .bg(sidebar_bg)
+                            .when(sidebar_bg == bg, |panel| {
+                                panel.border_r_1().border_color(border)
+                            })
+                            .px(px(10.0))
+                            .py(px(10.0))
+                            .gap(px(10.0))
+                            .child(search_bar)
+                            .child(nav_list),
+                    )
+                    .child(content_pane)
+                    .when_some(modal_overlay, |root, modal| root.child(modal))
+                    .when_some(self.render_toast(&palette), |root, toast| root.child(toast))
+                    .test_support(),
+                move |_, _| vault_for_scroll.touch_activity(),
+            )
+            .into_any_element();
         }
 
         #[cfg(target_os = "macos")]
@@ -2462,118 +2458,124 @@ impl Render for SettingsWindow {
             let chrome_state =
                 crate::mac_window_controls::WindowChromeState::current(window, palette.is_dark);
             let on_close = cx.listener(|this, _, window, cx| this.close_window(window, cx));
-            h_flex()
-                .id("pipit-settings-window")
-                .relative()
-                .size_full()
-                .overflow_hidden()
-                .bg(bg)
-                .text_color(fg)
-                .track_focus(&self.focus_handle)
-                .on_action(cx.listener(Self::on_close_tab))
-                .on_action(cx.listener(Self::on_quit))
-                .capture_key_down(cx.listener(Self::on_key_down))
-                .capture_any_mouse_down(cx.listener(|this, _, _, _| this.vault.touch_activity()))
-                .on_scroll(cx.listener(|this, _, _, _| this.vault.touch_activity()))
-                .child(
-                    v_flex()
-                        .w(px(PREFS_SIDEBAR_WIDTH_PX))
-                        .h_full()
-                        .min_h_0()
-                        .flex_shrink_0()
-                        .overflow_hidden()
-                        .bg(sidebar_bg)
-                        .when(sidebar_bg == bg, |panel| {
-                            panel.border_r_1().border_color(border)
-                        })
-                        .child(
-                            TitleBar::new()
-                                .bg(sidebar_bg)
-                                .border_b_0()
-                                .pl(px(0.0))
-                                .child(crate::mac_window_controls::render(
-                                    lang,
-                                    chrome_state,
-                                    window,
-                                    cx,
-                                    on_close,
-                                )),
-                        )
-                        .child(
-                            v_flex()
-                                .flex_1()
-                                .min_h_0()
-                                .w_full()
-                                .overflow_hidden()
-                                .px(px(10.0))
-                                .pt(px(4.0))
-                                .pb(px(10.0))
-                                .gap(px(10.0))
-                                .child(search_bar)
-                                .child(nav_list),
-                        ),
-                )
-                .child(content_pane)
-                .when_some(modal_overlay, |root, modal| root.child(modal))
-                .when_some(self.render_toast(&palette), |root, toast| root.child(toast))
-                .into_any_element()
+            CaptureScrollActivity::new(
+                h_flex()
+                    .id("pipit-settings-window")
+                    .relative()
+                    .size_full()
+                    .overflow_hidden()
+                    .bg(bg)
+                    .text_color(fg)
+                    .track_focus(&self.focus_handle)
+                    .on_action(cx.listener(Self::on_close_tab))
+                    .on_action(cx.listener(Self::on_quit))
+                    .capture_key_down(cx.listener(Self::on_key_down))
+                    .capture_any_mouse_down(cx.listener(|this, _, _, _| this.vault.touch_activity()))
+                    .on_scroll(cx.listener(|this, _, _, _| this.vault.touch_activity()))
+                    .child(
+                        v_flex()
+                            .w(px(PREFS_SIDEBAR_WIDTH_PX))
+                            .h_full()
+                            .min_h_0()
+                            .flex_shrink_0()
+                            .overflow_hidden()
+                            .bg(sidebar_bg)
+                            .when(sidebar_bg == bg, |panel| {
+                                panel.border_r_1().border_color(border)
+                            })
+                            .child(
+                                TitleBar::new()
+                                    .bg(sidebar_bg)
+                                    .border_b_0()
+                                    .pl(px(0.0))
+                                    .child(crate::mac_window_controls::render(
+                                        lang,
+                                        chrome_state,
+                                        window,
+                                        cx,
+                                        on_close,
+                                    )),
+                            )
+                            .child(
+                                v_flex()
+                                    .flex_1()
+                                    .min_h_0()
+                                    .w_full()
+                                    .overflow_hidden()
+                                    .px(px(10.0))
+                                    .pt(px(4.0))
+                                    .pb(px(10.0))
+                                    .gap(px(10.0))
+                                    .child(search_bar)
+                                    .child(nav_list),
+                            ),
+                    )
+                    .child(content_pane)
+                    .when_some(modal_overlay, |root, modal| root.child(modal))
+                    .when_some(self.render_toast(&palette), |root, toast| root.child(toast)),
+                move |_, _| vault_for_scroll.touch_activity(),
+            )
+            .into_any_element()
         }
 
         #[cfg(not(target_os = "macos"))]
         {
-            v_flex()
-                .id("pipit-settings-window")
-                .relative()
-                .size_full()
-                .overflow_hidden()
-                .bg(bg)
-                .text_color(fg)
-                .track_focus(&self.focus_handle)
-                .on_action(cx.listener(Self::on_close_tab))
-                .on_action(cx.listener(Self::on_quit))
-                .capture_key_down(cx.listener(Self::on_key_down))
-                .capture_any_mouse_down(cx.listener(|this, _, _, _| this.vault.touch_activity()))
-                .on_scroll(cx.listener(|this, _, _, _| this.vault.touch_activity()))
-                .child(
-                    TitleBar::new().bg(sidebar_bg).child(
-                        h_flex()
-                            .h_full()
-                            .items_center()
-                            .pl(px(12.0))
-                            .text_size(palette.font_caption())
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(fg)
-                            .child(tr(lang, "Settings", "Pipit Term 偏好设置")),
-                    ),
-                )
-                .child(
-                    h_flex()
-                        .flex_1()
-                        .min_h_0()
-                        .w_full()
-                        .overflow_hidden()
-                        .child(
-                            v_flex()
-                                .w(px(PREFS_SIDEBAR_WIDTH_PX))
+            CaptureScrollActivity::new(
+                v_flex()
+                    .id("pipit-settings-window")
+                    .relative()
+                    .size_full()
+                    .overflow_hidden()
+                    .bg(bg)
+                    .text_color(fg)
+                    .track_focus(&self.focus_handle)
+                    .on_action(cx.listener(Self::on_close_tab))
+                    .on_action(cx.listener(Self::on_quit))
+                    .capture_key_down(cx.listener(Self::on_key_down))
+                    .capture_any_mouse_down(cx.listener(|this, _, _, _| this.vault.touch_activity()))
+                    .on_scroll(cx.listener(|this, _, _, _| this.vault.touch_activity()))
+                    .child(
+                        TitleBar::new().bg(sidebar_bg).child(
+                            h_flex()
                                 .h_full()
-                                .min_h_0()
-                                .flex_shrink_0()
-                                .overflow_hidden()
-                                .bg(sidebar_bg)
-                                .when(sidebar_bg == bg, |panel| {
-                                    panel.border_r_1().border_color(border)
-                                })
-                                .px(px(10.0))
-                                .py(px(10.0))
-                                .gap(px(10.0))
-                                .child(search_bar)
-                                .child(nav_list),
-                        )
-                        .child(content_pane),
-                )
-                .when_some(modal_overlay, |root, modal| root.child(modal))
-                .when_some(self.render_toast(&palette), |root, toast| root.child(toast))
-                .into_any_element()
+                                .items_center()
+                                .pl(px(12.0))
+                                .text_size(palette.font_caption())
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(fg)
+                                .child(tr(lang, "Settings", "Pipit Term 偏好设置")),
+                        ),
+                    )
+                    .child(
+                        h_flex()
+                            .flex_1()
+                            .min_h_0()
+                            .w_full()
+                            .overflow_hidden()
+                            .child(
+                                v_flex()
+                                    .w(px(PREFS_SIDEBAR_WIDTH_PX))
+                                    .h_full()
+                                    .min_h_0()
+                                    .flex_shrink_0()
+                                    .overflow_hidden()
+                                    .bg(sidebar_bg)
+                                    .when(sidebar_bg == bg, |panel| {
+                                        panel.border_r_1().border_color(border)
+                                    })
+                                    .px(px(10.0))
+                                    .py(px(10.0))
+                                    .gap(px(10.0))
+                                    .child(search_bar)
+                                    .child(nav_list),
+                            )
+                            .child(content_pane),
+                    )
+                    .when_some(modal_overlay, |root, modal| root.child(modal))
+                    .when_some(self.render_toast(&palette), |root, toast| root.child(toast)),
+                move |_, _| vault_for_scroll.touch_activity(),
+            )
+            .into_any_element()
         }
     }
 }

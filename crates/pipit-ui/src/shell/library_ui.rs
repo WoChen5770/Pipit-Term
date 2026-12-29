@@ -1093,6 +1093,7 @@ pub(super) fn hint(label: &str, p: LibraryPalette) -> Div {
 }
 use super::AppShell;
 use crate::i18n::tr;
+use crate::smooth_scroll::SmoothScrollExt;
 use crate::motion;
 impl AppShell {
     pub(super) fn library_dialog(
@@ -1235,7 +1236,7 @@ impl AppShell {
                             .min_h_0()
                             .overflow_y_scroll()
                             .child(body.px(px(24.)).py(px(20.)).gap(px(16.)))
-                            .test_support(),
+                            .smooth_y_scroll("library-dialog-scroll"),
                     )
                     .child(footer),
             )

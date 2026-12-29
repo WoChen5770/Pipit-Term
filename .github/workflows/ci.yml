@@ -7,11 +7,17 @@ on:
       - "**.md"
       - "docs/**"
       - ".github/releases/**"
+      - "assets/screenshots/**"
+      - "prototypes/**"
+      - "LICENSE"
   pull_request:
     paths-ignore:
       - "**.md"
       - "docs/**"
       - ".github/releases/**"
+      - "assets/screenshots/**"
+      - "prototypes/**"
+      - "LICENSE"
   workflow_call:
 
 permissions:
@@ -19,10 +25,14 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  CARGO_NET_RETRY: 10
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: ${{ github.workflow == 'CI' && format('ci-{0}', github.ref) || format('ci-call-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.workflow == 'CI' }}
 
 jobs:
   check-and-test:
@@ -42,14 +52,20 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
+      - name: Run distribution contract tests
+        if: matrix.os == 'windows-2025'
+        shell: pwsh
+        run: python -m unittest discover -s scripts/tests -v
+
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@be52e43a62bf64eb2a436df752ae83cd2f34e88b # 1.100.1
 
       - name: Cache Cargo dependencies
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: ci-test-nodebug
+          cache-on-failure: true
+          save-if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v') }}
 
-      - name: Check workspace
-        run: cargo check --workspace --all-targets --locked
-
-      - name: Run workspace unit tests
+      - name: Build and test workspace
         run: cargo test --workspace --locked

@@ -22,6 +22,7 @@ use uuid::Uuid;
 use super::{ActiveModal, AppShell, drawers::RightRailTool};
 use crate::design_tokens::{SPACE_1, SPACE_2};
 use crate::i18n::tr;
+use crate::smooth_scroll::SmoothScrollExt;
 use crate::ui_kit::{
     StatusChip, modal_header_title, modal_shell, segmented_option, segmented_shell, small_input,
     status_chip, strip_ansi_escapes, surface_card, truncate_text,
@@ -1385,7 +1386,6 @@ impl AppShell {
             .child(
                 v_flex()
                     .id(scroll_id)
-                    .test_support()
                     .flex_1()
                     .min_h_0()
                     .min_w_0()
@@ -1393,7 +1393,8 @@ impl AppShell {
                     .overflow_y_scroll()
                     .overflow_x_hidden()
                     .gap(px(SPACE_2))
-                    .child(detail.unwrap_or(body)),
+                    .child(detail.unwrap_or(body))
+                    .smooth_y_scroll(scroll_id),
             )
             .into_any_element()
     }
@@ -2532,7 +2533,6 @@ impl AppShell {
             .child(
                 v_flex()
                     .id(id)
-                    .test_support()
                     .flex_shrink_0()
                     .w_full()
                     .min_w_0()
@@ -2578,7 +2578,8 @@ impl AppShell {
                                 row.lines()
                                     .map(|line| div().whitespace_nowrap().child(line.to_owned())),
                             )
-                    })),
+                    }))
+                    .smooth_y_scroll(id),
             )
             .into_any_element()
     }
@@ -2968,7 +2969,6 @@ impl AppShell {
                 block = block.child(
                     div()
                         .id("remote-logs-body")
-                        .track_scroll(&selected.logs_scroll)
                         .w_full()
                         .min_w_0()
                         .max_h(px(240.0))
@@ -2984,7 +2984,8 @@ impl AppShell {
                             tr(lang, "(no log output)", "（暂无日志输出）").to_owned()
                         } else {
                             filtered
-                        }),
+                        })
+                        .smooth_y_scroll_with("remote-logs-body", &selected.logs_scroll),
                 );
                 if let Some(logs) = &selected.logs {
                     let id = logs.container_id.clone();
@@ -3147,7 +3148,8 @@ impl AppShell {
                                     }
                                 }))
                                 .child(text)
-                        })),
+                        }))
+                        .smooth_y_scroll("remote-env-scroll"),
                 )
                 .child(
                     h_flex()

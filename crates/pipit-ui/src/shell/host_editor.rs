@@ -27,6 +27,7 @@ use zeroize::Zeroizing;
 use crate::actions::{shortcut_label, ui_mono_font};
 use crate::design_tokens::{SPACE_1, SPACE_2, SPACE_3, SPACE_4, SPACE_6, protocol_badge_colors};
 use crate::i18n::tr;
+use crate::smooth_scroll::SmoothScrollExt;
 use crate::ui_kit::{
     inset_group_card, inset_group_divider, kbd_cap, segmented_option, segmented_shell, small_switch,
 };
@@ -1189,7 +1190,9 @@ impl AppShell {
                         }),
                     ));
                 }
-                popover.content(move |_, _, _| list)
+                popover.content(move |_, _, _| {
+                    list.smooth_y_scroll("host-editor-adb-device-menu")
+                })
             });
             let device_field = editor_field(
                 tr(lang, "Device", "设备"),
@@ -2337,7 +2340,7 @@ impl AppShell {
                     .px(px(SPACE_4))
                     .py(px(SPACE_3))
                     .child(contents)
-                    .test_support(),
+                    .smooth_y_scroll("host-editor-workspace"),
             )
     }
 
@@ -2446,7 +2449,7 @@ impl AppShell {
                     .border_color(palette.border_strong)
                     .shadow_sm()
                     .test_support()
-                    .child(list.test_support());
+                    .child(list.smooth_y_scroll("host-editor-serial-device-menu"));
                 el.content(move |_, _, _| menu)
             });
             let baud_picker = editor_dropdown(
@@ -2506,7 +2509,7 @@ impl AppShell {
                     .border_color(palette.border_strong)
                     .shadow_sm()
                     .test_support()
-                    .child(list.test_support());
+                    .child(list.smooth_y_scroll("host-editor-serial-baud-menu"));
                 el.content(move |_, _, _| menu)
             });
             editor_row()
@@ -2641,7 +2644,7 @@ impl AppShell {
                 .border_1()
                 .border_color(palette.border_strong)
                 .shadow_sm()
-                .child(list.test_support())
+                .child(list.smooth_y_scroll("host-editor-group-menu"))
                 .child(inset_group_divider(palette))
                 .child(
                     h_flex()
@@ -2784,6 +2787,7 @@ impl AppShell {
                                 },
                             ))
                         }))
+                        .smooth_y_scroll("host-editor-tags-list")
                         .into_any_element()
                 })
                 .child(inset_group_divider(palette))
@@ -2914,7 +2918,7 @@ impl AppShell {
                 .border_1()
                 .border_color(palette.border_strong)
                 .shadow_sm()
-                .child(list.test_support());
+                .child(list.smooth_y_scroll("host-editor-icon-menu"));
             popover.content(move |_, _, _| menu)
         });
 
@@ -3635,7 +3639,7 @@ impl AppShell {
                         .border_1()
                         .border_color(palette.border_strong)
                         .shadow_sm()
-                        .child(list.test_support());
+                        .child(list.smooth_y_scroll("host-editor-jump-menu"));
                     el.content(move |_, _, _| menu)
                 }),
             );

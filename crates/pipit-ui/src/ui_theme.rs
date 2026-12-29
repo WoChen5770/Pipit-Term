@@ -613,6 +613,7 @@ pub fn apply_ui_theme_from_settings(
     settings: &AppSettings,
     cx: &mut App,
 ) {
+    crate::smooth_scroll::set_reduced_motion(settings.reduce_motion, cx);
     apply_ui_theme_with_style(
         mode,
         terminal_theme,

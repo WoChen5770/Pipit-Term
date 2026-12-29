@@ -1,6 +1,7 @@
 use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::base::Popover;
@@ -37,6 +38,9 @@ pub struct DesktopView {
     cached_image: Option<Arc<RenderImage>>,
     canvas_bounds: Rc<Cell<Bounds<Pixels>>>,
     last_pointer_pos: Option<(i32, i32)>,
+    scroll_remainder_x: f32,
+    scroll_remainder_y: f32,
+    last_scroll_at: Option<Instant>,
     clipboard_status: Option<DesktopClipboardStatus>,
     active_transfer: Option<DesktopClipboardTransferState>,
     clipboard_notice: Option<(DesktopClipboardNoticeSeverity, String)>,
@@ -243,6 +247,9 @@ impl DesktopView {
             cached_image: None,
             canvas_bounds: Rc::new(Cell::new(Bounds::default())),
             last_pointer_pos: None,
+            scroll_remainder_x: 0.0,
+            scroll_remainder_y: 0.0,
+            last_scroll_at: None,
             clipboard_status: initial_clipboard_status,
             active_transfer: initial_transfer,
             clipboard_notice: None,
@@ -400,16 +407,49 @@ impl DesktopView {
         }
     }
 
-    fn handle_scroll(&mut self, ev: &ScrollEvent, _window: &mut Window, _cx: &mut Context<Self>) {
+    fn handle_scroll(&mut self, ev: &ScrollEvent, _window: &mut Window, cx: &mut Context<Self>) {
         self.framebuffer.record_user_input();
         if let Some(h) = self.handle() {
-            let (dx, dy) = match ev.delta {
-                ScrollDelta::Lines(pt) => (pt.x.round() as i32, pt.y.round() as i32),
-                ScrollDelta::Pixels(pt) => (
-                    (f32::from(pt.x) / 16.0).round() as i32,
-                    (f32::from(pt.y) / 16.0).round() as i32,
-                ),
+            let now = cx.background_executor().now();
+            let prev_at = self.last_scroll_at.replace(now);
+            let elapsed = prev_at.map(|prev| now.saturating_duration_since(prev));
+            let idle_reset = elapsed.is_some_and(|gap| gap > Duration::from_millis(250));
+            if idle_reset || ev.touch_phase == gpui_kit::TouchPhase::Started {
+                self.scroll_remainder_x = 0.0;
+                self.scroll_remainder_y = 0.0;
+            }
+            let discrete_gap = elapsed.is_none_or(|gap| gap >= Duration::from_millis(25));
+            let (raw_x, raw_y) = match ev.delta {
+                ScrollDelta::Lines(pt) => {
+                    let boost = |v: f32| {
+                        if cfg!(target_os = "macos")
+                            && discrete_gap
+                            && v.abs() >= 0.01
+                            && v.abs() < 1.0
+                        {
+                            v.signum()
+                        } else {
+                            v
+                        }
+                    };
+                    (boost(pt.x), boost(pt.y))
+                }
+                ScrollDelta::Pixels(pt) => (f32::from(pt.x) / 16.0, f32::from(pt.y) / 16.0),
             };
+            let accumulate = |rem: &mut f32, delta: f32| -> i32 {
+                if !delta.is_finite() || delta == 0.0 {
+                    return 0;
+                }
+                if *rem != 0.0 && rem.signum() != delta.signum() {
+                    *rem = 0.0;
+                }
+                *rem += delta;
+                let whole = rem.trunc() as i32;
+                *rem -= whole as f32;
+                whole
+            };
+            let dx = accumulate(&mut self.scroll_remainder_x, raw_x);
+            let dy = accumulate(&mut self.scroll_remainder_y, raw_y);
             if dx != 0 || dy != 0 {
                 let _ = h.send_input(DesktopInputEvent::PointerScroll {
                     delta_x: dx,
@@ -1871,6 +1911,42 @@ mod tests {
                         pressed: false
                     },
                 ]
+            );
+            window.remove_window();
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn desktop_view_scroll_accumulates_fractional_pixels(cx: &mut TestAppContext) {
+        let initial = DesktopClipboardStatus {
+            channel_state: DesktopClipboardChannelState::Ready,
+            clipboard_mode: RdpClipboardMode::Bidirectional,
+            clipboard_file_transfer: RdpClipboardFileMode::Disabled,
+            map_cmd_clipboard_shortcuts: false,
+            max_type_clipboard_chars: 4096,
+            active_transfer: None,
+        };
+        let (handle, view, transport, _clip_tx, _sid) = setup_desktop_view(cx, initial);
+        let pixel_scroll = |dy: f32| gpui_kit::ScrollEvent {
+            position: gpui_kit::point(px(100.0), px(100.0)),
+            delta: gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.0), px(dy))),
+            touch_phase: gpui_kit::TouchPhase::Moved,
+            ..Default::default()
+        };
+
+        cx.update_window(handle, |_, window, cx| {
+            view.update(cx, |v, cx: &mut Context<DesktopView>| {
+                v.handle_scroll(&pixel_scroll(-6.0), window, cx);
+                v.handle_scroll(&pixel_scroll(-6.0), window, cx);
+                v.handle_scroll(&pixel_scroll(-6.0), window, cx);
+            });
+            assert_eq!(
+                *transport.inputs.lock().unwrap(),
+                vec![DesktopInputEvent::PointerScroll {
+                    delta_x: 0,
+                    delta_y: -1,
+                }]
             );
             window.remove_window();
         })
