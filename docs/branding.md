@@ -1,6 +1,6 @@
 # PipitTerm branding
 
-The product, desktop executable and application bundle are named `PipitTerm`, `PipitTerm.exe` on Windows and `PipitTerm.app` on macOS. The repository is `https://github.com/WoChen5770/PipitTerm`. Release filenames use `PipitTerm-<version>-<platform>-<architecture>-<format>` with the existing platform-specific extensions. The workspace version is unchanged by this rename.
+The product, desktop executable and application bundle are named `PipitTerm`, `PipitTerm.exe` on Windows and `PipitTerm.app` on macOS. The repository is `https://github.com/WoChen5770/PipitTerm`. Release filenames use `PipitTerm-<version>-<platform>-<architecture>-<format>` with the existing platform-specific extensions. The unified branding is released as version `0.6.0`.
 
 The Windows installer uses its native wizard sidebar and the existing app icon. The previous custom sidebar contained the old product name as rasterized text and is no longer shipped.
 
@@ -25,12 +25,12 @@ MCP HTTP URLs, tokens, tool names, service identifiers (`pipit-term`, `pipit-ter
 
 The MCP initialization response advertises `PipitTerm` through `serverInfo.title` while retaining the machine-readable `serverInfo.name`.
 
-The separate [Pipit-Term-plugins repository](https://github.com/WoChen5770/Pipit-Term-plugins) and its [registry](https://github.com/WoChen5770/Pipit-Term-plugins/releases/download/registry/registry.json) retain their names. Plugin IDs, executables, package formats, checksums, state schemas, IPC wire formats and peer authentication remain unchanged. Adapter builds must use the updated `pipit-plugin-ipc` executable layout and, on macOS, the Bundle Identifier and plugin data directory. Adapters that hardcode the previous executable name need rebuilding and publishing in the separate repository before use with PipitTerm; this change does not modify that repository or its registry.
+The separate plugin repository is [PipitTerm-Plugins](https://github.com/WoChen5770/PipitTerm-Plugins), with its [registry](https://github.com/WoChen5770/PipitTerm-Plugins/releases/download/registry/registry.json) under the same repository. Previous repository links redirect to the new address. Plugin IDs, executables, package formats, checksums, state schemas, IPC wire formats and peer authentication remain unchanged. Adapter builds must use the updated `pipit-plugin-ipc` executable layout and, on macOS, the Bundle Identifier and plugin data directory. Adapters that hardcode the previous executable name need rebuilding and publishing in the separate repository before use with PipitTerm.
 
 ## Updates and retained names
 
 The official signed update feed is `https://github.com/WoChen5770/PipitTerm/releases/latest/download/update.json`. The release workflow, signed manifest generator, ZIP allowlist, installer, app bundle validation and restart paths use the new names. Signature keys and verification mechanisms are unchanged. Test subsequent PipitTerm updates in a disposable installation before publishing; see [automatic updates](auto-updates.md).
 
-Remaining old-name references are intentional: the plugin repository URLs; MCP configuration/service IDs and private IPC endpoint prefixes; internal icon source filenames; the update signature domain `Pipit TTY update package SHA256`; historical release notes; and a terminal throughput fixture. These are technical identifiers or historical records, not current product display names. Rust crate and module names such as `pipit-terminal` also remain unchanged.
+Remaining old-name references are intentional: MCP configuration/service IDs and private IPC endpoint prefixes; internal icon source filenames; the update signature domain `Pipit TTY update package SHA256`; historical release notes; and a terminal throughput fixture. These are technical identifiers or historical records, not current product display names. Rust crate and module names such as `pipit-terminal` also remain unchanged.
 
 The existing GitHub repository was renamed to `PipitTerm`, preserving its history and resources. Git remotes should use `https://github.com/WoChen5770/PipitTerm.git`.

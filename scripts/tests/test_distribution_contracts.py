@@ -65,8 +65,8 @@ class DistributionContracts(unittest.TestCase):
         self.assertIn(r"VaultDir := ExpandConstant('{localappdata}\PipitTerm')", INSTALLER)
         self.assertIn(r"SettingsDir := ExpandConstant('{userappdata}\PipitTerm')", INSTALLER)
         registry = (ROOT / "crates/pipit-core/src/online_plugin_registry.rs").read_text(encoding="utf-8-sig")
-        self.assertIn("https://github.com/WoChen5770/Pipit-Term-plugins/releases/download/registry/registry.json", registry)
-        self.assertNotIn("PipitTerm-plugins", registry)
+        self.assertIn("https://github.com/WoChen5770/PipitTerm-Plugins/releases/download/registry/registry.json", registry)
+        self.assertNotIn("Pipit-Term-plugins", registry)
 
     def test_main_release_only_triggers_on_application_tags_and_has_no_plugin_keys(self):
         on_block = MAIN_WORKFLOW.split("jobs:", 1)[0]

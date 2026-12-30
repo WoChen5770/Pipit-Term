@@ -19,7 +19,7 @@ use crate::settings::ResolvedLanguage;
 
 /// Official rolling release URL hosting the static plugin registry index.
 pub const OFFICIAL_PLUGIN_REGISTRY_URL: &str =
-    "https://github.com/WoChen5770/Pipit-Term-plugins/releases/download/registry/registry.json";
+    "https://github.com/WoChen5770/PipitTerm-Plugins/releases/download/registry/registry.json";
 
 /// Supported `registry.json` schema version.
 pub const REGISTRY_SCHEMA_VERSION: u32 = 1;
@@ -590,12 +590,12 @@ mod tests {
                     "published_at": "2026-12-21T10:00:00Z",
                     "targets": {
                         "macos-aarch64": {
-                            "url": "https://github.com/WoChen5770/Pipit-Term-plugins/releases/download/plugin-putty-v1.2.0/pipit-putty-1.2.0-macos-arm64.pipit-plugin",
+                            "url": "https://github.com/WoChen5770/PipitTerm-Plugins/releases/download/plugin-putty-v1.2.0/pipit-putty-1.2.0-macos-arm64.pipit-plugin",
                             "sha256": sample_sha('A'),
                             "size": 475249
                         },
                         "windows-x86_64": {
-                            "url": "https://github.com/WoChen5770/Pipit-Term-plugins/releases/download/plugin-putty-v1.2.0/pipit-putty-1.2.0-windows-x86_64.pipit-plugin",
+                            "url": "https://github.com/WoChen5770/PipitTerm-Plugins/releases/download/plugin-putty-v1.2.0/pipit-putty-1.2.0-windows-x86_64.pipit-plugin",
                             "sha256": sample_sha('b'),
                             "size": 480000
                         }
@@ -611,7 +611,7 @@ mod tests {
                     "release_tag": "plugin-xshell-v2.0.0",
                     "targets": {
                         "windows-x86_64": {
-                            "url": "https://github.com/WoChen5770/Pipit-Term-plugins/releases/download/plugin-xshell-v2.0.0/pipit-xshell-2.0.0-windows-x86_64.pipit-plugin",
+                            "url": "https://github.com/WoChen5770/PipitTerm-Plugins/releases/download/plugin-xshell-v2.0.0/pipit-xshell-2.0.0-windows-x86_64.pipit-plugin",
                             "sha256": sample_sha('c'),
                             "size": 500000
                         }
@@ -780,7 +780,7 @@ mod tests {
             OFFICIAL_PLUGIN_REGISTRY_URL
         );
 
-        let gh_pkg = "https://github.com/WoChen5770/Pipit-Term-plugins/releases/download/plugin-putty-v1.0.0/pipit-putty-1.0.0-macos-arm64.pipit-plugin";
+        let gh_pkg = "https://github.com/WoChen5770/PipitTerm-Plugins/releases/download/plugin-putty-v1.0.0/pipit-putty-1.0.0-macos-arm64.pipit-plugin";
         let gh_obj = "https://objects.githubusercontent.com/github-production-release-asset/foo.pipit-plugin";
         let other_host = "https://cdn.example.com/pkg.pipit-plugin";
 

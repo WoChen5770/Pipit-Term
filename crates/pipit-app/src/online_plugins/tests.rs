@@ -438,8 +438,8 @@ async fn mirror_prefix_and_custom_json_registry_with_relative_package_url_work()
     let sha = sha256_hex(&putty_pkg);
     let size = putty_pkg.len() as u64;
 
-    let official_registry = "https://github.com/WoChen5770/Pipit-Term-plugins/releases/download/registry/registry.json";
-    let github_pkg_url = "https://github.com/WoChen5770/Pipit-Term-plugins/releases/download/plugin-putty-v1.0.0/pipit-putty-1.0.0.pipit-plugin";
+    let official_registry = "https://github.com/WoChen5770/PipitTerm-Plugins/releases/download/registry/registry.json";
+    let github_pkg_url = "https://github.com/WoChen5770/PipitTerm-Plugins/releases/download/plugin-putty-v1.0.0/pipit-putty-1.0.0.pipit-plugin";
 
     let prefix_registry_body = serde_json::to_vec(&serde_json::json!({
         "schema_version": 1,

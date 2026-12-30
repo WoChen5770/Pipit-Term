@@ -46,7 +46,7 @@ Upgrading PipitTerm preserves the `plugins` directory; a full uninstall cleans i
 By default, the online catalog fetches from the official static release index:
 
 ```text
-https://github.com/WoChen5770/Pipit-Term-plugins/releases/download/registry/registry.json
+https://github.com/WoChen5770/PipitTerm-Plugins/releases/download/registry/registry.json
 ```
 
 If GitHub access is slow or restricted in your network, click **Mirror** in the **Online** tab to configure either:

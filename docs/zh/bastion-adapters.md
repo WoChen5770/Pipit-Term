@@ -46,7 +46,7 @@
 在线列表默认拉取官方滚动 Release 静态索引：
 
 ```text
-https://github.com/WoChen5770/Pipit-Term-plugins/releases/download/registry/registry.json
+https://github.com/WoChen5770/PipitTerm-Plugins/releases/download/registry/registry.json
 ```
 
 若当前网络访问 GitHub 较慢或处于企业内网，可在 **在线列表** 点击 **加速源（Mirror）** 配置以下任一形式：
