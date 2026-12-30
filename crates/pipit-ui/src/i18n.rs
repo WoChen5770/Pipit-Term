@@ -1,4 +1,4 @@
-//! Lightweight bilingual (English & Simplified Chinese) localization for Pipit Term.
+//! Lightweight bilingual (English & Simplified Chinese) localization for PipitTerm.
 
 use pipit_core::{
     AppLanguage, AppearanceMode, BellMode, CornerStyle, DesktopScalingMode, DuplicatePolicy,

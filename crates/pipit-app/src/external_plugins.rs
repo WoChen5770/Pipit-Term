@@ -129,7 +129,7 @@ impl PluginManager {
             dirs::data_local_dir()
                 .map(|directory| {
                     directory
-                        .join("PipitTTY")
+                        .join("PipitTerm")
                         .join(pipit_plugin_ipc::PLUGINS_DIR_NAME)
                 })
                 .ok_or(PluginError::UnsafePath)

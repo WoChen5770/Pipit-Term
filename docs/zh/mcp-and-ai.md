@@ -2,7 +2,7 @@
 
 [English](../mcp-and-ai.md) · 简体中文 · [返回 README](../../README_zh.md)
 
-Pipit Term 在同一套安全边界之上提供两层 AI 能力：面向工程师交互排障的**内置 AI 助手**，以及面向外部 Agent（Claude Code、Codex、Cursor、VS Code 等）的**原生 26 工具 MCP 服务**。
+PipitTerm 在同一套安全边界之上提供两层 AI 能力：面向工程师交互排障的**内置 AI 助手**，以及面向外部 Agent（Claude Code、Codex、Cursor、VS Code 等）的**原生 26 工具 MCP 服务**。
 
 ---
 
@@ -66,7 +66,7 @@ Pipit Term 在同一套安全边界之上提供两层 AI 能力：面向工程�
 
 ## 接入主流 AI 客户端
 
-在 **偏好设置 → MCP 服务** 启用本地桥接后，Pipit Term 会在 `http://127.0.0.1:19222/mcp` 提供带 256 位可轮换 Bearer Token 的 Streamable HTTP 服务，并支持一键生成 **Claude Code**、**Codex CLI**、**Cursor**、**VS Code**、**Windsurf** 与 **OpenCode** 配置片段。
+在 **偏好设置 → MCP 服务** 启用本地桥接后，PipitTerm 会在 `http://127.0.0.1:19222/mcp` 提供带 256 位可轮换 Bearer Token 的 Streamable HTTP 服务，并支持一键生成 **Claude Code**、**Codex CLI**、**Cursor**、**VS Code**、**Windsurf** 与 **OpenCode** 配置片段。
 
 ### Claude Code（Streamable HTTP）
 
@@ -90,7 +90,7 @@ http_headers = { Authorization = "Bearer <你的-pipit-token>" }
 {
   "mcpServers": {
     "pipit-term": {
-      "command": "/path/to/pipit-mcp",
+      "command": "/Applications/PipitTerm.app/Contents/MacOS/pipit-mcp",
       "args": []
     }
   }
@@ -105,14 +105,17 @@ http_headers = { Authorization = "Bearer <你的-pipit-token>" }
 {
   "mcpServers": {
     "pipit-term-headless": {
-      "command": "/path/to/pipit-mcp",
+      "command": "/Applications/PipitTerm.app/Contents/MacOS/pipit-mcp",
       "args": ["serve", "--mode", "read-only"]
     }
   }
 }
 ```
 
+Stdio 示例使用 macOS 辅助程序路径。Windows 请使用实际 PipitTerm 安装目录中的 `pipit-mcp.exe`，或从偏好设置导出配置。
+
 `serve` 常用参数：
+
 - `--mode <read-only | low-risk | allow-all>`：执行安全模式（兼容 `read_only`、`low_risk_commands`、`allow_all`）。
 - `--host <filter>`：仅开放匹配的主机 ID/名称（可重复指定）。
 - `--settings <path>` / `--vault <path>`：指定自定义配置或保险库数据库路径。

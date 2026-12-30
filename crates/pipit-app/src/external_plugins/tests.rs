@@ -16,7 +16,7 @@ fn fixture() -> (tempfile::TempDir, PluginManager) {
     let directory = tempfile::tempdir().unwrap();
     let install = fs::canonicalize(directory.path())
         .unwrap()
-        .join("Pipit Term 安装");
+        .join("PipitTerm 安装");
     fs::create_dir_all(&install).unwrap();
     let root = install.join("plugins");
     let manager = PluginManager::new(root).unwrap();
@@ -123,7 +123,7 @@ fn unsigned_and_legacy_signature_packages_install_enabled_by_default() {
     assert!(path.is_absolute());
     assert!(
         path.to_string_lossy()
-            .contains(&format!("Pipit Term 安装{}plugins{}putty", std::path::MAIN_SEPARATOR, std::path::MAIN_SEPARATOR))
+            .contains(&format!("PipitTerm 安装{}plugins{}putty", std::path::MAIN_SEPARATOR, std::path::MAIN_SEPARATOR))
     );
     let installed = manager.verify_installed(ToolId::Putty).unwrap();
     assert_eq!(installed.manifest.version, "1.0.0");
@@ -843,7 +843,7 @@ fn a_new_nested_plugin_root_is_resolved_without_creating_anything() {
     let directory = tempfile::tempdir().unwrap();
     let root = fs::canonicalize(directory.path())
         .unwrap()
-        .join("PipitTTY")
+        .join("PipitTerm")
         .join("plugins");
     let manager = PluginManager::new(root.clone()).unwrap();
     assert_eq!(manager.root(), root);
@@ -857,7 +857,7 @@ fn a_new_nested_plugin_root_is_resolved_without_creating_anything() {
 #[test]
 fn default_plugin_root_uses_the_application_data_directory() {
     let root = PluginManager::configured_root().unwrap();
-    assert!(root.ends_with(Path::new("PipitTTY").join("plugins")));
+    assert!(root.ends_with(Path::new("PipitTerm").join("plugins")));
     assert_ne!(root, PathBuf::new());
 }
 

@@ -1436,7 +1436,7 @@ fn unlock_vault_headless(vault: &VaultService) -> Result<(), String> {
             return Ok(());
         }
     }
-    Err("Vault is locked. Enable Keychain/biometric unlock in Pipit Term or pass PIPIT_VAULT_PASSWORD via environment.".into())
+    Err("Vault is locked. Enable Keychain/biometric unlock in PipitTerm or pass PIPIT_VAULT_PASSWORD via environment.".into())
 }
 
 pub async fn run_headless(config: HeadlessConfig) -> Result<(), String> {
@@ -1444,7 +1444,7 @@ pub async fn run_headless(config: HeadlessConfig) -> Result<(), String> {
     let settings = store.snapshot();
     if !settings.mcp.headless.enabled {
         return Err(
-            "Headless MCP CLI (`pipit-mcp serve`) is disabled in Pipit Term Settings. Enable it first in Settings -> AI & MCP.".into(),
+            "Headless MCP CLI (`pipit-mcp serve`) is disabled in PipitTerm Settings. Enable it first in Settings -> AI & MCP.".into(),
         );
     }
 

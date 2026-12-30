@@ -260,7 +260,7 @@ impl Client {
                 client_id: Some(self.id.clone()),
                 version: Some(VERSION),
                 challenge: Some(true),
-                client: Some("Pipit Term".into()),
+                client: Some("PipitTerm".into()),
             },
         )
         .await?;

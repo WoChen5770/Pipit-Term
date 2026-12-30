@@ -139,7 +139,7 @@ fn main() {
         let mut options = TitleBar::window_options();
         options.window_bounds = Some(WindowBounds::Windowed(Bounds::centered(None, prefs_size, cx)));
         options.window_min_size = Some(size(px(720.0), px(480.0)));
-        if let Some(titlebar) = options.titlebar.as_mut() { titlebar.title = Some("Pipit Typography Acceptance".into()); }
+        if let Some(titlebar) = options.titlebar.as_mut() { titlebar.title = Some("PipitTerm Typography Acceptance".into()); }
         let (preferences_window, preferences) = gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| SettingsWindow::new(SettingsSection::Terminal, settings.clone(), vault, themes, handle, window, cx))).unwrap();
         cx.activate(true);
         if let Some(capture) = capture {

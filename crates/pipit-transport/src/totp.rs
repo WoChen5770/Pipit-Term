@@ -27,7 +27,7 @@ pub fn generate_totp_code(cfg: &TotpConfig) -> CoreResult<String> {
             1,
             cfg.step_secs.max(15),
             secret,
-            Some("Pipit Term".to_string()),
+            Some("PipitTerm".to_string()),
             "ssh".to_string(),
         )
     };

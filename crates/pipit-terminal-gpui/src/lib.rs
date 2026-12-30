@@ -1,4 +1,4 @@
-//! Custom GPUI terminal renderer (`TerminalView` and `TerminalElement`) for Pipit Term.
+//! Custom GPUI terminal renderer (`TerminalView` and `TerminalElement`) for PipitTerm.
 
 pub mod element;
 pub mod fonts;

@@ -2,7 +2,7 @@
 
 [English](../adb-and-desktop.md) · 简体中文 · [返回 README](../../README_zh.md)
 
-除命令行与串口协议外，Pipit Term 将原生 GPU 渲染的 **RDP / VNC 远程桌面** 与 **Android ADB** 设备管理纳入同一主机资产库与工作区。
+除命令行与串口协议外，PipitTerm 将原生 GPU 渲染的 **RDP / VNC 远程桌面** 与 **Android ADB** 设备管理纳入同一主机资产库与工作区。
 
 ---
 
@@ -10,7 +10,7 @@
 
 ### 前置依赖
 
-请单独安装 [Android SDK Platform-Tools](https://developer.android.com/tools/releases/platform-tools)。Pipit Term 不内置或自动下载 `adb`，也不会自动在设备上开启 `adb tcpip`。
+请单独安装 [Android SDK Platform-Tools](https://developer.android.com/tools/releases/platform-tools)。PipitTerm 不内置或自动下载 `adb`，也不会自动在设备上开启 `adb tcpip`。
 
 默认按 `PIPIT_ADB` 环境变量、`PATH`、常见 Android SDK 目录及 Homebrew 自动定位 `adb`，也可在 **ADB 工具 → 选择路径** 手动指定本机可执行文件。
 
@@ -52,7 +52,7 @@ adb tcp:[2001:db8::7]:37123
 
 ### RDP 剪贴板与文件复制粘贴
 
-Pipit Term 为 RDP 会话提供原生 `CLIPRDR` 剪贴板同步（文本、截图/图片与延迟渲染文件复制粘贴），支持全局默认值、主机级独立覆盖与严格的安全边界。
+PipitTerm 为 RDP 会话提供原生 `CLIPRDR` 剪贴板同步（文本、截图/图片与延迟渲染文件复制粘贴），支持全局默认值、主机级独立覆盖与严格的安全边界。
 
 #### 全局默认策略与安全上限
 

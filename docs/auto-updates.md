@@ -1,6 +1,8 @@
 # Automatic updates
 
-Pipit Term checks for signed releases in the background and can download them automatically. A verified download is kept in the current user's cache, separately for each installation path. The next launch installs it before opening the Vault. Clicking **Install and Restart** asks for confirmation before closing connections, transfers and editors. Closing to the tray does not install updates.
+PipitTerm checks for signed releases in the background and can download them automatically. A verified download is kept in the current user's cache, separately for each installation path. The next launch installs it before opening the Vault. Clicking **Install and Restart** asks for confirmation before closing connections, transfers and editors. Closing to the tray does not install updates.
+
+The official feed is `https://github.com/WoChen5770/PipitTerm/releases/latest/download/update.json`. Windows packages contain `PipitTerm.exe`; macOS packages contain `PipitTerm.app` with bundle identifier `com.pipit.term`. PipitTerm releases use the signed update path described below.
 
 ## Release configuration
 
@@ -24,7 +26,7 @@ Portable updates accept only the known main application files, reject duplicate 
 
 The helper verifies the cached manifest and package again, waits for the parent process to exit, and acquires an exclusive maintenance lock shared by the desktop and MCP processes. An active MCP client or another running installation causes the update to stop before changing files. It then backs up the application files, encrypted SQLite Vault using SQLite's consistent backup API, and settings. If the new process exits before acknowledging startup, the helper restores the previous program and backed-up data. A running process that does not acknowledge startup is not forcibly killed or rolled back. The application records installation phases and recovers an interrupted replacement on a subsequent launch when the executable can still start. Backups retain the current package and up to two previous cache directories; this mechanism does not protect against application bugs discovered after startup was acknowledged.
 
-Cache location: the platform cache directory followed by `pipit/updates/<installation-path-hash>/`. `outcome.json`, `update.log` and the package directory's `installer.log` describe failures. Failed attempts are not automatically retried at startup; use the update page to retry. Download and check failures retry with backoff. Network requests use HTTPS and bounded manifest/package sizes. A signature or checksum failure prevents installation.
+Cache location: the platform cache directory followed by `PipitTerm/updates/<installation-path-hash>/`. `outcome.json`, `update.log` and the package directory's `installer.log` describe failures. Failed attempts are not automatically retried at startup; use the update page to retry. Download and check failures retry with backoff. Network requests use HTTPS and bounded manifest/package sizes. A signature or checksum failure prevents installation.
 
 Windows Authenticode signing and macOS Developer ID/notarization are separate from the update manifest signature. They require the publisher's certificates; the current macOS packaging retains its existing ad-hoc signing behavior.
 
@@ -36,4 +38,4 @@ cargo test -p pipit-ui --lib titlebar --locked
 python -m unittest discover -s scripts/tests -p test_distribution_contracts.py
 ```
 
-Before publishing the first update-enabled version, test upgrades using two real release builds in a disposable installation, including paths with spaces, cancelled elevation, executable locks, download corruption and startup failure. Older clients without a configured update feed require one manual upgrade.
+Before publishing, test updates between two PipitTerm builds with different versions in a disposable installation, including paths with spaces, cancelled elevation, executable locks, download corruption and startup failure.

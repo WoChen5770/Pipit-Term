@@ -17,7 +17,7 @@ pub trait DeviceUnlockStore: Send + Sync {
 #[derive(Default)]
 pub struct SystemDeviceUnlockStore;
 
-const SERVICE: &str = "com.pipit.tty.workspace-auto-unlock.v1";
+const SERVICE: &str = "com.pipit.term.workspace-auto-unlock.v1";
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 fn entry(vault_id: Uuid) -> VaultResult<keyring::Entry> {

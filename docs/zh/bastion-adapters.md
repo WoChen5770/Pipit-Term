@@ -2,7 +2,7 @@
 
 [English](../bastion-adapters.md) · 简体中文 · [返回 README](../../README_zh.md)
 
-许多企业堡垒机与跳板门户只允许配置固定客户端程序路径（如 Xshell、PuTTY、SecureCRT、WinSCP 等）来拉起 SSH 或 SFTP 会话。**Pipit Term** 提供独立分发的轻量外部工具适配器插件，可将堡垒机传入的启动参数安全转换为本地 Pipit Term 会话——在不破坏企业认证网关与审计流程的前提下，彻底告别老旧桌面客户端。
+许多企业堡垒机与跳板门户只允许配置固定客户端程序路径（如 Xshell、PuTTY、SecureCRT、WinSCP 等）来拉起 SSH 或 SFTP 会话。**PipitTerm** 提供独立分发的轻量外部工具适配器插件，可将堡垒机传入的启动参数安全转换为本地 PipitTerm 会话——在不破坏企业认证网关与审计流程的前提下，彻底告别老旧桌面客户端。
 
 ---
 
@@ -18,7 +18,7 @@
 | **Xftp** | SFTP | `pipit-xftp.exe` | `pipit-xftp` |
 
 > [!NOTE]
-> Pipit Term 主程序安装包、便携包与自动更新包均默认**不包含**任何外部工具适配器，请按需在 **偏好设置 → 智能与系统 → 插件管理** 中单独安装。
+> PipitTerm 主程序安装包、便携包与自动更新包均默认**不包含**任何外部工具适配器，请按需在 **偏好设置 → 智能与系统 → 插件管理** 中单独安装。
 
 ---
 
@@ -34,8 +34,8 @@
 
 适配器安装在确定目录中，主程序升级不会变动路径，堡垒机配置一次即可长期生效：
 
-- **Windows（安装版与便携版统一规则）**：`<Pipit Term 安装目录>\plugins\<tool>\pipit-<tool>.exe`
-- **macOS**：`~/Library/Application Support/PipitTTY/plugins/<tool>/pipit-<tool>`
+- **Windows（安装版与便携版统一规则）**：`<PipitTerm 安装目录>\plugins\<tool>\pipit-<tool>.exe`
+- **macOS**：`~/Library/Application Support/PipitTerm/plugins/<tool>/pipit-<tool>`
 
 主程序升级会完整保留 `plugins` 目录，完整卸载时自动清理。停用某插件会保留文件与路径，仅阻止新的唤起请求，不影响已建立的会话。
 

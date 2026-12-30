@@ -1,4 +1,4 @@
-//! `ironrdp_cliprdr` backend and raw-PDU validating SVC wrapper for Pipit Term.
+//! `ironrdp_cliprdr` backend and raw-PDU validating SVC wrapper for PipitTerm.
 //!
 //! All `CliprdrBackend` callbacks are synchronous `&mut self` hooks invoked inside
 //! `ActiveStage::process(...)`. Rather than blocking the Tokio event loop on OS clipboard

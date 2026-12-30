@@ -41,7 +41,7 @@ mod platform {
 
     use super::*;
 
-    const SERVICE: &str = "com.pipit.tty.biometric-unlock.v1";
+    const SERVICE: &str = "com.pipit.term.biometric-unlock.v1";
 
     fn options(vault_id: Uuid) -> PasswordOptions {
         let mut options = PasswordOptions::new_generic_password(SERVICE, &vault_id.to_string());
@@ -64,7 +64,7 @@ mod platform {
             .map_err(|_| failed())?;
             let mut query = options(vault_id);
             query.set_access_control(access);
-            query.set_label("Pipit Term — Touch ID unlock");
+            query.set_label("PipitTerm — Touch ID unlock");
             set_generic_password_options(token, query).map_err(|_| failed())?;
             // Enrollment is only successful if this hardware can enforce the ACL.
             let verified = self.load(vault_id)?;
@@ -118,20 +118,20 @@ mod platform {
     }
 
     fn credential_name(vault_id: Uuid) -> HSTRING {
-        HSTRING::from(format!("PipitTTY.biometric.v1.{vault_id}"))
+        HSTRING::from(format!("PipitTerm.biometric.v1.{vault_id}"))
     }
 
     fn path(vault_id: Uuid) -> VaultResult<PathBuf> {
         let root = dirs::data_local_dir().ok_or(VaultError::BiometricUnavailable)?;
         Ok(root
-            .join("PipitTTY")
+            .join("PipitTerm")
             .join("biometric")
             .join(format!("{vault_id}.sealed")))
     }
 
     fn seal_key(credential: &KeyCredential, vault_id: Uuid) -> VaultResult<Zeroizing<[u8; 32]>> {
         let challenge = CryptographicBuffer::CreateFromByteArray(
-            format!("PipitTTY unlock token v1 {vault_id}").as_bytes(),
+            format!("PipitTerm unlock token v1 {vault_id}").as_bytes(),
         )
         .map_err(|_| VaultError::BiometricUnavailable)?;
         // Windows Hello keeps the signing key in the OS provider. Signing itself

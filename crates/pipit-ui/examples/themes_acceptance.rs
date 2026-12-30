@@ -332,7 +332,7 @@ fn main() {
             )));
             options.window_min_size = Some(size(px(720.), px(480.)));
             if let Some(titlebar) = &mut options.titlebar {
-                titlebar.title = Some("Pipit Term · Four Themes Acceptance".into());
+                titlebar.title = Some("PipitTerm · Four Themes Acceptance".into());
             }
             gpui_kit::open_window(options, cx, |window, cx| {
                 eprintln!(

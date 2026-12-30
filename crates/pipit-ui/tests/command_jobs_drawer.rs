@@ -131,7 +131,7 @@ fn titlebar_command_jobs_button_opens_the_inspector(cx: &mut TestAppContext) {
         window.render_frame(cx);
         assert!(
             window.find("hosts-hub-navigation").visible(),
-            "the Pipit Term title-bar button must return to the host inventory"
+            "the PipitTerm title-bar button must return to the host inventory"
         );
         window.click("titlebar-command-jobs", cx);
         window.render_frame(cx);

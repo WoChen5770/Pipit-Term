@@ -4,10 +4,10 @@ use serde_json::{Value, json};
 
 pub const PROTOCOL_VERSIONS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 
-pub const MCP_INSTRUCTIONS: &str = "Tools to inspect and operate authorized terminal sessions, saved hosts, SFTP/ZMODEM/TRZSZ file transfers, remote host monitoring/containers/processes, workspace notes/snippets, and remote desktops in Pipit Term. \
+pub const MCP_INSTRUCTIONS: &str = "Tools to inspect and operate authorized terminal sessions, saved hosts, SFTP/ZMODEM/TRZSZ file transfers, remote host monitoring/containers/processes, workspace notes/snippets, and remote desktops in PipitTerm. \
 Call list_sessions or list_hosts first to discover authorized targets. \
 Most tools accept a unified target: {\"type\":\"session\",\"session_id\":\"...\"} or {\"type\":\"host\",\"host_id\":\"...\"} (or shorthand session_id). \
-Mutating calls follow the user's Pipit Term MCP access level (Read-Only, Ask Every Time, AI Auto-Approve, or Allow All) and may wait for approval in the terminal right-rail queue. \
+Mutating calls follow the user's PipitTerm MCP access level (Read-Only, Ask Every Time, AI Auto-Approve, or Allow All) and may wait for approval in the terminal right-rail queue. \
 When output is truncated, use tool_output_read with the returned output_id instead of re-running commands. \
 Use file_transfer_start for large/binary uploads and downloads rather than encoding bytes in JSON.";
 
@@ -865,7 +865,7 @@ pub fn static_resources_json(headless: bool) -> Vec<Value> {
         list.push(json!({
             "uri": "pipit://sessions",
             "name": "Authorized Live Sessions",
-            "description": "JSON list of active Pipit Term sessions authorized for MCP.",
+            "description": "JSON list of active PipitTerm sessions authorized for MCP.",
             "mimeType": "application/json"
         }));
     }
@@ -917,6 +917,7 @@ pub fn initialize_result(suggested_version: &str, supports_list_changed: bool) -
         },
         "serverInfo": {
             "name": "pipit-term",
+            "title": "PipitTerm",
             "version": env!("CARGO_PKG_VERSION")
         },
         "instructions": MCP_INSTRUCTIONS
@@ -950,6 +951,14 @@ pub fn sanitize_id(value: &Value) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn initialization_displays_the_brand_and_preserves_the_service_identity() {
+        let result = initialize_result(PROTOCOL_VERSIONS[0], true);
+        assert_eq!(result["serverInfo"]["name"], "pipit-term");
+        assert_eq!(result["serverInfo"]["title"], "PipitTerm");
+        assert_eq!(result["capabilities"]["tools"]["listChanged"], true);
+    }
 
     #[test]
     fn tool_catalog_has_all_26_or_24_specs_and_filters_by_access_level() {

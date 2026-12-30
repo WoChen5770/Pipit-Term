@@ -15,7 +15,7 @@ use tokio::net::{UnixListener, UnixStream};
 
 use crate::{APP_EXECUTABLE_NAME, HandoffError};
 
-const APP_BUNDLE_ID: &str = "com.pipit.tty";
+const APP_BUNDLE_ID: &str = "com.pipit.term";
 const CF_STRING_ENCODING_UTF8: u32 = 0x0800_0100;
 const CF_URL_POSIX_PATH_STYLE: i32 = 0;
 
@@ -195,13 +195,13 @@ pub fn discover_main_executable() -> Result<PathBuf, HandoffError> {
         .map(|app| app.join("Contents").join("MacOS").join(APP_EXECUTABLE_NAME))
         .collect::<Vec<_>>();
     candidates.push(
-        PathBuf::from("/Applications/Pipit Term.app/Contents/MacOS")
+        PathBuf::from("/Applications/PipitTerm.app/Contents/MacOS")
             .join(APP_EXECUTABLE_NAME),
     );
     if let Some(home) = std::env::var_os("HOME") {
         candidates.push(
             PathBuf::from(home)
-                .join("Applications/Pipit Term.app/Contents/MacOS")
+                .join("Applications/PipitTerm.app/Contents/MacOS")
                 .join(APP_EXECUTABLE_NAME),
         );
     }
@@ -419,7 +419,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let app = fs::canonicalize(directory.path())
             .unwrap()
-            .join("pipit-term");
+            .join("PipitTerm");
         fs::write(&app, b"fixture").unwrap();
         let endpoint = Endpoint::new(&app).unwrap();
         let first = endpoint.acquire_launch(Duration::ZERO).unwrap();
@@ -454,7 +454,7 @@ mod tests {
     #[test]
     fn installed_app_discovery_finds_the_standard_bundle_when_present() {
         let standard =
-            PathBuf::from("/Applications/Pipit Term.app/Contents/MacOS/pipit-term");
+            PathBuf::from("/Applications/PipitTerm.app/Contents/MacOS/PipitTerm");
         if standard.is_file() {
             assert_eq!(
                 discover_main_executable().unwrap(),

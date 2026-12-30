@@ -133,12 +133,12 @@ pub fn build_app_menus(
         ),
         MenuItem::action(tr(lang, "Cycle Theme", "切换下一个主题"), CycleTheme),
         MenuItem::separator(),
-        MenuItem::action(tr(lang, "Quit Pipit Term", "退出 Pipit Term"), Quit),
+        MenuItem::action(tr(lang, "Quit PipitTerm", "退出 PipitTerm"), Quit),
     ]);
 
     vec![
         Menu {
-            name: "Pipit Term".into(),
+            name: "PipitTerm".into(),
             items: app_items,
             disabled: false,
         },
@@ -829,7 +829,7 @@ impl WorkspaceServices {
     }
 }
 
-/// Main Motty-inspired Pipit Term workspace shell.
+/// Main Motty-inspired PipitTerm workspace shell.
 pub struct AppShell {
     pub(crate) registry: Arc<SessionRegistry>,
     pub(crate) vault: Arc<VaultService>,

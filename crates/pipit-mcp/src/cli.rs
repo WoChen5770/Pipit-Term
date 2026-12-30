@@ -116,9 +116,9 @@ where
 
 fn print_help() {
     eprintln!(
-        "pipit-mcp — Pipit Term MCP bridge & headless server\n\n\
+        "pipit-mcp — PipitTerm MCP bridge & headless server\n\n\
          USAGE:\n\
-         \tpipit-mcp [--descriptor <path>]               Stdio bridge to running Pipit Term IPC\n\
+         \tpipit-mcp [--descriptor <path>]               Stdio bridge to running PipitTerm IPC\n\
          \tpipit-mcp --url <http://127.0.0.1:19222/mcp>  Stdio bridge to Streamable HTTP (reads PIPIT_MCP_TOKEN)\n\
          \tpipit-mcp serve [OPTIONS]                     Headless direct-connect MCP server\n\n\
          SERVE OPTIONS:\n\

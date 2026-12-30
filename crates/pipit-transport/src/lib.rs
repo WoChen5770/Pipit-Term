@@ -1,4 +1,4 @@
-//! Terminal transport backends for Pipit Term.
+//! Terminal transport backends for PipitTerm.
 //!
 //! - Wave 1: `LocalPtyTransport` (`portable-pty`)
 //! - Wave 2: `SshTransport` (`russh`)

@@ -614,7 +614,7 @@ impl Drop for CommandControl {
             transfer.cancel.cancel();
         }
         while let Some(pending) = self.pending_queue.pop_front() {
-            send_reply(pending.reply, Err("Pipit Term closed".into()));
+            send_reply(pending.reply, Err("PipitTerm closed".into()));
         }
     }
 }
@@ -3211,7 +3211,7 @@ impl AppShell {
                 self.audit_pending(&pending, "read-only-denied");
                 send_reply(
                     pending.reply,
-                    Err("Blocked by MCP Read-Only policy. Switch access level in Pipit Term Settings.".into()),
+                    Err("Blocked by MCP Read-Only policy. Switch access level in PipitTerm Settings.".into()),
                 );
             }
             McpDecision::Allow => {
@@ -4755,7 +4755,8 @@ impl AppShell {
             cx.notify();
             return;
         }
-        let current = std::env::current_exe().unwrap_or_else(|_| std::path::PathBuf::from("pipit-term"));
+        let current = std::env::current_exe()
+            .unwrap_or_else(|_| std::path::PathBuf::from(pipit_plugin_ipc::APP_EXECUTABLE_NAME));
         let binary = current.with_file_name(if cfg!(windows) {
             "pipit-mcp.exe"
         } else {

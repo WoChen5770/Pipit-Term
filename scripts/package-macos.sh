@@ -2,8 +2,8 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-APP_NAME="Pipit Term"
-BIN_NAME="pipit-term"
+APP_NAME="PipitTerm"
+BIN_NAME="PipitTerm"
 MCP_BIN_NAME="pipit-mcp"
 WORKSPACE_VERSION="$(sed -nE 's/^version[[:space:]]*=[[:space:]]*"([^"]+)"/\1/p' "${ROOT_DIR}/Cargo.toml" | head -n 1)"
 VERSION="${PIPIT_VERSION:-${WORKSPACE_VERSION:-0.1.0}}"
@@ -13,7 +13,7 @@ if [[ ! "${VERSION}" =~ ^[A-Za-z0-9][A-Za-z0-9.+_-]*$ ]]; then
     echo "Error: invalid release version label: ${VERSION}" >&2
     exit 1
 fi
-BUNDLE_ID="com.pipit.tty"
+BUNDLE_ID="com.pipit.term"
 ICONSET_ROOT=""
 STAGING_DIR=""
 cleanup() {
@@ -40,7 +40,7 @@ APP_DIR="${DIST_DIR}/${APP_NAME}.app"
 CONTENTS_DIR="${APP_DIR}/Contents"
 MACOS_DIR="${CONTENTS_DIR}/MacOS"
 RESOURCES_DIR="${CONTENTS_DIR}/Resources"
-DMG_PATH="${DIST_DIR}/Pipit-Term-${VERSION}-macos-${ARCH}.dmg"
+DMG_PATH="${DIST_DIR}/PipitTerm-${VERSION}-macos-${ARCH}.dmg"
 
 CARGO_FLAGS=(--release --locked --package pipit-app --bin "${BIN_NAME}" --manifest-path "${ROOT_DIR}/Cargo.toml")
 if [[ -n "${MACOS_TARGET}" ]]; then

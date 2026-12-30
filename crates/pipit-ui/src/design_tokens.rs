@@ -1,4 +1,4 @@
-//! Centralized workspace geometry, accent presets and semantic badge colors for Pipit Term.
+//! Centralized workspace geometry, accent presets and semantic badge colors for PipitTerm.
 //!
 //! All workspace chrome, Hosts Home Page surfaces, SFTP browser, Right Utility Rail,
 //! modals/sheets, and standalone Preferences panes MUST reference these constants

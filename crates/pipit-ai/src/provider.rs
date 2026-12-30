@@ -1599,7 +1599,7 @@ mod tests {
 
         let directory = tempfile::tempdir().unwrap();
         let vault = VaultService::open(&directory.path().join("fixture.db")).unwrap();
-        let system = "You are Pipit Term's concise terminal assistant.";
+        let system = "You are PipitTerm's concise terminal assistant.";
         for (protocol, output) in [
             (
                 AiProtocol::OpenAiChat,

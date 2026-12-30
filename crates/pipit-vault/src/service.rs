@@ -124,11 +124,11 @@ impl Drop for SyncedSecret {
     }
 }
 
-/// Default vault path on macOS (`~/Library/Application Support/PipitTTY/vault.db`).
+/// Default vault path (`PipitTerm/vault.db` under `dirs::data_local_dir()`).
 pub fn default_vault_path() -> PathBuf {
     dirs::data_local_dir()
         .unwrap_or_else(|| PathBuf::from("."))
-        .join("PipitTTY")
+        .join("PipitTerm")
         .join("vault.db")
 }
 

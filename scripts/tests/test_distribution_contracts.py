@@ -21,7 +21,7 @@ except ModuleNotFoundError:
 ROOT = Path(__file__).resolve().parents[2]
 POWERSHELL = shutil.which("pwsh") or shutil.which("powershell")
 MAIN_WORKFLOW = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8-sig")
-INSTALLER = (ROOT / "packaging/windows/pipit-term.iss").read_text(encoding="utf-8-sig")
+INSTALLER = (ROOT / "packaging/windows/PipitTerm.iss").read_text(encoding="utf-8-sig")
 UPDATER_INSTALL = (ROOT / "crates/pipit-updater/src/install.rs").read_text(encoding="utf-8-sig")
 PACKAGE_WINDOWS = (ROOT / "scripts/package-windows.ps1").read_text(encoding="utf-8-sig")
 
@@ -32,13 +32,49 @@ def section(source: str, name: str) -> str:
 
 
 class DistributionContracts(unittest.TestCase):
+    def test_branding_agrees_across_entrypoint_installer_updater_and_workflows(self):
+        workspace = tomllib.loads((ROOT / "Cargo.toml").read_text(encoding="utf-8-sig"))
+        app = tomllib.loads((ROOT / "crates/pipit-app/Cargo.toml").read_text(encoding="utf-8-sig"))
+        self.assertEqual(app["bin"][0]["name"], "PipitTerm")
+        self.assertEqual(workspace["workspace"]["package"]["repository"], "https://github.com/WoChen5770/PipitTerm")
+        macros = dict(re.findall(r'(?m)^#define (\w+) "([^"]+)"', INSTALLER))
+        self.assertEqual(macros["AppName"], "PipitTerm")
+        self.assertEqual(macros["AppExeName"], "PipitTerm.exe")
+        setup = dict(line.split("=", 1) for line in section(INSTALLER, "Setup").splitlines() if "=" in line)
+        self.assertEqual(setup["UninstallDisplayName"], "{#AppName}")
+        macos = (ROOT / "scripts/package-macos.sh").read_text(encoding="utf-8-sig")
+        bundle = re.search(r'^BUNDLE_ID="([^"]+)"', macos, re.MULTILINE).group(1)
+        self.assertIn('APP_NAME="PipitTerm"', macos)
+        self.assertIn('BIN_NAME="PipitTerm"', macos)
+        self.assertIn(f'== Some("{bundle}")', UPDATER_INSTALL)
+        self.assertIn(f'APP_BUNDLE_ID: &str = "{bundle}"', (ROOT / "crates/pipit-plugin-ipc/src/macos.rs").read_text(encoding="utf-8-sig"))
+        for suffix in ("windows-x86_64-setup.exe", "windows-x86_64-portable.zip", "macos-*.dmg"):
+            self.assertIn(f"dist/PipitTerm-*-{suffix}", MAIN_WORKFLOW)
+            self.assertIn(f"dist/PipitTerm-*-{suffix}.sha256", MAIN_WORKFLOW)
+        self.assertEqual(MAIN_WORKFLOW.count('--title "PipitTerm $RELEASE_TAG"'), 2)
+
+    def test_fresh_install_data_paths_and_plugin_registry_remain_consistent(self):
+        settings = (ROOT / "crates/pipit-core/src/settings.rs").read_text(encoding="utf-8-sig")
+        vault = (ROOT / "crates/pipit-vault/src/service.rs").read_text(encoding="utf-8-sig")
+        settings_path = settings.split("pub fn default_settings_path()", 1)[1].split("\n}", 1)[0]
+        vault_path = vault.split("pub fn default_vault_path()", 1)[1].split("\n}", 1)[0]
+        data_paths = UPDATER_INSTALL.split("fn data_paths()", 1)[1].split("\n}", 1)[0]
+        self.assertIn('.join("PipitTerm")', settings_path)
+        self.assertIn('.join("PipitTerm")', vault_path)
+        self.assertEqual(data_paths.count('.join("PipitTerm")'), 2)
+        self.assertIn(r"VaultDir := ExpandConstant('{localappdata}\PipitTerm')", INSTALLER)
+        self.assertIn(r"SettingsDir := ExpandConstant('{userappdata}\PipitTerm')", INSTALLER)
+        registry = (ROOT / "crates/pipit-core/src/online_plugin_registry.rs").read_text(encoding="utf-8-sig")
+        self.assertIn("https://github.com/WoChen5770/Pipit-Term-plugins/releases/download/registry/registry.json", registry)
+        self.assertNotIn("PipitTerm-plugins", registry)
+
     def test_main_release_only_triggers_on_application_tags_and_has_no_plugin_keys(self):
         on_block = MAIN_WORKFLOW.split("jobs:", 1)[0]
         tags = re.findall(r'(?m)^\s+- ["\']([^"\']+)["\']$', on_block)
         self.assertEqual(tags, ["v*"])
         self.assertNotIn("plugin-", on_block)
         self.assertNotIn("PIPIT_PLUGIN_", MAIN_WORKFLOW)
-        self.assertIn("https://github.com/WoChen5770/Pipit-Term/releases/latest/download/update.json", (ROOT / "crates/pipit-updater/src/lib.rs").read_text(encoding="utf-8-sig"))
+        self.assertIn("https://github.com/WoChen5770/PipitTerm/releases/latest/download/update.json", (ROOT / "crates/pipit-updater/src/lib.rs").read_text(encoding="utf-8-sig"))
         self.assertIn('option_env!("PIPIT_UPDATE_ED25519_KEY")', (ROOT / "crates/pipit-updater/src/lib.rs").read_text(encoding="utf-8-sig"))
 
     def test_inno_uninstall_cleans_app_plugins_but_upgrade_preserves_them(self):
@@ -59,7 +95,7 @@ class DistributionContracts(unittest.TestCase):
 
         local = r"C:\Users\Distribution\AppData\Local"
         roaming = r"C:\Users\Distribution\AppData\Roaming"
-        legacy_plugins = ntpath.join(local, "Pipit Term", "plugins")
+        unrelated_plugins = ntpath.join(local, "UnrelatedApp", "plugins")
         assignments = dict(re.findall(r"(VaultDir|SettingsDir) := ExpandConstant\('([^']+)'\)", code))
         deletions = re.findall(r"DeleteDataFile\((VaultDir|SettingsDir) \+ '([^']+)', Failed\)", code)
         self.assertGreaterEqual(len(deletions), 8)
@@ -68,8 +104,8 @@ class DistributionContracts(unittest.TestCase):
         removal_targets += [expand(assignments[variable]) for variable in re.findall(r"RemoveDir\((VaultDir|SettingsDir)\)", code)]
         for target in removal_targets:
             with self.subTest(cleanup=target):
-                self.assertNotEqual(ntpath.normcase(ntpath.commonpath((legacy_plugins, target))), ntpath.normcase(legacy_plugins))
-                self.assertNotEqual(ntpath.normcase(ntpath.commonpath((legacy_plugins, target))), ntpath.normcase(target))
+                self.assertNotEqual(ntpath.normcase(ntpath.commonpath((unrelated_plugins, target))), ntpath.normcase(unrelated_plugins))
+                self.assertNotEqual(ntpath.normcase(ntpath.commonpath((unrelated_plugins, target))), ntpath.normcase(target))
 
         files = [dict(re.findall(r'(\w+):\s*"([^"]+)"', line)) for line in section(INSTALLER, "Files").splitlines() if line.startswith("Source:")]
         self.assertEqual(len(files), 6)
@@ -80,12 +116,12 @@ class DistributionContracts(unittest.TestCase):
             name = item.get("DestName", item["Source"].replace("{#RepoRoot}", ""))
             name = re.sub(r"\{#(\w+)\}", lambda match: macros[match.group(1)], name)
             names.append(ntpath.basename(name))
-        self.assertEqual(set(names), {"pipit-term.exe", "pipit-mcp.exe", "README.txt", "README.md", "LICENSE", "LICENSE-MIT"})
+        self.assertEqual(set(names), {"PipitTerm.exe", "pipit-mcp.exe", "README.txt", "README.md", "LICENSE", "LICENSE-MIT"})
         for name in names:
-            self.assertFalse(name.endswith((".pipit-plugin", ".exe")) and name.startswith("pipit-") and name not in {"pipit-term.exe", "pipit-mcp.exe"})
+            self.assertFalse(name.endswith((".pipit-plugin", ".exe")) and name.startswith("pipit-") and name not in {"PipitTerm.exe", "pipit-mcp.exe"})
 
         windows_launch = UPDATER_INSTALL.split("fn platform_install(", 1)[1].split("#[cfg(", 1)[0]
-        self.assertIn('directory.join("Pipit-Term-Setup.exe")', windows_launch)
+        self.assertIn('directory.join("PipitTerm-Setup.exe")', windows_launch)
         self.assertIn("Command::new(installer)", windows_launch)
         self.assertIn('"/NORESTART"', windows_launch)
         self.assertIn('"/NOCLOSEAPPLICATIONS"', windows_launch)
@@ -96,7 +132,7 @@ class DistributionContracts(unittest.TestCase):
         self.assertFalse((ROOT / "plugins/tool-adapters").exists())
         self.assertNotIn("plugins/tool-adapters", cargo["workspace"]["members"])
         self.assertNotIn("plugins/tool-adapters", cargo["workspace"].get("exclude", []))
-        self.assertIn('$BinName = "pipit-term"', PACKAGE_WINDOWS)
+        self.assertIn('$BinName = "PipitTerm"', PACKAGE_WINDOWS)
         self.assertIn('"--package", "pipit-app", "--package", "pipit-mcp"', PACKAGE_WINDOWS)
         self.assertIn('"--bin", $BinName, "--bin", "pipit-mcp"', PACKAGE_WINDOWS)
         self.assertIn(r'$payload = @($BinPath, $McpBinPath, (Join-Path $RootDir "packaging\windows\README.txt"))', PACKAGE_WINDOWS)
@@ -107,10 +143,10 @@ class DistributionContracts(unittest.TestCase):
     @unittest.skipUnless(POWERSHELL, "PowerShell is required to execute the production payload checker")
     def test_real_zip_checker_rejects_embedded_plugins_and_duplicate_or_nested_entries(self):
         checker = ROOT / "scripts/check-main-package-contents.ps1"
-        valid = ("pipit-term.exe", "pipit-mcp.exe", "README.txt")
+        valid = ("PipitTerm.exe", "pipit-mcp.exe", "README.txt")
         with tempfile.TemporaryDirectory(prefix="pipit distribution ") as temporary:
             root = Path(temporary)
-            cases = (valid, valid + ("pipit-putty.exe",), valid + ("putty.pipit-plugin",), valid + ("plugins/pipit-putty.exe",), valid + ("pipit-term.exe",))
+            cases = (valid, valid + ("pipit-putty.exe",), valid + ("putty.pipit-plugin",), valid + ("plugins/pipit-putty.exe",), valid + ("PipitTerm.exe",))
             for index, names in enumerate(cases):
                 with self.subTest(entries=names):
                     archive = root / f"payload-{index}.zip"
@@ -142,8 +178,8 @@ class DistributionContracts(unittest.TestCase):
         self.assertIn("STATE_FILE_NAME", manager)
         layout = (ROOT / "crates/pipit-plugin-ipc/src/layout.rs").read_text(encoding="utf-8-sig")
         self.assertIn('PLUGINS_DIR_NAME: &str = "plugins"', layout)
-        self.assertIn('APP_EXECUTABLE_NAME: &str = "pipit-term.exe"', layout)
-        self.assertIn('APP_EXECUTABLE_NAME: &str = "pipit-term"', layout)
+        self.assertIn('APP_EXECUTABLE_NAME: &str = "PipitTerm.exe"', layout)
+        self.assertIn('APP_EXECUTABLE_NAME: &str = "PipitTerm"', layout)
         self.assertIn("tool_layout_from_executable", layout)
         core = (ROOT / "crates/pipit-core/src/external_tools.rs").read_text(encoding="utf-8-sig")
         self.assertIn('Self::Putty => "pipit-putty.exe"', core)

@@ -1,6 +1,6 @@
 use thiserror::Error;
 
-/// Core error type shared across Pipit Term crates.
+/// Core error type shared across PipitTerm crates.
 #[derive(Debug, Error)]
 pub enum CoreError {
     #[error("session not found: {0}")]

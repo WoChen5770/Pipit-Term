@@ -1,4 +1,4 @@
-//! Pipit Term desktop application entrypoint.
+//! PipitTerm desktop application entrypoint.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
@@ -131,14 +131,14 @@ fn main() {
     }
     let registry = Arc::new(SessionRegistry::new());
     let vault_path = default_vault_path();
-    let vault = Arc::new(VaultService::open(&vault_path).expect("failed to open Pipit Term vault"));
+    let vault = Arc::new(VaultService::open(&vault_path).expect("failed to open PipitTerm vault"));
     let settings_store = Arc::new(SettingsStore::load_or_default());
     let themes = Arc::new(RwLock::new(ThemeRegistry::load_with_custom_dir()));
 
     info!(
         vault = %vault_path.display(),
         settings = %settings_store.path().display(),
-        "Launching Pipit Term"
+        "Launching PipitTerm"
     );
 
     let (url_tx, mut url_rx) = tokio::sync::mpsc::channel::<String>(8);
@@ -284,7 +284,7 @@ fn main() {
         ));
 
         MainWindow::init(registry, vault, settings_store, themes, tokio_handle, cx);
-        MainWindow::open(cx).expect("failed to open Pipit Term main window");
+        MainWindow::open(cx).expect("failed to open PipitTerm main window");
         if let Err(error) = pipit_updater::acknowledge_startup() {
             tracing::error!(%error, "Could not acknowledge the updated application startup");
         }

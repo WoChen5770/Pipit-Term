@@ -1,4 +1,4 @@
-//! Core domain types, transport contracts, and global session registry for Pipit Term.
+//! Core domain types, transport contracts, and global session registry for PipitTerm.
 //!
 //! This crate is strictly UI-agnostic and MUST NOT depend on GPUI or platform GUI frameworks.
 

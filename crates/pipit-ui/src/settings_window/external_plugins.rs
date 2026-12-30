@@ -2048,33 +2048,33 @@ fn default_tool_summary(tool: ToolId, lang: ResolvedLanguage) -> &'static str {
     match tool {
         ToolId::Xshell => tr(
             lang,
-            "Forward bastion Xshell SSH launches to Pipit Term.",
-            "接管堡垒机 Xshell SSH 启动参数并交由 Pipit Term 打开。",
+            "Forward bastion Xshell SSH launches to PipitTerm.",
+            "接管堡垒机 Xshell SSH 启动参数并交由 PipitTerm 打开。",
         ),
         ToolId::Putty => tr(
             lang,
-            "Forward bastion PuTTY SSH launches to Pipit Term.",
-            "接管堡垒机 PuTTY SSH 启动参数并交由 Pipit Term 打开。",
+            "Forward bastion PuTTY SSH launches to PipitTerm.",
+            "接管堡垒机 PuTTY SSH 启动参数并交由 PipitTerm 打开。",
         ),
         ToolId::Winscp => tr(
             lang,
-            "Forward bastion WinSCP SFTP launches to Pipit Term.",
-            "接管堡垒机 WinSCP SFTP 启动参数并交由 Pipit Term 打开。",
+            "Forward bastion WinSCP SFTP launches to PipitTerm.",
+            "接管堡垒机 WinSCP SFTP 启动参数并交由 PipitTerm 打开。",
         ),
         ToolId::Filezilla => tr(
             lang,
-            "Forward bastion FileZilla SFTP launches to Pipit Term.",
-            "接管堡垒机 FileZilla SFTP 启动参数并交由 Pipit Term 打开。",
+            "Forward bastion FileZilla SFTP launches to PipitTerm.",
+            "接管堡垒机 FileZilla SFTP 启动参数并交由 PipitTerm 打开。",
         ),
         ToolId::Xftp => tr(
             lang,
-            "Forward bastion Xftp SFTP launches to Pipit Term.",
-            "接管堡垒机 Xftp SFTP 启动参数并交由 Pipit Term 打开。",
+            "Forward bastion Xftp SFTP launches to PipitTerm.",
+            "接管堡垒机 Xftp SFTP 启动参数并交由 PipitTerm 打开。",
         ),
         ToolId::Securecrt => tr(
             lang,
-            "Forward bastion SecureCRT SSH launches to Pipit Term.",
-            "接管堡垒机 SecureCRT SSH 启动参数并交由 Pipit Term 打开。",
+            "Forward bastion SecureCRT SSH launches to PipitTerm.",
+            "接管堡垒机 SecureCRT SSH 启动参数并交由 PipitTerm 打开。",
         ),
     }
 }

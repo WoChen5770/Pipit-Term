@@ -232,7 +232,7 @@ fn main() {
             )));
             options.window_min_size = Some(size(px(720.0), px(480.0)));
             if let Some(titlebar) = options.titlebar.as_mut() {
-                titlebar.title = Some("Pipit Term · Host Inventory Acceptance".into());
+                titlebar.title = Some("PipitTerm · Host Inventory Acceptance".into());
             }
             let (handle, shell) = gpui_kit::open_window(options, cx, |window, cx| {
                 cx.new(|cx| AppShell::new(

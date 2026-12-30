@@ -608,7 +608,7 @@ impl SettingsWindowManager {
         options.window_bounds = Some(WindowBounds::Windowed(bounds));
         options.window_min_size = Some(size(px(720.0), px(480.0)));
         if let Some(tb) = options.titlebar.as_mut() {
-            tb.title = Some(tr(lang, "Settings", "Pipit Term 偏好设置").into());
+            tb.title = Some(tr(lang, "Settings", "PipitTerm 偏好设置").into());
         }
 
         let open_res = gpui_kit::open_window(options, cx, |window, cx| {
@@ -1072,7 +1072,7 @@ impl SettingsWindow {
                             window.set_window_title(tr(
                                 win.lang(),
                                 "Settings",
-                                "Pipit Term 偏好设置",
+                                "PipitTerm 偏好设置",
                             ));
                         }
                     } else {
@@ -1750,7 +1750,7 @@ impl SettingsWindow {
             window.set_window_title(tr(
                 self.lang(),
                 "Settings",
-                "Pipit Term 偏好设置",
+                "PipitTerm 偏好设置",
             ));
         }
     }
@@ -1770,7 +1770,7 @@ impl SettingsWindow {
         self.remote_desktop
             .sync_from_settings(&self.settings, window, cx);
         if !self.embedded {
-            window.set_window_title(tr(resolved, "Settings", "Pipit Term 偏好设置"));
+            window.set_window_title(tr(resolved, "Settings", "PipitTerm 偏好设置"));
         }
         cx.refresh_windows();
     }
@@ -2543,7 +2543,7 @@ impl Render for SettingsWindow {
                                 .text_size(palette.font_caption())
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(fg)
-                                .child(tr(lang, "Settings", "Pipit Term 偏好设置")),
+                                .child(tr(lang, "Settings", "PipitTerm 偏好设置")),
                         ),
                     )
                     .child(

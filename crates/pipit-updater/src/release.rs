@@ -108,18 +108,18 @@ fn create_manifest_for_key(
     };
     add(
         "windows-x86_64-installer",
-        format!("Pipit-Term-{version}-windows-x86_64-setup.exe"),
+        format!("PipitTerm-{version}-windows-x86_64-setup.exe"),
     )?;
     add(
         "windows-x86_64-portable",
-        format!("Pipit-Term-{version}-windows-x86_64-portable.zip"),
+        format!("PipitTerm-{version}-windows-x86_64-portable.zip"),
     )?;
     for (filename_arch, target_arch) in [
         ("arm64", "aarch64"),
         ("aarch64", "aarch64"),
         ("x86_64", "x86_64"),
     ] {
-        let name = format!("Pipit-Term-{version}-macos-{filename_arch}.dmg");
+        let name = format!("PipitTerm-{version}-macos-{filename_arch}.dmg");
         if assets.join(&name).is_file() {
             add(&format!("macos-{target_arch}"), name)?;
         }
@@ -167,7 +167,7 @@ mod tests {
             "macos-arm64.dmg",
         ] {
             std::fs::write(
-                root.path().join(format!("Pipit-Term-1.2.3-{suffix}")),
+                root.path().join(format!("PipitTerm-1.2.3-{suffix}")),
                 b"fixture package",
             )
             .unwrap();

@@ -7,9 +7,9 @@ use crate::{HandoffError, ensure_plain_path};
 
 pub const PLUGINS_DIR_NAME: &str = "plugins";
 #[cfg(windows)]
-pub const APP_EXECUTABLE_NAME: &str = "pipit-term.exe";
+pub const APP_EXECUTABLE_NAME: &str = "PipitTerm.exe";
 #[cfg(not(windows))]
-pub const APP_EXECUTABLE_NAME: &str = "pipit-term";
+pub const APP_EXECUTABLE_NAME: &str = "PipitTerm";
 pub const STATE_FILE_NAME: &str = "state.json";
 
 pub fn plugin_root(app_executable: &Path) -> Result<PathBuf, HandoffError> {
@@ -84,7 +84,7 @@ mod tests {
 
     #[test]
     fn relative_layout_supports_spaces_chinese_and_portable_moves() {
-        for root in ["Pipit Term 安装", "Another 移动 目录"] {
+        for root in ["PipitTerm 安装", "Another 移动 目录"] {
             let directory = tempfile::tempdir().unwrap();
             let install = fs::canonicalize(directory.path()).unwrap().join(root);
             let tool_dir = install.join("plugins").join("putty");

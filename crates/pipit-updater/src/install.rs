@@ -12,7 +12,7 @@ const HELPER_FLAG: &str = "--pipit-install-update";
 const UPDATED_FLAG: &str = "--pipit-updated";
 #[cfg(any(windows, test))]
 const FILES: [&str; 6] = [
-    "pipit-term.exe",
+    "PipitTerm.exe",
     "pipit-mcp.exe",
     "README.txt",
     "README.md",
@@ -33,7 +33,7 @@ pub(crate) fn cache_root(installed: &Path) -> Result<PathBuf, Error> {
     let identity = hex::encode(Sha256::digest(installed.as_os_str().as_encoded_bytes()));
     Ok(dirs::cache_dir()
         .ok_or(Error::UnsupportedInstallation)?
-        .join("pipit")
+        .join("PipitTerm")
         .join("updates")
         .join(&identity[..24]))
 }
@@ -261,11 +261,11 @@ fn backup_data(directory: &Path) -> Result<(), Error> {
 fn data_paths() -> Result<(PathBuf, PathBuf), Error> {
     let vault = dirs::data_local_dir()
         .ok_or(Error::Installation)?
-        .join("PipitTTY")
+        .join("PipitTerm")
         .join("vault.db");
     let settings = dirs::config_dir()
         .ok_or(Error::Installation)?
-        .join("pipit")
+        .join("PipitTerm")
         .join("settings.json");
     Ok((vault, settings))
 }
@@ -416,7 +416,7 @@ fn platform_install(directory: &Path, installed: &Path, _: &semver::Version) -> 
     }
     let result = (|| {
         if target.join("unins000.exe").is_file() {
-            let installer = directory.join("Pipit-Term-Setup.exe");
+            let installer = directory.join("PipitTerm-Setup.exe");
             std::fs::copy(directory.join("package"), &installer)?;
             let mut command = Command::new(installer);
             command
@@ -492,7 +492,7 @@ fn install_portable(directory: &Path, target: &Path) -> Result<(), Error> {
         std::io::copy(&mut entry, &mut output)?;
         output.sync_all()?;
     }
-    if !seen.contains("pipit-term.exe") || !seen.contains("pipit-mcp.exe") {
+    if !seen.contains("PipitTerm.exe") || !seen.contains("pipit-mcp.exe") {
         return Err(Error::Installation);
     }
     for name in seen {
@@ -539,11 +539,11 @@ fn valid_app(bundle: &Path, version: Option<&semver::Version>) -> bool {
     };
     info.get("CFBundleIdentifier")
         .and_then(plist::Value::as_string)
-        == Some("com.pipit.tty")
+        == Some("com.pipit.term")
         && info
             .get("CFBundleExecutable")
             .and_then(plist::Value::as_string)
-            == Some("pipit-term")
+            == Some("PipitTerm")
         && version.is_none_or(|version| {
             info.get("CFBundleShortVersionString")
                 .and_then(plist::Value::as_string)
@@ -590,9 +590,9 @@ fn platform_install(
         let staging = tempfile::Builder::new()
             .prefix(".pipit-replace-")
             .tempdir_in(parent)?;
-        let candidate = staging.path().join("Pipit Term.app");
+        let candidate = staging.path().join("PipitTerm.app");
         if !Command::new("/usr/bin/ditto")
-            .arg(mount.join("Pipit Term.app"))
+            .arg(mount.join("PipitTerm.app"))
             .arg(&candidate)
             .status()?
             .success()
@@ -622,7 +622,7 @@ fn platform_install(
             .status();
     }
     let staging = prepare?;
-    let candidate = staging.path().join("Pipit Term.app");
+    let candidate = staging.path().join("PipitTerm.app");
     cache::write(
         directory,
         "bundle-backup",
@@ -717,12 +717,12 @@ mod tests {
         for name in [
             "../outside.exe",
             "plugins/tool.exe",
-            "pipit-term.exe",
+            "PipitTerm.exe",
             "README.txt",
         ] {
             let directory = tempfile::tempdir().unwrap();
             let target = tempfile::tempdir().unwrap();
-            std::fs::write(target.path().join("pipit-term.exe"), b"old").unwrap();
+            std::fs::write(target.path().join("PipitTerm.exe"), b"old").unwrap();
             let mut archive = zip::ZipWriter::new(
                 std::fs::File::create(directory.path().join("package")).unwrap(),
             );
@@ -733,7 +733,7 @@ mod tests {
             archive.finish().unwrap();
             assert!(install_portable(directory.path(), target.path()).is_err());
             assert_eq!(
-                std::fs::read(target.path().join("pipit-term.exe")).unwrap(),
+                std::fs::read(target.path().join("PipitTerm.exe")).unwrap(),
                 b"old"
             );
         }
@@ -747,19 +747,19 @@ mod tests {
             .prefix("pipit update with spaces ")
             .tempdir()
             .unwrap();
-        for name in ["pipit-term.exe", "pipit-mcp.exe", "unrelated.txt"] {
+        for name in ["PipitTerm.exe", "pipit-mcp.exe", "unrelated.txt"] {
             std::fs::write(target.path().join(name), b"old").unwrap();
         }
         let mut archive =
             zip::ZipWriter::new(std::fs::File::create(directory.path().join("package")).unwrap());
-        for name in ["pipit-term.exe", "pipit-mcp.exe"] {
+        for name in ["PipitTerm.exe", "pipit-mcp.exe"] {
             archive
                 .start_file(name, zip::write::SimpleFileOptions::default())
                 .unwrap();
             archive.write_all(b"new").unwrap();
         }
         archive.finish().unwrap();
-        let installed = target.path().join("pipit-term.exe");
+        let installed = target.path().join("PipitTerm.exe");
         platform_install(directory.path(), &installed, &semver::Version::new(1, 2, 3)).unwrap();
         assert_eq!(std::fs::read(&installed).unwrap(), b"new");
         assert_eq!(

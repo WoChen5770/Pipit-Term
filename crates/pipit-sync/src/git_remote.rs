@@ -249,13 +249,13 @@ impl GitRemote {
         let tree = oid(checked(self.run(directory, &["write-tree"], None).await?)?)?;
         let mut args = vec![
             "-c",
-            "user.name=Pipit Term",
+            "user.name=PipitTerm",
             "-c",
-            "user.email=pipit-term@localhost",
+            "user.email=PipitTerm@localhost",
             "commit-tree",
             &tree,
             "-m",
-            "Update encrypted Pipit Term container",
+            "Update encrypted PipitTerm container",
         ];
         if let Some(parent) = &checkout.head {
             args.extend(["-p", parent.as_str()]);

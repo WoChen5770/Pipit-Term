@@ -236,12 +236,12 @@ fn pipe(name: &str, first: bool) -> io::Result<tokio::net::windows::named_pipe::
 
 pub async fn call(path: &Path, call: McpCall) -> Result<McpCallOutput, String> {
     let descriptor = load_descriptor(path)
-        .map_err(|_| "MCP is disabled or Pipit Term is not running".to_owned())?;
+        .map_err(|_| "MCP is disabled or PipitTerm is not running".to_owned())?;
     tokio::time::timeout(Duration::from_secs(290), async {
         #[cfg(unix)]
         let stream = tokio::net::UnixStream::connect(&descriptor.endpoint)
             .await
-            .map_err(|_| "MCP is disabled or Pipit Term is not running".to_owned())?;
+            .map_err(|_| "MCP is disabled or PipitTerm is not running".to_owned())?;
         #[cfg(windows)]
         let stream = tokio::net::windows::named_pipe::ClientOptions::new()
             .open(&descriptor.endpoint)

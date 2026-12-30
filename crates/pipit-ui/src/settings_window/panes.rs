@@ -4298,7 +4298,7 @@ impl SettingsWindow {
                                 "关闭窗口（或最小化到托盘）",
                             )
                         } else {
-                            tr(lang, "Quit Pipit Term", "退出 Pipit Term")
+                            tr(lang, "Quit PipitTerm", "退出 PipitTerm")
                         },
                     ),
                 ],
@@ -4678,7 +4678,7 @@ impl SettingsWindow {
                                                 .text_size(palette.font_item())
                                                 .font_weight(FontWeight::SEMIBOLD)
                                                 .text_color(fg)
-                                                .child("Pipit Term"),
+                                                .child("PipitTerm"),
                                         )
                                         .child(
                                             div()

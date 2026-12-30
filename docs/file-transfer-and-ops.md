@@ -2,7 +2,7 @@
 
 English · [简体中文](zh/file-transfer-and-ops.md) · [Back to README](../README.md)
 
-Pipit Term combines non-intrusive file transfer protocols with live remote host telemetry, system inspection, and container operations—all over your existing SSH connections without installing remote agents.
+PipitTerm combines non-intrusive file transfer protocols with live remote host telemetry, system inspection, and container operations—all over your existing SSH connections without installing remote agents.
 
 ---
 
@@ -10,8 +10,8 @@ Pipit Term combines non-intrusive file transfer protocols with live remote host 
 
 When opening the file workspace or starting a file transfer on an SSH session:
 
-1. **SFTP First**: Pipit Term first negotiates the standard SFTP subsystem—and probes common `sftp-server` binary locations when the subsystem alias is unavailable.
-2. **Zero-Install SCP Fallback**: If SFTP cannot be initialized (common on minimal appliances, routers, embedded Linux, or restricted hosts), Pipit Term automatically falls back to traditional **SCP** over the same authenticated SSH connection. Nothing is installed on the remote host, and the file workspace header clearly indicates the active protocol.
+1. **SFTP First**: PipitTerm first negotiates the standard SFTP subsystem—and probes common `sftp-server` binary locations when the subsystem alias is unavailable.
+2. **Zero-Install SCP Fallback**: If SFTP cannot be initialized (common on minimal appliances, routers, embedded Linux, or restricted hosts), PipitTerm automatically falls back to traditional **SCP** over the same authenticated SSH connection. Nothing is installed on the remote host, and the file workspace header clearly indicates the active protocol.
 
 ### SCP Mode Capabilities & Boundaries
 
@@ -23,7 +23,7 @@ When opening the file workspace or starting a file transfer on an SSH session:
 
 ## Streaming `tar` Acceleration & Transfer Workspace
 
-For large directory trees with many small files, per-file SFTP round-trips are slow. Pipit Term accelerates directory transfers with **streaming `tar` batching**:
+For large directory trees with many small files, per-file SFTP round-trips are slow. PipitTerm accelerates directory transfers with **streaming `tar` batching**:
 
 - **Archive Mode**: Configurable as **Auto**, **Always**, or **Per-File** (Never), with **1–8 concurrent upload jobs**.
 - **Path Safety**: Archive extraction strictly validates paths and symlinks to prevent path traversal outside the target directory.
@@ -38,7 +38,7 @@ For large directory trees with many small files, per-file SFTP round-trips are s
 
 ## Live Host Telemetry & Accelerator Monitoring
 
-Without deploying Prometheus exporters or daemon agents, Pipit Term probes connected hosts on demand (with per-session caching, explicit refresh, and automatic cache wipe on session close or Vault lock):
+Without deploying Prometheus exporters or daemon agents, PipitTerm probes connected hosts on demand (with per-session caching, explicit refresh, and automatic cache wipe on session close or Vault lock):
 
 - **Host Metrics**: Real-time CPU, memory, disk I/O and capacity, and network throughput—visible both inline in the host inventory and in the session monitor drawer.
 - **GPU & NPU Accelerators**: Native telemetry parsing for **NVIDIA GPUs** (`nvidia-smi`) and **Huawei Ascend NPUs** (`npu-smi`), reporting model, memory utilization, compute utilization, temperature, and power draw.

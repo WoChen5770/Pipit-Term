@@ -174,7 +174,7 @@ impl MainWindow {
         options.window_bounds = Some(WindowBounds::Windowed(bounds));
         options.window_min_size = Some(size(px(1024.0), px(680.0)));
         if let Some(titlebar) = options.titlebar.as_mut() {
-            titlebar.title = Some("Pipit Term".into());
+            titlebar.title = Some("PipitTerm".into());
         }
 
         let (handle, shell) = gpui_kit::open_window(options, cx, |window, cx| {
@@ -198,7 +198,7 @@ impl MainWindow {
                     handle.update(cx, |_, window, _| window.activate_window())
                 });
                 if let Err(error) = result {
-                    tracing::warn!(%error, "Could not reopen the Pipit Term main window");
+                    tracing::warn!(%error, "Could not reopen the PipitTerm main window");
                 }
             });
         })

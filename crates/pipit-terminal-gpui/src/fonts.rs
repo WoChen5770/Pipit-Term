@@ -116,7 +116,7 @@ pub fn register_terminal_fonts(cx: &mut App) {
             });
             FONT_GENERATION.fetch_add(1, Ordering::Release);
         }
-        Err(error) => eprintln!("Pipit terminal fonts could not be registered: {error}"),
+        Err(error) => eprintln!("PipitTerm terminal fonts could not be registered: {error}"),
     }
 }
 

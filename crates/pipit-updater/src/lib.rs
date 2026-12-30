@@ -34,7 +34,7 @@ pub fn hold_application_lock() -> Result<(), Error> {
 }
 
 const OFFICIAL_MANIFEST: &str =
-    "https://github.com/WoChen5770/Pipit-Term/releases/latest/download/update.json";
+    "https://github.com/WoChen5770/PipitTerm/releases/latest/download/update.json";
 const MAX_MANIFEST: usize = 256 * 1024;
 const MAX_PACKAGE: u64 = 512 * 1024 * 1024;
 /// Ed25519 artifact signatures authenticate this prefix followed by the 32
@@ -63,7 +63,7 @@ pub enum Error {
     Installation,
     #[error("Another update operation is in progress.")]
     Busy,
-    #[error("Close other Pipit Term windows and external MCP clients before updating.")]
+    #[error("Close other PipitTerm windows and external MCP clients before updating.")]
     ApplicationInUse,
     #[error("There is not enough free disk space for the update.")]
     DiskSpace,

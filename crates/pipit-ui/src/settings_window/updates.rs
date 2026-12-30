@@ -123,7 +123,7 @@ fn localize_update_error(raw: &str, lang: ResolvedLanguage) -> String {
     } else if lower.contains("disk space") {
         "磁盘剩余空间不足，请清理空间后重试。".into()
     } else if lower.contains("external mcp") {
-        "请先关闭其他 Pipit Term 窗口和外部 MCP 客户端，再重试更新。".into()
+        "请先关闭其他 PipitTerm 窗口和外部 MCP 客户端，再重试更新。".into()
     } else if lower.contains("another update") {
         "另一个更新操作正在进行，请稍后重试。".into()
     } else if lower.contains("timeout") || lower.contains("timed out") {

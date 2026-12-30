@@ -39,7 +39,7 @@ pub(crate) fn lock(root: &Path) -> Result<File, Error> {
 pub(crate) fn maintenance_file() -> Result<File, Error> {
     let root = dirs::data_local_dir()
         .ok_or(Error::Installation)?
-        .join("PipitTTY");
+        .join("PipitTerm");
     create_root(&root)?;
     Ok(OpenOptions::new()
         .create(true)

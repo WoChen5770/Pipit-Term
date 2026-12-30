@@ -73,7 +73,7 @@ if ($SkipInstaller -and $SkipPortable) {
 }
 
 $RootDir = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
-$BinName = "pipit-term"
+$BinName = "PipitTerm"
 
 if ([string]::IsNullOrWhiteSpace($Version)) {
     if ($env:PIPIT_VERSION) {
@@ -94,7 +94,7 @@ if ($Version -notmatch '^[A-Za-z0-9][A-Za-z0-9.+_-]*$') {
 }
 
 $DistDir = Join-Path $RootDir "dist"
-$ArtifactPrefix = "Pipit-Term-$Version-windows-x86_64"
+$ArtifactPrefix = "PipitTerm-$Version-windows-x86_64"
 $BinPath = Join-Path $RootDir "target\release\$BinName.exe"
 $McpBinPath = Join-Path $RootDir "target\release\pipit-mcp.exe"
 
@@ -129,7 +129,7 @@ if (-not (Test-Path -LiteralPath $McpBinPath -PathType Leaf)) {
 New-Item -ItemType Directory -Force -Path $DistDir | Out-Null
 
 if (-not $SkipInstaller) {
-    $iss = Join-Path $RootDir "packaging\windows\pipit-term.iss"
+    $iss = Join-Path $RootDir "packaging\windows\PipitTerm.iss"
     $setupName = "$ArtifactPrefix-setup"
     $setupPath = Join-Path $DistDir "$setupName.exe"
     foreach ($stale in @($setupPath, "$setupPath.sha256")) {

@@ -1,6 +1,6 @@
 //! Linux clipboard bridge supporting Wayland (`wl-paste`/`wl-copy`) and X11 (`xclip`/`xsel`).
 //!
-//! Uses standard subprocess tools instead of extra C system libraries so Pipit Term builds
+//! Uses standard subprocess tools instead of extra C system libraries so PipitTerm builds
 //! cleanly on minimal Linux environments. Polling tracks SHA-256 fingerprints because X11/Wayland
 //! CLI tools do not expose a global clipboard sequence counter.
 

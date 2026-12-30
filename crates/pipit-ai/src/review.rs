@@ -47,7 +47,7 @@ pub async fn review_mcp_action(
     let safe_target = redact(target).text;
     let safe_summary = redact(summary).text;
     let prompt = format!(
-        "You are a pragmatic, smart terminal security reviewer for Pipit Term MCP requests.\n\
+        "You are a pragmatic, smart terminal security reviewer for PipitTerm MCP requests.\n\
          Evaluate whether the following external MCP agent action is safe to auto-approve.\n\
          Respond ONLY with a single JSON object: {{\"decision\":\"allow\"|\"ask\"|\"deny\",\"reason\":\"concise 1-sentence reason\"}}\n\
          Rules:\n\
@@ -131,7 +131,7 @@ pub async fn review_assistant_command(
     let safe_command = redact(command).text;
     let safe_reason = redact(reason).text;
     let prompt = format!(
-        "You are a pragmatic, strict terminal security reviewer for Pipit Term's built-in AI assistant.\n\
+        "You are a pragmatic, strict terminal security reviewer for PipitTerm's built-in AI assistant.\n\
          Evaluate whether the following proposed shell command is safe to auto-approve.\n\
          Respond ONLY with a single JSON object: {{\"decision\":\"allow\"|\"ask\"|\"deny\",\"reason\":\"concise 1-sentence reason\"}}\n\
          Rules:\n\

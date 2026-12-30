@@ -1,6 +1,6 @@
 # Host system marks
 
-This is Pipit Term's curated, offline collection, not a dependency on an icon
+This is PipitTerm's curated, offline collection, not a dependency on an icon
 aggregation service. `sources.json` records the original official download and
 brand-information URLs. Files are kept in their original colors and are rendered
 as images, never as monochrome SVG masks. The UI adds no tile, border or background.

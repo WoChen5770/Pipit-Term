@@ -616,7 +616,7 @@ fn build_connector_config(config: &RdpConfig, width: u16, height: u16) -> connec
         desktop_size: connector::DesktopSize { width, height },
         bitmap: None,
         client_build: 0,
-        client_name: "pipit-term".to_owned(),
+        client_name: "PipitTerm".to_owned(),
         client_dir: "C:\\Windows\\System32\\mstscax.dll".to_owned(),
         #[cfg(windows)]
         platform: MajorPlatformType::WINDOWS,

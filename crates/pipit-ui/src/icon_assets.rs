@@ -13,7 +13,7 @@ pub(crate) fn app_logo_image() -> Arc<RenderImage> {
     APP_LOGO_IMAGE
         .get_or_init(|| {
             let image = image::load_from_memory_with_format(APP_LOGO_PNG, image::ImageFormat::Png)
-                .expect("bundled Pipit Term logo must decode")
+                .expect("bundled PipitTerm logo must decode")
                 .into_rgba8();
             let resized =
                 image::imageops::resize(&image, 128, 128, image::imageops::FilterType::Lanczos3);

@@ -279,7 +279,7 @@ fn main() {
         let mut options = TitleBar::window_options();
         options.window_bounds = Some(WindowBounds::Windowed(Bounds::centered(None, size(px(window_width), px(window_height)), cx)));
         options.window_min_size = Some(size(px(720.), px(480.)));
-        if let Some(titlebar) = &mut options.titlebar { titlebar.title = Some("Pipit Term · 资源库验收".into()); }
+        if let Some(titlebar) = &mut options.titlebar { titlebar.title = Some("PipitTerm · 资源库验收".into()); }
         let (handle, _) = gpui_kit::open_window(options, cx, |window, cx| {
             eprintln!("Native window scale: {}", window.scale_factor());
             std::fs::write(evidence.join("原生窗口信息.txt"), format!("临时 Vault：{}\n原生窗口 scale：{}\n实现：pipit-ui::AppShell\n窗口：TitleBar::window_options()，{window_width}×{window_height}\n", data_path.display(), window.scale_factor())).unwrap();

@@ -51,7 +51,7 @@ RDP sessions support bidirectional `CLIPRDR` text, image, and delayed-rendering 
 
 ## Deep-Link Protocols
 
-Pipit Term registers OS URL handlers for:
+PipitTerm registers OS URL handlers for:
 
 - `pipit://`
 - `ssh://`
@@ -66,7 +66,7 @@ You can launch sessions directly from web consoles, monitoring alerts, wiki runb
 Under **Preferences → General**, enable **Minimize to System Tray on Close** (Windows only, off by default, takes effect immediately):
 
 - Clicking the close button or pressing **Alt+F4** hides the main window while keeping active terminal sessions and file transfers running in the background.
-- Click the tray icon to restore the workbench, or right-click it for **Show Main Window** and **Quit Pipit Term**.
+- Click the tray icon to restore the workbench, or right-click it for **Show Main Window** and **Quit PipitTerm**.
 - Disabling the option immediately restores a hidden main window and removes the tray icon.
 
 ---

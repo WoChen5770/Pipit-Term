@@ -1,5 +1,5 @@
-#define AppName "Pipit Term"
-#define AppExeName "pipit-term.exe"
+#define AppName "PipitTerm"
+#define AppExeName "PipitTerm.exe"
 #define McpExeName "pipit-mcp.exe"
 #define RepoRoot AddBackslash(SourcePath) + "..\..\"
 #ifndef AppBinary
@@ -20,9 +20,11 @@
 AppId={{B8F7C2A1-4D9E-4B18-9F3C-7A6E2C1D8E50}
 AppName={#AppName}
 AppVersion={#AppVersion}
-AppPublisher=Pipit Term
+AppPublisher=Pipit
 VersionInfoVersion={#GetVersionNumbersString(AppBinary)}
 VersionInfoTextVersion={#AppVersion}
+VersionInfoProductName={#AppName}
+VersionInfoDescription={#AppName} Setup
 DefaultDirName={autopf}\{#AppName}
 DefaultGroupName={#AppName}
 DisableProgramGroupPage=yes
@@ -31,13 +33,13 @@ PrivilegesRequiredOverridesAllowed=dialog
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 UninstallDisplayIcon={app}\{#AppExeName}
+UninstallDisplayName={#AppName}
 WizardStyle=modern
-WizardImageFile=wizard-sidebar.bmp
 WizardSmallImageFile=wizard-small.bmp
 CloseApplications=yes
-CloseApplicationsFilter={#AppExeName},pipit-tty.exe,{#McpExeName}
+CloseApplicationsFilter={#AppExeName},{#McpExeName}
 OutputDir={#RepoRoot}dist
-OutputBaseFilename=Pipit-Term-{#AppVersion}-windows-x86_64-setup
+OutputBaseFilename=PipitTerm-{#AppVersion}-windows-x86_64-setup
 Compression=lzma2
 SetupIconFile={#RepoRoot}assets\icons\pipit-term.ico
 
@@ -46,12 +48,12 @@ Name: "en"; MessagesFile: "compiler:Default.isl"
 Name: "zh_CN"; MessagesFile: "{#ChineseMessages}"
 
 [CustomMessages]
-en.ClosePipit=Close Pipit Term before uninstalling, then click Retry.
-zh_CN.ClosePipit=请关闭 Pipit Term，然后点击“重试”继续卸载。
+en.ClosePipit=Close PipitTerm before uninstalling, then click Retry.
+zh_CN.ClosePipit=请关闭 PipitTerm，然后点击“重试”继续卸载。
 en.DeletePipitData=Permanently delete the local Vault and settings in these folders?%n%n%1%n%2
 zh_CN.DeletePipitData=是否永久删除以下目录中的本地保险库与设置？%n%n%1%n%2
-en.DeletePipitDataFailed=Some Pipit Term data could not be deleted. Close any programs using these files and remove them manually.
-zh_CN.DeletePipitDataFailed=部分 Pipit Term 数据无法删除。请关闭正在使用这些文件的程序，然后手动删除。
+en.DeletePipitDataFailed=Some PipitTerm data could not be deleted. Close any programs using these files and remove them manually.
+zh_CN.DeletePipitDataFailed=部分 PipitTerm 数据无法删除。请关闭正在使用这些文件的程序，然后手动删除。
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
@@ -65,20 +67,20 @@ Source: "{#RepoRoot}LICENSE"; DestDir: "{app}"; Flags: ignoreversion skipifsourc
 Source: "{#RepoRoot}LICENSE-MIT"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
 
 [Registry]
-Root: HKCU; Subkey: "Software\Classes\pipit"; ValueType: string; ValueName: ""; ValueData: "URL:Pipit Term"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\pipit"; ValueType: string; ValueName: ""; ValueData: "URL:PipitTerm"; Flags: uninsdeletekey
 Root: HKCU; Subkey: "Software\Classes\pipit"; ValueType: string; ValueName: "URL Protocol"; ValueData: ""
 Root: HKCU; Subkey: "Software\Classes\pipit\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#AppExeName}"" --open-url ""%1"""
-Root: HKCU; Subkey: "Software\Classes\PipitTTY.ssh"; ValueType: string; ValueName: ""; ValueData: "URL:SSH"; Flags: uninsdeletekey
-Root: HKCU; Subkey: "Software\Classes\PipitTTY.ssh"; ValueType: string; ValueName: "URL Protocol"; ValueData: ""
-Root: HKCU; Subkey: "Software\Classes\PipitTTY.ssh\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#AppExeName}"" --open-url ""%1"""
-Root: HKCU; Subkey: "Software\Classes\PipitTTY.telnet"; ValueType: string; ValueName: ""; ValueData: "URL:Telnet"; Flags: uninsdeletekey
-Root: HKCU; Subkey: "Software\Classes\PipitTTY.telnet"; ValueType: string; ValueName: "URL Protocol"; ValueData: ""
-Root: HKCU; Subkey: "Software\Classes\PipitTTY.telnet\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#AppExeName}"" --open-url ""%1"""
-Root: HKCU; Subkey: "Software\PipitTTY\Capabilities"; ValueType: string; ValueName: "ApplicationName"; ValueData: "{#AppName}"; Flags: uninsdeletekey
-Root: HKCU; Subkey: "Software\PipitTTY\Capabilities"; ValueType: string; ValueName: "ApplicationDescription"; ValueData: "Pipit Term SSH and Telnet client"
-Root: HKCU; Subkey: "Software\PipitTTY\Capabilities\URLAssociations"; ValueType: string; ValueName: "ssh"; ValueData: "PipitTTY.ssh"
-Root: HKCU; Subkey: "Software\PipitTTY\Capabilities\URLAssociations"; ValueType: string; ValueName: "telnet"; ValueData: "PipitTTY.telnet"
-Root: HKCU; Subkey: "Software\RegisteredApplications"; ValueType: string; ValueName: "{#AppName}"; ValueData: "Software\PipitTTY\Capabilities"; Flags: uninsdeletevalue
+Root: HKCU; Subkey: "Software\Classes\PipitTerm.ssh"; ValueType: string; ValueName: ""; ValueData: "URL:SSH"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\PipitTerm.ssh"; ValueType: string; ValueName: "URL Protocol"; ValueData: ""
+Root: HKCU; Subkey: "Software\Classes\PipitTerm.ssh\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#AppExeName}"" --open-url ""%1"""
+Root: HKCU; Subkey: "Software\Classes\PipitTerm.telnet"; ValueType: string; ValueName: ""; ValueData: "URL:Telnet"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\PipitTerm.telnet"; ValueType: string; ValueName: "URL Protocol"; ValueData: ""
+Root: HKCU; Subkey: "Software\Classes\PipitTerm.telnet\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#AppExeName}"" --open-url ""%1"""
+Root: HKCU; Subkey: "Software\PipitTerm\Capabilities"; ValueType: string; ValueName: "ApplicationName"; ValueData: "{#AppName}"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\PipitTerm\Capabilities"; ValueType: string; ValueName: "ApplicationDescription"; ValueData: "PipitTerm SSH and Telnet client"
+Root: HKCU; Subkey: "Software\PipitTerm\Capabilities\URLAssociations"; ValueType: string; ValueName: "ssh"; ValueData: "PipitTerm.ssh"
+Root: HKCU; Subkey: "Software\PipitTerm\Capabilities\URLAssociations"; ValueType: string; ValueName: "telnet"; ValueData: "PipitTerm.telnet"
+Root: HKCU; Subkey: "Software\RegisteredApplications"; ValueType: string; ValueName: "{#AppName}"; ValueData: "Software\PipitTerm\Capabilities"; Flags: uninsdeletevalue
 
 [Icons]
 Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#AppExeName}"
@@ -119,7 +121,7 @@ begin
   Result := False;
   while PipitIsRunning do
   begin
-    Log('Pipit Term is running.');
+    Log('PipitTerm is running.');
     if UninstallSilent then
       Exit;
     if SuppressibleMsgBox(CustomMessage('ClosePipit'), mbInformation, MB_RETRYCANCEL, IDCANCEL) <> IDRETRY then
@@ -155,8 +157,8 @@ begin
       Log('Could not delete ' + PluginsDir);
   end;
 
-  VaultDir := ExpandConstant('{localappdata}\PipitTTY');
-  SettingsDir := ExpandConstant('{userappdata}\pipit');
+  VaultDir := ExpandConstant('{localappdata}\PipitTerm');
+  SettingsDir := ExpandConstant('{userappdata}\PipitTerm');
   if not (DirExists(VaultDir) or FileExists(SettingsDir + '\settings.json') or
     FileExists(SettingsDir + '\settings.json.bak') or FileExists(SettingsDir + '\settings.json.tmp')) then
     Exit;

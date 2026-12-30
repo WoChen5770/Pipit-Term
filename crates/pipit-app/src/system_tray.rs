@@ -74,7 +74,7 @@ impl SystemTray {
             let handle = CreateWindowExW(
                 Default::default(),
                 WINDOW_CLASS,
-                w!("Pipit Term"),
+                w!("PipitTerm"),
                 WS_POPUP,
                 0,
                 0,
@@ -94,7 +94,7 @@ impl SystemTray {
                 hIcon: icon,
                 ..Default::default()
             };
-            for (destination, code_unit) in data.szTip.iter_mut().zip("Pipit Term".encode_utf16()) {
+            for (destination, code_unit) in data.szTip.iter_mut().zip("PipitTerm".encode_utf16()) {
                 *destination = code_unit;
             }
             let state = Rc::new(TrayState {
@@ -187,9 +187,9 @@ impl TrayState {
                     MF_STRING,
                     QUIT_COMMAND,
                     if chinese {
-                        w!("退出 Pipit Term")
+                        w!("退出 PipitTerm")
                     } else {
-                        w!("Quit Pipit Term")
+                        w!("Quit PipitTerm")
                     },
                 )?;
                 SetMenuDefaultItem(menu, RESTORE_COMMAND as u32, 0)?;

@@ -162,7 +162,7 @@ pub fn export_client_config(
                 McpClientExport::CherryStudio => serde_json::to_string_pretty(&json!({
                     "mcpServers": {
                         "pipit-term": {
-                            "name": "Pipit Term",
+                            "name": "PipitTerm",
                             "type": "streamableHttp",
                             "baseUrl": url,
                             "headers": { "Authorization": auth }
@@ -206,6 +206,43 @@ mod tests {
     use super::*;
 
     #[test]
+    fn stdio_exports_use_the_new_bundle_path_and_keep_service_ids_and_modes() {
+        let binary = Path::new("/Applications/PipitTerm.app/Contents/MacOS/pipit-mcp");
+        for client in [McpClientExport::Cursor, McpClientExport::VsCode] {
+            for transport in [McpExportTransport::Stdio, McpExportTransport::Headless] {
+                let config = export_client_config(
+                    client,
+                    transport,
+                    19222,
+                    "fixture-token",
+                    false,
+                    binary,
+                    McpHeadlessMode::ReadOnly,
+                );
+                let config: serde_json::Value = serde_json::from_str(&config).unwrap();
+                let servers = if client == McpClientExport::VsCode {
+                    &config["servers"]
+                } else {
+                    &config["mcpServers"]
+                };
+                let (service, args) = if transport == McpExportTransport::Headless {
+                    (
+                        "pipit-term-headless",
+                        json!(["serve", "--mode", "read_only"]),
+                    )
+                } else {
+                    ("pipit-term", json!([]))
+                };
+                assert_eq!(
+                    servers[service]["command"],
+                    binary.to_string_lossy().as_ref()
+                );
+                assert_eq!(servers[service]["args"], args);
+            }
+        }
+    }
+
+    #[test]
     fn generates_long_tokens_and_masks_previews() {
         let tok = generate_token();
         assert!(tok.len() >= 40);
@@ -217,7 +254,7 @@ mod tests {
             19222,
             &tok,
             true,
-            Path::new("/Applications/Pipit Term.app/Contents/MacOS/pipit-mcp"),
+            Path::new("/Applications/PipitTerm.app/Contents/MacOS/pipit-mcp"),
             McpHeadlessMode::ReadOnly,
         );
         assert!(cfg.contains("http://127.0.0.1:19222/mcp"));

@@ -1849,7 +1849,8 @@ impl SettingsWindow {
         };
 
         let active_client = mcp.export_client.normalize_primary();
-        let current = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("pipit-term"));
+        let current = std::env::current_exe()
+            .unwrap_or_else(|_| PathBuf::from(pipit_plugin_ipc::APP_EXECUTABLE_NAME));
         let binary = current.with_file_name(if cfg!(windows) {
             "pipit-mcp.exe"
         } else {
@@ -1922,7 +1923,7 @@ impl SettingsWindow {
                         )
                     } else {
                         format!(
-                            "Local port {p} is already in use. Pipit Term will not silently switch ports — choose another port and click Apply."
+                            "Local port {p} is already in use. PipitTerm will not silently switch ports — choose another port and click Apply."
                         )
                     }),
                     false,

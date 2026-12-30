@@ -1,8 +1,8 @@
 <div align="center">
 
-<img src="assets/icons/pipit-term-1024.png" alt="Pipit Term" width="88" />
+<img src="assets/icons/pipit-term-1024.png" alt="PipitTerm" width="88" />
 
-# Pipit Term
+# PipitTerm
 
 **基于纯 Rust + GPUI 构建的原生远程运维工作台——面向真实生产环境、堡垒机接管、零知识多云同步与可控边界的 MCP 自动化。**
 
@@ -11,15 +11,15 @@
 </p>
 
 <p>
-  <a href="https://github.com/WoChen5770/Pipit-Term/releases"><img src="https://img.shields.io/github/v/release/WoChen5770/Pipit-Term?include_prereleases&style=flat-square&color=3B82F6&label=Release" alt="最新版本" /></a>
-  <a href="https://github.com/WoChen5770/Pipit-Term/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/WoChen5770/Pipit-Term/ci.yml?branch=main&style=flat-square&label=CI" alt="CI 状态" /></a>
+  <a href="https://github.com/WoChen5770/PipitTerm/releases"><img src="https://img.shields.io/github/v/release/WoChen5770/PipitTerm?include_prereleases&style=flat-square&color=3B82F6&label=Release" alt="最新版本" /></a>
+  <a href="https://github.com/WoChen5770/PipitTerm/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/WoChen5770/PipitTerm/ci.yml?branch=main&style=flat-square&label=CI" alt="CI 状态" /></a>
   <img src="https://img.shields.io/badge/Rust-Edition_2024-DEA584?style=flat-square" alt="Rust Edition 2024" />
   <img src="https://img.shields.io/badge/Platform-macOS_%7C_Windows-334155?style=flat-square" alt="支持平台" />
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-22C55E?style=flat-square" alt="MIT 协议" /></a>
 </p>
 
 <p>
-  <a href="#为什么选择-pipit-term">为什么选择</a> ·
+  <a href="#为什么选择-pipitterm">为什么选择</a> ·
   <a href="#核心能力">核心能力</a> ·
   <a href="#界面预览">界面预览</a> ·
   <a href="#mcp-快速接入">MCP 接入</a> ·
@@ -30,19 +30,19 @@
 
 <br />
 
-<img src="assets/screenshots/hero-dark-zh.png" alt="Pipit Term 主机工作台" width="100%" />
+<img src="assets/screenshots/hero-dark-zh.png" alt="PipitTerm 主机工作台" width="100%" />
 
 </div>
 
 ---
 
-## 为什么选择 Pipit Term
+## 为什么选择 PipitTerm
 
 想要离开 **Xshell**、**SecureCRT**、**MobaXterm** 或 **Termius** 的运维与开发工程师，往往会撞上同一个断层：基于 Electron 的开源客户端内存偏重、难以接入公司堡垒机；而纯 GPU 本地终端缺少主机资产库、加密保险库、SFTP 工作台与 RDP/VNC 远程桌面。
 
-**Pipit Term** 正是为了填平这一断层而生。基于纯 Rust、**GPUI** 硬件加速渲染、**alacritty_terminal**、**russh** 与 **IronRDP** 打造，将极速原生终端、企业堡垒机适配器、可私有化部署的零知识多云同步、无侵入主机遥测以及带纵深防线的 **26 工具 MCP 服务** 融于一体，并基于 **MIT 协议** 完全开源。
+**PipitTerm** 正是为了填平这一断层而生。基于纯 Rust、**GPUI** 硬件加速渲染、**alacritty_terminal**、**russh** 与 **IronRDP** 打造，将极速原生终端、企业堡垒机适配器、可私有化部署的零知识多云同步、无侵入主机遥测以及带纵深防线的 **26 工具 MCP 服务** 融于一体，并基于 **MIT 协议** 完全开源。
 
-| 对比维度 | 商业闭源套件 *(Xshell / SecureCRT / Termius)* | Electron 开源客户端 *(Tabby / Electerm)* | 纯 GPU 本地终端 *(Alacritty / Ghostty / WezTerm)* | **Pipit Term** |
+| 对比维度 | 商业闭源套件 *(Xshell / SecureCRT / Termius)* | Electron 开源客户端 *(Tabby / Electerm)* | 纯 GPU 本地终端 *(Alacritty / Ghostty / WezTerm)* | **PipitTerm** |
 | :--- | :--- | :--- | :--- | :--- |
 | **渲染引擎与体量** | 原生或混合架构（部分限于单平台） | Chromium + Node.js 运行时 | 原生 GPU 渲染 | **纯 Rust + GPUI + `alacritty_terminal`** |
 | **协议与运维覆盖** | SSH + SFTP（桌面/监控因产品而异） | SSH + SFTP + 插件生态 | 仅本地终端（依赖手工配置） | **SSH、SFTP/SCP、RDP、VNC、Mosh、串口、Telnet、ADB + 遥测与容器** |
@@ -59,7 +59,7 @@
 
 - **全协议命令行与网络路由**：本地 PTY、纯 Rust **SSH**（`russh`，支持多级跳板机 `ProxyJump`、TOTP/2FA、X11 转发、本地/远端/动态端口隧道、兼容老旧网络设备的旧版 SSH 算法、Eternal Terminal / 漫游与 `tmux`）、**Mosh**（自适应本地回显预测与密码输入自动回滚）、**Telnet** 与 **串口（Serial）**（含调制解调器支持）。
 - **原生远程桌面与设备连接**：内置 GPU 渲染的 **RDP**（基于 `IronRDP`，支持 NLA 与原生 `CLIPRDR` 文本/图片/文件剪贴板同步，可配置策略与安全上限）与 **VNC** 客户端，支持透明穿透 SSH 跳板机隧道；内置 **Android ADB** 支持（USB / 无线调试、Android 11+ 配对、设备文件浏览与投屏镜像）。
-- **堡垒机外部工具适配器与在线插件中心**：提供 6 款独立分发的轻量适配器（**Xshell**、**PuTTY**、**SecureCRT**、**WinSCP**、**FileZilla**、**Xftp**），在不绕过企业认证与审计流程的前提下将堡垒机唤起无缝交接到 Pipit Term 工作台。内置在线插件中心支持自定义 HTTPS 加速源、并发流式下载、SHA-256 校验、解锁后人工确认与一次性内存凭据边界。→ [堡垒机适配器与插件指南](docs/zh/bastion-adapters.md)
+- **堡垒机外部工具适配器与在线插件中心**：提供 6 款独立分发的轻量适配器（**Xshell**、**PuTTY**、**SecureCRT**、**WinSCP**、**FileZilla**、**Xftp**），在不绕过企业认证与审计流程的前提下将堡垒机唤起无缝交接到 PipitTerm 工作台。内置在线插件中心支持自定义 HTTPS 加速源、并发流式下载、SHA-256 校验、解锁后人工确认与一次性内存凭据边界。→ [堡垒机适配器与插件指南](docs/zh/bastion-adapters.md)
 - **20 款主流客户端一键迁移（含主密码解密）**：主机页内置统一导入向导，支持只读预览、多级分组目录保留、重复主机冲突策略、密码保存显式确认与纯 Rust 主密码/导出密码解密（**WindTerm**、**MobaXterm**、**Tabby**、**UniTerm**、**mRemoteNG**、**MoTTY**），全面覆盖 **OpenSSH (`~/.ssh/config`)**、**Xshell**（`.xsh`/`.xts`/`Sessions`）、**MobaXterm**、**WindTerm**、**FinalShell**、**SecureCRT**（`.xml`/`Sessions`）、**PuTTY**、**Electerm**、**Termius**、**Tabby**、**WinSCP**、**Remote Desktop Manager (RDM)**、**FileZilla**、**mRemoteNG**、**Xterminal**、**Netcatty**、**XPipe**、**UniTerm**、**MoTTY**（主机目录 JSON）、**NyaTerm**（`.nya` 备份 / sessions JSON）及 Pipit 便携配置 JSON。MoTTY 加密目录可恢复主机及共享凭据的登录密码，并在预览页选择保存。NyaTerm 备份可使用备份密码解锁，NyaTerm 已保存凭据不迁移。
 
 ### 2. 无侵入文件传输与实时主机运维
@@ -190,7 +190,7 @@ http_headers = { Authorization = "Bearer <你的-pipit-token>" }
 {
   "mcpServers": {
     "pipit-term": {
-      "command": "/path/to/pipit-mcp",
+      "command": "/Applications/PipitTerm.app/Contents/MacOS/pipit-mcp",
       "args": []
     }
   }
@@ -203,7 +203,7 @@ http_headers = { Authorization = "Bearer <你的-pipit-token>" }
 {
   "mcpServers": {
     "pipit-term-headless": {
-      "command": "/path/to/pipit-mcp",
+      "command": "/Applications/PipitTerm.app/Contents/MacOS/pipit-mcp",
       "args": ["serve", "--mode", "read-only"]
     }
   }
@@ -212,7 +212,7 @@ http_headers = { Authorization = "Bearer <你的-pipit-token>" }
 
 </details>
 
-完整的 26 个工具清单、风控策略与无头模式参数详见 [MCP 服务与 AI 助手指南](docs/zh/mcp-and-ai.md)。
+Stdio 示例使用 macOS 辅助程序路径。Windows 请使用实际 PipitTerm 安装目录中的 `pipit-mcp.exe`，或从偏好设置导出配置。完整的 26 个工具清单、风控策略与无头模式参数详见 [MCP 服务与 AI 助手指南](docs/zh/mcp-and-ai.md)。
 
 ---
 
@@ -220,24 +220,26 @@ http_headers = { Authorization = "Bearer <你的-pipit-token>" }
 
 ### 下载预编译安装包
 
-前往 [GitHub Releases](https://github.com/WoChen5770/Pipit-Term/releases) 下载对应平台安装包：
+前往 [GitHub Releases](https://github.com/WoChen5770/PipitTerm/releases) 下载对应平台安装包：
+
+数据目录、插件构建要求与外部配置说明见[品牌调整说明](docs/zh/branding.md)，更新流程见[自动更新](docs/zh/auto-updates.md)。
 
 | 平台 | 发布包 | 系统要求 |
 | :--- | :--- | :--- |
-| **macOS (Apple Silicon)** | `Pipit-Term-<ver>-macos-arm64.dmg` | macOS 13.0+ |
-| **Windows (x86_64 安装版)** | `Pipit-Term-<ver>-windows-x86_64-setup.exe` | Windows 10 / 11 (64 位) |
-| **Windows (x86_64 便携版)** | `Pipit-Term-<ver>-windows-x86_64-portable.zip` | Windows 10 / 11 (64 位) |
+| **macOS (Apple Silicon)** | `PipitTerm-<ver>-macos-arm64.dmg` | macOS 13.0+ |
+| **Windows (x86_64 安装版)** | `PipitTerm-<ver>-windows-x86_64-setup.exe` | Windows 10 / 11 (64 位) |
+| **Windows (x86_64 便携版)** | `PipitTerm-<ver>-windows-x86_64-portable.zip` | Windows 10 / 11 (64 位) |
 
 ### 从源码编译
 
 需要支持 **Rust Edition 2024** 的 Stable 工具链（[rustup.rs](https://rustup.rs/)）。
 
 ```bash
-git clone https://github.com/WoChen5770/Pipit-Term.git
-cd Pipit-Term
+git clone https://github.com/WoChen5770/PipitTerm.git
+cd PipitTerm
 
 # 使用 --release 启动以获得完整 GPU 渲染性能
-cargo run --release -p pipit-app --bin pipit-term
+cargo run --release -p pipit-app --bin PipitTerm
 
 # 运行全工作区单元测试
 cargo test --workspace --locked
@@ -253,7 +255,7 @@ cargo test --workspace --locked
 
 ## 项目架构
 
-Pipit Term 采用模块化 **17-Crate Rust Edition 2024 Workspace** 架构，严格隔离 **GPUI 表现层** 与 **UI 无关的核心协议、安全加密、本地 IPC 及 AI/MCP 层**，既利于独立单元测试，也支持 `pipit-mcp` 无头运行：
+PipitTerm 采用模块化 **17-Crate Rust Edition 2024 Workspace** 架构，严格隔离 **GPUI 表现层** 与 **UI 无关的核心协议、安全加密、本地 IPC 及 AI/MCP 层**，既利于独立单元测试，也支持 `pipit-mcp` 无头运行：
 
 ```mermaid
 flowchart TB
@@ -318,7 +320,7 @@ flowchart TB
 
 | Crate | 职责说明 |
 | :--- | :--- |
-| `pipit-app` | 桌面入口（`pipit-term`）、系统菜单、全局快捷键、系统托盘、深链接与外部适配器路由 |
+| `pipit-app` | 桌面入口（`PipitTerm`）、系统菜单、全局快捷键、系统托盘、深链接与外部适配器路由 |
 | `pipit-ui` | 完整 GPUI 工作台界面、主机资产库、分屏、文件工作台、远程编辑器、运维面板、片段、笔记与设置 |
 | `pipit-ui-controls` | 供表现层复用的统一 GPUI 按钮、下拉菜单与尺寸规范组件 |
 | `pipit-terminal-gpui` | 硬件加速终端网格绘制、内置字体加载、URL/IP 点击识别 |

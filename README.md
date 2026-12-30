@@ -1,8 +1,8 @@
 <div align="center">
 
-<img src="assets/icons/pipit-term-1024.png" alt="Pipit Term" width="88" />
+<img src="assets/icons/pipit-term-1024.png" alt="PipitTerm" width="88" />
 
-# Pipit Term
+# PipitTerm
 
 **A native Rust + GPUI remote operations workbench—built for production infrastructure, bastion handoff, zero-knowledge sync, and guarded MCP automation.**
 
@@ -11,15 +11,15 @@
 </p>
 
 <p>
-  <a href="https://github.com/WoChen5770/Pipit-Term/releases"><img src="https://img.shields.io/github/v/release/WoChen5770/Pipit-Term?include_prereleases&style=flat-square&color=3B82F6&label=Release" alt="Latest Release" /></a>
-  <a href="https://github.com/WoChen5770/Pipit-Term/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/WoChen5770/Pipit-Term/ci.yml?branch=main&style=flat-square&label=CI" alt="CI" /></a>
+  <a href="https://github.com/WoChen5770/PipitTerm/releases"><img src="https://img.shields.io/github/v/release/WoChen5770/PipitTerm?include_prereleases&style=flat-square&color=3B82F6&label=Release" alt="Latest Release" /></a>
+  <a href="https://github.com/WoChen5770/PipitTerm/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/WoChen5770/PipitTerm/ci.yml?branch=main&style=flat-square&label=CI" alt="CI" /></a>
   <img src="https://img.shields.io/badge/Rust-Edition_2024-DEA584?style=flat-square" alt="Rust Edition 2024" />
   <img src="https://img.shields.io/badge/Platform-macOS_%7C_Windows-334155?style=flat-square" alt="macOS and Windows" />
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-22C55E?style=flat-square" alt="MIT License" /></a>
 </p>
 
 <p>
-  <a href="#why-pipit-term">Why Pipit Term</a> ·
+  <a href="#why-pipitterm">Why PipitTerm</a> ·
   <a href="#capabilities">Capabilities</a> ·
   <a href="#preview">Preview</a> ·
   <a href="#mcp-quick-start">MCP</a> ·
@@ -30,19 +30,19 @@
 
 <br />
 
-<img src="assets/screenshots/hero-dark-en.png" alt="Pipit Term Workbench" width="100%" />
+<img src="assets/screenshots/hero-dark-en.png" alt="PipitTerm Workbench" width="100%" />
 
 </div>
 
 ---
 
-## Why Pipit Term?
+## Why PipitTerm?
 
 Engineers migrating away from **Xshell**, **SecureCRT**, **MobaXterm**, or **Termius** usually face an awkward trade-off: Electron-based open-source clients carry heavy memory footprints and cannot integrate with corporate bastion portals, while pure GPU terminals omit host inventories, encrypted vaults, SFTP workspaces, and RDP/VNC viewers.
 
-**Pipit Term** closes that gap. Written in pure Rust on top of **GPUI**, **alacritty_terminal**, **russh**, and **IronRDP**, it combines low-latency native rendering with enterprise bastion adapters, self-hostable zero-knowledge sync, non-intrusive host telemetry, and a guarded **26-tool MCP server**—under the **MIT License**.
+**PipitTerm** closes that gap. Written in pure Rust on top of **GPUI**, **alacritty_terminal**, **russh**, and **IronRDP**, it combines low-latency native rendering with enterprise bastion adapters, self-hostable zero-knowledge sync, non-intrusive host telemetry, and a guarded **26-tool MCP server**—under the **MIT License**.
 
-| Dimension | Commercial Suites *(Xshell / SecureCRT / Termius)* | Electron Clients *(Tabby / Electerm)* | Pure GPU Terminals *(Alacritty / Ghostty / WezTerm)* | **Pipit Term** |
+| Dimension | Commercial Suites *(Xshell / SecureCRT / Termius)* | Electron Clients *(Tabby / Electerm)* | Pure GPU Terminals *(Alacritty / Ghostty / WezTerm)* | **PipitTerm** |
 | :--- | :--- | :--- | :--- | :--- |
 | **Rendering & Runtime** | Native / mixed (often single-OS legacy UI) | Chromium + Node.js runtime | Native GPU rendering | **Pure Rust + GPUI + `alacritty_terminal`** |
 | **Remote Ops Scope** | SSH + SFTP (desktop/monitoring varies) | SSH + SFTP + plugin ecosystem | Local terminal only (manual config) | **SSH, SFTP/SCP, RDP, VNC, Mosh, Serial, Telnet, ADB + telemetry & containers** |
@@ -59,7 +59,7 @@ Engineers migrating away from **Xshell**, **SecureCRT**, **MobaXterm**, or **Ter
 
 - **Multi-Protocol Transport**: Local PTY, pure-Rust **SSH** (`russh` with multi-hop `ProxyJump`, TOTP/2FA, X11 forwarding, Local/Remote/Dynamic port tunnels, legacy SSH algorithms for aging network gear, Eternal Terminal/roaming, and `tmux`), **Mosh** (adaptive local-echo prediction with password-prompt rollback), **Telnet**, and **Serial** (modem support).
 - **Native Remote Desktop & Devices**: GPU-rendered **RDP** (`IronRDP` with NLA, plus native `CLIPRDR` text/image/file clipboard sync with configurable policies and safety limits) and **VNC**—including transparent tunneling through SSH jump hosts—plus **Android ADB** (USB & wireless debugging, Android 11+ pairing, device file browser, and screen mirroring).
-- **Bastion Tool Adapters & Online Plugin Registry**: Six lightweight adapters (**Xshell**, **PuTTY**, **SecureCRT**, **WinSCP**, **FileZilla**, **Xftp**) translate corporate bastion launches into Pipit Term sessions without bypassing enterprise authentication or audit workflows. Managed in-app via an online static registry with custom HTTPS mirror support, concurrent streaming downloads, SHA-256 verification, manual confirmation, and one-use memory-only credentials. → [Bastion Adapters Guide](docs/bastion-adapters.md)
+- **Bastion Tool Adapters & Online Plugin Registry**: Six lightweight adapters (**Xshell**, **PuTTY**, **SecureCRT**, **WinSCP**, **FileZilla**, **Xftp**) translate corporate bastion launches into PipitTerm sessions without bypassing enterprise authentication or audit workflows. Managed in-app via an online static registry with custom HTTPS mirror support, concurrent streaming downloads, SHA-256 verification, manual confirmation, and one-use memory-only credentials. → [Bastion Adapters Guide](docs/bastion-adapters.md)
 - **One-Click Migration (20 Clients + Master-Password Decryption)**: Unified dry-run import wizard with multi-level folder preservation, conflict policies, explicit password-save consent, and pure-Rust master/export password decryption (**WindTerm**, **MobaXterm**, **Tabby**, **UniTerm**, **mRemoteNG**, **MoTTY**). Supports **OpenSSH (`~/.ssh/config`)**, **Xshell** (`.xsh` / `.xts` / `Sessions`), **MobaXterm**, **WindTerm**, **FinalShell**, **SecureCRT** (`.xml` / `Sessions`), **PuTTY**, **Electerm**, **Termius**, **Tabby**, **WinSCP**, **Remote Desktop Manager (RDM)**, **FileZilla**, **mRemoteNG**, **Xterminal**, **Netcatty**, **XPipe**, **UniTerm**, **MoTTY** (host catalog JSON), **NyaTerm** (`.nya` backup / sessions JSON), plus credential-free Pipit Portable JSON. Encrypted MoTTY catalogs recover host and shared login passwords with optional saving. NyaTerm backups unlock with their backup password; NyaTerm saved credentials are not migrated.
 
 ### 2. Zero-Install File Transfers & Live Remote Operations
@@ -190,7 +190,7 @@ http_headers = { Authorization = "Bearer <your-pipit-token>" }
 {
   "mcpServers": {
     "pipit-term": {
-      "command": "/path/to/pipit-mcp",
+      "command": "/Applications/PipitTerm.app/Contents/MacOS/pipit-mcp",
       "args": []
     }
   }
@@ -203,7 +203,7 @@ http_headers = { Authorization = "Bearer <your-pipit-token>" }
 {
   "mcpServers": {
     "pipit-term-headless": {
-      "command": "/path/to/pipit-mcp",
+      "command": "/Applications/PipitTerm.app/Contents/MacOS/pipit-mcp",
       "args": ["serve", "--mode", "read-only"]
     }
   }
@@ -212,7 +212,7 @@ http_headers = { Authorization = "Bearer <your-pipit-token>" }
 
 </details>
 
-See the [MCP Server & AI Assistant Guide](docs/mcp-and-ai.md) for the complete 26-tool reference, safety policies, and headless CLI flags.
+The stdio examples use the macOS helper path. On Windows, use `pipit-mcp.exe` from the actual PipitTerm installation directory or export the configuration from Preferences. See the [MCP Server & AI Assistant Guide](docs/mcp-and-ai.md) for the complete 26-tool reference, safety policies, and headless CLI flags.
 
 ---
 
@@ -220,24 +220,26 @@ See the [MCP Server & AI Assistant Guide](docs/mcp-and-ai.md) for the complete 2
 
 ### Prebuilt Releases
 
-Download binaries from [GitHub Releases](https://github.com/WoChen5770/Pipit-Term/releases):
+Download binaries from [GitHub Releases](https://github.com/WoChen5770/PipitTerm/releases):
+
+See [branding and integration notes](docs/branding.md) for data locations and plugin build requirements, and [automatic updates](docs/auto-updates.md) for the update process.
 
 | Platform | Package | Requirements |
 | :--- | :--- | :--- |
-| **macOS (Apple Silicon)** | `Pipit-Term-<ver>-macos-arm64.dmg` | macOS 13.0+ |
-| **Windows (x86_64 Installer)** | `Pipit-Term-<ver>-windows-x86_64-setup.exe` | Windows 10 / 11 (x64) |
-| **Windows (x86_64 Portable)** | `Pipit-Term-<ver>-windows-x86_64-portable.zip` | Windows 10 / 11 (x64) |
+| **macOS (Apple Silicon)** | `PipitTerm-<ver>-macos-arm64.dmg` | macOS 13.0+ |
+| **Windows (x86_64 Installer)** | `PipitTerm-<ver>-windows-x86_64-setup.exe` | Windows 10 / 11 (x64) |
+| **Windows (x86_64 Portable)** | `PipitTerm-<ver>-windows-x86_64-portable.zip` | Windows 10 / 11 (x64) |
 
 ### Build from Source
 
 Requires the Rust stable toolchain with **Edition 2024** support ([rustup.rs](https://rustup.rs/)).
 
 ```bash
-git clone https://github.com/WoChen5770/Pipit-Term.git
-cd Pipit-Term
+git clone https://github.com/WoChen5770/PipitTerm.git
+cd PipitTerm
 
 # Run in release mode for full GPU performance
-cargo run --release -p pipit-app --bin pipit-term
+cargo run --release -p pipit-app --bin PipitTerm
 
 # Run full workspace unit tests
 cargo test --workspace --locked
@@ -253,7 +255,7 @@ cargo test --workspace --locked
 
 ## Architecture
 
-Pipit Term is organized as a modular **17-crate Rust Edition 2024 workspace** with a strict boundary between **GPUI presentation crates** and **UI-agnostic core, protocol, cryptography, IPC, and AI/MCP crates**—enabling independent testing and headless `pipit-mcp` execution:
+PipitTerm is organized as a modular **17-crate Rust Edition 2024 workspace** with a strict boundary between **GPUI presentation crates** and **UI-agnostic core, protocol, cryptography, IPC, and AI/MCP crates**—enabling independent testing and headless `pipit-mcp` execution:
 
 ```mermaid
 flowchart TB
@@ -318,7 +320,7 @@ flowchart TB
 
 | Crate | Responsibility |
 | :--- | :--- |
-| `pipit-app` | Desktop entrypoint (`pipit-term`), native menus, keybindings, system tray, deep-link & adapter routing |
+| `pipit-app` | Desktop entrypoint (`PipitTerm`), native menus, keybindings, system tray, deep-link & adapter routing |
 | `pipit-ui` | GPUI workbench shell, host inventory, split panes, file workspace, remote editor, ops panels, snippets, notes, settings |
 | `pipit-ui-controls` | Unified GPUI button, dropdown, and layout metric primitives shared across presentation crates |
 | `pipit-terminal-gpui` | Hardware-accelerated terminal grid renderer, bundled font loader, clickable URL/IP detection |

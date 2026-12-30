@@ -1135,19 +1135,19 @@ impl AppSettings {
     }
 }
 
-/// Default platform config path (`~/.config/pipit/settings.json` on macOS/Linux).
+/// Default platform config path (`PipitTerm/settings.json` under `dirs::config_dir()`).
 pub fn default_settings_path() -> PathBuf {
     dirs::config_dir()
         .unwrap_or_else(|| PathBuf::from("."))
-        .join("pipit")
+        .join("PipitTerm")
         .join("settings.json")
 }
 
-/// Default local custom themes directory (`~/.config/pipit/themes`).
+/// Default local custom themes directory (`PipitTerm/themes` under `dirs::config_dir()`).
 pub fn default_themes_dir() -> PathBuf {
     dirs::config_dir()
         .unwrap_or_else(|| PathBuf::from("."))
-        .join("pipit")
+        .join("PipitTerm")
         .join("themes")
 }
 

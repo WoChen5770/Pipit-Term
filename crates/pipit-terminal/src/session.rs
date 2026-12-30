@@ -49,7 +49,7 @@ struct CommandCapture {
 pub fn default_recordings_dir() -> PathBuf {
     dirs::data_local_dir()
         .unwrap_or_else(|| PathBuf::from("."))
-        .join("PipitTTY")
+        .join("PipitTerm")
         .join("recordings")
 }
 

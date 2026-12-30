@@ -344,7 +344,7 @@ mod tests {
 
     fn isolated_endpoint() -> (tempfile::TempDir, Endpoint) {
         let directory = tempfile::tempdir().unwrap();
-        let app = directory.path().join("pipit-term.exe");
+        let app = directory.path().join("PipitTerm.exe");
         fs::write(&app, b"fixture").unwrap();
         let endpoint = Endpoint::new(&app).unwrap();
         (directory, endpoint)
@@ -380,8 +380,8 @@ mod tests {
     #[test]
     fn endpoint_separates_installations_and_login_identity() {
         let directory = tempfile::tempdir().unwrap();
-        let app = directory.path().join("pipit-term.exe");
-        let other_app = directory.path().join("other").join("pipit-term.exe");
+        let app = directory.path().join("PipitTerm.exe");
+        let other_app = directory.path().join("other").join("PipitTerm.exe");
         fs::create_dir_all(other_app.parent().unwrap()).unwrap();
         fs::write(&app, b"fixture").unwrap();
         fs::write(&other_app, b"fixture").unwrap();

@@ -30,7 +30,7 @@ use crate::settings_window::{SettingsNavGroup, SettingsSection, SettingsWindow};
 use crate::themes::ThemeRegistry;
 
 fn install_root() -> PathBuf {
-    PathBuf::from(r"C:\Users\测试 用户\Pipit Term\plugins")
+    PathBuf::from(r"C:\Users\测试 用户\PipitTerm\plugins")
 }
 
 fn path_for(tool: ToolId) -> PathBuf {

@@ -144,7 +144,7 @@ fn build_system_prompt(lang: ResolvedLanguage, session_hint: Option<&str>) -> St
         .map(|hint| format!(" Active session context: {hint}."))
         .unwrap_or_default();
     format!(
-        "You are Pipit Term's built-in terminal assistant. {language_rule} \
+        "You are PipitTerm's built-in terminal assistant. {language_rule} \
          Give direct, actionable troubleshooting steps. Wrap runnable commands in fenced code blocks \
          with an explicit shell tag (`bash`, `zsh`, `sh`, or `powershell`). \
          Prefer read-only inspection commands before destructive changes and briefly flag risky flags or side effects.{session_line}"
@@ -7906,7 +7906,7 @@ mod tests {
     #[test]
     fn assistant_system_prompt_is_concise_and_scoped() {
         let prompt_en = super::build_system_prompt(ResolvedLanguage::En, Some("SSH (Ubuntu Linux)"));
-        assert!(prompt_en.contains("Pipit Term"));
+        assert!(prompt_en.contains("PipitTerm"));
         assert!(prompt_en.contains("bash"));
         assert!(prompt_en.contains("SSH (Ubuntu Linux)"));
         assert!(prompt_en.split_whitespace().count() <= 100);

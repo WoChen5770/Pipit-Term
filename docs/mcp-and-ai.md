@@ -2,7 +2,7 @@
 
 English · [简体中文](zh/mcp-and-ai.md) · [Back to README](../README.md)
 
-Pipit Term integrates AI across two complementary surfaces—an **in-app AI Assistant** for interactive troubleshooting and a **native 26-tool Model Context Protocol (MCP) server** so external coding agents can operate authorized infrastructure under strict safety guardrails.
+PipitTerm integrates AI across two complementary surfaces—an **in-app AI Assistant** for interactive troubleshooting and a **native 26-tool Model Context Protocol (MCP) server** so external coding agents can operate authorized infrastructure under strict safety guardrails.
 
 ---
 
@@ -66,7 +66,7 @@ Both the built-in AI Assistant and the MCP bridge enforce the same local securit
 
 ## Connecting MCP Clients
 
-Enable the local bridge under **Preferences → MCP Service**. Pipit Term exposes a loopback Streamable HTTP server at `http://127.0.0.1:19222/mcp` protected by a rotatable 256-bit Bearer token, and generates one-click config snippets for **Claude Code**, **Codex CLI**, **Cursor**, **VS Code**, **Windsurf**, and **OpenCode**.
+Enable the local bridge under **Preferences → MCP Service**. PipitTerm exposes a loopback Streamable HTTP server at `http://127.0.0.1:19222/mcp` protected by a rotatable 256-bit Bearer token, and generates one-click config snippets for **Claude Code**, **Codex CLI**, **Cursor**, **VS Code**, **Windsurf**, and **OpenCode**.
 
 ### Claude Code (Streamable HTTP)
 
@@ -90,7 +90,7 @@ http_headers = { Authorization = "Bearer <your-pipit-token>" }
 {
   "mcpServers": {
     "pipit-term": {
-      "command": "/path/to/pipit-mcp",
+      "command": "/Applications/PipitTerm.app/Contents/MacOS/pipit-mcp",
       "args": []
     }
   }
@@ -105,14 +105,17 @@ Run `pipit-mcp` without launching the desktop GUI for CI/automation or CLI-only 
 {
   "mcpServers": {
     "pipit-term-headless": {
-      "command": "/path/to/pipit-mcp",
+      "command": "/Applications/PipitTerm.app/Contents/MacOS/pipit-mcp",
       "args": ["serve", "--mode", "read-only"]
     }
   }
 }
 ```
 
+The stdio examples use the macOS helper path. On Windows, use `pipit-mcp.exe` from the actual PipitTerm installation directory or export the configuration from Preferences.
+
 Supported `serve` flags:
+
 - `--mode <read-only | low-risk | allow-all>`: Execution safety tier (`read_only`, `low_risk_commands`, and `allow_all` aliases are also accepted).
 - `--host <filter>`: Restrict headless access to matching host IDs/names (repeatable).
 - `--settings <path>` / `--vault <path>`: Override default settings or Vault database locations.

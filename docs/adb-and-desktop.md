@@ -2,7 +2,7 @@
 
 English · [简体中文](zh/adb-and-desktop.md) · [Back to README](../README.md)
 
-Beyond SSH and serial consoles, Pipit Term includes native GPU-rendered **RDP / VNC** viewers and **Android ADB** management inside the same host inventory and workspace.
+Beyond SSH and serial consoles, PipitTerm includes native GPU-rendered **RDP / VNC** viewers and **Android ADB** management inside the same host inventory and workspace.
 
 ---
 
@@ -10,9 +10,9 @@ Beyond SSH and serial consoles, Pipit Term includes native GPU-rendered **RDP / 
 
 ### Prerequisites
 
-Install [Android SDK Platform-Tools](https://developer.android.com/tools/releases/platform-tools) separately—Pipit Term does not bundle or download `adb`, nor does it automatically enable `adb tcpip`.
+Install [Android SDK Platform-Tools](https://developer.android.com/tools/releases/platform-tools) separately—PipitTerm does not bundle or download `adb`, nor does it automatically enable `adb tcpip`.
 
-By default, Pipit Term detects `adb` via `PIPIT_ADB`, `PATH`, standard Android SDK directories, and Homebrew. You can override the binary path under **ADB Tool → Choose path**.
+By default, PipitTerm detects `adb` via `PIPIT_ADB`, `PATH`, standard Android SDK directories, and Homebrew. You can override the binary path under **ADB Tool → Choose path**.
 
 ### Creating Saved ADB Hosts
 
@@ -52,7 +52,7 @@ Saved ADB hosts support history reconnect and workspace layout restoration (rest
 
 ### RDP Clipboard, File Copy & Paste
 
-Pipit Term implements native `CLIPRDR` clipboard synchronization for RDP sessions (text, screenshots/images, and delayed-rendering file copy/paste) with global defaults, per-host overrides, and strict safety boundaries.
+PipitTerm implements native `CLIPRDR` clipboard synchronization for RDP sessions (text, screenshots/images, and delayed-rendering file copy/paste) with global defaults, per-host overrides, and strict safety boundaries.
 
 #### Global Defaults & Safety Limits
 
