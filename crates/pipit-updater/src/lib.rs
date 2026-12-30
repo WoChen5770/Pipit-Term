@@ -108,6 +108,12 @@ pub struct AvailableRelease {
     source: usize,
 }
 
+#[derive(Debug, Clone)]
+pub struct LatestRelease {
+    pub version: Version,
+    pub notes: String,
+}
+
 pub struct PendingUpdate {
     pub version: Version,
     directory: PathBuf,
@@ -236,6 +242,28 @@ impl Updater {
             }
         }
         if current { Ok(None) } else { Err(failure) }
+    }
+
+    /// Fetch the release metadata of the newest published version, even when
+    /// that version is already installed.
+    pub async fn latest_release(&self, preferred_mirror: bool) -> Result<LatestRelease, Error> {
+        let first = usize::from(preferred_mirror && self.feeds.len() > 1);
+        let mut failure = Error::Unavailable;
+        for source in [first, 1 - first] {
+            if source >= self.feeds.len() {
+                continue;
+            }
+            match self.fetch_manifest(source).await {
+                Ok((manifest, _)) => {
+                    return Ok(LatestRelease {
+                        version: manifest.version,
+                        notes: manifest.notes,
+                    });
+                }
+                Err(error) => failure = preferred_error(failure, error),
+            }
+        }
+        Err(failure)
     }
 
     pub async fn download(&self, release: &AvailableRelease) -> Result<PendingUpdate, Error> {
@@ -774,6 +802,52 @@ mod tests {
             updater.download(&release).await,
             Err(Error::Integrity)
         ));
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn latest_release_exposes_notes_when_current_version_is_installed() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let key = SigningKey::from_bytes(&[13; 32]);
+        let manifest = signed_fixture(b"fixture installer", &key);
+        let trusted = Keys {
+            ed25519: vec![key.verifying_key()],
+            minisign: None,
+        };
+        let feed = parse_url(&format!("http://{address}/update.json")).unwrap();
+        let updater = Updater::new(
+            trusted,
+            vec![feed],
+            Version::new(1, 2, 3),
+            "test-platform".into(),
+        )
+        .unwrap();
+        let server = tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let mut buffer = [0u8; 4096];
+                let size = stream.read(&mut buffer).await.unwrap();
+                let first = buffer[..size]
+                    .split(|&byte| byte == b'\r')
+                    .next()
+                    .unwrap_or_default();
+                let contents: &[u8] = if first.starts_with(b"GET /update.json") {
+                    &manifest
+                } else {
+                    &[]
+                };
+                let head = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    contents.len()
+                );
+                stream.write_all(head.as_bytes()).await.unwrap();
+                stream.write_all(contents).await.unwrap();
+            }
+        });
+        assert!(updater.check(false).await.unwrap().is_none());
+        let latest = updater.latest_release(false).await.unwrap();
+        assert_eq!(latest.version, Version::new(1, 2, 3));
+        assert_eq!(latest.notes, "Fixture release");
         server.abort();
     }
 

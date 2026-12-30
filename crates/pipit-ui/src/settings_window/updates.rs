@@ -2,13 +2,14 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui_kit::base::Disableable;
+use gpui_kit::base::text::{TextView, TextViewStyle};
 use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::{Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use pipit_core::{ResolvedLanguage, SettingsStore};
 use pipit_ui_controls::Button;
-use pipit_updater::{AvailableRelease, DownloadProgress, PendingUpdate, UpdateOutcome, Updater};
+use pipit_updater::{AvailableRelease, DownloadProgress, PendingUpdate, Updater};
 use tokio::runtime::Handle;
 
 use crate::design_tokens::SPACE_2;
@@ -31,6 +32,13 @@ enum State {
     Downloading,
     Downloaded(PendingUpdate),
     Installing,
+    Failed(String),
+}
+
+enum ChangelogState {
+    Hidden,
+    Loading,
+    Loaded { version: String, notes: String },
     Failed(String),
 }
 
@@ -76,9 +84,10 @@ pub(crate) struct UpdatePanel {
     last_check: Option<Instant>,
     progress: DownloadProgress,
     failures: u32,
-    last_result: Option<UpdateOutcome>,
     download_abort: Option<tokio::task::AbortHandle>,
     generation: u64,
+    changelog: ChangelogState,
+    changelog_generation: u64,
 }
 
 struct UpdatePanelGlobal(Entity<UpdatePanel>);
@@ -142,9 +151,10 @@ impl UpdatePanel {
             last_check: None,
             progress: DownloadProgress::default(),
             failures: 0,
-            last_result: None,
             download_abort: None,
             generation: 0,
+            changelog: ChangelogState::Hidden,
+            changelog_generation: 0,
         });
         cx.set_global(UpdatePanelGlobal(panel.clone()));
         if has_updater {
@@ -210,21 +220,16 @@ impl UpdatePanel {
         self.state = State::Restoring;
         let task = self
             .runtime
-            .spawn_blocking(move || (updater.restore_pending(), updater.last_outcome()));
+            .spawn_blocking(move || updater.restore_pending());
         cx.spawn(async move |panel, cx| {
             let result = task.await;
             let _ = panel.update(cx, |panel, cx| {
-                match result {
-                    Ok((pending, outcome)) => {
-                        panel.last_result = outcome.ok().flatten();
-                        panel.state = match pending {
-                            Ok(Some(pending)) => State::Downloaded(pending),
-                            Ok(None) => State::Idle,
-                            Err(error) => State::Failed(error.to_string()),
-                        };
-                    }
-                    Err(error) => panel.state = State::Failed(error.to_string()),
-                }
+                panel.state = match result {
+                    Ok(Ok(Some(pending))) => State::Downloaded(pending),
+                    Ok(Ok(None)) => State::Idle,
+                    Ok(Err(error)) => State::Failed(error.to_string()),
+                    Err(error) => State::Failed(error.to_string()),
+                };
                 cx.notify();
             });
         })
@@ -343,6 +348,44 @@ impl UpdatePanel {
         cx.notify();
     }
 
+    fn load_changelog(&mut self, cx: &mut Context<Self>) {
+        let Some(updater) = self.updater.clone() else {
+            return;
+        };
+        self.changelog_generation += 1;
+        let generation = self.changelog_generation;
+        self.changelog = ChangelogState::Loading;
+        let prefer_mirror = self.settings.snapshot().update_prefer_mirror;
+        let task = self
+            .runtime
+            .spawn(async move { updater.latest_release(prefer_mirror).await });
+        cx.spawn(async move |panel, cx| {
+            let result = task.await;
+            let _ = panel.update(cx, |panel, cx| {
+                if panel.changelog_generation != generation {
+                    return;
+                }
+                panel.changelog = match result {
+                    Ok(Ok(release)) => ChangelogState::Loaded {
+                        version: release.version.to_string(),
+                        notes: release.notes,
+                    },
+                    Ok(Err(error)) => ChangelogState::Failed(error.to_string()),
+                    Err(error) => ChangelogState::Failed(error.to_string()),
+                };
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn close_changelog(&mut self, cx: &mut Context<Self>) {
+        self.changelog_generation += 1;
+        self.changelog = ChangelogState::Hidden;
+        cx.notify();
+    }
+
     fn confirm_install(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let lang = self.settings.snapshot().language.resolve();
         let answer = window.prompt(
@@ -451,10 +494,20 @@ impl Render for UpdatePanel {
                 | State::Installing
         );
         let is_failed = matches!(self.state, State::Failed(_));
+        let changelog_loading = matches!(self.changelog, ChangelogState::Loading);
         let actions = h_flex()
             .flex_wrap()
             .gap(px(SPACE_2))
             .items_center()
+            .child(
+                Button::new("update-changelog")
+                    .small()
+                    .outline()
+                    .loading(changelog_loading)
+                    .disabled(changelog_loading)
+                    .label(tr(lang, "Changelog", "更新日志"))
+                    .on_click(cx.listener(|panel, _, _, cx| panel.load_changelog(cx))),
+            )
             .child(
                 Button::new("check-for-updates")
                     .small()
@@ -463,28 +516,6 @@ impl Render for UpdatePanel {
                     .disabled(busy)
                     .label(tr(lang, "Check for Updates", "检查更新"))
                     .on_click(cx.listener(|panel, _, _, cx| panel.check(cx))),
-            )
-            .when(
-                self.last_result
-                    .as_ref()
-                    .is_some_and(|outcome| !outcome.success),
-                |actions| {
-                    actions.child(
-                        Button::new("update-open-logs")
-                            .small()
-                            .outline()
-                            .label(tr(lang, "Update Logs", "更新日志"))
-                            .on_click(cx.listener(|panel, _, _, cx| {
-                                if let Some(path) = panel
-                                    .updater
-                                    .as_ref()
-                                    .and_then(|updater| updater.cache_directory())
-                                {
-                                    cx.reveal_path(path);
-                                }
-                            })),
-                    )
-                },
             );
         let (actions, state_chip, status) = match &self.state {
             State::Restoring | State::Installing => (
@@ -720,8 +751,8 @@ impl Render for UpdatePanel {
                             .items_center()
                             .justify_between()
                             .gap(px(SPACE_2))
-                            .child(actions)
-                            .child(state_chip),
+                            .child(state_chip.id("update-state-chip").test_support())
+                            .child(actions),
                     )
                     .when_some(status, |box_el, status| {
                         box_el.child(
@@ -753,28 +784,154 @@ impl Render for UpdatePanel {
                                 .child(status)
                                 .smooth_y_scroll("update-notes"),
                         )
+                    })
+                    .when(!matches!(self.changelog, ChangelogState::Hidden), |box_el| {
+                        box_el.child(
+                            v_flex()
+                                .id("update-changelog-panel")
+                                .test_support()
+                                .w_full()
+                                .min_w_0()
+                                .gap(px(SPACE_2))
+                                .p(px(SPACE_2))
+                                .rounded(palette.radius_control())
+                                .bg(palette.bg_2)
+                                .border_1()
+                                .border_color(palette.border_hairline)
+                                .child(
+                                    h_flex()
+                                        .w_full()
+                                        .min_w_0()
+                                        .items_center()
+                                        .gap(px(SPACE_2))
+                                        .child(
+                                            div()
+                                                .text_size(palette.font_caption())
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(palette.text_primary)
+                                                .child(tr(lang, "Changelog", "更新日志")),
+                                        )
+                                        .when_some(
+                                            match &self.changelog {
+                                                ChangelogState::Loaded { version, .. } => {
+                                                    Some(version.clone())
+                                                }
+                                                _ => None,
+                                            },
+                                            |row, version| {
+                                                row.child(status_chip(
+                                                    format!("v{version}"),
+                                                    StatusChip::Accent,
+                                                    &palette,
+                                                ))
+                                            },
+                                        )
+                                        .child(div().flex_1())
+                                        .child(
+                                            Button::new("update-changelog-close")
+                                                .small()
+                                                .ghost()
+                                                .label(tr(lang, "Close", "关闭"))
+                                                .on_click(cx.listener(|panel, _, _, cx| {
+                                                    panel.close_changelog(cx)
+                                                })),
+                                        ),
+                                )
+                                .child(match &self.changelog {
+                                    ChangelogState::Hidden => div().into_any_element(),
+                                    ChangelogState::Loading => div()
+                                        .text_size(palette.font_caption())
+                                        .text_color(palette.text_muted)
+                                        .child(tr(
+                                            lang,
+                                            "Fetching the latest release notes…",
+                                            "正在获取最新版本的更新日志…",
+                                        ))
+                                        .into_any_element(),
+                                    ChangelogState::Failed(error) => div()
+                                        .w_full()
+                                        .min_w_0()
+                                        .text_size(palette.font_caption())
+                                        .text_color(palette.danger_fg)
+                                        .child(localize_update_error(error, lang))
+                                        .into_any_element(),
+                                    ChangelogState::Loaded { notes, .. } => {
+                                        let notes = notes.trim();
+                                        if notes.is_empty() {
+                                            div()
+                                                .text_size(palette.font_caption())
+                                                .text_color(palette.text_muted)
+                                                .child(tr(
+                                                    lang,
+                                                    "No release notes are available for this version.",
+                                                    "该版本暂未提供更新日志。",
+                                                ))
+                                                .into_any_element()
+                                        } else {
+                                            v_flex()
+                                                .id("update-changelog-notes")
+                                                .test_support()
+                                                .w_full()
+                                                .min_w_0()
+                                                .max_h(px(320.0))
+                                                .overflow_y_scroll()
+                                                .child(release_notes_markdown(
+                                                    "update-changelog-markdown",
+                                                    notes,
+                                                    &palette,
+                                                ))
+                                                .into_any_element()
+                                        }
+                                    }
+                                }),
+                        )
                     }),
             );
-        section
-            .child(card)
-            .when_some(self.last_result.as_ref(), |section, outcome| {
-                section.child(
-                    div()
-                        .text_size(palette.font_caption())
-                        .text_color(palette.text_muted)
-                        .child(format!(
-                            "{} v{} · {}",
-                            tr(lang, "Last Update", "上次更新"),
-                            outcome.version,
-                            if outcome.success {
-                                tr(lang, "Succeeded", "成功").to_owned()
-                            } else {
-                                localize_update_error(&outcome.message, lang)
-                            }
-                        )),
-                )
-            })
+        section.child(card)
     }
+}
+
+fn release_notes_markdown(id: &'static str, notes: &str, palette: &UiSemanticPalette) -> TextView {
+    let fg = palette.text_primary;
+    let muted = palette.text_muted;
+    let accent = palette.accent_ink(palette.canvas);
+    let border = palette.border_hairline;
+    let code_bg = palette.bg_4;
+    let is_dark = palette.is_dark;
+    let h1_size = palette.font_subtitle();
+    let h2_size = palette.font_body();
+    let h3_size = palette.font_item();
+    TextView::markdown(id, notes.replace("![", "["))
+        .selectable(true)
+        .style(
+            TextViewStyle::default()
+                .with_foreground(fg)
+                .with_muted_foreground(muted)
+                .with_link(accent)
+                .with_border(border)
+                .with_code_background(code_bg)
+                .with_inline_code(HighlightStyle {
+                    color: Some(fg),
+                    background_color: Some(code_bg),
+                    ..Default::default()
+                })
+                .with_dark(is_dark)
+                .with_paragraph_gap(rems(0.45))
+                .with_heading(move |level| {
+                    StyleRefinement::default()
+                        .text_color(fg)
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_size(match level {
+                            1 => h1_size,
+                            2 => h2_size,
+                            _ => h3_size,
+                        })
+                }),
+        )
+        .text_size(palette.font_item())
+        .line_height(palette.style.line_height(18.5))
+        .markdown_raw_html(false)
+        .link(|_, _| None)
 }
 
 #[cfg(test)]
@@ -788,7 +945,7 @@ mod tests {
     use pipit_updater::DownloadProgress;
     use pipit_vault::VaultService;
 
-    use super::{State, UpdatePanel, UpdatePanelGlobal};
+    use super::{ChangelogState, State, UpdatePanel, UpdatePanelGlobal};
     use crate::settings_window::SettingsSection;
     use crate::shell::{ActiveWorkspaceView, AppShell};
     use crate::themes::ThemeRegistry;
@@ -816,9 +973,10 @@ mod tests {
             last_check: None,
             progress: DownloadProgress::default(),
             failures: 0,
-            last_result: None,
             download_abort: None,
             generation: 0,
+            changelog: ChangelogState::Hidden,
+            changelog_generation: 0,
         });
         cx.update(|cx| cx.set_global(UpdatePanelGlobal(panel.clone())));
         let (handle, shell) = cx.update(|cx| {
@@ -939,9 +1097,10 @@ mod tests {
                     last_check: None,
                     progress: DownloadProgress::default(),
                     failures: 0,
-                    last_result: None,
                     download_abort: None,
                     generation: 0,
+                    changelog: ChangelogState::Hidden,
+                    changelog_generation: 0,
                 })
             })
             .unwrap()
@@ -994,6 +1153,93 @@ mod tests {
             });
             window.render_frame(cx);
             assert!(window.try_find("update-notes").is_some());
+            window.remove_window();
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn update_actions_align_right_with_changelog_before_check(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let directory = tempfile::tempdir().unwrap();
+        let settings = Arc::new(SettingsStore::open(directory.path().join("settings.json")));
+        settings
+            .update(|settings| settings.language = pipit_core::AppLanguage::ZhCn)
+            .unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let (handle, panel) = cx.update(|cx| {
+            let options = gpui_kit::WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+                    None,
+                    size(px(900.0), px(900.0)),
+                    cx,
+                ))),
+                ..Default::default()
+            };
+            gpui_kit::open_window(options, cx, |_, cx| {
+                cx.new(|_| UpdatePanel {
+                    settings: settings.clone(),
+                    runtime: runtime.handle().clone(),
+                    updater: None,
+                    state: State::Current,
+                    config_error: None,
+                    last_check: None,
+                    progress: DownloadProgress::default(),
+                    failures: 0,
+                    download_abort: None,
+                    generation: 0,
+                    changelog: ChangelogState::Hidden,
+                    changelog_generation: 0,
+                })
+            })
+            .unwrap()
+        });
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            let chip = window.find("update-state-chip");
+            let changelog = window.find("update-changelog");
+            let check = window.find("check-for-updates");
+            assert!(chip.visible());
+            assert!(changelog.visible());
+            assert!(check.visible());
+            assert!(chip.bounds().right() <= changelog.bounds().left());
+            assert!(changelog.bounds().right() <= check.bounds().left());
+            assert!(check.bounds().right() > window.viewport_size().width * 0.7);
+            assert!(window.try_find("update-changelog-panel").is_none());
+
+            panel.update(cx, |panel, cx| {
+                panel.changelog = ChangelogState::Loading;
+                cx.notify();
+            });
+            window.render_frame(cx);
+            assert!(window.find("update-changelog-panel").visible());
+            assert_eq!(window.find("update-changelog").disabled(), Some(true));
+
+            panel.update(cx, |panel, cx| {
+                panel.changelog = ChangelogState::Loaded {
+                    version: "0.5.6".into(),
+                    notes: "## 新功能\n\n- 修复若干问题".into(),
+                };
+                cx.notify();
+            });
+            window.render_frame(cx);
+            assert!(window.find("update-changelog-panel").visible());
+            assert!(window.find("update-changelog-notes").visible());
+            assert_ne!(window.find("update-changelog").disabled(), Some(true));
+
+            window.click("update-changelog-close", cx);
+            window.render_frame(cx);
+            assert!(window.try_find("update-changelog-panel").is_none());
+
+            panel.update(cx, |panel, cx| {
+                panel.changelog = ChangelogState::Failed("offline".into());
+                cx.notify();
+            });
+            window.render_frame(cx);
+            assert!(window.find("update-changelog-panel").visible());
             window.remove_window();
         })
         .unwrap();

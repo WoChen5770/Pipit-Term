@@ -156,7 +156,7 @@ settings! {
     KeyboardShortcuts => Keybindings, "Keyboard Shortcuts", "键盘快捷键", "keybindings hotkeys 快捷键",
 
     // About
-    SoftwareUpdates => About, "Software Updates", "软件更新", "software update auto update mirror check release official 更新 检查更新 自动更新 官方源 镜像",
+    SoftwareUpdates => About, "Software Updates", "软件更新", "software update auto update mirror check release changelog notes official 更新 检查更新 自动更新 更新日志 官方源 镜像",
     AboutAndDiagnostics => About, "Configuration & Diagnostics", "配置与诊断", "配置目录与诊断 about version config reveal diagnostics reset defaults 关于 版本 恢复默认 重置 诊断 配置目录",
 }
 
