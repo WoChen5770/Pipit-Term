@@ -29,7 +29,8 @@ use super::{
     ActiveContextMenu, ActiveWorkspaceView, AppShell, DragPreview, ShellAsyncMessage,
 };
 use crate::design_tokens::{
-    RIGHT_INSPECTOR_DEFAULT_WIDTH_PX, RIGHT_UTILITY_RAIL_WIDTH_PX, SPACE_1, SPACE_2, SPACE_3,
+    LEFT_SFTP_COLLAPSED_WIDTH_PX, RIGHT_INSPECTOR_DEFAULT_WIDTH_PX, RIGHT_UTILITY_RAIL_WIDTH_PX,
+    SPACE_1, SPACE_2, SPACE_3,
 };
 use crate::i18n::tr;
 use crate::smooth_scroll::SmoothScrollExt;
@@ -41,6 +42,10 @@ use crate::ui_theme::UiSemanticPalette;
 
 #[allow(dead_code)]
 pub(crate) const RIGHT_DRAWER_WIDTH_PX: f32 = RIGHT_INSPECTOR_DEFAULT_WIDTH_PX;
+
+pub(super) fn left_sftp_collapsed_width(palette: &UiSemanticPalette) -> Pixels {
+    px(LEFT_SFTP_COLLAPSED_WIDTH_PX).max(palette.style.control_h_sm() + px(SPACE_2))
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct LegacyRecordingEntry {
@@ -1082,6 +1087,47 @@ impl AppShell {
             .is_some_and(|ts| ts.is_recording())
     }
 
+    pub(crate) fn render_left_sftp_collapsed(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = UiSemanticPalette::current(cx);
+        let width = left_sftp_collapsed_width(&palette);
+        let label = tr(self.lang(), "Expand Files", "展开文件");
+
+        v_flex()
+            .id("left-sftp-collapsed")
+            .test_support()
+            .w(width)
+            .h_full()
+            .flex_shrink_0()
+            .bg(palette.sidebar)
+            .border_r_1()
+            .border_color(palette.border_hairline)
+            .child(
+                h_flex()
+                    .w_full()
+                    .h(width)
+                    .flex_shrink_0()
+                    .justify_center()
+                    .items_center()
+                    .child(
+                        Button::new("left-sftp-expand")
+                            .ghost()
+                            .xsmall()
+                            .icon(IconName::PanelLeftOpen)
+                            .accessibility_label(label)
+                            .aria_expanded(false)
+                            .tooltip(format!(
+                                "{} ({})",
+                                label,
+                                crate::actions::shortcut_label("⌘B", "Ctrl+Shift+B")
+                            ))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_active_sftp(cx);
+                                this.restore_workspace_focus(window, cx);
+                            })),
+                    ),
+            )
+    }
+
     /// Full-height Left SFTP File Browser panel auto-opened for SSH/Mosh(+AuxSSH) sessions.
     pub(crate) fn render_left_sftp_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = UiSemanticPalette::current(cx);
@@ -1172,10 +1218,12 @@ impl AppShell {
                         Button::new("left-sftp-close")
                             .ghost()
                             .xsmall()
-                            .icon(IconName::Close)
+                            .icon(IconName::PanelLeftClose)
+                            .accessibility_label(tr(lang, "Collapse Files", "收起文件"))
+                            .aria_expanded(true)
                             .tooltip(format!(
                                 "{} ({})",
-                                tr(lang, "Hide Left SFTP", "收起左侧 SFTP"),
+                                tr(lang, "Collapse Files", "收起文件"),
                                 crate::actions::shortcut_label("⌘B", "Ctrl+Shift+B")
                             ))
                             .on_click(cx.listener(|this, _, window, cx| {

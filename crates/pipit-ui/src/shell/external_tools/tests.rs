@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use gpui_kit::component::TitleBar;
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{
-    AnyWindowHandle, AppContext, Bounds, Entity, TestAppContext, WindowBounds, px, size,
+    AnyWindowHandle, AppContext, Bounds, Entity, Focusable, TestAppContext, WindowBounds, px, size,
 };
 use parking_lot::RwLock;
 use pipit_core::external_tools::{
@@ -546,6 +546,135 @@ fn late_sftp_success(cx: &mut TestAppContext, caller_disconnected: bool) {
             }
             shell.vault_lock_screen = false;
         });
+    })
+    .unwrap();
+    fixture.close(cx);
+}
+
+#[gpui_kit::test]
+fn ssh_files_panel_reopens_without_resetting_browsing_state(cx: &mut TestAppContext) {
+    struct IdleTerminal;
+    impl pipit_core::TerminalTransport for IdleTerminal {
+        fn protocol_label(&self) -> &'static str {
+            "SSH"
+        }
+        fn write(&self, _: &[u8]) -> CoreResult<()> {
+            Ok(())
+        }
+        fn resize(&self, _: TerminalSize) -> CoreResult<()> {
+            Ok(())
+        }
+        fn take_output_rx(
+            &self,
+        ) -> Option<tokio::sync::mpsc::Receiver<pipit_core::TransportOutput>> {
+            None
+        }
+        fn close(&self) -> CoreResult<()> {
+            Ok(())
+        }
+    }
+
+    let fixture = Fixture::new(cx, VaultMode::Unlocked);
+    let (connection, service) = sftp_resource(&fixture.runtime);
+    gpui_kit::VisualTestContext::from_window(fixture.window, cx)
+        .simulate_resize(size(px(640.0), px(480.0)));
+    cx.update_window(fixture.window, |_, window, cx| {
+        let session = fixture.shell.update(cx, |shell, cx| {
+            shell.settings.auto_open_sftp_on_ssh = false;
+            shell.settings.sftp_width_px = 320.0;
+            shell.mount_terminal_transport(
+                "Files panel fixture".into(),
+                None,
+                None,
+                Arc::new(IdleTerminal),
+                TerminalSize::default(),
+                None,
+                window,
+                cx,
+            );
+            let session = shell.active_session.unwrap();
+            let state = shell.session_drawers.get_mut(&session).unwrap();
+            state.ssh_conn = Some(connection);
+            state.sftp = Some(service.clone());
+            state.sftp_navigation.cwd = "/etc/fixture".into();
+            state.follow_terminal_cwd = false;
+            state
+                .browser
+                .checked
+                .insert("/etc/fixture/config.txt".into());
+            cx.notify();
+            session
+        });
+
+        // Auto-open may be disabled, but the panel must still be discoverable.
+        window.render_frame(cx);
+        assert!(window.find("left-sftp-expand").visible());
+        assert_eq!(
+            window.find("left-sftp-expand").label(),
+            Some("Expand Files")
+        );
+        assert!(window.try_find("left-sftp-panel").is_none());
+        assert_eq!(
+            window.find("left-sftp-collapsed").bounds().size.width,
+            px(crate::design_tokens::LEFT_SFTP_COLLAPSED_WIDTH_PX)
+        );
+
+        for (language, mode, font_size, expand_label, collapse_label) in [
+            (
+                AppLanguage::En,
+                gpui_kit::component::ThemeMode::Dark,
+                pipit_core::AppSettings::DEFAULT_UI_FONT_SIZE,
+                "Expand Files",
+                "Collapse Files",
+            ),
+            (
+                AppLanguage::ZhCn,
+                gpui_kit::component::ThemeMode::Light,
+                pipit_core::AppSettings::MAX_UI_FONT_SIZE,
+                "展开文件",
+                "收起文件",
+            ),
+        ] {
+            fixture.shell.update(cx, |shell, cx| {
+                shell.settings.language = language;
+                shell.settings.ui_font_size = font_size;
+                let theme = shell.themes.read().active().clone();
+                crate::ui_theme::apply_ui_theme_from_settings(mode, &theme, &shell.settings, cx);
+                cx.notify();
+            });
+            window.render_frame(cx);
+            assert_eq!(window.find("left-sftp-expand").label(), Some(expand_label));
+            let rail = window.find("left-sftp-collapsed").bounds();
+            let button = window.find("left-sftp-expand").bounds();
+            assert!(button.left() >= rail.left() && button.right() <= rail.right());
+            window.click("left-sftp-expand", cx);
+            window.render_frame(cx);
+            assert!(window.find("left-sftp-panel").visible());
+            assert_eq!(
+                window.find("left-sftp-panel").bounds().size.width,
+                px(320.0)
+            );
+            assert_eq!(window.find("left-sftp-close").label(), Some(collapse_label));
+            let focus = fixture.shell.read(cx).panels[&session].focus_handle(cx);
+            assert!(focus.is_focused(window));
+            assert!(window.try_find("left-sftp-expand").is_none());
+            window.click("left-sftp-close", cx);
+            window.render_frame(cx);
+            assert!(focus.is_focused(window));
+            assert!(window.find("left-sftp-expand").visible());
+            assert!(window.try_find("left-sftp-panel").is_none());
+            let shell = fixture.shell.read(cx);
+            let state = &shell.session_drawers[&session];
+            assert_eq!(state.sftp_navigation.cwd, "/etc/fixture");
+            assert!(state.browser.checked.contains("/etc/fixture/config.txt"));
+            assert!(Arc::ptr_eq(state.sftp.as_ref().unwrap(), &service));
+        }
+
+        fixture
+            .shell
+            .update(cx, |shell, cx| shell.focus_hosts_home(window, cx));
+        window.render_frame(cx);
+        assert!(window.try_find("left-sftp-expand").is_none());
     })
     .unwrap();
     fixture.close(cx);

@@ -5289,7 +5289,14 @@ impl Render for AppShell {
                         );
                     } else {
                         if self.session_supports_sftp(self.sftp_drawer_session(session_id)) {
-                            body = body.child(drawer_spacer(self.left_sftp_layout_width));
+                            if sftp.should_render() {
+                                body = body.child(drawer_spacer(
+                                    self.left_sftp_layout_width
+                                        .max(drawers::left_sftp_collapsed_width(&palette)),
+                                ));
+                            } else {
+                                body = body.child(self.render_left_sftp_collapsed(cx));
+                            }
                         }
                         let mut center_col = v_flex()
                             .flex_1()

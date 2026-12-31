@@ -29,6 +29,7 @@ For large directory trees with many small files, per-file SFTP round-trips are s
 - **Archive Mode**: Configurable as **Auto**, **Always**, or **Per-File** (Never), with **1–8 concurrent upload jobs**.
 - **Path Safety**: Archive extraction strictly validates paths and symlinks to prevent path traversal outside the target directory.
 - **Workspace Ergonomics**:
+  - Collapse the left **Files** panel to a narrow rail; use its **Expand Files** button to reopen it with the previous width and browsing state. The toggle shortcut is **⌘B** on macOS or **Ctrl+Shift+B** on Windows.
   - Drag-and-drop uploads directly into the SFTP panel.
   - Optional automatic directory refresh and **follow terminal working directory** (`cd` sync).
   - Integrated collapsible **Transfers** panel and searchable, paginated **Transfer History Center** displaying creation/update timestamps, sizes, progress, route tooltips, conflict resolution (skip/overwrite), and host-scoped cleanup.
