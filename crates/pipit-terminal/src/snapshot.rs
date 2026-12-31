@@ -116,6 +116,8 @@ impl TerminalModes {
 /// Self-contained immutable snapshot of the visible terminal viewport for GPUI painting.
 #[derive(Debug, Clone)]
 pub struct RenderSnapshot {
+    /// Transport output revision captured with these cells under the grid lock.
+    pub output_revision: u64,
     pub cols: usize,
     pub rows: usize,
     pub display_offset: usize,

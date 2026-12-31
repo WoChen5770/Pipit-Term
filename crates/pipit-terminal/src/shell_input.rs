@@ -1,5 +1,5 @@
-//! Conservative Shell line tracking. Unknown editing invalidates the whole prompt,
-//! and every replacement is checked against the actual echoed terminal grid.
+//! Conservative Shell line tracking. Native completion and history navigation wait
+//! for fresh echo; unknown editing invalidates the prompt. Replacements verify the grid.
 
 use std::ops::Range;
 use zeroize::Zeroize;
@@ -22,6 +22,8 @@ impl Drop for ShellInputContext {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ShellEcho {
     pub generation: u64,
+    pub output_revision: u64,
+    pub execution_revision: u64,
     pub prefix: String,
     pub suffix: String,
 }
@@ -30,7 +32,26 @@ pub(crate) struct ShellEcho {
 pub(crate) struct ShellInputTracker {
     line: Option<ShellInputContext>,
     invalid_prompt: Option<u64>,
+    // Follow fragmented native redraws until a known replacement or prompt exit.
+    native_edit: Option<NativeEdit>,
     revision: u64,
+}
+
+#[derive(Clone, Copy)]
+struct NativeEdit {
+    generation: u64,
+    output_revision: u64,
+    execution_revision: u64,
+}
+
+impl From<&ShellEcho> for NativeEdit {
+    fn from(echo: &ShellEcho) -> Self {
+        Self {
+            generation: echo.generation,
+            output_revision: echo.output_revision,
+            execution_revision: echo.execution_revision,
+        }
+    }
 }
 
 impl ShellInputTracker {
@@ -39,22 +60,52 @@ impl ShellInputTracker {
             line.text.zeroize();
         }
         self.invalid_prompt = generation;
+        self.native_edit = None;
         self.revision = self.revision.wrapping_add(1);
     }
 
     pub fn observe(&mut self, echo: Option<&ShellEcho>, data: &[u8]) {
         let Some(echo) = echo else {
-            self.invalidate(self.line.as_ref().map(|l| l.prompt_generation));
+            if self.native_edit.is_some() && (native_shell_edit(data) || tracked_edit(data)) {
+                self.line = None;
+                self.revision = self.revision.wrapping_add(1);
+                return;
+            }
+            self.invalidate(
+                self.line
+                    .as_ref()
+                    .map(|l| l.prompt_generation)
+                    .or(self.native_edit.map(|pending| pending.generation)),
+            );
             return;
         };
-        if self
-            .line
-            .as_ref()
-            .is_some_and(|line| line.prompt_generation != echo.generation)
+        if self.native_edit.is_none()
+            && self
+                .line
+                .as_ref()
+                .is_some_and(|line| line.prompt_generation != echo.generation)
         {
             self.invalidate(None);
         }
+        self.synchronize(echo);
         if self.invalid_prompt == Some(echo.generation) {
+            return;
+        }
+        if native_shell_edit(data) {
+            self.invalidate(None);
+            self.native_edit = Some(echo.into());
+            return;
+        }
+        if self.native_edit.is_some() {
+            // Keep waiting when the user types faster than the Shell can redraw.
+            // Control sequences outside the supported line edits still revoke recovery.
+            if tracked_edit(data) {
+                self.line = None;
+                self.native_edit = Some(echo.into());
+                self.revision = self.revision.wrapping_add(1);
+            } else {
+                self.invalidate(Some(echo.generation));
+            }
             return;
         }
         if self.line.is_none() {
@@ -145,7 +196,41 @@ impl ShellInputTracker {
         }
     }
 
-    pub fn confirmed(&self, echo: &ShellEcho) -> Option<ShellInputContext> {
+    fn synchronize(&mut self, echo: &ShellEcho) {
+        if self
+            .native_edit
+            .is_some_and(|pending| pending.execution_revision != echo.execution_revision)
+        {
+            self.invalidate(Some(echo.generation));
+            return;
+        }
+        if let Some(pending) = self.native_edit
+            && pending.output_revision < echo.output_revision
+            // A visible suffix may be a Shell's own ghost text rather than editable input.
+            && echo.suffix.is_empty()
+            && echo.prefix.len() <= 8192
+            && !echo.prefix.chars().any(char::is_control)
+        {
+            if self.line.as_ref().is_none_or(|line| {
+                line.prompt_generation != echo.generation
+                    || line.text != echo.prefix
+                    || line.cursor != echo.prefix.len()
+            }) {
+                self.revision = self.revision.wrapping_add(1);
+                self.line = Some(ShellInputContext {
+                    // Completion lists can redraw OSC 133 A/B without executing a command.
+                    prompt_generation: echo.generation,
+                    input_revision: self.revision,
+                    text: echo.prefix.clone(),
+                    cursor: echo.prefix.len(),
+                });
+            }
+            self.native_edit = Some(echo.into());
+        }
+    }
+
+    pub fn confirmed(&mut self, echo: &ShellEcho) -> Option<ShellInputContext> {
+        self.synchronize(echo);
         let line = self.line.as_ref()?;
         (line.prompt_generation == echo.generation
             && self.invalid_prompt != Some(echo.generation)
@@ -183,8 +268,39 @@ impl ShellInputTracker {
             }
             self.revision = self.revision.wrapping_add(1);
             line.input_revision = self.revision;
+            self.native_edit = None;
         }
     }
+}
+
+fn native_shell_edit(data: &[u8]) -> bool {
+    matches!(data, b"\t" | b"\x1b[A" | b"\x1b[B" | b"\x1bOA" | b"\x1bOB")
+}
+
+fn tracked_edit(data: &[u8]) -> bool {
+    matches!(
+        data,
+        b"\x1b[D"
+            | b"\x1bOD"
+            | b"\x1b[C"
+            | b"\x1bOC"
+            | b"\x01"
+            | b"\x1b[H"
+            | b"\x1bOH"
+            | b"\x05"
+            | b"\x1b[F"
+            | b"\x1bOF"
+            | b"\x7f"
+            | b"\x08"
+            | b"\x1b[3~"
+            | b"\x15"
+            | b"\x0b"
+    ) || std::str::from_utf8(
+        data.strip_prefix(b"\x1b[200~")
+            .and_then(|data| data.strip_suffix(b"\x1b[201~"))
+            .unwrap_or(data),
+    )
+    .is_ok_and(|text| text.len() <= 8192 && !text.chars().any(char::is_control))
 }
 
 impl Drop for ShellInputTracker {
@@ -200,6 +316,8 @@ mod tests {
     fn echo(generation: u64, prefix: &str, suffix: &str) -> ShellEcho {
         ShellEcho {
             generation,
+            output_revision: 0,
+            execution_revision: 0,
             prefix: prefix.into(),
             suffix: suffix.into(),
         }
@@ -229,8 +347,8 @@ mod tests {
     }
 
     #[test]
-    fn unknown_completion_history_password_and_new_prompts_invalidate_transactions() {
-        for bytes in [b"\t".as_slice(), b"\x1b[A", b"\r", b"\x03", b"\x1b[1;5D"] {
+    fn unknown_edits_password_and_new_prompts_invalidate_transactions() {
+        for bytes in [b"\r".as_slice(), b"\x03", b"\x1b[1;5D"] {
             let mut tracker = ShellInputTracker::default();
             tracker.observe(Some(&echo(1, "", "")), b"sout");
             tracker.observe(Some(&echo(1, "sout", "")), bytes);
@@ -241,6 +359,91 @@ mod tests {
             assert!(tracker.confirmed(&echo(2, "sout", "")).is_some());
         }
     }
+
+    #[test]
+    fn native_completion_and_history_wait_for_fresh_echo_then_resume_edits() {
+        for key in [b"\t".as_slice(), b"\x1b[A", b"\x1b[B", b"\x1bOA", b"\x1bOB"] {
+            let mut tracker = ShellInputTracker::default();
+            tracker.observe(Some(&echo(1, "", "")), b"d");
+            let before = tracker.confirmed(&echo(1, "d", "")).unwrap();
+            tracker.observe(Some(&echo(1, "d", "")), key);
+            assert!(tracker.confirmed(&echo(1, "d", "")).is_none());
+
+            let mut completed = echo(1, "dlog", "");
+            completed.output_revision = 1;
+            let recovered = tracker.confirmed(&completed).unwrap();
+            assert_eq!(recovered.text, "dlog");
+            assert_eq!(recovered.cursor, 4);
+            assert!(recovered.input_revision > before.input_revision);
+            tracker.observe(Some(&completed), b"x");
+            assert!(tracker.confirmed(&completed).is_none());
+            completed.prefix.push('x');
+            completed.output_revision = 2;
+            assert_eq!(tracker.confirmed(&completed).unwrap().text, "dlogx");
+        }
+    }
+
+    #[test]
+    fn native_edits_recover_empty_and_unchanged_lines_and_fast_typing() {
+        let mut tracker = ShellInputTracker::default();
+        tracker.observe(Some(&echo(1, "", "")), b"\x1b[A");
+        tracker.observe(Some(&echo(1, "", "")), b"dlog");
+        assert!(tracker.confirmed(&echo(1, "", "")).is_none());
+        let mut recalled = echo(1, "echo dlog", "");
+        recalled.output_revision = 1;
+        assert_eq!(tracker.confirmed(&recalled).unwrap().text, "echo dlog");
+
+        tracker.observe(Some(&recalled), b"\t");
+        assert!(tracker.confirmed(&recalled).is_none());
+        assert!(tracker.confirmed(&echo(1, "echo dlog", "")).is_none());
+        // A completion miss can emit only a bell, leaving the text unchanged.
+        recalled.output_revision = 2;
+        assert_eq!(tracker.confirmed(&recalled).unwrap().text, "echo dlog");
+    }
+
+    #[test]
+    fn recovery_rejects_suffixes_execution_boundaries_and_unknown_edits() {
+        for cancel in [None, Some(b"\x03".as_slice()), Some(b"\x1b[1;5D")] {
+            let mut tracker = ShellInputTracker::default();
+            tracker.observe(Some(&echo(1, "", "")), b"\t");
+            let mut middle = echo(1, "d", "log");
+            middle.output_revision = 1;
+            assert!(tracker.confirmed(&middle).is_none());
+            if let Some(cancel) = cancel {
+                tracker.observe(Some(&middle), cancel);
+            }
+            let mut end = echo(1, "dlog", "");
+            end.output_revision = 2;
+            assert_eq!(tracker.confirmed(&end).is_some(), cancel.is_none());
+        }
+
+        let mut tracker = ShellInputTracker::default();
+        tracker.observe(Some(&echo(1, "", "")), b"\t");
+        let mut different_prompt = echo(2, "dlog", "");
+        different_prompt.output_revision = 1;
+        different_prompt.execution_revision = 1;
+        assert!(tracker.confirmed(&different_prompt).is_none());
+        tracker.observe(None, b"password");
+        let mut stale_prompt = echo(1, "dlog", "");
+        stale_prompt.output_revision = 2;
+        assert!(tracker.confirmed(&stale_prompt).is_none());
+    }
+
+    #[test]
+    fn native_completion_can_redraw_the_prompt_without_executing_a_command() {
+        let mut tracker = ShellInputTracker::default();
+        tracker.observe(Some(&echo(1, "", "")), b"dlog");
+        let original = tracker.confirmed(&echo(1, "dlog", "")).unwrap();
+        tracker.observe(Some(&echo(1, "dlog", "")), b"\t");
+        let mut redrawn = echo(2, "dlog", "");
+        redrawn.output_revision = 1;
+        let recovered = tracker.confirmed(&redrawn).unwrap();
+        assert_eq!(recovered.prompt_generation, 2);
+        assert_eq!(recovered.text, original.text);
+        assert!(recovered.input_revision > original.input_revision);
+        assert!(tracker.confirmed(&echo(1, "dlog", "")).is_none());
+    }
+
     #[test]
     fn replaced_with_cursor_left_tracks_unicode_cursor_position() {
         let mut tracker = ShellInputTracker::default();

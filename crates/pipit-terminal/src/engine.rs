@@ -1,5 +1,5 @@
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use alacritty_terminal::event::{Event as AlacrittyEvent, EventListener};
@@ -175,6 +175,7 @@ pub struct TerminalEngine {
     allow_osc52: Arc<AtomicBool>,
     timestamp_rows: Mutex<Option<RowTimestamps>>,
     annotations: Mutex<Annotations>,
+    output_revision: AtomicU64,
     scrollback_lines: usize,
     offline: bool,
 }
@@ -184,10 +185,12 @@ struct Annotations {
     anchors: Anchors,
     blocks: CommandBlocks,
     graphics: Graphics,
+    execution_revision: u64,
 }
 
 impl Annotations {
     fn clear(&mut self) {
+        self.execution_revision = self.execution_revision.wrapping_add(1);
         self.graphics.clear(&mut self.anchors);
         self.anchors.clear();
         self.blocks = CommandBlocks::default();
@@ -245,6 +248,7 @@ impl TerminalEngine {
             allow_osc52,
             timestamp_rows: Mutex::new(None),
             annotations: Mutex::new(Annotations::default()),
+            output_revision: AtomicU64::new(0),
             scrollback_lines,
             offline: false,
         }
@@ -346,6 +350,13 @@ impl TerminalEngine {
                     SidebandSignal::Reset => annotations.clear(),
                     _ if term.mode().contains(TermMode::ALT_SCREEN) => {}
                     SidebandSignal::Command(mark) => {
+                        if matches!(
+                            mark,
+                            crate::CommandMark::Output | crate::CommandMark::Finished(_)
+                        ) {
+                            annotations.execution_revision =
+                                annotations.execution_revision.wrapping_add(1);
+                        }
                         let Annotations {
                             anchors, blocks, ..
                         } = &mut *annotations;
@@ -382,6 +393,9 @@ impl TerminalEngine {
                 &mut annotations,
                 &bytes[start..],
             );
+            if !bytes.is_empty() {
+                self.output_revision.fetch_add(1, Ordering::Release);
+            }
         }
         drop(sideband);
         for boundary in boundaries {
@@ -515,6 +529,8 @@ impl TerminalEngine {
         };
         Some(crate::shell_input::ShellEcho {
             generation: block.id,
+            output_revision: self.output_revision.load(Ordering::Acquire),
+            execution_revision: annotations.execution_revision,
             prefix: text(input.col, cursor.col),
             suffix: text(cursor.col, term.grid().columns())
                 .trim_end_matches(' ')
@@ -912,6 +928,7 @@ impl TerminalEngine {
                 anchors,
                 blocks,
                 graphics,
+                ..
             } = &mut *annotations;
             let top = -(display_offset as i32);
             let bottom = top + rows as i32;
@@ -931,6 +948,7 @@ impl TerminalEngine {
 
         // Release FairMutex before running regex highlighting on copied viewport cells
         // so background PTY/SSH reader threads are not blocked by frame highlighting.
+        let output_revision = self.output_revision.load(Ordering::Acquire);
         drop(term);
 
         let matcher = self.highlighter.lock().clone();
@@ -939,6 +957,7 @@ impl TerminalEngine {
         }
 
         RenderSnapshot {
+            output_revision,
             cols,
             rows,
             display_offset,

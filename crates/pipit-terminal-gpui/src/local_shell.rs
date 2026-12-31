@@ -93,15 +93,63 @@ pub(crate) struct CommandHistory {
     edit: Option<LineEdit>,
     recent: VecDeque<String>,
     ignored_line: bool,
+    native_revision: Option<u64>,
+    awaiting_echo: bool,
 }
 
 impl CommandHistory {
+    /// Native Shell edits cannot be predicted. Keep the known prompt and wait for output.
+    pub fn shell_edit(&mut self, screen: &RenderSnapshot, shell: Shell) {
+        if self.ignored_line {
+            return;
+        }
+        if self.edit.is_none() {
+            let Some(prompt) = cursor_prefix(screen).filter(|prompt| shell.has_prompt(prompt))
+            else {
+                self.invalidate();
+                return;
+            };
+            self.edit = Some(LineEdit {
+                prompt,
+                typed: String::new(),
+            });
+        }
+        self.native_revision = Some(screen.output_revision);
+        self.awaiting_echo = true;
+    }
+
+    pub fn refresh(&mut self, screen: &RenderSnapshot) {
+        if self
+            .native_revision
+            .is_none_or(|pending| screen.output_revision <= pending)
+        {
+            return;
+        }
+        let Some(edit) = self.edit.as_mut() else {
+            return;
+        };
+        if let Some(prefix) = cursor_prefix(screen)
+            && let Some(typed) = prefix.strip_prefix(&edit.prompt)
+            && typed.len() <= 4096
+            && !typed.chars().any(char::is_control)
+        {
+            edit.typed = typed.to_owned();
+            self.native_revision = Some(screen.output_revision);
+            self.awaiting_echo = false;
+        }
+    }
+
     pub fn text(&mut self, text: &str, screen: &RenderSnapshot, shell: Shell) {
         if self.ignored_line || text.is_empty() {
             return;
         }
         if text.chars().any(char::is_control) {
             self.invalidate();
+            return;
+        }
+        if self.native_revision.is_some() {
+            self.native_revision = Some(screen.output_revision);
+            self.awaiting_echo = true;
             return;
         }
         if self.edit.is_none() {
@@ -127,10 +175,13 @@ impl CommandHistory {
 
     pub fn submit(&mut self, screen: &RenderSnapshot) {
         self.ignored_line = false;
+        let pending = self.awaiting_echo;
+        self.native_revision = None;
+        self.awaiting_echo = false;
         let Some(edit) = self.edit.take() else {
             return;
         };
-        if edit.typed.trim().is_empty() || !matches_echo(screen, &edit) {
+        if pending || edit.typed.trim().is_empty() || !matches_echo(screen, &edit) {
             return;
         }
         self.recent.retain(|command| command != &edit.typed);
@@ -139,6 +190,10 @@ impl CommandHistory {
     }
 
     pub fn backspace(&mut self) {
+        if self.native_revision.is_some() {
+            self.awaiting_echo = true;
+            return;
+        }
         if let Some(edit) = self.edit.as_mut()
             && let Some((index, _)) = edit.typed.grapheme_indices(true).next_back()
         {
@@ -149,14 +204,21 @@ impl CommandHistory {
     pub fn invalidate(&mut self) {
         self.edit = None;
         self.ignored_line = true;
+        self.native_revision = None;
+        self.awaiting_echo = false;
     }
 
     pub fn reset_line(&mut self) {
         self.edit = None;
         self.ignored_line = false;
+        self.native_revision = None;
+        self.awaiting_echo = false;
     }
 
     pub fn suggestion(&self, screen: &RenderSnapshot) -> Option<&str> {
+        if self.awaiting_echo {
+            return None;
+        }
         let edit = self.edit.as_ref()?;
         if edit.typed.is_empty() || !matches_echo(screen, edit) {
             return None;
@@ -168,6 +230,8 @@ impl CommandHistory {
     }
 
     pub fn accept(&mut self, suffix: &str) {
+        self.native_revision = None;
+        self.awaiting_echo = false;
         if let Some(edit) = self.edit.as_mut() {
             edit.typed.push_str(suffix);
         }
@@ -225,6 +289,86 @@ mod tests {
             Some("ntf hello")
         );
         engine.feed_bytes(b"\x1b[?1049h");
+        assert_eq!(history.suggestion(&engine.snapshot(true)), None);
+    }
+
+    #[test]
+    fn local_history_resumes_after_native_completion_and_history_redraws() {
+        let engine = TerminalEngine::new(TerminalSize::new(80, 10), 10, TerminalPalette::default());
+        let mut history = CommandHistory::default();
+        engine.feed_bytes(b"shell$ ");
+        history.text("printf hello world", &engine.snapshot(true), Shell::Posix);
+        engine.feed_bytes(b"printf hello world");
+        history.submit(&engine.snapshot(true));
+
+        for recalled in ["printf", "printf hello", "pri"] {
+            engine.feed_bytes(b"\r\nshell$ ");
+            history.text("p", &engine.snapshot(true), Shell::Posix);
+            engine.feed_bytes(b"p");
+            let stale = engine.snapshot(true);
+            engine.feed_bytes(b"\x07");
+            history.shell_edit(&engine.snapshot(true), Shell::Posix);
+            history.refresh(&stale);
+            assert_eq!(history.suggestion(&engine.snapshot(true)), None);
+            history.refresh(&engine.snapshot(true));
+            assert_eq!(history.suggestion(&engine.snapshot(true)), None);
+            engine.feed_bytes(b"\r\x1b[7C\x1b[K");
+            history.refresh(&engine.snapshot(true));
+            engine.feed_bytes(recalled.as_bytes());
+            history.refresh(&engine.snapshot(true));
+            assert_eq!(
+                history.suggestion(&engine.snapshot(true)),
+                "printf hello world".strip_prefix(recalled)
+            );
+            // Subsequent edits use the recalled text instead of the original input.
+            history.backspace();
+            engine.feed_bytes(b"\x08 \x08");
+            history.refresh(&engine.snapshot(true));
+            assert_eq!(
+                history.suggestion(&engine.snapshot(true)),
+                "printf hello world".strip_prefix(&recalled[..recalled.len() - 1])
+            );
+            history.reset_line();
+        }
+
+        // Up on an empty prompt also establishes a recovery anchor.
+        engine.feed_bytes(b"\r\nshell$ ");
+        history.shell_edit(&engine.snapshot(true), Shell::Posix);
+        engine.feed_bytes(b"printf");
+        history.refresh(&engine.snapshot(true));
+        assert_eq!(
+            history.suggestion(&engine.snapshot(true)),
+            Some(" hello world")
+        );
+    }
+
+    #[test]
+    fn local_history_recovery_waits_for_end_of_line_and_respects_invalidation() {
+        let engine = TerminalEngine::new(TerminalSize::new(80, 10), 10, TerminalPalette::default());
+        let mut history = CommandHistory::default();
+        engine.feed_bytes(b"shell$ ");
+        history.text("printf hello", &engine.snapshot(true), Shell::Posix);
+        engine.feed_bytes(b"printf hello");
+        history.submit(&engine.snapshot(true));
+        engine.feed_bytes(b"\r\nshell$ ");
+        history.shell_edit(&engine.snapshot(true), Shell::Posix);
+        engine.feed_bytes(b"printf\x1b[2D");
+        history.refresh(&engine.snapshot(true));
+        assert_eq!(history.suggestion(&engine.snapshot(true)), None);
+        engine.feed_bytes(b"\x1b[2C");
+        history.refresh(&engine.snapshot(true));
+        assert_eq!(history.suggestion(&engine.snapshot(true)), Some(" hello"));
+
+        history.shell_edit(&engine.snapshot(true), Shell::Posix);
+        engine.feed_bytes(b"\x1b[?1049h");
+        history.refresh(&engine.snapshot(true));
+        assert_eq!(history.suggestion(&engine.snapshot(true)), None);
+        history.invalidate();
+        engine.feed_bytes(b"\x1b[?1049l");
+        history.refresh(&engine.snapshot(true));
+        history.shell_edit(&engine.snapshot(true), Shell::Posix);
+        engine.feed_bytes(b"\x07");
+        history.refresh(&engine.snapshot(true));
         assert_eq!(history.suggestion(&engine.snapshot(true)), None);
     }
 

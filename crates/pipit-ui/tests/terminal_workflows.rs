@@ -422,7 +422,53 @@ async fn exercise_snippet_expansion(program: &str) {
         "unchanged native file completion",
     )
     .await;
-    assert!(source.editable_input_context().is_none());
+    wait_for(
+        || {
+            source
+                .editable_input_context()
+                .is_some_and(|c| c.text.trim_end() == "cat __pipit_completion_fixture__")
+        },
+        "editable input resumes after native completion",
+    )
+    .await;
+    let completed = source.editable_input_context().unwrap();
+    // Zsh can remove its auto-inserted completion space when another space is typed.
+    let separator = if completed.text.ends_with(' ') {
+        ""
+    } else {
+        " "
+    };
+    source
+        .write_input(format!("{separator}sout").as_bytes())
+        .unwrap();
+    let typed = format!("{}{separator}sout", completed.text);
+    wait_for(
+        || {
+            source
+                .editable_input_context()
+                .is_some_and(|c| c.text == typed)
+        },
+        "trigger after native completion",
+    )
+    .await;
+    let trigger = source.editable_input_context().unwrap();
+    source
+        .replace_shell_token(
+            &trigger,
+            trigger.cursor - 4..trigger.cursor,
+            "System.out.println()",
+        )
+        .unwrap();
+    let expanded = format!("{}{separator}System.out.println()", completed.text);
+    wait_for(
+        || {
+            source
+                .editable_input_context()
+                .is_some_and(|c| c.text == expanded)
+        },
+        "snippet expansion after native completion",
+    )
+    .await;
     assert!(!visible_text(&other).contains("__pipit_completion_fixture__"));
     transport.close().unwrap();
     wait_for(

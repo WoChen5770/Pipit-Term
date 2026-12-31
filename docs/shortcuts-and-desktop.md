@@ -44,6 +44,8 @@ When typing a snippet trigger and pressing <kbd>Tab</kbd> in a terminal, snippet
 
 The parameter popover handles keys while it has focus in its source session and closes when you navigate away. Line-by-line confirmation and sending preserve the text before and after the trigger.
 
+Snippet triggers, command candidates, and local inline history suggestions resume after native <kbd>Tab</kbd> completion or <kbd>↑</kbd>/<kbd>↓</kbd> history navigation once the Shell echoes an identifiable single-line input with the cursor at the end. Suggestions wait while the Shell redraws or the cursor has text after it; unknown editing and password input continue to suspend input tracking.
+
 ---
 
 ## Remote Desktop (RDP) Clipboard & Shortcuts

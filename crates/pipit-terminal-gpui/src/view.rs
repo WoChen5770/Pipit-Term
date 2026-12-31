@@ -957,10 +957,13 @@ impl TerminalView {
     }
 
     pub(crate) fn history_suggestion(
-        &self,
+        &mut self,
         session: &TerminalSession,
         snapshot: &pipit_terminal::RenderSnapshot,
     ) -> Option<String> {
+        if self.history_shell(session).is_some() {
+            self.history.refresh(snapshot);
+        }
         if let Some(suggestions) = &self.suggestions {
             if suggestions.context == session.editable_input_context()?
                 && !suggestions.snapshot.candidates.is_empty()
@@ -1172,13 +1175,13 @@ impl TerminalView {
             }
             let modes = session.engine().modes();
             if let Some(bytes) = encode_key(&code, term_mods, modes, self.option_as_meta) {
-                if self.history_shell(&session).is_some() {
+                if let Some(shell) = self.history_shell(&session) {
+                    let screen = session.engine().snapshot(true);
+                    self.history.refresh(&screen);
                     match (&code, term_mods) {
                         (KeyCode::Right, mods) if mods == TermModifiers::default() => {
-                            if let Some(suffix) = self
-                                .history
-                                .suggestion(&session.engine().snapshot(true))
-                                .map(str::to_owned)
+                            if let Some(suffix) =
+                                self.history.suggestion(&screen).map(str::to_owned)
                                 && session.write_input(suffix.as_bytes()).is_ok()
                             {
                                 self.history.accept(&suffix);
@@ -1190,12 +1193,17 @@ impl TerminalView {
                             self.history.invalidate();
                         }
                         (KeyCode::Enter, mods) if mods == TermModifiers::default() => {
-                            self.history.submit(&session.engine().snapshot(true));
+                            self.history.submit(&screen);
                         }
                         (KeyCode::Backspace, mods) if mods == TermModifiers::default() => {
                             self.history.backspace()
                         }
                         (KeyCode::Char('c' | 'u'), mods) if mods.ctrl => self.history.reset_line(),
+                        (KeyCode::Tab | KeyCode::Up | KeyCode::Down, mods)
+                            if mods == TermModifiers::default() =>
+                        {
+                            self.history.shell_edit(&screen, shell);
+                        }
                         _ => self.history.invalidate(),
                     }
                 } else {
@@ -2253,8 +2261,9 @@ impl EntityInputHandler for TerminalView {
             if let Some(session) = self.session()
                 && let Some(shell) = self.history_shell(&session)
             {
-                self.history
-                    .text(text, &session.engine().snapshot(true), shell);
+                let screen = session.engine().snapshot(true);
+                self.history.refresh(&screen);
+                self.history.text(text, &screen, shell);
             } else {
                 self.history.reset_line();
             }
@@ -3001,20 +3010,19 @@ mod tests {
         })
         .unwrap();
         assert_eq!(transport.writes.lock().last().unwrap(), b"\t");
-        // Start a new prompt because native Tab makes the old line unverifiable.
-        session
-            .engine()
-            .feed_bytes(b"\r\n\x1b]133;A\x07host$ \x1b]133;B\x07");
         cx.update_window(window_handle, |_, window, cx| {
             window.render_frame(cx);
-            window.input("doc", cx);
+            assert!(window.try_find("terminal-command-suggestions").is_none());
         })
         .unwrap();
-        session.engine().feed_bytes(b"doc");
+        // Native completion redraws the same input line; both candidate sources return.
+        session.engine().feed_bytes(b"c");
         cx.update_window(window_handle, |_, window, cx| {
             window.render_frame(cx);
             window.render_frame(cx);
             assert!(window.find("terminal-command-suggestions").visible());
+            let suggestions = view.read(cx).suggestions.as_ref().unwrap();
+            assert_eq!(suggestions.snapshot.candidates.len(), 2);
             window.press("down", cx);
             window.press("down", cx);
             window.press("enter", cx);
@@ -3029,6 +3037,34 @@ mod tests {
             0,
             "showing and choosing history do not count a snippet use"
         );
+        for (key, bytes) in [("up", b"\x1b[A"), ("down", b"\x1b[B")] {
+            session
+                .engine()
+                .feed_bytes(b"\r\n\x1b]133;A\x07host$ \x1b]133;B\x07");
+            cx.update_window(window_handle, |_, window, cx| {
+                window.render_frame(cx);
+                window.input("zz", cx);
+            })
+            .unwrap();
+            session.engine().feed_bytes(b"zz");
+            cx.update_window(window_handle, |_, window, cx| {
+                window.render_frame(cx);
+                window.press(key, cx);
+                window.render_frame(cx);
+                assert!(window.try_find("terminal-command-suggestions").is_none());
+            })
+            .unwrap();
+            assert_eq!(transport.writes.lock().last().unwrap(), bytes);
+            session.engine().feed_bytes(b"\r\x1b[6C\x1b[Kdo");
+            cx.update_window(window_handle, |_, window, cx| {
+                window.render_frame(cx);
+                window.render_frame(cx);
+                assert!(window.find("terminal-command-suggestions").visible());
+                let suggestions = view.read(cx).suggestions.as_ref().unwrap();
+                assert_eq!(suggestions.snapshot.candidates.len(), 2);
+            })
+            .unwrap();
+        }
         session
             .engine()
             .feed_bytes(b"\r\n\x1b]133;A\x07host$ \x1b]133;B\x07");

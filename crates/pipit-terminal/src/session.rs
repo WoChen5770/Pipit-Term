@@ -831,6 +831,188 @@ mod tests {
         assert!(session.pending_submission.lock().is_none());
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn bash_and_zsh_native_completion_and_history_keep_input_editable() {
+        use pipit_transport::{LocalPtyConfig, LocalPtyTransport};
+
+        struct CloseShell(Arc<dyn TerminalTransport>);
+        impl Drop for CloseShell {
+            fn drop(&mut self) {
+                let _ = self.0.close();
+            }
+        }
+        async fn wait_for_echo(
+            session: &TerminalSession,
+            text: &str,
+        ) -> crate::shell_input::ShellEcho {
+            loop {
+                if let Some(echo) = session.engine.editable_shell_echo()
+                    && echo.prefix == text
+                    && echo.suffix.is_empty()
+                {
+                    return echo;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        }
+
+        for program in ["/bin/bash", "/bin/zsh"] {
+            if !std::path::Path::new(program).is_file() {
+                continue;
+            }
+            let profile = tempfile::tempdir().unwrap();
+            std::fs::write(profile.path().join(".bashrc"), "PS1='fixture$ '\n").unwrap();
+            std::fs::write(
+                profile.path().join(".zshrc"),
+                "PROMPT='fixture$ '\nRPROMPT=''\nHISTSIZE=100\nSAVEHIST=0\nbindkey -e\n",
+            )
+            .unwrap();
+            std::fs::write(profile.path().join("pipit-completion-fixture"), "").unwrap();
+            for name in ["native-choice-one", "native-choice-two"] {
+                std::fs::write(profile.path().join(name), "").unwrap();
+            }
+            let transport = Arc::new(
+                LocalPtyTransport::spawn(
+                    LocalPtyConfig::command(program, Vec::new())
+                        .with_cwd(profile.path())
+                        .with_env("HOME", profile.path().to_string_lossy())
+                        .with_env("ZDOTDIR", profile.path().to_string_lossy())
+                        .with_env("HISTFILE", profile.path().join("history").to_string_lossy())
+                        .with_shell_integration(),
+                )
+                .unwrap(),
+            );
+            let _close = CloseShell(transport.clone());
+            let session = TerminalSession::spawn(
+                SessionId::new(),
+                transport,
+                TerminalSize::default(),
+                100,
+                Default::default(),
+                Arc::new(SessionRegistry::new()),
+                &TokioHandle::current(),
+            );
+            tokio::time::timeout(Duration::from_secs(5), async {
+                let initial = wait_for_echo(&session, "").await;
+                session.write_input(b": pipit-history-command").unwrap();
+                wait_for_echo(&session, ": pipit-history-command").await;
+                session.write_input(b"\r").unwrap();
+                loop {
+                    let echo = wait_for_echo(&session, "").await;
+                    if echo.generation != initial.generation {
+                        break;
+                    }
+                    tokio::task::yield_now().await;
+                }
+                session.write_input(b"\x1b[A").unwrap();
+                wait_for_echo(&session, ": pipit-history-command").await;
+                assert_eq!(
+                    session.editable_input_context().unwrap().text,
+                    ": pipit-history-command",
+                    "{program}: history recall must restore the editable context"
+                );
+                session.write_input(b"\x1b[B").unwrap();
+                wait_for_echo(&session, "").await;
+                assert!(session.editable_input_context().is_some(), "{program}");
+                session.write_input(b"cat pipit-comp").unwrap();
+                wait_for_echo(&session, "cat pipit-comp").await;
+                session.write_input(b"\t").unwrap();
+                wait_for_echo(&session, "cat pipit-completion-fixture ").await;
+                assert_eq!(
+                    session.editable_input_context().unwrap().text,
+                    "cat pipit-completion-fixture ",
+                    "{program}: completion must restore the editable context"
+                );
+                session.write_input(b"\x15").unwrap();
+                wait_for_echo(&session, "").await;
+                session.write_input(b"cat native-choice-").unwrap();
+                wait_for_echo(&session, "cat native-choice-").await;
+                for _ in 0..2 {
+                    let previous = session.engine.snapshot(true).output_revision;
+                    session.write_input(b"\t").unwrap();
+                    loop {
+                        if let Some(echo) = session.engine.editable_shell_echo()
+                            && echo.output_revision != previous
+                            && echo.prefix.starts_with("cat native-choice-")
+                            && echo.suffix.is_empty()
+                        {
+                            break;
+                        }
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                    assert!(
+                        session.editable_input_context().is_some(),
+                        "{program}: listing native completions must keep input editable"
+                    );
+                }
+            })
+            .await
+            .unwrap_or_else(|_| {
+                panic!(
+                    "{program}: native line edit did not finish: {:?}",
+                    session.engine.editable_shell_echo()
+                )
+            });
+        }
+    }
+
+    #[tokio::test]
+    async fn native_completion_and_history_restore_safe_snippet_replacement() {
+        let transport = Arc::new(ManualShell {
+            writes: Mutex::new(Vec::new()),
+        });
+        let session = TerminalSession::spawn(
+            SessionId::new(),
+            transport.clone(),
+            TerminalSize::default(),
+            100,
+            Default::default(),
+            Arc::new(SessionRegistry::new()),
+            &TokioHandle::current(),
+        );
+        for key in [b"\t".as_slice(), b"\x1b[A", b"\x1b[B", b"\x1bOA", b"\x1bOB"] {
+            session
+                .engine
+                .feed_bytes(b"\r\n\x1b]133;A\x07host$ \x1b]133;B\x07");
+            session.write_input(b"d").unwrap();
+            session.engine.feed_bytes(b"d");
+            let old = session.editable_input_context().unwrap();
+            session.write_input(key).unwrap();
+            assert!(session.editable_input_context().is_none());
+            assert_eq!(transport.writes.lock().last().unwrap(), key);
+            session.engine.feed_bytes(b"\r\x1b[6C\x1b[K");
+            // A UI frame can observe the cleared line before the next output chunk.
+            let _ = session.editable_input_context();
+            session.engine.feed_bytes(b"dlog");
+            let recovered = session.editable_input_context().unwrap();
+            assert_eq!(recovered.text, "dlog");
+            assert_eq!(recovered.prompt_generation, old.prompt_generation);
+            assert!(recovered.input_revision > old.input_revision);
+            assert!(session.replace_shell_token(&old, 0..1, "wrong").is_err());
+            session
+                .replace_shell_token(&recovered, 0..4, "docker logs")
+                .unwrap();
+            assert_eq!(
+                transport.writes.lock().last().unwrap(),
+                b"\x7f\x7f\x7f\x7fdocker logs"
+            );
+            session.engine.feed_bytes(b"\r\x1b[6C\x1b[Kdocker logs");
+            assert_eq!(
+                session.editable_input_context().unwrap().text,
+                "docker logs"
+            );
+
+            session.write_input(b"\t").unwrap();
+            assert!(session.editable_input_context().is_none());
+            session.engine.feed_bytes(b"\x07");
+            assert_eq!(
+                session.editable_input_context().unwrap().text,
+                "docker logs"
+            );
+        }
+    }
+
     #[tokio::test]
     async fn replace_shell_token_with_cursor_left_places_left_arrows_outside_paste() {
         let transport = Arc::new(ManualShell {
