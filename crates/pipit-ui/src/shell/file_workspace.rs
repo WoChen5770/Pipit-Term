@@ -3527,6 +3527,9 @@ mod tests {
         std::fs::write(dir.path().join("two.txt"), b"another file").unwrap();
         std::fs::write(dir.path().join(".hidden.txt"), b"hidden").unwrap();
         let settings = Arc::new(SettingsStore::open(dir.path().join("settings.json")));
+        settings
+            .update(|settings| settings.language = pipit_core::AppLanguage::En)
+            .unwrap();
         let vault = Arc::new(VaultService::open(&dir.path().join("vault.db")).unwrap());
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .enable_all()
@@ -3809,6 +3812,9 @@ mod tests {
         cx.update(gpui_kit::init);
         let dir = tempfile::tempdir().unwrap();
         let settings = Arc::new(SettingsStore::open(dir.path().join("settings.json")));
+        settings
+            .update(|settings| settings.language = pipit_core::AppLanguage::En)
+            .unwrap();
         let vault = Arc::new(VaultService::open(&dir.path().join("vault.db")).unwrap());
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .enable_all()

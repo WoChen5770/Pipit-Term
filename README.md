@@ -83,6 +83,7 @@ Engineers migrating away from **Xshell**, **SecureCRT**, **MobaXterm**, or **Ter
 
 ### 5. GPU-Accelerated Terminal Ergonomics
 
+- **UI Language**: Choose English, Simplified Chinese, or Follow System in Preferences. Follow System prioritizes the macOS preferred language or Windows display language; terminal locale variables are used only when the OS language is unavailable. Unsupported languages fall back to English.
 - **High-Throughput Terminal**: GPUI GPU rendering + `alacritty_terminal` VT engine with Sixel inline graphics, split panes, workspaces, multi-pane **broadcast input**, OSC 133 command blocks, row timestamps, customizable keyword highlight rules, and session recording/replay.
 - **Typography, Themes & Workflow Polish**: Ships 6 bundled coding fonts (*JetBrains Mono*, *Fira Code*, *Hack*, *IBM Plex Mono*, *Source Code Pro*, *Inconsolata*) with Nerd Font fallback and CJK wide-character alignment; 4 built-in themes (**Cloud**, **Stone**, **Graphite**, **Abyss**) + `.itermcolors`/`.json` import; native English & 简体中文 UI; parameterized snippets (`{{var:default}}` + `trigger + Tab`); host-linked Markdown runbooks; `pipit://` / `ssh://` / `telnet://` deep links; and optional Windows system tray minimization.
 

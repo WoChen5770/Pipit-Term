@@ -83,6 +83,7 @@
 
 ### 5. GPU 加速终端与桌面细节
 
+- **界面语言**：可在偏好设置中选择英文、简体中文或跟随系统。跟随系统优先读取 macOS 首选语言或 Windows 显示语言，仅在无法读取系统语言时回退到终端语言环境变量；不支持的语言使用英文。
 - **高吞吐终端体验**：GPUI 原生渲染管线 + `alacritty_terminal` 解析引擎，支持 Sixel 图像协议、自由分屏与工作区、多窗格**广播输入**、OSC 133 命令块、行级时间戳、自定义关键词高亮规则以及会话录像与回放。
 - **排版、主题与效率资产**：内置 6 款编程字体（*JetBrains Mono*、*Fira Code*、*Hack*、*IBM Plex Mono*、*Source Code Pro*、*Inconsolata*）与 Nerd Font 回退、CJK 中文宽字符对齐优化；4 套内置主题（**Cloud 云白**、**Stone 素石**、**Graphite 石墨**、**Abyss 深海**）并支持导入 `.itermcolors` / `.json`；原生中英双语、参数化快捷片段（`{{变量:默认值}}` + `触发词 + Tab`）、主机关联 Markdown 运维笔记、`pipit://` / `ssh://` / `telnet://` 协议深链接及 Windows 系统托盘后台驻留。
 

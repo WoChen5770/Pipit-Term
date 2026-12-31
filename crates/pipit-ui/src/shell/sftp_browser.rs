@@ -2335,6 +2335,9 @@ mod path_input_tests {
         cx.update(gpui_kit::init);
         let directory = tempfile::tempdir().unwrap();
         let settings = Arc::new(SettingsStore::open(directory.path().join("settings.json")));
+        settings
+            .update(|settings| settings.language = pipit_core::AppLanguage::En)
+            .unwrap();
         let vault = Arc::new(VaultService::open(&directory.path().join("vault.db")).unwrap());
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()

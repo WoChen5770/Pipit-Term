@@ -1548,6 +1548,9 @@ mod tests {
         cx.update(gpui_kit::init);
         let directory = tempfile::tempdir().unwrap();
         let settings = Arc::new(SettingsStore::open(directory.path().join("settings.json")));
+        settings
+            .update(|settings| settings.language = pipit_core::AppLanguage::En)
+            .unwrap();
         let vault = Arc::new(VaultService::open(&directory.path().join("vault.db")).unwrap());
         vault.initialize("test password").unwrap();
         let registry = Arc::new(SessionRegistry::new());

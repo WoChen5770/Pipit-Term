@@ -112,8 +112,8 @@ impl AppLanguage {
         }
     }
 
-    /// Resolve `System` against environment locale variables (`LC_ALL`, `LC_MESSAGES`, `LANG`)
-    /// or default to English when no Chinese locale is detected.
+    /// Resolve `System` against the OS display language, falling back to environment
+    /// locale variables (`LC_ALL`, `LC_MESSAGES`, `LANG`) and then English.
     pub fn resolve(self) -> ResolvedLanguage {
         match self {
             Self::En => ResolvedLanguage::En,
@@ -138,52 +138,72 @@ impl ResolvedLanguage {
 
 /// Detect whether the current OS environment prefers Simplified Chinese.
 pub fn detect_system_language() -> ResolvedLanguage {
-    for var in ["LC_ALL", "LC_MESSAGES", "LANG"] {
-        if let Ok(val) = std::env::var(var) {
-            let lower = val.to_lowercase();
-            if lower.starts_with("zh") {
-                return ResolvedLanguage::ZhCn;
-            }
-            if !lower.is_empty() && lower != "c" && lower != "posix" {
-                return ResolvedLanguage::En;
-            }
+    resolve_system_language(
+        native_system_language(),
+        ["LC_ALL", "LC_MESSAGES", "LANG"]
+            .into_iter()
+            .filter_map(|name| std::env::var(name).ok()),
+    )
+}
+
+fn resolve_system_language(
+    native_language: Option<ResolvedLanguage>,
+    locales: impl IntoIterator<Item = String>,
+) -> ResolvedLanguage {
+    if let Some(language) = native_language {
+        return language;
+    }
+    for locale in locales {
+        let lower = locale.trim().to_ascii_lowercase();
+        let base = lower.split(['.', '@']).next().unwrap_or_default();
+        if base.starts_with("zh") {
+            return ResolvedLanguage::ZhCn;
+        }
+        if !base.is_empty() && base != "c" && base != "posix" {
+            return ResolvedLanguage::En;
         }
     }
-    #[cfg(target_os = "macos")]
-    {
-        static MACOS_LANG: std::sync::OnceLock<ResolvedLanguage> = std::sync::OnceLock::new();
-        return *MACOS_LANG.get_or_init(|| {
-            if let Ok(out) = std::process::Command::new("/usr/bin/defaults")
-                .args(["read", "-g", "AppleLanguages"])
-                .output()
-                && out.status.success()
-            {
-                let text = String::from_utf8_lossy(&out.stdout).to_lowercase();
-                // Inspect the first language entry in AppleLanguages plist output.
-                for line in text.lines() {
-                    let trimmed = line
-                        .trim()
-                        .trim_matches(|c| c == '"' || c == ',' || c == '(' || c == ')');
-                    if trimmed.is_empty() {
-                        continue;
-                    }
-                    if trimmed.starts_with("zh") {
-                        return ResolvedLanguage::ZhCn;
-                    }
-                    return ResolvedLanguage::En;
-                }
-            }
-            ResolvedLanguage::En
-        });
-    }
-    #[cfg(target_os = "windows")]
-    {
-        // SAFETY: Win32 `GetUserDefaultUILanguage` takes no pointers and returns a LANGID (`u16`).
-        let lang_id = unsafe { windows_sys::Win32::Globalization::GetUserDefaultUILanguage() };
-        return resolved_language_from_win32_lang_id(lang_id);
-    }
-    #[allow(unreachable_code)]
     ResolvedLanguage::En
+}
+
+#[cfg(target_os = "macos")]
+fn native_system_language() -> Option<ResolvedLanguage> {
+    static MACOS_LANG: std::sync::OnceLock<Option<ResolvedLanguage>> = std::sync::OnceLock::new();
+    *MACOS_LANG.get_or_init(|| {
+        let output = std::process::Command::new("/usr/bin/defaults")
+            .args(["read", "-g", "AppleLanguages"])
+            .output()
+            .ok()?;
+        if !output.status.success() {
+            return None;
+        }
+        resolved_language_from_apple_languages(&String::from_utf8_lossy(&output.stdout))
+    })
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn resolved_language_from_apple_languages(text: &str) -> Option<ResolvedLanguage> {
+    let first_language = text.lines().find_map(|line| {
+        let language = line.trim().trim_matches(['"', ',', '(', ')']).trim();
+        (!language.is_empty()).then_some(language)
+    })?;
+    Some(if first_language.to_ascii_lowercase().starts_with("zh") {
+        ResolvedLanguage::ZhCn
+    } else {
+        ResolvedLanguage::En
+    })
+}
+
+#[cfg(target_os = "windows")]
+fn native_system_language() -> Option<ResolvedLanguage> {
+    // SAFETY: Win32 `GetUserDefaultUILanguage` takes no pointers and returns a LANGID (`u16`).
+    let lang_id = unsafe { windows_sys::Win32::Globalization::GetUserDefaultUILanguage() };
+    (lang_id != 0).then(|| resolved_language_from_win32_lang_id(lang_id))
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+fn native_system_language() -> Option<ResolvedLanguage> {
+    None
 }
 
 /// Map a Win32 `LANGID` (`PRIMARYLANGID = lang_id & 0x03FF`, where `LANG_CHINESE == 0x04`)
@@ -2311,6 +2331,56 @@ mod tests {
             legacy.ssh_defaults.sftp_directory_archive_mode,
             DirectoryArchiveMode::Auto
         );
+    }
+
+    #[test]
+    fn system_language_prefers_native_display_language_over_terminal_locale() {
+        for locale in ["C.UTF-8", "en_US.UTF-8", "zh_CN.UTF-8"] {
+            for language in [ResolvedLanguage::En, ResolvedLanguage::ZhCn] {
+                assert_eq!(
+                    resolve_system_language(Some(language), [locale.to_string()]),
+                    language,
+                    "{locale}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn system_language_falls_back_to_ordered_environment_locales() {
+        for (locales, expected) in [
+            (vec!["C.UTF-8", "zh_CN.UTF-8"], ResolvedLanguage::ZhCn),
+            (vec!["", "POSIX", " ZH_CN.UTF-8 "], ResolvedLanguage::ZhCn),
+            (vec!["en_US.UTF-8", "zh_CN.UTF-8"], ResolvedLanguage::En),
+            (vec!["zh_CN.UTF-8", "en_US.UTF-8"], ResolvedLanguage::ZhCn),
+            (vec!["C", "POSIX", "C.UTF-8"], ResolvedLanguage::En),
+            (vec![], ResolvedLanguage::En),
+        ] {
+            assert_eq!(
+                resolve_system_language(None, locales.into_iter().map(str::to_string)),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn apple_languages_uses_first_preferred_language() {
+        for (text, expected) in [
+            ("(\n    \"zh-Hans-CN\"\n)\n", Some(ResolvedLanguage::ZhCn)),
+            (
+                "(\n    \"en-US\",\n    \"zh-Hans-CN\"\n)\n",
+                Some(ResolvedLanguage::En),
+            ),
+            (
+                "(\n    \"zh-Hant-TW\",\n    en\n)\n",
+                Some(ResolvedLanguage::ZhCn),
+            ),
+            ("(\n    ja,\n    en\n)\n", Some(ResolvedLanguage::En)),
+            ("(\n)\n", None),
+            ("", None),
+        ] {
+            assert_eq!(resolved_language_from_apple_languages(text), expected);
+        }
     }
 
     #[test]
