@@ -10,8 +10,9 @@ PipitTerm combines non-intrusive file transfer protocols with live remote host t
 
 When opening the file workspace or starting a file transfer on an SSH session:
 
-1. **SFTP First**: PipitTerm first negotiates the standard SFTP subsystem—and probes common `sftp-server` binary locations when the subsystem alias is unavailable.
-2. **Zero-Install SCP Fallback**: If SFTP cannot be initialized (common on minimal appliances, routers, embedded Linux, or restricted hosts), PipitTerm automatically falls back to traditional **SCP** over the same authenticated SSH connection. Nothing is installed on the remote host, and the file workspace header clearly indicates the active protocol.
+1. **SFTP First**: On first connection, PipitTerm negotiates the standard SFTP subsystem—and probes common `sftp-server` binary locations when the subsystem alias is unavailable.
+2. **Zero-Install SCP Fallback**: If SFTP cannot be initialized (common on minimal appliances, routers, embedded Linux, or restricted hosts), PipitTerm automatically falls back to traditional **SCP** over the same authenticated SSH connection without installing anything remotely.
+3. **Per-Host Protocol Memory & Quick Switching**: Once a protocol succeeds, PipitTerm saves it to the host's profile (`SFTP` or `SCP`) so subsequent connections use that protocol directly without re-probing. You can switch between **SFTP** and **SCP** directly from the file panel header (or configure it in Host settings). Automatic protocol memory preserves host edits saved while the connection was opening.
 
 ### SCP Mode Capabilities & Boundaries
 

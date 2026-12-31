@@ -1,3 +1,5 @@
+use pipit_core::SshFileTransferProtocol;
+
 use super::scp::ScpService;
 use super::*;
 
@@ -12,19 +14,36 @@ pub struct SftpService {
 
 impl SftpService {
     pub async fn from_ssh(connection: &SshConnectionHandle) -> CoreResult<Self> {
-        let backend = match SftpBackend::from_ssh(connection).await {
-            Ok(service) => Backend::Sftp(service),
+        if let Some(protocol) = connection.file_transfer_protocol() {
+            return Self::from_ssh_with_protocol(connection, protocol).await;
+        }
+        let service = match Self::from_ssh_with_protocol(connection, SshFileTransferProtocol::Sftp)
+            .await
+        {
+            Ok(service) => service,
             Err(sftp_error) => {
+                Self::from_ssh_with_protocol(connection, SshFileTransferProtocol::Scp)
+                    .await
+                    .map_err(|scp_error| CoreError::Transport(format!("{sftp_error}; {scp_error}")))?
+            }
+        };
+        connection.set_file_transfer_protocol(Some(service.protocol()));
+        Ok(service)
+    }
+
+    pub async fn from_ssh_with_protocol(
+        connection: &SshConnectionHandle,
+        protocol: SshFileTransferProtocol,
+    ) -> CoreResult<Self> {
+        let backend = match protocol {
+            SshFileTransferProtocol::Sftp => Backend::Sftp(SftpBackend::from_ssh(connection).await?),
+            SshFileTransferProtocol::Scp => {
                 let service =
                     tokio::time::timeout(Duration::from_secs(6), ScpService::connect(connection))
                         .await
-                        .map_err(|_| {
-                            CoreError::Transport(format!(
-                                "{sftp_error}; SCP initialization timed out"
-                            ))
-                        })?
+                        .map_err(|_| CoreError::Transport("SCP initialization timed out".into()))?
                         .map_err(|error| {
-                            CoreError::Transport(format!("{sftp_error}; SCP unavailable: {error}"))
+                            CoreError::Transport(format!("SCP unavailable: {error}"))
                         })?;
                 Backend::Scp(service)
             }
@@ -32,11 +51,15 @@ impl SftpService {
         Ok(Self { backend })
     }
 
-    pub fn protocol_label(&self) -> &'static str {
+    pub fn protocol(&self) -> SshFileTransferProtocol {
         match self.backend {
-            Backend::Sftp(_) => "SFTP",
-            Backend::Scp(_) => "SCP",
+            Backend::Sftp(_) => SshFileTransferProtocol::Sftp,
+            Backend::Scp(_) => SshFileTransferProtocol::Scp,
         }
+    }
+
+    pub fn protocol_label(&self) -> &'static str {
+        self.protocol().label()
     }
 
     pub async fn list_dir(&self, path: &str) -> CoreResult<Vec<SftpEntry>> {

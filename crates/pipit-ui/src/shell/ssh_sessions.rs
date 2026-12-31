@@ -8,8 +8,8 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, Sizable, h_flex, v_flex};
 use gpui_kit::*;
 use pipit_core::{
-    CoreError, ProtocolConfig, SessionDestination, SessionId, SessionState, SshHostConfig,
-    TerminalSize, TerminalTransport, connection_address,
+    CoreError, ProtocolConfig, SessionDestination, SessionId, SessionState,
+    SshFileTransferProtocol, SshHostConfig, TerminalSize, TerminalTransport, connection_address,
 };
 use pipit_terminal::TerminalSession;
 use pipit_transport::{
@@ -180,6 +180,9 @@ impl AppShell {
             return;
         };
         self.watch_tmux(id, shell.tmux().clone());
+        if let Some(drawer) = self.session_drawers.get_mut(&id) {
+            drawer.file_transfer_protocol = config.file_transfer_protocol;
+        }
         self.ssh_sessions.insert(
             id,
             LiveSshSession {
@@ -205,6 +208,18 @@ impl AppShell {
 
     pub(super) fn is_live_ssh(&self, session: SessionId) -> bool {
         self.ssh_sessions.contains_key(&session)
+    }
+
+    pub(super) fn set_ssh_fallback_file_transfer_protocol(
+        &mut self,
+        session: SessionId,
+        protocol: SshFileTransferProtocol,
+    ) {
+        if let Some(live) = self.ssh_sessions.get_mut(&session)
+            && let Some(fallback) = live.fallback.as_mut()
+        {
+            fallback.file_transfer_protocol = Some(protocol);
+        }
     }
 
     #[cfg(any(windows, target_os = "macos"))]
@@ -240,6 +255,9 @@ impl AppShell {
             window,
             cx,
         )?;
+        if let Some(drawer) = self.session_drawers.get_mut(&id) {
+            drawer.file_transfer_protocol = config.file_transfer_protocol;
+        }
         self.ssh_sessions.insert(
             id,
             LiveSshSession {
@@ -852,6 +870,11 @@ impl AppShell {
         live.connected_before = true;
         live.backoff = 0;
         if let Some(drawer) = self.session_drawers.get_mut(&session) {
+            if let Some(protocol) = drawer.file_transfer_protocol {
+                connection.set_file_transfer_protocol(Some(protocol));
+            } else {
+                drawer.file_transfer_protocol = connection.file_transfer_protocol();
+            }
             drawer.ssh_conn = Some(connection.clone());
             if !had_connected {
                 drawer.sftp_visible = self.settings.auto_open_sftp_on_ssh;

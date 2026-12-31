@@ -5,15 +5,17 @@ use gpui_kit::component::button::{ButtonVariant, ButtonVariants};
 use pipit_ui_controls::Button;
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::switch::Switch;
-use gpui_kit::component::{Disableable, Icon, Sizable, h_flex, v_flex};
+use gpui_kit::component::{Disableable, Icon, IconName, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
+use pipit_core::ResolvedLanguage;
 
 use crate::actions::ui_mono_font;
 use crate::design_tokens::{
     CONTROL_HEIGHT_PRIMARY_PX, MODAL_WIDTH_MD_PX, PROGRESS_BAR_HEIGHT_PX, SPACE_1, SPACE_2,
     SPACE_3, SPACE_4, SPACE_8, environment_colors, protocol_badge_colors,
 };
+use crate::i18n::tr;
 use crate::smooth_scroll::SmoothScrollExt;
 use crate::ui_theme::UiSemanticPalette;
 
@@ -29,6 +31,284 @@ pub(crate) fn reset_secret_input(
             .placeholder(placeholder)
             .masked(true);
     });
+}
+
+pub(crate) fn vault_setup_password_placeholder(lang: ResolvedLanguage) -> &'static str {
+    tr(
+        lang,
+        "Enter Master Password (min 6 chars)",
+        "输入主密码（至少 6 位）",
+    )
+}
+
+pub(crate) fn vault_setup_confirm_placeholder(lang: ResolvedLanguage) -> &'static str {
+    tr(lang, "Confirm Master Password", "确认主密码")
+}
+
+/// Shared "Set Master Password" dialog used by the Hosts list, Cloud Sync, and Workspace Security.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn vault_setup_dialog_shell(
+    scroll_id: impl Into<ElementId>,
+    viewport: Size<Pixels>,
+    lang: ResolvedLanguage,
+    palette: &UiSemanticPalette,
+    password_input: &Entity<InputState>,
+    confirm_input: &Entity<InputState>,
+    error: Option<&str>,
+    busy: bool,
+    on_close: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    on_cancel: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    on_submit: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    cx: &App,
+) -> Div {
+    let password_val = password_input.read(cx).value();
+    let confirm_val = confirm_input.read(cx).value();
+    let passwords_match = !confirm_val.is_empty() && password_val == confirm_val;
+    let passwords_mismatch = !confirm_val.is_empty() && password_val != confirm_val;
+    let icon_fg = palette.accent_ink(palette.card.blend(palette.accent_soft));
+
+    let header = h_flex()
+        .w_full()
+        .min_w_0()
+        .items_center()
+        .justify_between()
+        .gap(px(SPACE_3))
+        .child(
+            h_flex()
+                .flex_1()
+                .min_w_0()
+                .items_center()
+                .gap(px(10.0))
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .size(px(30.0))
+                        .rounded(palette.radius_control())
+                        .bg(palette.accent_soft)
+                        .border_1()
+                        .border_color(palette.accent_line)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(
+                            Icon::new(LucideIcon::ShieldCheck)
+                                .xsmall()
+                                .text_color(icon_fg),
+                        ),
+                )
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap(px(1.0))
+                        .child(modal_header_title(
+                            tr(lang, "Set Master Password", "设置主密码"),
+                            palette,
+                        ))
+                        .child(
+                            div()
+                                .text_size(palette.font_caption())
+                                .text_color(palette.text_muted)
+                                .child(tr(
+                                    lang,
+                                    "Protected with Argon2id + AES-256-GCM envelope encryption.",
+                                    "采用 Argon2id + AES-256-GCM 信封加密保护本地保险库。",
+                                )),
+                        ),
+                ),
+        )
+        .child(
+            Button::new("vault-setup-close")
+                .ghost()
+                .xsmall()
+                .disabled(busy)
+                .icon(Icon::new(IconName::Close).xsmall())
+                .accessibility_label(tr(lang, "Close", "关闭"))
+                .on_click(on_close),
+        );
+
+    let body = v_flex()
+        .w_full()
+        .min_w_0()
+        .gap(px(SPACE_3))
+        .child(
+            h_flex()
+                .id("vault-setup-why")
+                .w_full()
+                .min_w_0()
+                .px(px(10.0))
+                .py(px(9.0))
+                .gap(px(SPACE_2))
+                .items_start()
+                .rounded(palette.radius_control())
+                .bg(palette.info_bg)
+                .border_1()
+                .border_color(palette.info_fg.opacity(0.25))
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .pt(px(2.0))
+                        .child(Icon::new(LucideIcon::Info).xsmall().text_color(palette.info_fg)),
+                )
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap(px(2.0))
+                        .child(
+                            div()
+                                .text_size(palette.font_caption())
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(palette.info_fg)
+                                .child(tr(
+                                    lang,
+                                    "Why set a Master Password?",
+                                    "为什么要设置主密码？",
+                                )),
+                        )
+                        .child(
+                            div()
+                                .text_size(palette.font_caption())
+                                .line_height(palette.style.line_height(17.5))
+                                .text_color(palette.text_secondary)
+                                .child(tr(
+                                    lang,
+                                    "Your Master Password encrypts saved host connections, passwords & keys, cloud sync credentials, snippets, and notes locally on this device. It stays on this device, is never uploaded, and is required before enabling cloud sync.",
+                                    "主密码用于将主机连接信息、登录密码与私钥、云同步凭据、快捷片段和笔记加密存储在本地保险库中。主密码仅保存在本机、不会上传云端，也是启用云同步的前提。",
+                                )),
+                        ),
+                )
+                .test_support(),
+        )
+        .child(
+            v_flex()
+                .w_full()
+                .min_w_0()
+                .gap(px(SPACE_1))
+                .child(
+                    div()
+                        .text_size(palette.font_caption())
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(palette.text_secondary)
+                        .child(tr(lang, "Master Password", "主密码")),
+                )
+                .child(
+                    form_input(password_input, palette)
+                        .id("vault-setup-password")
+                        .mask_toggle()
+                        .disabled(busy),
+                ),
+        )
+        .child(
+            v_flex()
+                .w_full()
+                .min_w_0()
+                .gap(px(SPACE_1))
+                .child(
+                    h_flex()
+                        .w_full()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .text_size(palette.font_caption())
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(palette.text_secondary)
+                                .child(tr(lang, "Confirm Master Password", "确认主密码")),
+                        )
+                        .when(passwords_match, |row| {
+                            row.child(
+                                div()
+                                    .text_size(palette.font_micro())
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(palette.success_fg)
+                                    .child(tr(lang, "Matches", "两次输入一致")),
+                            )
+                        })
+                        .when(passwords_mismatch, |row| {
+                            row.child(
+                                div()
+                                    .text_size(palette.font_micro())
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(palette.danger_fg)
+                                    .child(tr(lang, "Mismatch", "两次输入不一致")),
+                            )
+                        }),
+                )
+                .child(
+                    form_input(confirm_input, palette)
+                        .id("vault-setup-confirm")
+                        .mask_toggle()
+                        .disabled(busy),
+                ),
+        )
+        .when_some(error.map(str::to_owned), |col, msg| {
+            col.child(
+                h_flex()
+                    .w_full()
+                    .items_center()
+                    .gap(px(6.0))
+                    .text_size(palette.font_caption())
+                    .text_color(palette.danger_fg)
+                    .child(
+                        Icon::new(LucideIcon::CircleAlert)
+                            .size(px(13.0))
+                            .flex_shrink_0(),
+                    )
+                    .child(div().flex_1().min_w_0().child(msg)),
+            )
+        });
+
+    let footer = h_flex()
+        .w_full()
+        .items_center()
+        .justify_between()
+        .gap(px(SPACE_2))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .text_size(palette.font_caption())
+                .text_color(palette.text_muted)
+                .child(tr(
+                    lang,
+                    "Min 6 chars; 12+ mixed recommended.",
+                    "至少 6 位，建议 12 位以上组合。",
+                )),
+        )
+        .child(
+            h_flex()
+                .flex_shrink_0()
+                .gap(px(SPACE_2))
+                .child(
+                    Button::new("vault-setup-cancel")
+                        .ghost()
+                        .small()
+                        .disabled(busy)
+                        .label(tr(lang, "Cancel", "取消"))
+                        .on_click(on_cancel),
+                )
+                .child(
+                    Button::new("vault-setup-submit")
+                        .primary()
+                        .small()
+                        .loading(busy)
+                        .disabled(busy)
+                        .label(tr(lang, "Set Master Password", "设置密码"))
+                        .on_click(on_submit),
+                ),
+        )
+        .into_any_element();
+
+    modal_shell(
+        scroll_id,
+        px(MODAL_WIDTH_MD_PX),
+        viewport,
+        palette,
+        header,
+        body,
+        Some(footer),
+    )
 }
 
 /// Strip ANSI / VT100 escape sequences (CSI, OSC, DCS/APC/PM/SOS, and 2-byte ESC sequences)

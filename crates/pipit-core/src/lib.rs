@@ -76,8 +76,8 @@ pub use transport::{
 pub use vault_types::{
     AuthMethod, AuthPromptKind, AuthPromptRequest, AuthPromptResponse, CredentialRecord,
     HostAppearance, HostColor, HostGroup, HostKeyChallenge, HostKeyDecision, HostOs, HostProfile,
-    KnownHostRecord, ProtocolConfig, SecretText, SshAlgorithms, SshHostConfig, VaultEvent,
-    VaultRecordKind, VaultRecordMeta, VaultStatus, now_ms,
+    KnownHostRecord, ProtocolConfig, SecretText, SshAlgorithms, SshFileTransferProtocol,
+    SshHostConfig, VaultEvent, VaultRecordKind, VaultRecordMeta, VaultStatus, now_ms,
 };
 pub use wave3_types::{
     ProxyJumpSpec, SnippetExecutionMode, SnippetFolder, SnippetRecord, SshProxyConfig, SyncStatus,

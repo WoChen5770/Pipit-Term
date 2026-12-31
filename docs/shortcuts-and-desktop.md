@@ -28,6 +28,10 @@ English · [简体中文](zh/shortcuts-and-desktop.md) · [Back to README](../RE
 | Open Preferences | <kbd>⌘</kbd> + <kbd>,</kbd> | <kbd>Ctrl</kbd> + <kbd>,</kbd> |
 | Close Window / Quit | <kbd>⌘</kbd> + <kbd>Q</kbd> | <kbd>Alt</kbd> + <kbd>F4</kbd> |
 
+Expanded sidebar menu labels, including Hosts, Recent, and Settings, use bold text at a 14 px base font size and follow the interface font size setting.
+
+In the Notes and Snippets libraries, right-click pin and favorite actions preserve unsaved edits. If the record has changed elsewhere, saving reports a conflict and keeps the draft for review. Markdown exports support mixed Chinese, Latin, and emoji note titles.
+
 ---
 
 ## Remote Desktop (RDP) Clipboard & Shortcuts

@@ -1583,9 +1583,24 @@ impl VaultService {
         Ok(use_credential(credential))
     }
 
-    pub fn save_host(&self, mut host: HostProfile) -> VaultResult<HostProfile> {
+    pub fn save_host(&self, host: HostProfile) -> VaultResult<HostProfile> {
+        self.save_host_if_current(host, None)
+    }
+
+    pub fn save_host_if_current(
+        &self,
+        mut host: HostProfile,
+        expected_revision: Option<u64>,
+    ) -> VaultResult<HostProfile> {
         let mut guard = self.unlocked.lock();
         let state = guard.as_mut().ok_or(VaultError::Locked)?;
+        if let Some(expected) = expected_revision
+            && !state.hosts.get(&host.meta.id).is_some_and(|current| {
+                !current.meta.is_deleted() && current.meta.revision == expected
+            })
+        {
+            return Err(VaultError::RecordChanged);
+        }
         let device_id = state.header.device_id;
 
         if let Some(prev) = state.hosts.get(&host.meta.id) {
@@ -2282,6 +2297,47 @@ impl VaultService {
         Ok(folder)
     }
 
+    pub fn rename_snippet_folder(&self, id: Uuid, name: &str) -> VaultResult<SnippetFolder> {
+        let name = name.trim();
+        if name.is_empty() || name.len() > 160 {
+            return Err(VaultError::InvalidSnippet(
+                "enter a folder name (up to 160 bytes)",
+            ));
+        }
+        let mut guard = self.unlocked.lock();
+        let state = guard.as_mut().ok_or(VaultError::Locked)?;
+        let mut folder = state
+            .snippet_folders
+            .get(&id)
+            .filter(|f| !f.meta.is_deleted())
+            .cloned()
+            .ok_or_else(|| VaultError::NotFound(id.to_string()))?;
+        if state.snippet_folders.values().any(|f| {
+            !f.meta.is_deleted()
+                && f.meta.id != id
+                && f.parent_id == folder.parent_id
+                && f.name == name
+        }) {
+            return Err(VaultError::InvalidSnippet(
+                "a folder with this name already exists",
+            ));
+        }
+        if folder.name == name {
+            return Ok(folder);
+        }
+        folder.name = name.to_owned();
+        folder.meta.bump(state.header.device_id);
+        self.persist_entity(
+            &state.dek,
+            &folder.meta,
+            VaultRecordKind::SnippetFolder,
+            &folder,
+        )?;
+        state.snippet_folders.insert(id, folder.clone());
+        let _ = self.events_tx.send(VaultEvent::RecordsChanged);
+        Ok(folder)
+    }
+
     pub fn delete_snippet_folder(&self, id: Uuid) -> VaultResult<()> {
         let mut guard = self.unlocked.lock();
         let state = guard.as_mut().ok_or(VaultError::Locked)?;
@@ -2383,6 +2439,45 @@ impl VaultService {
             &folder,
         )?;
         state.note_folders.insert(folder.meta.id, folder.clone());
+        let _ = self.events_tx.send(VaultEvent::RecordsChanged);
+        Ok(folder)
+    }
+
+    pub fn rename_note_folder(&self, id: Uuid, name: &str) -> VaultResult<NoteFolder> {
+        let name = name.trim();
+        if name.is_empty() || name.len() > 160 {
+            return Err(VaultError::InvalidNote("enter a directory name"));
+        }
+        let mut guard = self.unlocked.lock();
+        let state = guard.as_mut().ok_or(VaultError::Locked)?;
+        let mut folder = state
+            .note_folders
+            .get(&id)
+            .filter(|f| !f.meta.is_deleted())
+            .cloned()
+            .ok_or_else(|| VaultError::NotFound(id.to_string()))?;
+        if state.note_folders.values().any(|f| {
+            !f.meta.is_deleted()
+                && f.meta.id != id
+                && f.parent_id == folder.parent_id
+                && f.name == name
+        }) {
+            return Err(VaultError::InvalidNote(
+                "a folder with this name already exists",
+            ));
+        }
+        if folder.name == name {
+            return Ok(folder);
+        }
+        folder.name = name.to_owned();
+        folder.meta.bump(state.header.device_id);
+        self.persist_entity(
+            &state.dek,
+            &folder.meta,
+            VaultRecordKind::NoteFolder,
+            &folder,
+        )?;
+        state.note_folders.insert(id, folder.clone());
         let _ = self.events_tx.send(VaultEvent::RecordsChanged);
         Ok(folder)
     }
@@ -2700,6 +2795,71 @@ mod tests {
     use tempfile::tempdir;
 
     use super::*;
+
+    #[test]
+    fn host_protocol_memory_rejects_stale_missing_and_deleted_profiles() {
+        let directory = tempdir().unwrap();
+        let vault = make_test_vault(&directory.path().join("host-revisions.db"));
+        vault.initialize("fixture password").unwrap();
+        let original = vault
+            .save_host(HostProfile {
+                meta: VaultRecordMeta::new(Uuid::nil()),
+                name: "Fixture host".into(),
+                group_id: None,
+                tags: Vec::new(),
+                protocol: ProtocolConfig::Ssh(SshHostConfig::new("old.example.invalid", 22, "ops")),
+                notes: None,
+                appearance: Default::default(),
+            })
+            .unwrap();
+        let mut edited = original.clone();
+        edited.name = "Edited host".into();
+        edited.try_ssh_config_mut().unwrap().hostname = "new.example.invalid".into();
+        let edited = vault.save_host(edited).unwrap();
+        let mut stale = original.clone();
+        stale.try_ssh_config_mut().unwrap().file_transfer_protocol =
+            Some(pipit_core::SshFileTransferProtocol::Scp);
+        assert!(matches!(
+            vault.save_host_if_current(stale, Some(original.meta.revision)),
+            Err(VaultError::RecordChanged)
+        ));
+        assert_eq!(vault.get_host(edited.meta.id).unwrap(), edited);
+
+        let mut remembered = edited.clone();
+        remembered
+            .try_ssh_config_mut()
+            .unwrap()
+            .file_transfer_protocol = Some(pipit_core::SshFileTransferProtocol::Scp);
+        let saved = vault
+            .save_host_if_current(remembered, Some(edited.meta.revision))
+            .unwrap();
+        assert_eq!(saved.name, edited.name);
+        assert_eq!(
+            saved.try_ssh_config().unwrap().hostname,
+            "new.example.invalid"
+        );
+        assert_eq!(saved.meta.revision, edited.meta.revision + 1);
+        vault.lock();
+        vault.unlock_with_password("fixture password").unwrap();
+        assert_eq!(vault.get_host(saved.meta.id).unwrap(), saved);
+
+        let mut missing = saved.clone();
+        missing.meta.id = Uuid::new_v4();
+        assert!(matches!(
+            vault.save_host_if_current(missing, Some(saved.meta.revision)),
+            Err(VaultError::RecordChanged)
+        ));
+        vault.delete_host(saved.meta.id).unwrap();
+        assert!(matches!(
+            vault.save_host_if_current(saved.clone(), Some(saved.meta.revision)),
+            Err(VaultError::RecordChanged)
+        ));
+        vault.lock();
+        assert!(matches!(
+            vault.save_host_if_current(saved.clone(), Some(saved.meta.revision)),
+            Err(VaultError::Locked)
+        ));
+    }
 
     #[test]
     fn deleting_host_groups_promotes_children_and_hosts_and_persists_them() {
@@ -3337,6 +3497,176 @@ mod tests {
         let snapshot = vault.export_sync_snapshot().unwrap();
         assert!(snapshot.note_folders[&parent.meta.id].meta.is_deleted());
         assert!(snapshot.note_folders[&child.meta.id].meta.is_deleted());
+    }
+
+    #[test]
+    fn rename_snippet_folder_updates_revision_persists_and_validates() {
+        let directory = tempdir().unwrap();
+        let path = directory.path().join("rename-snippet-folders.db");
+        let vault = make_test_vault(&path);
+        vault.initialize("fixture master password").unwrap();
+
+        let root_a = vault.save_snippet_folder("Alpha", None).unwrap();
+        let root_b = vault.save_snippet_folder("Beta", None).unwrap();
+        let child_a = vault
+            .save_snippet_folder("Shared", Some(root_a.meta.id))
+            .unwrap();
+        let child_b = vault
+            .save_snippet_folder("Other", Some(root_b.meta.id))
+            .unwrap();
+
+        // Renaming to the same name (with surrounding whitespace) is a no-op
+        let same = vault
+            .rename_snippet_folder(root_a.meta.id, "  Alpha  ")
+            .unwrap();
+        assert_eq!(same.name, "Alpha");
+        assert_eq!(same.meta.revision, root_a.meta.revision);
+
+        // Normal rename bumps revision and persists across reopen
+        let renamed = vault
+            .rename_snippet_folder(root_a.meta.id, "  Gamma  ")
+            .unwrap();
+        assert_eq!(renamed.name, "Gamma");
+        assert_eq!(renamed.meta.revision, root_a.meta.revision + 1);
+
+        // Different parent allows same name
+        let cross_parent = vault
+            .rename_snippet_folder(child_b.meta.id, "Shared")
+            .unwrap();
+        assert_eq!(cross_parent.name, "Shared");
+        assert_eq!(cross_parent.meta.revision, child_b.meta.revision + 1);
+
+        // Empty, whitespace-only, oversized, and sibling duplicate names are rejected
+        assert!(matches!(
+            vault.rename_snippet_folder(root_b.meta.id, ""),
+            Err(VaultError::InvalidSnippet(_))
+        ));
+        assert!(matches!(
+            vault.rename_snippet_folder(root_b.meta.id, "   "),
+            Err(VaultError::InvalidSnippet(_))
+        ));
+        assert!(matches!(
+            vault.rename_snippet_folder(root_b.meta.id, &"x".repeat(161)),
+            Err(VaultError::InvalidSnippet(_))
+        ));
+        assert!(matches!(
+            vault.rename_snippet_folder(root_b.meta.id, "Gamma"),
+            Err(VaultError::InvalidSnippet(_))
+        ));
+
+        // Missing or deleted folder returns NotFound
+        assert!(matches!(
+            vault.rename_snippet_folder(Uuid::new_v4(), "Missing"),
+            Err(VaultError::NotFound(_))
+        ));
+        vault.delete_snippet_folder(child_a.meta.id).unwrap();
+        assert!(matches!(
+            vault.rename_snippet_folder(child_a.meta.id, "Revived"),
+            Err(VaultError::NotFound(_))
+        ));
+
+        // Persisted across lock/unlock
+        vault.lock();
+        assert!(matches!(
+            vault.rename_snippet_folder(root_b.meta.id, "Locked"),
+            Err(VaultError::Locked)
+        ));
+        vault
+            .unlock_with_password("fixture master password")
+            .unwrap();
+        let folders = vault.list_snippet_folders().unwrap();
+        assert!(folders.iter().any(|f| f.meta.id == root_a.meta.id
+            && f.name == "Gamma"
+            && f.meta.revision == renamed.meta.revision));
+        assert!(
+            folders
+                .iter()
+                .any(|f| f.meta.id == child_b.meta.id && f.name == "Shared")
+        );
+    }
+
+    #[test]
+    fn rename_note_folder_updates_revision_persists_and_validates() {
+        let directory = tempdir().unwrap();
+        let path = directory.path().join("rename-note-folders.db");
+        let vault = make_test_vault(&path);
+        vault.initialize("fixture master password").unwrap();
+
+        let root_a = vault.save_note_folder("Alpha", None).unwrap();
+        let root_b = vault.save_note_folder("Beta", None).unwrap();
+        let child_a = vault
+            .save_note_folder("Shared", Some(root_a.meta.id))
+            .unwrap();
+        let child_b = vault
+            .save_note_folder("Other", Some(root_b.meta.id))
+            .unwrap();
+
+        // Renaming to the same name (with surrounding whitespace) is a no-op
+        let same = vault
+            .rename_note_folder(root_a.meta.id, "  Alpha  ")
+            .unwrap();
+        assert_eq!(same.name, "Alpha");
+        assert_eq!(same.meta.revision, root_a.meta.revision);
+
+        // Normal rename bumps revision and persists across reopen
+        let renamed = vault
+            .rename_note_folder(root_a.meta.id, "  Gamma  ")
+            .unwrap();
+        assert_eq!(renamed.name, "Gamma");
+        assert_eq!(renamed.meta.revision, root_a.meta.revision + 1);
+
+        // Different parent allows same name
+        let cross_parent = vault.rename_note_folder(child_b.meta.id, "Shared").unwrap();
+        assert_eq!(cross_parent.name, "Shared");
+        assert_eq!(cross_parent.meta.revision, child_b.meta.revision + 1);
+
+        // Empty, whitespace-only, oversized, and sibling duplicate names are rejected
+        assert!(matches!(
+            vault.rename_note_folder(root_b.meta.id, ""),
+            Err(VaultError::InvalidNote(_))
+        ));
+        assert!(matches!(
+            vault.rename_note_folder(root_b.meta.id, "   "),
+            Err(VaultError::InvalidNote(_))
+        ));
+        assert!(matches!(
+            vault.rename_note_folder(root_b.meta.id, &"x".repeat(161)),
+            Err(VaultError::InvalidNote(_))
+        ));
+        assert!(matches!(
+            vault.rename_note_folder(root_b.meta.id, "Gamma"),
+            Err(VaultError::InvalidNote(_))
+        ));
+
+        // Missing or deleted folder returns NotFound
+        assert!(matches!(
+            vault.rename_note_folder(Uuid::new_v4(), "Missing"),
+            Err(VaultError::NotFound(_))
+        ));
+        vault.delete_note_folder(child_a.meta.id).unwrap();
+        assert!(matches!(
+            vault.rename_note_folder(child_a.meta.id, "Revived"),
+            Err(VaultError::NotFound(_))
+        ));
+
+        // Persisted across lock/unlock
+        vault.lock();
+        assert!(matches!(
+            vault.rename_note_folder(root_b.meta.id, "Locked"),
+            Err(VaultError::Locked)
+        ));
+        vault
+            .unlock_with_password("fixture master password")
+            .unwrap();
+        let folders = vault.list_note_folders().unwrap();
+        assert!(folders.iter().any(|f| f.meta.id == root_a.meta.id
+            && f.name == "Gamma"
+            && f.meta.revision == renamed.meta.revision));
+        assert!(
+            folders
+                .iter()
+                .any(|f| f.meta.id == child_b.meta.id && f.name == "Shared")
+        );
     }
 
     fn make_test_vault(path: &Path) -> VaultService {

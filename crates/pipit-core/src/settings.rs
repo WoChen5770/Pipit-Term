@@ -59,9 +59,9 @@ impl RgbColor {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum SidebarMode {
     /// Full resizable scrollable sidebar docked left of DockArea.
-    #[default]
     Expanded,
     /// Icons only; session tabs fall back to the horizontal tab bar.
+    #[default]
     IconRail,
     /// Sidebar completely hidden (100% terminal width).
     Hidden,
@@ -975,7 +975,7 @@ impl Default for AppSettings {
             adb: crate::AdbSettings::default(),
             language: AppLanguage::System,
             default_shell: String::new(),
-            sidebar_mode: SidebarMode::Expanded,
+            sidebar_mode: SidebarMode::IconRail,
             sidebar_width_px: 256.0,
             hosts_view_mode: HostsViewMode::CardGrid,
             host_manual_order: Vec::new(),
@@ -1000,7 +1000,7 @@ impl Default for AppSettings {
             ui_font_size: Self::DEFAULT_UI_FONT_SIZE,
             reduce_motion: false,
             accent_color: None,
-            dark_theme_id: "pipit-obsidian".to_string(),
+            dark_theme_id: "abyss".to_string(),
             light_theme_id: "pipit-light".to_string(),
             terminal_padding_px: 8.0,
             font_family: "JetBrains Mono".to_string(),
@@ -2217,9 +2217,10 @@ mod tests {
         let store = SettingsStore::open(&path);
         let snap = store.snapshot();
         assert_eq!(snap.hosts_view_mode, HostsViewMode::CardGrid);
+        assert_eq!(snap.sidebar_mode, SidebarMode::IconRail);
         assert!(snap.auto_open_sftp_on_ssh);
         assert!(snap.show_terminal_status_bar);
-        assert_eq!(snap.dark_theme_id, "pipit-obsidian");
+        assert_eq!(snap.dark_theme_id, "abyss");
         assert_eq!(snap.light_theme_id, "pipit-light");
 
         // Round-trip mutation + persistence.

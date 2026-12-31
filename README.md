@@ -64,7 +64,7 @@ Engineers migrating away from **Xshell**, **SecureCRT**, **MobaXterm**, or **Ter
 
 ### 2. Zero-Install File Transfers & Live Remote Operations
 
-- **SFTP with Automatic SCP Fallback**: Prefers SFTP (probing standard subsystems and common `sftp-server` paths), then transparently retries traditional **SCP** over the same authenticated SSH channel on minimal appliances or legacy hosts—installing nothing remotely.
+- **SFTP with Automatic SCP Fallback & Per-Host Memory**: On first connection, prefers SFTP (probing standard subsystems and common `sftp-server` paths) and transparently falls back to traditional **SCP** on minimal appliances or legacy hosts—installing nothing remotely. The working protocol is saved to the host profile for direct reuse on subsequent connections and can be switched between **SFTP** and **SCP** from the file panel header.
 - **Streaming `tar` Directory Acceleration**: Accelerates directory uploads/downloads using streaming `tar` batching (Auto / Always / Per-File modes, 1–8 concurrent uploads) with strict archive path and symlink traversal validation.
 - **Integrated Transfer & Editing Workflow**: Drag-and-drop uploads, directory auto-refresh, terminal working-directory following, inline **ZMODEM / TRZSZ** over jump hosts, a standalone syntax-highlighted **Remote File Editor** with revision checks, and a searchable **Transfer History Center**.
 - **Agentless Telemetry, Accelerators & Containers**: Live CPU, memory, disk, and network probes; native **NVIDIA GPU** (`nvidia-smi`) and **Huawei Ascend NPU** (`npu-smi`) metrics; guarded process & listening port management; and **Docker / Podman & Compose** lifecycle control with live log streaming. → [File Transfers & Remote Ops Guide](docs/file-transfer-and-ops.md)

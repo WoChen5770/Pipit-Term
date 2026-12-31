@@ -443,6 +443,17 @@ pub(crate) enum ActiveContextMenu {
         folder_id: Option<Uuid>,
         position: Point<Pixels>,
     },
+    SnippetItem {
+        snippet_id: Uuid,
+        favorite: bool,
+        line_by_line: bool,
+        position: Point<Pixels>,
+    },
+    NoteItem {
+        note_id: Uuid,
+        pinned: bool,
+        position: Point<Pixels>,
+    },
     Encoding {
         session_id: SessionId,
         position: Point<Pixels>,
@@ -486,6 +497,7 @@ pub(crate) enum ActiveModal {
         password_input: Entity<InputState>,
         confirm_input: Entity<InputState>,
         error: Option<String>,
+        _subs: [Subscription; 2],
     },
     QuickConnect {
         query_input: Entity<InputState>,
@@ -699,6 +711,24 @@ impl WorkspaceServices {
                 });
             }
             window.activate_window();
+        });
+    }
+
+    pub(crate) fn open_vault_setup_modal(cx: &mut App) {
+        let Some((shell, window_handle)) = cx
+            .try_global::<Self>()
+            .map(|services| (services.shell.clone(), services.window))
+        else {
+            return;
+        };
+        let _ = cx.update_window(window_handle, |_, window, cx| {
+            if let Some(view) = shell.upgrade() {
+                view.update(cx, |shell, cx| {
+                    if shell.vault.status() == VaultStatus::Uninitialized {
+                        shell.open_vault_modal(window, cx);
+                    }
+                });
+            }
         });
     }
 
@@ -2220,6 +2250,11 @@ impl AppShell {
         {
             let fh = panel.focus_handle(cx);
             window.focus(&fh, cx);
+        } else if self.active_view == ActiveWorkspaceView::Settings
+            && let Some(tab) = self.settings_tab.as_ref()
+        {
+            let fh = tab.read(cx).focus_handle.clone();
+            window.focus(&fh, cx);
         } else {
             window.focus(&self.focus_handle, cx);
         }
@@ -2235,6 +2270,14 @@ impl AppShell {
         if self.workspace_ui_locked() {
             return;
         }
+        let modifiers = ev.keystroke.modifiers;
+        let primary = !modifiers.shift
+            && !modifiers.alt
+            && (if cfg!(target_os = "macos") {
+                modifiers.platform
+            } else {
+                modifiers.control
+            });
         if self.active_modal.is_none()
             && ((self.snippets.library && self.snippet_dialog_active())
                 || (self.notes.library && self.note_dialog_active()))
@@ -2242,51 +2285,86 @@ impl AppShell {
             if ev.keystroke.key == "escape" {
                 self.close_library_dialog(window, cx);
                 cx.stop_propagation();
+            } else if self.notes.library
+                && self.note_dialog_active()
+                && primary
+                && ev.keystroke.key == "enter"
+            {
+                self.submit_note_dialog_shortcut(window, cx);
+                cx.stop_propagation();
+                window.prevent_default();
             }
             return;
         }
-        let modifiers = ev.keystroke.modifiers;
         if (self.notes.library || self.snippets.library)
             && self.active_modal.is_none()
             && self.active_context_menu.is_none()
             && self.vault.status() == VaultStatus::Unlocked
-            && !modifiers.shift
-            && !modifiers.alt
-            && (if cfg!(target_os = "macos") {
-                modifiers.platform
-            } else {
-                modifiers.control
-            })
         {
-            match ev.keystroke.key.as_str() {
-                "enter" if self.snippets.library => {
-                    if self.snippets.has_draft() {
-                        self.save_snippet_draft(window, cx);
-                    } else {
-                        self.copy_selected_snippet(cx);
-                    }
+            let plain = !modifiers.shift
+                && !modifiers.alt
+                && !modifiers.control
+                && !modifiers.platform;
+            if plain && ev.keystroke.key == "escape" {
+                let handled = (self.snippets.library && self.handle_snippet_escape(window, cx))
+                    || (self.notes.library && self.handle_note_escape(window, cx));
+                if handled {
                     cx.stop_propagation();
                     window.prevent_default();
                     return;
                 }
-                "n" | "k" => {
-                    if ev.keystroke.key == "k" {
+            }
+            if primary {
+                match ev.keystroke.key.as_str() {
+                    "enter" if self.snippets.library => {
+                        if self.snippets.has_draft() {
+                            self.save_snippet_draft(window, cx);
+                        } else {
+                            self.copy_selected_snippet(cx);
+                        }
+                        cx.stop_propagation();
+                        window.prevent_default();
+                        return;
+                    }
+                    "k" | "f" => {
                         let search = if self.notes.library {
                             &self.notes.search
                         } else {
                             &self.snippets.search
                         };
                         window.focus(&search.focus_handle(cx), cx);
-                    } else if self.notes.library {
-                        self.open_note(None, window, cx);
-                    } else {
-                        self.edit_snippet(None, window, cx);
+                        cx.stop_propagation();
+                        window.prevent_default();
+                        return;
                     }
-                    cx.stop_propagation();
-                    window.prevent_default();
-                    return;
+                    "n" => {
+                        if self.notes.library {
+                            self.open_note(None, window, cx);
+                        } else {
+                            self.edit_snippet(None, window, cx);
+                        }
+                        cx.stop_propagation();
+                        window.prevent_default();
+                        return;
+                    }
+                    "s" if self.notes.library => {
+                        self.save_current_note_shortcut(window, cx);
+                        cx.stop_propagation();
+                        window.prevent_default();
+                        return;
+                    }
+                    "e" => {
+                        if self.notes.library {
+                            self.toggle_note_edit_mode(window, cx);
+                        } else {
+                            self.edit_selected_snippet(window, cx);
+                        }
+                        cx.stop_propagation();
+                        window.prevent_default();
+                        return;
+                    }
+                    _ => {}
                 }
-                _ => {}
             }
         }
         if self.handle_tab_rename_key(ev, window, cx) {
@@ -3151,10 +3229,13 @@ impl AppShell {
                 let mut should_sync_cwd = false;
                 let mut path_editing_ended = false;
                 let mut remote_directory_changed = false;
+                let mut resolved_protocol = None;
                 if let Some(st) = self.session_drawers.get_mut(&session_id)
                 {
                     let previous_cwd = st.sftp_navigation.cwd.clone();
                     if st.sftp_navigation.complete(request_id, resolved_path) {
+                        let protocol = sftp.protocol();
+                        resolved_protocol = Some(protocol);
                         remote_directory_changed = st.sftp_navigation.cwd != previous_cwd;
                         path_editing_ended =
                             st.browser
@@ -3162,6 +3243,10 @@ impl AppShell {
                         st.browser
                             .auto_refresh
                             .reset(cx.background_executor().now());
+                        st.file_transfer_protocol = Some(protocol);
+                        if let Some(conn) = st.ssh_conn.as_ref() {
+                            conn.set_file_transfer_protocol(Some(protocol));
+                        }
                         st.sftp = Some(sftp);
                         st.sftp_entries = entries;
                         st.sftp_error = None;
@@ -3173,6 +3258,9 @@ impl AppShell {
                         }
                         cx.notify();
                     }
+                }
+                if let Some(protocol) = resolved_protocol {
+                    self.persist_host_file_transfer_protocol(session_id, protocol);
                 }
                 if remote_directory_changed && self.files.session() == Some(session_id) {
                     self.files.reset_remote_scroll();
@@ -4184,6 +4272,49 @@ impl AppShell {
             .insert(profile_id, session_activity::timestamp_ms());
         self.recent_host_times_ms
             .retain(|id, _| self.recent_host_ids.contains(id));
+    }
+
+    pub(super) fn persist_host_file_transfer_protocol(
+        &mut self,
+        session_id: SessionId,
+        protocol: pipit_core::SshFileTransferProtocol,
+    ) {
+        self.set_ssh_fallback_file_transfer_protocol(session_id, protocol);
+        let Some(destination) = self
+            .registry
+            .get(session_id)
+            .and_then(|handle| handle.metadata().destination)
+        else {
+            return;
+        };
+        let Some(profile_id) = destination.host_profile_id else {
+            return;
+        };
+        if self.vault.status() != VaultStatus::Unlocked {
+            return;
+        }
+        let Ok(mut host) = self.vault.get_host(profile_id) else {
+            return;
+        };
+        let matches_destination = host
+            .try_ssh_config()
+            .and_then(|config| self.resolve_ssh_auth(config.clone()).ok())
+            .is_some_and(|config| {
+                pipit_core::connection_address(&config.username, &config.hostname, config.port)
+                    == destination.address
+            });
+        if !matches_destination {
+            return;
+        }
+        let Some(ssh) = host.try_ssh_config_mut() else {
+            return;
+        };
+        if ssh.file_transfer_protocol == Some(protocol) {
+            return;
+        }
+        ssh.file_transfer_protocol = Some(protocol);
+        let revision = host.meta.revision;
+        let _ = self.vault.save_host_if_current(host, Some(revision));
     }
 
     fn detect_host_os(

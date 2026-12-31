@@ -84,6 +84,12 @@ enum SaveState {
     Failed,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FolderDialog {
+    Create(Option<Uuid>),
+    Rename(Uuid),
+}
+
 pub(super) struct Notes {
     pub library: bool,
     pub(super) search: Entity<InputState>,
@@ -96,15 +102,20 @@ pub(super) struct Notes {
     host_selection: Option<HashSet<Uuid>>,
     collapsed: HashSet<Uuid>,
     root_collapsed: bool,
-    creating_folder: Option<Option<Uuid>>,
+    creating_folder: Option<FolderDialog>,
     preview: Option<Uuid>,
     show_preview: bool,
+    split_preview: bool,
     sort_by_title: bool,
+    tags_expanded: bool,
+    scope_menu_open: bool,
+    drawer_show_all: bool,
     menu_open: bool,
     metadata_modal: bool,
     folder_open: bool,
     previous: Option<Draft>,
     previous_preview: bool,
+    previous_split_preview: bool,
     host_linked_mode: bool,
     confirm_delete: Option<(Uuid, u64)>,
     draft: Option<Draft>,
@@ -170,12 +181,17 @@ impl Notes {
             creating_folder: None,
             preview: None,
             show_preview: true,
+            split_preview: false,
             sort_by_title: false,
+            tags_expanded: false,
+            scope_menu_open: false,
+            drawer_show_all: false,
             menu_open: false,
             metadata_modal: false,
             folder_open: false,
             previous: None,
             previous_preview: true,
+            previous_split_preview: false,
             host_linked_mode: false,
             confirm_delete: None,
             draft: None,
@@ -203,6 +219,270 @@ impl AppShell {
         self.snippets.library = false;
         self.notes.library = true;
         cx.notify();
+    }
+
+    pub(super) fn open_notes_library_at(
+        &mut self,
+        note_id: Option<Uuid>,
+        edit: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.workspace_ui_locked() {
+            return;
+        }
+        self.show_notes_library(cx);
+        if let Some(id) = note_id {
+            let target = self
+                .vault
+                .list_notes()
+                .unwrap_or_default()
+                .into_iter()
+                .find(|note| note.meta.id == id);
+            if let Some(note) = target {
+                if !self.can_leave_note(cx) {
+                    return;
+                }
+                self.notes.folder = None;
+                self.notes.pinned_only = false;
+                self.notes.association = AssociationScope::All;
+                self.notes.tag = None;
+                self.notes.scope_menu_open = false;
+                self.notes.menu_open = false;
+                self.notes.search.update(cx, |input, cx| {
+                    if !input.value().is_empty() {
+                        input.set_value("", window, cx);
+                    }
+                });
+                self.edit_note(Some(note), window, cx);
+                if edit {
+                    self.notes.show_preview = false;
+                    self.notes.split_preview = false;
+                    self.focus_note_editor(window, cx);
+                }
+                cx.notify();
+            }
+        }
+    }
+
+    fn open_new_note_for_host(
+        &mut self,
+        host_id: Option<Uuid>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.workspace_ui_locked() {
+            return;
+        }
+        self.show_notes_library(cx);
+        if !self.can_leave_note(cx) {
+            return;
+        }
+        self.notes.previous_preview = self.notes.show_preview;
+        self.notes.previous_split_preview = self.notes.split_preview;
+        self.notes.previous = self.notes.draft.take();
+        self.edit_note(None, window, cx);
+        if let Some(host_id) = host_id
+            && let Some(draft) = &mut self.notes.draft
+        {
+            draft.linked_host_ids.insert(host_id);
+        }
+        self.begin_note_dialog();
+        if let Some(draft) = &self.notes.draft {
+            window.focus(&draft.title.focus_handle(cx), cx);
+        }
+        cx.notify();
+    }
+
+    fn focus_note_editor(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(draft) = &self.notes.draft else {
+            return;
+        };
+        if draft.title.read(cx).value().trim().is_empty() {
+            window.focus(&draft.title.focus_handle(cx), cx);
+        } else {
+            window.focus(&draft.body.focus_handle(cx), cx);
+        }
+    }
+
+    pub(super) fn note_item_action(
+        &mut self,
+        id: Uuid,
+        action: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.workspace_ui_locked() {
+            return;
+        }
+        let Some(note) = self
+            .vault
+            .list_notes()
+            .unwrap_or_default()
+            .into_iter()
+            .find(|n| n.meta.id == id)
+        else {
+            return;
+        };
+        match action {
+            0 => {
+                // Edit document
+                self.open_notes_library_at(Some(id), true, window, cx);
+            }
+            1 => {
+                // Toggle pin
+                let mut record = note;
+                let revision = self
+                    .notes
+                    .draft
+                    .as_ref()
+                    .and_then(|draft| draft.record)
+                    .filter(|(current, _)| *current == id)
+                    .map_or(record.meta.revision, |(_, revision)| revision);
+                let now_pinned = !is_pinned(&record);
+                if now_pinned {
+                    record.tags.push("pin".into());
+                } else {
+                    record.tags.retain(|t| !is_pin_tag(t));
+                }
+                match self.vault.save_note(record, Some(revision)) {
+                    Ok(saved) => {
+                        if let Some(draft) = &mut self.notes.draft
+                            && draft.record.is_some_and(|(cur, _)| cur == id)
+                        {
+                            draft.pinned = now_pinned;
+                            draft.saved.pinned = now_pinned;
+                            draft.record = Some((saved.meta.id, saved.meta.revision));
+                            draft.updated_at_ms = Some(saved.meta.updated_at_ms);
+                        }
+                        self.notes.error = None;
+                    }
+                    Err(error) => {
+                        self.notes.error = Some(format_note_vault_error(self.lang(), &error));
+                        if self.notes.draft_id() == Some(id) {
+                            self.notes.save_state = SaveState::Failed;
+                        }
+                    }
+                }
+                cx.notify();
+            }
+            2 => {
+                // Link hosts
+                if self.notes.draft_id() != Some(id) {
+                    if !self.can_leave_note(cx) {
+                        return;
+                    }
+                    self.edit_note(Some(note), window, cx);
+                }
+                if let Some(draft) = &self.notes.draft {
+                    self.notes.host_selection = Some(draft.linked_host_ids.clone());
+                    self.notes.host_linked_mode = !draft.linked_host_ids.is_empty();
+                    self.notes
+                        .host_search
+                        .update(cx, |input, cx| input.set_value("", window, cx));
+                    cx.notify();
+                }
+            }
+            3 => {
+                // Duplicate
+                if self.notes.draft_id() != Some(id) {
+                    if !self.can_leave_note(cx) {
+                        return;
+                    }
+                    self.edit_note(Some(note), window, cx);
+                }
+                self.duplicate_current_note(window, cx);
+            }
+            4 => {
+                // Export Markdown
+                let filename = sanitize_export_filename(&note.title, Some(note.meta.id));
+                self.export_markdown(
+                    vec![(filename.clone(), note.body_markdown)],
+                    false,
+                    Some(filename),
+                    cx,
+                );
+            }
+            5 => {
+                // Delete note
+                if self.notes.draft_id() != Some(id) {
+                    if !self.can_leave_note(cx) {
+                        return;
+                    }
+                    self.edit_note(Some(note.clone()), window, cx);
+                }
+                self.notes.confirm_delete = Some((note.meta.id, note.meta.revision));
+                self.notes.menu_open = false;
+                cx.notify();
+            }
+            _ => {}
+        }
+    }
+
+    pub(super) fn save_current_note_shortcut(
+        &mut self,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.notes.library || self.notes.draft.is_none() {
+            return false;
+        }
+        if self.notes.metadata_modal || self.notes.host_selection.is_some() {
+            self.save_host_selection(cx);
+            return true;
+        }
+        self.save_note_now(cx);
+        true
+    }
+
+    pub(super) fn toggle_note_edit_mode(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.notes.library || self.notes.draft.is_none() || self.notes.metadata_modal {
+            return;
+        }
+        if self.notes.show_preview && !self.notes.split_preview {
+            self.notes.show_preview = false;
+            self.notes.split_preview = false;
+            self.focus_note_editor(window, cx);
+        } else if self.can_leave_note(cx) {
+            self.notes.show_preview = true;
+            self.notes.split_preview = false;
+        }
+        cx.notify();
+    }
+
+    pub(super) fn submit_note_dialog_shortcut(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.notes.creating_folder.is_some() {
+            self.new_notes_folder(window, cx);
+            return true;
+        }
+        if self.notes.metadata_modal || self.notes.host_selection.is_some() {
+            self.save_host_selection(cx);
+            return true;
+        }
+        false
+    }
+
+    pub(super) fn handle_note_escape(
+        &mut self,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.notes.menu_open || self.notes.scope_menu_open || self.notes.folder_open {
+            self.notes.menu_open = false;
+            self.notes.scope_menu_open = false;
+            self.notes.folder_open = false;
+            cx.notify();
+            return true;
+        }
+        false
     }
 
     fn edit_note(&mut self, note: Option<NoteRecord>, window: &mut Window, cx: &mut Context<Self>) {
@@ -281,6 +561,7 @@ impl AppShell {
             }),
         ];
         self.notes.show_preview = note.is_some();
+        self.notes.split_preview = false;
         self.notes.draft = Some(Draft {
             record: note.as_ref().map(|note| (note.meta.id, note.meta.revision)),
             folder,
@@ -363,7 +644,7 @@ impl AppShell {
                 self.notes.save_state = SaveState::Saved;
             }
             Err(error) => {
-                self.notes.error = Some(error.to_string());
+                self.notes.error = Some(format_note_vault_error(self.lang(), &error));
                 self.notes.save_state = SaveState::Failed;
                 cx.notify();
                 return false;
@@ -385,6 +666,34 @@ impl AppShell {
             cx.notify();
             return;
         }
+        let title_empty = self
+            .notes
+            .draft
+            .as_ref()
+            .is_some_and(|d| d.title.read(cx).value().trim().is_empty());
+        if title_empty {
+            self.notes.autosave_generation = self.notes.autosave_generation.wrapping_add(1);
+            self.notes.autosave = None;
+            self.notes.save_state = SaveState::Dirty;
+            self.notes.error = Some(
+                tr(
+                    self.lang(),
+                    "Enter a note title before saving.",
+                    "请输入笔记标题。",
+                )
+                .into(),
+            );
+            cx.notify();
+            return;
+        }
+        if self
+            .notes
+            .error
+            .as_deref()
+            .is_some_and(|msg| msg == "Enter a note title before saving." || msg == "请输入笔记标题。")
+        {
+            self.notes.error = None;
+        }
         self.notes.autosave_generation = self.notes.autosave_generation.wrapping_add(1);
         let generation = self.notes.autosave_generation;
         self.notes.save_state = SaveState::Saving;
@@ -405,6 +714,14 @@ impl AppShell {
                     this.save_note_now(cx);
                 } else {
                     this.notes.save_state = SaveState::Dirty;
+                    this.notes.error = Some(
+                        tr(
+                            this.lang(),
+                            "Enter a note title before saving.",
+                            "请输入笔记标题。",
+                        )
+                        .into(),
+                    );
                     cx.notify();
                 }
             });
@@ -413,11 +730,15 @@ impl AppShell {
     }
 
     fn new_notes_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(parent) = self.notes.creating_folder else {
+        let Some(dialog) = self.notes.creating_folder else {
             return;
         };
         let name = self.notes.folder_name.read(cx).value().trim().to_owned();
-        match self.vault.save_note_folder(&name, parent) {
+        let result = match dialog {
+            FolderDialog::Create(parent) => self.vault.save_note_folder(&name, parent),
+            FolderDialog::Rename(id) => self.vault.rename_note_folder(id, &name),
+        };
+        match result {
             Ok(_) => {
                 self.notes.creating_folder = None;
                 self.notes
@@ -425,27 +746,9 @@ impl AppShell {
                     .update(cx, |input, cx| input.set_value("", window, cx));
                 self.notes.error = None;
             }
-            Err(pipit_vault::VaultError::InvalidNote("a folder with this name already exists")) => {
-                self.notes.error = Some(
-                    tr(
-                        self.lang(),
-                        "A folder with this name already exists.",
-                        "同级目录中已存在同名文件夹。",
-                    )
-                    .into(),
-                )
+            Err(error) => {
+                self.notes.error = Some(format_note_vault_error(self.lang(), &error));
             }
-            Err(pipit_vault::VaultError::InvalidNote("enter a directory name")) => {
-                self.notes.error = Some(
-                    tr(
-                        self.lang(),
-                        "Enter a folder name (up to 160 bytes).",
-                        "请输入文件夹名称（最多 160 字节）。",
-                    )
-                    .into(),
-                )
-            }
-            Err(error) => self.notes.error = Some(error.to_string()),
         }
         cx.notify();
     }
@@ -485,6 +788,7 @@ impl AppShell {
         if self.can_leave_note(cx) {
             if note.is_none() {
                 self.notes.previous_preview = self.notes.show_preview;
+                self.notes.previous_split_preview = self.notes.split_preview;
                 self.notes.previous = self.notes.draft.take();
             }
             self.edit_note(note, window, cx);
@@ -541,6 +845,32 @@ impl AppShell {
         cx.notify();
     }
 
+    fn export_note_folder(&mut self, folder_id: Uuid, cx: &mut Context<Self>) {
+        let folders = self.vault.list_note_folders().unwrap_or_default();
+        let paths = folder_paths(&folders);
+        let matching: Vec<_> = self
+            .vault
+            .list_notes()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|n| in_folder(n.folder_id, Some(folder_id), &paths))
+            .collect();
+        if matching.is_empty() {
+            self.toast_message = Some(
+                tr(
+                    self.lang(),
+                    "No notes in this notebook to export",
+                    "当前笔记本中没有可导出的笔记",
+                )
+                .into(),
+            );
+            cx.notify();
+            return;
+        }
+        let entries = unique_export_filenames(&matching);
+        self.export_markdown(entries, true, None, cx);
+    }
+
     pub(crate) fn note_folder_action(
         &mut self,
         folder: Option<Uuid>,
@@ -548,63 +878,83 @@ impl AppShell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if index == 0 {
-            self.notes.root_collapsed = false;
-            if let Some(id) = folder {
-                self.notes.collapsed.remove(&id);
+        match index {
+            0 => {
+                self.notes.root_collapsed = false;
+                if let Some(id) = folder {
+                    self.notes.collapsed.remove(&id);
+                }
+                self.notes.creating_folder = Some(FolderDialog::Create(folder));
+                self.notes
+                    .folder_name
+                    .update(cx, |input, cx| input.set_value("", window, cx));
+                self.notes.error = None;
+                window.focus(&self.notes.folder_name.focus_handle(cx), cx);
             }
-            self.notes.creating_folder = Some(folder);
-            self.notes
-                .folder_name
-                .update(cx, |input, cx| input.set_value("", window, cx));
-            self.notes.error = None;
-            window.focus(&self.notes.folder_name.focus_handle(cx), cx);
-        } else if let Some(id) = folder {
-            if self
-                .notes
-                .draft
-                .as_ref()
-                .is_some_and(|draft| draft.folder == Some(id) && draft.changed(cx))
-                && !self.can_leave_note(cx)
-            {
-                return;
+            1 => {
+                if let Some(id) = folder
+                    && let Some(existing) = self
+                        .vault
+                        .list_note_folders()
+                        .ok()
+                        .and_then(|folders| folders.into_iter().find(|f| f.meta.id == id))
+                {
+                    let current_name = existing.name;
+                    self.notes.creating_folder = Some(FolderDialog::Rename(id));
+                    self.notes.folder_name.update(cx, |input, cx| {
+                        let len = current_name.len();
+                        input.set_value(current_name, window, cx);
+                        input.set_selected_range(0..len, cx);
+                    });
+                    self.notes.error = None;
+                    window.focus(&self.notes.folder_name.focus_handle(cx), cx);
+                }
             }
-            let parent = self
-                .vault
-                .list_note_folders()
-                .ok()
-                .and_then(|folders| folders.into_iter().find(|f| f.meta.id == id))
-                .and_then(|f| f.parent_id);
-            match self.vault.delete_note_folder(id) {
-                Ok(()) => {
-                    if self.notes.folder == Some(id) {
-                        self.notes.folder = parent;
-                    }
+            2 => {
+                if let Some(id) = folder {
+                    self.export_note_folder(id, cx);
+                }
+            }
+            3 => {
+                if let Some(id) = folder {
                     if self
                         .notes
                         .draft
                         .as_ref()
-                        .is_some_and(|draft| draft.folder == Some(id))
+                        .is_some_and(|draft| draft.folder == Some(id) && draft.changed(cx))
+                        && !self.can_leave_note(cx)
                     {
-                        self.notes.draft = None;
+                        return;
                     }
-                    self.notes.collapsed.remove(&id);
-                    self.notes.error = None;
+                    let parent = self
+                        .vault
+                        .list_note_folders()
+                        .ok()
+                        .and_then(|folders| folders.into_iter().find(|f| f.meta.id == id))
+                        .and_then(|f| f.parent_id);
+                    match self.vault.delete_note_folder(id) {
+                        Ok(()) => {
+                            if self.notes.folder == Some(id) {
+                                self.notes.folder = parent;
+                            }
+                            if self
+                                .notes
+                                .draft
+                                .as_ref()
+                                .is_some_and(|draft| draft.folder == Some(id))
+                            {
+                                self.notes.draft = None;
+                            }
+                            self.notes.collapsed.remove(&id);
+                            self.notes.error = None;
+                        }
+                        Err(error) => {
+                            self.notes.error = Some(format_note_vault_error(self.lang(), &error));
+                        }
+                    }
                 }
-                Err(pipit_vault::VaultError::InvalidNote(
-                    "folder must be empty before it can be deleted",
-                )) => {
-                    self.notes.error = Some(
-                        tr(
-                            self.lang(),
-                            "Delete the notes and subfolders first.",
-                            "文件夹不为空，请先删除其中的笔记和子文件夹。",
-                        )
-                        .into(),
-                    )
-                }
-                Err(error) => self.notes.error = Some(error.to_string()),
             }
+            _ => {}
         }
         cx.notify();
     }
@@ -696,43 +1046,190 @@ impl AppShell {
                 )
                 .into_any_element();
         }
-        let mut body = v_flex().w_full().min_w_0().gap(px(SPACE_2)).child(
-            Button::new("open-notes-library")
-                .small()
-                .outline()
-                .label(tr(lang, "Notes Library", "笔记库"))
-                .on_click(cx.listener(|this, _, _, cx| this.show_notes_library(cx))),
-        );
         let current_host = self
             .contextual_session()
             .and_then(|id| self.registry.get(id))
             .and_then(|h| h.metadata().destination.and_then(|d| d.host_profile_id));
-        let mut notes = self.vault.list_notes().unwrap_or_default();
-        if let Some(host) = current_host {
+        let host_scoped = current_host.is_some() && !self.notes.drawer_show_all;
+        let all_notes = self.vault.list_notes().unwrap_or_default();
+        let mut notes = all_notes.clone();
+        if host_scoped && let Some(host) = current_host {
             notes.retain(|note| note.linked_host_ids.contains(&host));
         }
+        notes.sort_by(|a, b| {
+            is_pinned(b)
+                .cmp(&is_pinned(a))
+                .then_with(|| b.meta.updated_at_ms.cmp(&a.meta.updated_at_ms))
+        });
+        let current_note_id = notes
+            .iter()
+            .find(|note| self.notes.preview == Some(note.meta.id))
+            .or_else(|| notes.first())
+            .map(|note| note.meta.id);
+        let top_bar = h_flex()
+            .w_full()
+            .min_w_0()
+            .items_center()
+            .gap(px(SPACE_2))
+            .when(current_host.is_some(), |bar| {
+                bar.child(
+                    h_flex()
+                        .gap(px(2.))
+                        .p(px(2.))
+                        .rounded(p.radius_control())
+                        .bg(p.card)
+                        .border_1()
+                        .border_color(p.border_subtle)
+                        .child(
+                            library::button(
+                                "drawer-scope-host",
+                                tr(lang, "Host", "当前主机"),
+                                None,
+                                if host_scoped {
+                                    ButtonKind::Selected
+                                } else {
+                                    ButtonKind::Ghost
+                                },
+                                true,
+                                LibraryPalette::current(cx),
+                                cx,
+                            )
+                            .px(px(6.))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.notes.drawer_show_all = false;
+                                cx.notify();
+                            })),
+                        )
+                        .child(
+                            library::button(
+                                "drawer-scope-all",
+                                tr(lang, "All", "全部"),
+                                None,
+                                if !host_scoped {
+                                    ButtonKind::Selected
+                                } else {
+                                    ButtonKind::Ghost
+                                },
+                                true,
+                                LibraryPalette::current(cx),
+                                cx,
+                            )
+                            .px(px(6.))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.notes.drawer_show_all = true;
+                                cx.notify();
+                            })),
+                        ),
+                )
+            })
+            .child(div().flex_1())
+            .child(
+                Button::new("drawer-new-note")
+                    .small()
+                    .ghost()
+                    .label(tr(lang, "New", "新建笔记"))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.open_new_note_for_host(current_host, window, cx)
+                    })),
+            )
+            .child(
+                Button::new("open-notes-library")
+                    .small()
+                    .outline()
+                    .label(tr(lang, "Library", "笔记库"))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.open_notes_library_at(current_note_id, false, window, cx)
+                    })),
+            );
+        let mut body = v_flex().w_full().min_w_0().gap(px(SPACE_2)).child(top_bar);
         if notes.is_empty() {
-            return body
+            let empty_card = v_flex()
+                .w_full()
+                .min_w_0()
+                .items_center()
+                .text_center()
+                .gap(px(SPACE_2))
+                .p(px(SPACE_3))
+                .rounded(p.radius_card())
+                .bg(p.card)
+                .border_1()
+                .border_color(p.border_subtle)
                 .child(
                     div()
                         .text_size(p.font_caption())
                         .text_color(p.text_muted)
-                        .child(tr(lang, "No notes yet.", "还没有笔记。")),
+                        .child(if host_scoped {
+                            tr(
+                                lang,
+                                "No notes linked to this host yet.",
+                                "当前主机暂无关联笔记。",
+                            )
+                        } else {
+                            tr(lang, "No notes yet.", "还没有笔记。")
+                        }),
                 )
-                .into_any_element();
+                .child(
+                    h_flex()
+                        .gap(px(SPACE_2))
+                        .justify_center()
+                        .child(
+                            Button::new(if host_scoped {
+                                "drawer-new-linked-note"
+                            } else {
+                                "drawer-new-note-empty"
+                            })
+                            .small()
+                            .primary()
+                            .label(if host_scoped {
+                                tr(lang, "New linked", "新建关联")
+                            } else {
+                                tr(lang, "New note", "新建笔记")
+                            })
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.open_new_note_for_host(current_host, window, cx)
+                            })),
+                        )
+                        .when(host_scoped && !all_notes.is_empty(), |row| {
+                            row.child(
+                                Button::new("drawer-view-all-notes")
+                                    .small()
+                                    .outline()
+                                    .label(tr(lang, "View all", "查看全部"))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.notes.drawer_show_all = true;
+                                        cx.notify();
+                                    })),
+                            )
+                        }),
+                );
+            return body.child(empty_card).into_any_element();
         }
         let current = notes
             .iter()
             .find(|note| self.notes.preview == Some(note.meta.id))
             .unwrap_or(&notes[0]);
+        let current_id = current.meta.id;
+        let current_title = current.title.clone();
+        let current_body = current.body_markdown.expose().to_owned();
+        let mut list = v_flex()
+            .id("drawer-notes-list")
+            .w_full()
+            .min_w_0()
+            .max_h(px(196.))
+            .overflow_y_scroll()
+            .gap(px(4.));
         for note in notes.iter().take(50) {
             let id = note.meta.id;
-            let selected = current.meta.id == id;
-            body = body.child(
+            let selected = current_id == id;
+            let pinned = is_pinned(note);
+            list = list.child(
                 h_flex()
                     .id(SharedString::from(format!("drawer-note-{id}")))
                     .w_full()
                     .min_w_0()
+                    .flex_shrink_0()
+                    .gap(px(6.))
+                    .items_center()
                     .p(px(SPACE_2))
                     .rounded(p.radius_control())
                     .border_1()
@@ -754,23 +1251,72 @@ impl AppShell {
                         this.notes.preview = Some(id);
                         cx.notify();
                     }))
+                    .when(pinned, |row| {
+                        row.child(library::icon("pin", 12., p.warning_fg))
+                    })
                     .child(truncate_text(note.title.clone()))
                     .test_support(),
             );
         }
+        let preview_header = h_flex()
+            .w_full()
+            .min_w_0()
+            .items_center()
+            .gap(px(SPACE_2))
+            .pb(px(SPACE_2))
+            .mb(px(SPACE_2))
+            .border_b_1()
+            .border_color(p.border_subtle)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(p.font_item())
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(p.text_primary)
+                    .child(current_title),
+            )
+            .child(
+                library::button(
+                    "drawer-open-edit",
+                    tr(lang, "Edit", "打开编辑"),
+                    Some("edit"),
+                    ButtonKind::Ghost,
+                    true,
+                    LibraryPalette::current(cx),
+                    cx,
+                )
+                .px(px(6.))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.open_notes_library_at(Some(current_id), true, window, cx)
+                })),
+            );
+        body = body.child(list.smooth_y_scroll("drawer-notes-list"));
         body.child(
-            div()
+            v_flex()
                 .w_full()
                 .min_w_0()
                 .p(px(SPACE_3))
                 .rounded(p.radius_card())
                 .bg(p.card)
-                .child(self.render_note_markdown(
-                    "drawer-note-preview",
-                    Some(current.meta.id),
-                    current.body_markdown.expose(),
-                    cx,
-                )),
+                .border_1()
+                .border_color(p.border_subtle)
+                .child(preview_header)
+                .child(if current_body.trim().is_empty() {
+                    div()
+                        .text_size(p.font_caption())
+                        .text_color(p.text_muted)
+                        .child(tr(lang, "Empty note", "暂无正文内容"))
+                        .into_any_element()
+                } else {
+                    self.render_note_markdown(
+                        "drawer-note-preview",
+                        Some(current_id),
+                        &current_body,
+                        cx,
+                    )
+                }),
         )
         .into_any_element()
     }
@@ -940,11 +1486,17 @@ impl AppShell {
             .cloned()
             .collect();
 
-        if self.notes.sort_by_title {
-            notes.sort_by(|a, b| a.title.cmp(&b.title));
-        } else {
-            notes.sort_by(|a, b| b.meta.updated_at_ms.cmp(&a.meta.updated_at_ms));
-        }
+        notes.sort_by(|a, b| {
+            is_pinned(b)
+                .cmp(&is_pinned(a))
+                .then_with(|| {
+                    if self.notes.sort_by_title {
+                        a.title.to_lowercase().cmp(&b.title.to_lowercase())
+                    } else {
+                        b.meta.updated_at_ms.cmp(&a.meta.updated_at_ms)
+                    }
+                })
+        });
 
         if !self.notes.metadata_modal {
             let refresh = self
@@ -1000,12 +1552,30 @@ impl AppShell {
             .pb(px(12.))
             .bg(palette.side)
             .child(
-                crate::ui_kit::workspace_page_title(
-                    tr(lang, "Notes library", "笔记库"),
-                    &palette.semantic(cx),
-                )
+                h_flex()
+                    .w_full()
+                    .items_center()
+                    .justify_between()
                     .px(px(8.))
-                    .mb(px(16.)),
+                    .mb(px(16.))
+                    .child(crate::ui_kit::workspace_page_title(
+                        tr(lang, "Notes library", "笔记库"),
+                        &palette.semantic(cx),
+                    ))
+                    .child(
+                        library::icon_button(
+                            "note-add-folder",
+                            "folder-plus",
+                            tr(lang, "New notebook", "新建笔记本"),
+                            false,
+                            palette,
+                            cx,
+                        )
+                        .tooltip(tr(lang, "New notebook", "新建笔记本"))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.note_folder_action(this.notes.folder, 0, window, cx)
+                        })),
+                    ),
             );
         let mut scopes = v_flex().mb(px(22.)).child(self.note_nav_row(
             &folders,
@@ -1050,27 +1620,6 @@ impl AppShell {
                 false,
                 cx,
             ));
-        }
-        if let Some(folder) = self.notes.folder {
-            let entries: Vec<_> = all
-                .iter()
-                .filter(|n| in_folder(n.folder_id, Some(folder), &paths))
-                .map(|n| (format!("{}.md", n.meta.id), n.body_markdown.clone()))
-                .collect();
-            scopes = scopes.child(
-                library::button(
-                    "export-note-folder",
-                    tr(lang, "Export notebook", "导出笔记本"),
-                    Some("export"),
-                    ButtonKind::Ghost,
-                    true,
-                    palette,
-                    cx,
-                )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.export_markdown(entries.clone(), true, cx)
-                })),
-            );
         }
         scopes = scopes.child(self.note_nav_row(
             &folders,
@@ -1117,38 +1666,74 @@ impl AppShell {
                 );
         }
         nav = nav.child(scopes);
-        let mut tags = v_flex().mb(px(22.)).child(library::nav_label(
-            tr(lang, "Tags", "标签"),
-            div().into_any_element(),
-            palette,
-        ));
-        let mut seen = HashSet::new();
-        for (index, tag) in all
-            .iter()
-            .flat_map(|n| n.tags.iter())
-            .filter(|tag| !is_pin_tag(tag) && seen.insert((*tag).clone()))
-            .take(5)
-            .enumerate()
-        {
-            let tag = tag.clone();
-            let count = all.iter().filter(|n| n.tags.contains(&tag)).count();
-            let active = self.notes.tag.as_ref() == Some(&tag);
-            tags = tags.child(
-                library::nav_row(
-                    ("note-tag", index),
-                    tag.clone(),
-                    "hash",
-                    count,
-                    active,
-                    palette,
-                )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.select_note_association(AssociationScope::All, Some(tag.clone()), cx)
-                }))
-                .test_support(),
-            );
+        let sorted_tags = sorted_note_tags(&all);
+        if !sorted_tags.is_empty() {
+            let mut tags = v_flex().mb(px(22.)).child(library::nav_label(
+                tr(lang, "Tags", "标签"),
+                div().into_any_element(),
+                palette,
+            ));
+            let visible_limit = if self.notes.tags_expanded {
+                sorted_tags.len()
+            } else {
+                6
+            };
+            for (index, (tag, count)) in sorted_tags.iter().take(visible_limit).enumerate() {
+                let tag = tag.clone();
+                let active = self.notes.tag.as_ref() == Some(&tag);
+                tags = tags.child(
+                    library::nav_row(
+                        ("note-tag", index),
+                        tag.clone(),
+                        "hash",
+                        *count,
+                        active,
+                        palette,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.select_note_association(AssociationScope::All, Some(tag.clone()), cx)
+                    }))
+                    .test_support(),
+                );
+            }
+            if sorted_tags.len() > 6 {
+                let extra = sorted_tags.len() - 6;
+                let en_expand = format!("Show all (+{extra})");
+                let toggle_label = if self.notes.tags_expanded {
+                    tr(lang, "Collapse", "收起").to_owned()
+                } else if lang.is_zh() {
+                    "展开全部".to_owned()
+                } else {
+                    en_expand
+                };
+                tags = tags.child(
+                    library::button(
+                        "note-tags-toggle",
+                        toggle_label,
+                        None,
+                        ButtonKind::Ghost,
+                        true,
+                        palette,
+                        cx,
+                    )
+                    .w_full()
+                    .justify_start()
+                    .text_size(palette.style.font_micro())
+                    .tooltip(if self.notes.tags_expanded {
+                        tr(lang, "Show fewer tags", "收起多余标签").to_owned()
+                    } else if lang.is_zh() {
+                        format!("展开剩余 {extra} 个标签")
+                    } else {
+                        format!("Show {extra} more tags")
+                    })
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.notes.tags_expanded = !this.notes.tags_expanded;
+                        cx.notify();
+                    })),
+                );
+            }
+            nav = nav.child(tags);
         }
-        nav = nav.child(tags);
         let scope = if let Some(tag) = &self.notes.tag {
             tag.clone()
         } else if self.notes.pinned_only {
@@ -1168,43 +1753,268 @@ impl AppShell {
                 })
                 .unwrap_or_else(|| tr(lang, "All content", "全部内容").into())
         };
+        let has_query = !self.notes.search.read(cx).value().is_empty();
+        let has_filters = has_query
+            || self.notes.folder.is_some()
+            || self.notes.pinned_only
+            || self.notes.association != AssociationScope::All
+            || self.notes.tag.is_some();
+        let is_all_view = self.notes.folder.is_none()
+            && !self.notes.pinned_only
+            && self.notes.association == AssociationScope::All
+            && self.notes.tag.is_none();
+        let folder_names: HashMap<Uuid, String> = folders
+            .iter()
+            .map(|f| (f.meta.id, f.name.clone()))
+            .collect();
+        let scope_control: AnyElement = if metrics.sidebar == 0. {
+            let mut switcher = div().relative().child(
+                library::button(
+                    "note-scope-picker",
+                    format!("{scope} · {}", notes.len()),
+                    Some("down"),
+                    ButtonKind::Ghost,
+                    true,
+                    palette,
+                    cx,
+                )
+                .px(px(6.))
+                .text_size(palette.style.font_micro())
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.notes.scope_menu_open = !this.notes.scope_menu_open;
+                    cx.notify();
+                })),
+            );
+            if self.notes.scope_menu_open {
+                let mut menu = v_flex()
+                    .id("note-scope-menu")
+                    .w(px(220.))
+                    .max_h(px(320.))
+                    .overflow_y_scroll()
+                    .p(px(4.))
+                    .gap(px(2.))
+                    .rounded(palette.style.radius_control())
+                    .bg(palette.popover)
+                    .border_1()
+                    .border_color(palette.line2)
+                    .shadow_lg()
+                    .occlude()
+                    .child(
+                        library::button(
+                            "note-scope-all",
+                            tr(lang, "All notes", "全部笔记"),
+                            Some("all"),
+                            if is_all_view {
+                                ButtonKind::Selected
+                            } else {
+                                ButtonKind::Ghost
+                            },
+                            true,
+                            palette,
+                            cx,
+                        )
+                        .w_full()
+                        .justify_start()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.notes.scope_menu_open = false;
+                            this.select_note_folder(None, false, cx);
+                        })),
+                    )
+                    .child(
+                        library::button(
+                            "note-scope-pinned",
+                            tr(lang, "Pinned notes", "置顶笔记"),
+                            Some("pin"),
+                            if self.notes.pinned_only {
+                                ButtonKind::Selected
+                            } else {
+                                ButtonKind::Ghost
+                            },
+                            true,
+                            palette,
+                            cx,
+                        )
+                        .w_full()
+                        .justify_start()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.notes.scope_menu_open = false;
+                            this.select_note_folder(None, true, cx);
+                        })),
+                    )
+                    .child(
+                        library::button(
+                            "note-scope-general",
+                            tr(lang, "No host association", "未关联主机"),
+                            Some("note"),
+                            if self.notes.association == AssociationScope::General {
+                                ButtonKind::Selected
+                            } else {
+                                ButtonKind::Ghost
+                            },
+                            true,
+                            palette,
+                            cx,
+                        )
+                        .w_full()
+                        .justify_start()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.notes.scope_menu_open = false;
+                            this.select_note_association(AssociationScope::General, None, cx);
+                        })),
+                    )
+                    .child(
+                        library::button(
+                            "note-scope-linked",
+                            tr(lang, "Linked to hosts", "已关联主机"),
+                            Some("link"),
+                            if self.notes.association == AssociationScope::Linked {
+                                ButtonKind::Selected
+                            } else {
+                                ButtonKind::Ghost
+                            },
+                            true,
+                            palette,
+                            cx,
+                        )
+                        .w_full()
+                        .justify_start()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.notes.scope_menu_open = false;
+                            this.select_note_association(AssociationScope::Linked, None, cx);
+                        })),
+                    );
+                if !paths.is_empty() {
+                    menu = menu.child(div().my(px(2.)).w_full().h(px(1.)).bg(palette.line));
+                    for (idx, (fid, path)) in paths.iter().enumerate() {
+                        let fid = *fid;
+                        let label = path
+                            .iter()
+                            .map(|(_, name)| name.as_str())
+                            .collect::<Vec<_>>()
+                            .join(" / ");
+                        let selected = self.notes.folder == Some(fid) && !self.notes.pinned_only;
+                        menu = menu.child(
+                            library::button(
+                                ("note-scope-folder", idx),
+                                label,
+                                Some("folder"),
+                                if selected {
+                                    ButtonKind::Selected
+                                } else {
+                                    ButtonKind::Ghost
+                                },
+                                true,
+                                palette,
+                                cx,
+                            )
+                            .w_full()
+                            .justify_start()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.notes.scope_menu_open = false;
+                                this.select_note_folder(Some(fid), false, cx);
+                            })),
+                        );
+                    }
+                }
+                if !sorted_tags.is_empty() {
+                    menu = menu.child(div().my(px(2.)).w_full().h(px(1.)).bg(palette.line));
+                    for (idx, (tag, _)) in sorted_tags.iter().enumerate() {
+                        let tag = tag.clone();
+                        let selected = self.notes.tag.as_ref() == Some(&tag);
+                        menu = menu.child(
+                            library::button(
+                                ("note-scope-tag", idx),
+                                format!("#{tag}"),
+                                None,
+                                if selected {
+                                    ButtonKind::Selected
+                                } else {
+                                    ButtonKind::Ghost
+                                },
+                                true,
+                                palette,
+                                cx,
+                            )
+                            .w_full()
+                            .justify_start()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.notes.scope_menu_open = false;
+                                this.select_note_association(
+                                    AssociationScope::All,
+                                    Some(tag.clone()),
+                                    cx,
+                                );
+                            })),
+                        );
+                    }
+                }
+                switcher = switcher.child(deferred(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .top(palette.style.control_h_sm() + px(4.))
+                        .child(menu.smooth_y_scroll("note-scope-menu")),
+                ));
+            }
+            switcher.into_any_element()
+        } else {
+            h_flex()
+                .gap(px(6.))
+                .items_center()
+                .min_w_0()
+                .child(div().truncate().child(scope))
+                .child(format!("· {}", notes.len()))
+                .into_any_element()
+        };
+        let active_folder_for_export = self.notes.folder.filter(|_| !self.notes.pinned_only);
         let list_head = v_flex()
             .px(px(15.))
             .pt(px(17.))
             .pb(px(12.))
-            .child(
-                h_flex()
-                    .h(palette.style.omnibox_h())
-                    .items_center()
-                    .px(px(10.))
-                    .gap(px(8.))
-                    .bg(palette.panel)
-                    .border_1()
-                    .border_color(palette.line2)
-                    .rounded(palette.style.radius_control())
-                    .child(library::icon("search", 14., palette.muted))
-                    .child(
-                        gpui_kit::component::input::Input::new(&self.notes.search)
-                            .appearance(false)
-                            .bordered(false)
-                            .h(palette.style.omnibox_h() - px(2.))
-                            .px_0()
-                            .flex_1()
-                            .text_size(palette.style.font_item())
-                            .text_color(palette.text),
-                    ),
-            )
+            .child(library::search_box(
+                "note-search-clear",
+                &self.notes.search,
+                has_query,
+                tr(lang, "Clear search", "清空搜索"),
+                if cfg!(target_os = "macos") {
+                    "⌘K"
+                } else {
+                    "Ctrl+K"
+                },
+                palette,
+                cx.listener(|this, _, window, cx| {
+                    this.notes
+                        .search
+                        .update(cx, |input, cx| input.set_value("", window, cx));
+                    cx.notify();
+                }),
+            ))
             .child(
                 h_flex()
                     .mt(px(12.))
-                    .gap(px(6.))
+                    .gap(px(4.))
                     .items_center()
                     .text_size(palette.style.font_micro())
                     .line_height(palette.style.line_height(16.))
                     .text_color(palette.muted)
-                    .child(scope)
-                    .child(format!("· {}", notes.len()))
+                    .child(scope_control)
                     .child(div().flex_1())
+                    .when_some(active_folder_for_export, |row, fid| {
+                        row.child(
+                            library::icon_button(
+                                "export-note-folder",
+                                "export",
+                                tr(lang, "Export notebook", "导出当前笔记本"),
+                                false,
+                                palette,
+                                cx,
+                            )
+                            .tooltip(tr(lang, "Export notebook", "导出当前笔记本"))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.export_note_folder(fid, cx)
+                            })),
+                        )
+                    })
                     .child(
                         library::button(
                             "note-sort",
@@ -1280,28 +2090,26 @@ impl AppShell {
                         record.tags.push("pin".into());
                     }
                     if let Err(error) = this.vault.save_note(record, Some(revision)) {
-                        this.notes.error = Some(error.to_string());
+                        this.notes.error = Some(format_note_vault_error(this.lang(), &error));
                     }
                     cx.stop_propagation();
                     cx.notify();
                 }),
             );
-            let summary = markdown_sections(note.body_markdown.expose())
-                .into_iter()
-                .filter_map(|section| match section {
-                    MarkdownSection::Text(text) => Some(text),
-                    _ => None,
-                })
-                .collect::<Vec<_>>()
-                .join(" ")
-                .replace(['#', '>', '*', '`', '[', ']'], "");
-            let summary = summary
-                .split_whitespace()
-                .collect::<Vec<_>>()
-                .join(" ")
-                .chars()
-                .take(80)
-                .collect::<String>();
+            let (summary, is_placeholder) =
+                note_card_summary(note.body_markdown.expose(), lang);
+            let context_badge = if is_all_view {
+                note.folder_id
+                    .and_then(|fid| folder_names.get(&fid).cloned())
+                    .or_else(|| {
+                        note.tags
+                            .iter()
+                            .find(|t| !is_pin_tag(t))
+                            .map(|t| format!("#{t}"))
+                    })
+            } else {
+                None
+            };
             let open = note.clone();
             rows = rows.child(
                 v_flex()
@@ -1329,6 +2137,19 @@ impl AppShell {
                     })
                     .cursor_pointer()
                     .hover(move |s| if selected { s } else { s.bg(palette.panel) })
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                            this.active_context_menu = Some(ActiveContextMenu::NoteItem {
+                                note_id: id,
+                                pinned,
+                                position: event.position,
+                            });
+                            this.context_menu_selected = 0;
+                            cx.stop_propagation();
+                            cx.notify();
+                        }),
+                    )
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.notes.menu_open = false;
                         this.open_note(Some(open.clone()), window, cx);
@@ -1358,7 +2179,11 @@ impl AppShell {
                             .min_h(px(32.))
                             .max_h(px(36.))
                             .overflow_hidden()
-                            .text_color(palette.muted)
+                            .text_color(if is_placeholder {
+                                palette.dim
+                            } else {
+                                palette.muted
+                            })
                             .child(summary),
                     )
                     .child(
@@ -1369,6 +2194,15 @@ impl AppShell {
                             .text_size(palette.style.font_micro())
                             .text_color(palette.dim)
                             .child(note_time(note.meta.updated_at_ms))
+                            .when_some(context_badge, |row, label| {
+                                row.child(
+                                    library::badge(label, "", palette)
+                                        .max_w(px(88.))
+                                        .truncate()
+                                        .px(px(5.))
+                                        .py(px(1.)),
+                                )
+                            })
                             .child(div().flex_1())
                             .child(
                                 library::badge(
@@ -1433,7 +2267,31 @@ impl AppShell {
                                     "试试其他关键词或分类",
                                 )
                             }),
-                    ),
+                    )
+                    .when(!library_empty && has_filters, |empty| {
+                        empty.child(
+                            library::button(
+                                "note-clear-filters",
+                                tr(lang, "Clear filters", "清除筛选"),
+                                Some("x"),
+                                ButtonKind::Normal,
+                                true,
+                                palette,
+                                cx,
+                            )
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.notes
+                                    .search
+                                    .update(cx, |input, cx| input.set_value("", window, cx));
+                                this.notes.folder = None;
+                                this.notes.pinned_only = false;
+                                this.notes.association = AssociationScope::All;
+                                this.notes.tag = None;
+                                this.notes.scope_menu_open = false;
+                                cx.notify();
+                            })),
+                        )
+                    }),
             );
         }
         let list = v_flex()
@@ -1455,6 +2313,7 @@ impl AppShell {
             window,
             cx,
         );
+        let viewport_width = f32::from(window.viewport_size().width);
         let detail = div()
             .relative()
             .flex_1()
@@ -1464,7 +2323,7 @@ impl AppShell {
             .flex()
             .top(crate::motion::surface_offset(detail_progress))
             .opacity(detail_progress)
-            .child(self.render_note_document(&folders, metrics, cx));
+            .child(self.render_note_document(&folders, metrics, viewport_width, all.is_empty(), cx));
         let actions = h_flex()
             .gap(px(8.))
             .items_center()
@@ -1513,12 +2372,17 @@ impl AppShell {
 
     fn export_current_note(&self, cx: &mut Context<Self>) {
         if let Some(draft) = &self.notes.draft {
+            let filename = sanitize_export_filename(
+                &draft.title.read(cx).value(),
+                draft.record.map(|(id, _)| id),
+            );
             self.export_markdown(
                 vec![(
-                    "note.md".into(),
+                    filename.clone(),
                     SecretText::new(draft.body.read(cx).value().to_string()),
                 )],
                 false,
+                Some(filename),
                 cx,
             );
         }
@@ -1528,6 +2392,8 @@ impl AppShell {
         &self,
         folders: &[NoteFolder],
         metrics: LibraryMetrics,
+        viewport_width: f32,
+        library_empty: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let lang = self.lang();
@@ -1555,14 +2421,48 @@ impl AppShell {
                         .items_center()
                         .justify_center()
                         .gap(px(10.))
+                        .px(px(24.))
+                        .text_center()
                         .text_size(p.style.font_body())
                         .text_color(p.muted)
                         .child(library::icon("note", 28., p.dim))
-                        .child(tr(
-                            lang,
-                            "Choose a note to get started",
-                            "选择一篇笔记开始查看",
-                        )),
+                        .child(if library_empty {
+                            tr(lang, "Create your first note", "创建你的第一篇笔记")
+                        } else {
+                            tr(
+                                lang,
+                                "Choose a note to get started",
+                                "选择一篇笔记开始查看",
+                            )
+                        })
+                        .when(library_empty, |empty| {
+                            empty
+                                .child(
+                                    div()
+                                        .max_w(px(320.))
+                                        .text_size(p.style.font_caption())
+                                        .text_color(p.dim)
+                                        .child(tr(
+                                            lang,
+                                            "Capture runbooks, troubleshooting commands, and host-specific docs with Markdown.",
+                                            "使用 Markdown 记录运维手册、排障命令和主机专属文档。",
+                                        )),
+                                )
+                                .child(
+                                    library::button(
+                                        "note-empty-create",
+                                        tr(lang, "New note", "新建笔记"),
+                                        Some("plus"),
+                                        ButtonKind::Primary,
+                                        false,
+                                        p,
+                                        cx,
+                                    )
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.open_note(None, window, cx)
+                                    })),
+                                )
+                        }),
                 )
                 .test_support()
                 .into_any_element();
@@ -1572,7 +2472,10 @@ impl AppShell {
             .find(|f| Some(f.meta.id) == draft.folder)
             .map(|f| f.name.clone())
             .unwrap_or_else(|| tr(lang, "All notes", "全部笔记").into());
-        let preview = self.notes.show_preview || self.notes.metadata_modal;
+        let split =
+            self.notes.split_preview && !self.notes.metadata_modal && viewport_width >= 1080.;
+        let preview =
+            (self.notes.show_preview && !self.notes.split_preview) || self.notes.metadata_modal;
         let mut toolbar = h_flex()
             .h(px(49.))
             .flex_shrink_0()
@@ -1582,9 +2485,11 @@ impl AppShell {
             .child(
                 library::crumb(
                     &[
-                        folder,
+                        folder.clone(),
                         if preview {
                             tr(lang, "Document", "文档")
+                        } else if split {
+                            tr(lang, "Split view", "分屏编辑")
                         } else {
                             tr(lang, "Edit document", "编辑文档")
                         }
@@ -1608,7 +2513,7 @@ impl AppShell {
         } else {
             "note-edit-active"
         };
-        let modes = h_flex()
+        let mut modes = h_flex()
             .gap(px(2.))
             .p(px(2.))
             .bg(p.raised)
@@ -1633,19 +2538,21 @@ impl AppShell {
                 .on_click(cx.listener(|this, _, _, cx| {
                     if this.can_leave_note(cx) {
                         this.notes.show_preview = true;
+                        this.notes.split_preview = false;
                         cx.notify();
                     }
                 })),
-            )
-            .child(
+            );
+        if viewport_width >= 1080. {
+            modes = modes.child(
                 library::button(
-                    edit_id,
-                    tr(lang, "Edit", "编辑"),
-                    Some("edit"),
-                    if preview {
-                        ButtonKind::Ghost
-                    } else {
+                    "note-split-preview",
+                    tr(lang, "Split", "分屏"),
+                    Some("split"),
+                    if split {
                         ButtonKind::Selected
+                    } else {
+                        ButtonKind::Ghost
                     },
                     true,
                     p,
@@ -1654,11 +2561,38 @@ impl AppShell {
                 .px(px(10.))
                 .text_size(p.style.font_caption())
                 .rounded(p.style.radius_control_inner())
-                .on_click(cx.listener(|this, _, _, cx| {
+                .on_click(cx.listener(|this, _, window, cx| {
                     this.notes.show_preview = false;
+                    this.notes.split_preview = true;
+                    this.focus_note_editor(window, cx);
                     cx.notify();
                 })),
             );
+        }
+        let modes = modes.child(
+            library::button(
+                edit_id,
+                tr(lang, "Edit", "编辑"),
+                Some("edit"),
+                if !preview && !split {
+                    ButtonKind::Selected
+                } else {
+                    ButtonKind::Ghost
+                },
+                true,
+                p,
+                cx,
+            )
+            .px(px(10.))
+            .text_size(p.style.font_caption())
+            .rounded(p.style.radius_control_inner())
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.notes.show_preview = false;
+                this.notes.split_preview = false;
+                this.focus_note_editor(window, cx);
+                cx.notify();
+            })),
+        );
         toolbar = toolbar
             .child(modes)
             .child(
@@ -1756,11 +2690,11 @@ impl AppShell {
                                 "置顶笔记"
                             },
                         ))
-                        .on_click(cx.listener(|this, _, window, cx| {
+                        .on_click(cx.listener(|this, _, _, cx| {
                             if let Some(draft) = &mut this.notes.draft {
                                 draft.pinned = !draft.pinned;
                             }
-                            this.schedule_note_autosave(window, cx);
+                            this.save_note_now(cx);
                         })),
                     ),
             );
@@ -1771,6 +2705,117 @@ impl AppShell {
                 .items_center()
                 .mb(px(16.));
             let mut has_tags = false;
+            for (tag_index, tag) in draft
+                .tags
+                .read(cx)
+                .value()
+                .split([',', '，'])
+                .map(str::trim)
+                .filter(|t| !t.is_empty() && !is_pin_tag(t))
+                .enumerate()
+            {
+                has_tags = true;
+                let tag_owned = tag.to_owned();
+                tags = tags.child(
+                    library::badge(format!("#{tag}"), "", p)
+                        .id(("note-read-tag", tag_index))
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(p.hover).text_color(p.text))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.select_note_association(
+                                AssociationScope::All,
+                                Some(tag_owned.clone()),
+                                cx,
+                            )
+                        })),
+                );
+            }
+            let body_content: AnyElement = if body.trim().is_empty() {
+                v_flex()
+                    .w_full()
+                    .py(px(40.))
+                    .px(px(24.))
+                    .items_center()
+                    .justify_center()
+                    .gap(px(10.))
+                    .rounded(p.style.radius_card())
+                    .border_1()
+                    .border_color(p.line)
+                    .bg(p.panel.opacity(0.5))
+                    .child(library::icon("note", 24., p.dim))
+                    .child(
+                        div()
+                            .text_size(p.style.font_body())
+                            .text_color(p.muted)
+                            .child(tr(
+                                lang,
+                                "This note has no content yet",
+                                "这篇笔记还没有正文内容",
+                            )),
+                    )
+                    .child(
+                        library::button(
+                            "note-empty-body-edit",
+                            tr(lang, "Start editing", "开始编辑"),
+                            Some("edit"),
+                            ButtonKind::Normal,
+                            true,
+                            p,
+                            cx,
+                        )
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.notes.show_preview = false;
+                            this.notes.split_preview = false;
+                            this.focus_note_editor(window, cx);
+                            cx.notify();
+                        })),
+                    )
+                    .into_any_element()
+            } else {
+                self.render_note_markdown(
+                    "note-preview",
+                    draft.record.map(|(id, _)| id),
+                    &body,
+                    cx,
+                )
+            };
+            scroll = scroll
+                .when(has_tags, |scroll| scroll.child(tags))
+                .child(body_content);
+            detail = detail
+                .child(scroll.smooth_y_scroll("note-document-scroll"))
+                .child(
+                    library::action_bar(p)
+                        .test_support()
+                        .min_w_0()
+                        .child(self.render_note_metadata(draft, chars, cx))
+                        .child(self.render_note_associations(draft, cx))
+                        .child(
+                            library::button(
+                                "note-footer-edit",
+                                tr(lang, "Edit document", "编辑文档"),
+                                Some("edit"),
+                                ButtonKind::Ghost,
+                                true,
+                                p,
+                                cx,
+                            )
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.notes.show_preview = false;
+                                this.notes.split_preview = false;
+                                this.focus_note_editor(window, cx);
+                                cx.notify();
+                            })),
+                        ),
+                );
+        } else {
+            let mut inline_meta = h_flex()
+                .w_full()
+                .flex_wrap()
+                .gap(px(6.))
+                .items_center()
+                .mb(px(8.))
+                .child(library::badge(folder, "", p).px(px(6.)).py(px(1.)));
             for tag in draft
                 .tags
                 .read(cx)
@@ -1779,46 +2824,35 @@ impl AppShell {
                 .map(str::trim)
                 .filter(|t| !t.is_empty() && !is_pin_tag(t))
             {
-                has_tags = true;
-                tags = tags.child(library::badge(tag.to_owned(), "", p));
+                inline_meta = inline_meta
+                    .child(library::badge(format!("#{tag}"), "", p).px(px(6.)).py(px(1.)));
             }
-            scroll = scroll
-                .when(has_tags, |scroll| scroll.child(tags))
-                .child(self.render_note_markdown(
-                    "note-preview",
-                    draft.record.map(|(id, _)| id),
-                    &body,
+            inline_meta = inline_meta.child(div().flex_1()).child(
+                library::button(
+                    "note-inline-metadata",
+                    tr(lang, "Edit tags", "改标签"),
+                    Some("edit"),
+                    ButtonKind::Ghost,
+                    true,
+                    p,
                     cx,
-                ));
-            detail = detail
-                .child(scroll.smooth_y_scroll("note-document-scroll"))
-                .child(
-                library::action_bar(p)
-                    .test_support()
-                    .min_w_0()
-                    .child(self.render_note_metadata(draft, chars, cx))
-                    .child(self.render_note_associations(draft, cx))
-                    .child(
-                        library::button(
-                            "note-footer-edit",
-                            tr(lang, "Edit document", "编辑文档"),
-                            Some("edit"),
-                            ButtonKind::Ghost,
-                            true,
-                            p,
-                            cx,
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.notes.show_preview = false;
-                            cx.notify();
-                        })),
-                    ),
+                )
+                .px(px(6.))
+                .text_size(p.style.font_micro())
+                .on_click(cx.listener(|this, _, _, cx| {
+                    if this.can_leave_note(cx) {
+                        this.notes.menu_open = false;
+                        this.begin_note_dialog();
+                        cx.notify();
+                    }
+                })),
             );
-        } else {
             let format = h_flex()
-                .gap(px(4.))
+                .gap(px(2.))
                 .items_center()
-                .py(px(6.))
+                .py(px(4.))
+                .border_y_1()
+                .border_color(p.line)
                 .child(self.note_format_button(
                     "note-format-heading",
                     tr(lang, "Heading", "标题"),
@@ -1834,9 +2868,30 @@ impl AppShell {
                     cx,
                 ))
                 .child(self.note_format_button(
+                    "note-format-italic",
+                    tr(lang, "Italic", "斜体"),
+                    "italic",
+                    p,
+                    cx,
+                ))
+                .child(self.note_format_button(
+                    "note-format-inline-code",
+                    tr(lang, "Inline code", "行内代码"),
+                    "inline-code",
+                    p,
+                    cx,
+                ))
+                .child(self.note_format_button(
                     "note-format-code",
                     tr(lang, "Code block", "代码块"),
                     "code",
+                    p,
+                    cx,
+                ))
+                .child(self.note_format_button(
+                    "note-format-list",
+                    tr(lang, "Bullet list", "无序列表"),
+                    "list",
                     p,
                     cx,
                 ))
@@ -1854,6 +2909,13 @@ impl AppShell {
                     p,
                     cx,
                 ))
+                .child(self.note_format_button(
+                    "note-format-link",
+                    tr(lang, "Link", "链接"),
+                    "link",
+                    p,
+                    cx,
+                ))
                 .child(div().flex_1())
                 .child(
                     div()
@@ -1861,6 +2923,71 @@ impl AppShell {
                         .text_color(p.dim)
                         .child("Markdown"),
                 );
+            let editor_el = Editor::new(&draft.body)
+                .appearance(false)
+                .bordered(false)
+                .h_full()
+                .flex_1()
+                .min_h_0()
+                .font_family(library::mono())
+                .text_size(p.style.font_body())
+                .line_height(p.style.line_height(22.))
+                .text_color(p.text2)
+                .bg(transparent_black())
+                .pt(px(16.))
+                .px(px(2.))
+                .pb(px(18.));
+            let body_area: AnyElement = if split {
+                let preview_content = if body.trim().is_empty() {
+                    div()
+                        .text_size(p.style.font_caption())
+                        .text_color(p.dim)
+                        .child(tr(
+                            lang,
+                            "Live Markdown preview will appear here",
+                            "实时 Markdown 预览将显示在这里",
+                        ))
+                        .into_any_element()
+                } else {
+                    self.render_note_markdown(
+                        "note-split-live-preview",
+                        draft.record.map(|(id, _)| id),
+                        &body,
+                        cx,
+                    )
+                };
+                h_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .min_w_0()
+                    .child(
+                        v_flex()
+                            .w_1_2()
+                            .h_full()
+                            .min_w_0()
+                            .min_h_0()
+                            .pr(px(12.))
+                            .child(editor_el),
+                    )
+                    .child(div().w(px(1.)).h_full().flex_shrink_0().bg(p.line))
+                    .child(
+                        v_flex()
+                            .id("note-split-live-preview")
+                            .w_1_2()
+                            .h_full()
+                            .min_w_0()
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .pl(px(16.))
+                            .pt(px(16.))
+                            .pb(px(24.))
+                            .child(preview_content)
+                            .smooth_y_scroll("note-split-live-preview"),
+                    )
+                    .into_any_element()
+            } else {
+                editor_el.into_any_element()
+            };
             detail = detail.child(
                 v_flex()
                     .flex_1()
@@ -1880,31 +3007,17 @@ impl AppShell {
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(p.text)
                             .bg(transparent_black())
-                            .mb(px(12.)),
+                            .mb(px(4.)),
                     )
+                    .child(inline_meta)
                     .child(format)
-                    .child(
-                        Editor::new(&draft.body)
-                            .appearance(false)
-                            .bordered(false)
-                            .h_full()
-                            .flex_1()
-                            .min_h_0()
-                            .font_family(library::mono())
-                            .text_size(p.style.font_body())
-                            .line_height(p.style.line_height(22.))
-                            .text_color(p.text2)
-                            .bg(transparent_black())
-                            .pt(px(16.))
-                            .px(px(2.))
-                            .pb(px(18.)),
-                    ),
+                    .child(body_area),
             );
             let (status, name) = match self.notes.save_state {
                 SaveState::Saved => (tr(lang, "Saved", "已保存"), "check"),
-                SaveState::Saving => (tr(lang, "Saving…", "正在保存…"), "clock"),
-                SaveState::Dirty => (tr(lang, "Pending save", "等待保存"), "clock"),
-                SaveState::Failed => (tr(lang, "Save failed · retry", "保存失败 · 重试"), "warn"),
+                SaveState::Saving => (tr(lang, "Saving…", "保存中…"), "clock"),
+                SaveState::Dirty => (tr(lang, "Pending", "等待保存"), "clock"),
+                SaveState::Failed => (tr(lang, "Retry save", "重试保存"), "warn"),
             };
             let mut footer = library::action_bar(p)
                 .test_support()
@@ -1940,6 +3053,7 @@ impl AppShell {
                     .on_click(cx.listener(|this, _, _, cx| {
                         if this.can_leave_note(cx) {
                             this.notes.show_preview = true;
+                            this.notes.split_preview = false;
                             cx.notify();
                         }
                     })),
@@ -1948,13 +3062,18 @@ impl AppShell {
                 footer = footer.child(
                     library::button(
                         "discard-note",
-                        tr(lang, "Reload saved note", "重新加载已保存版本"),
+                        tr(lang, "Reload", "恢复原稿"),
                         None,
                         ButtonKind::Ghost,
                         true,
                         p,
                         cx,
                     )
+                    .tooltip(tr(
+                        lang,
+                        "Discard unsaved changes and reload saved version",
+                        "放弃未保存修改并重新加载已保存版本",
+                    ))
                     .on_click(cx.listener(|this, _, window, cx| {
                         let id = this
                             .notes
@@ -2104,8 +3223,12 @@ impl AppShell {
                     let (before, placeholder, after) = match kind {
                         "heading" => ("\n## ", tr(lang, "Heading", "标题"), "\n"),
                         "bold" => ("**", tr(lang, "bold text", "粗体文字"), "**"),
+                        "italic" => ("*", tr(lang, "italic text", "斜体文字"), "*"),
+                        "inline-code" => ("`", "code", "`"),
                         "code" => ("\n```shell\n", "command", "\n```\n"),
+                        "list" => ("\n- ", tr(lang, "List item", "列表项"), "\n"),
                         "task" => ("\n- [ ] ", tr(lang, "Task item", "待办事项"), "\n"),
+                        "link" => ("[", tr(lang, "link text", "链接文字"), "](https://)"),
                         _ => ("\n> ", tr(lang, "Quote", "引用内容"), "\n"),
                     };
                     let insertion = format!(
@@ -2142,6 +3265,7 @@ impl AppShell {
         let folder = draft.folder;
         let hosts = draft.linked_host_ids.clone();
         self.notes.previous_preview = self.notes.show_preview;
+        self.notes.previous_split_preview = self.notes.split_preview;
         self.notes.previous = self.notes.draft.take();
         self.edit_note(None, window, cx);
         if let Some(draft) = &mut self.notes.draft {
@@ -2191,6 +3315,7 @@ impl AppShell {
             } else {
                 self.notes.draft = self.notes.previous.take();
                 self.notes.show_preview = self.notes.previous_preview;
+                self.notes.split_preview = self.notes.previous_split_preview;
             }
             self.notes.save_state = SaveState::Saved;
             self.notes.error = None;
@@ -2205,16 +3330,29 @@ impl AppShell {
         let lang = self.lang();
         let p = LibraryPalette::current(cx);
         let error = self.notes.error.as_ref();
-        if self.notes.creating_folder.is_some() {
+        if let Some(dialog) = self.notes.creating_folder {
+            let is_rename = matches!(dialog, FolderDialog::Rename(_));
             return Some(
                 self.library_dialog(
                     "folder",
-                    tr(lang, "New notebook", "新建笔记本"),
-                    tr(
-                        lang,
-                        "Organize related content.",
-                        "为同一类内容留一个位置。",
-                    ),
+                    if is_rename {
+                        tr(lang, "Rename notebook", "重命名笔记本")
+                    } else {
+                        tr(lang, "New notebook", "新建笔记本")
+                    },
+                    if is_rename {
+                        tr(
+                            lang,
+                            "Update the name of this notebook.",
+                            "为这个笔记本设置一个新的名称。",
+                        )
+                    } else {
+                        tr(
+                            lang,
+                            "Organize related content.",
+                            "为同一类内容留一个位置。",
+                        )
+                    },
                     v_flex().child(field(
                         tr(lang, "Name", "名称"),
                         input(&self.notes.folder_name, p),
@@ -2222,7 +3360,11 @@ impl AppShell {
                     )),
                     button(
                         "note-folder-save",
-                        tr(lang, "Create", "创建"),
+                        if is_rename {
+                            tr(lang, "Save", "保存")
+                        } else {
+                            tr(lang, "Create", "创建")
+                        },
                         None,
                         ButtonKind::Primary,
                         false,
@@ -2266,7 +3408,9 @@ impl AppShell {
                                 this.notes.draft = None;
                                 this.notes.autosave = None;
                             }
-                            Err(e) => this.notes.error = Some(e.to_string()),
+                            Err(e) => {
+                                this.notes.error = Some(format_note_vault_error(this.lang(), &e))
+                            }
                         }
                         cx.notify();
                     })),
@@ -2537,10 +3681,20 @@ impl AppShell {
                     .unwrap_or_else(|| tr(lang, "Deleted host", "已删除主机").into())
             })
             .collect();
-        let label = if names.is_empty() {
-            tr(lang, "Link hosts", "关联主机").to_owned()
+        let (label, tooltip) = if names.is_empty() {
+            let text = tr(lang, "Link hosts", "关联主机").to_owned();
+            (text.clone(), text)
+        } else if names.len() == 1 {
+            let full = format!("{} · {}", tr(lang, "Hosts", "关联主机"), names[0]);
+            (names[0].clone(), full)
         } else {
-            format!("{} · {}", tr(lang, "Hosts", "关联主机"), names.join(", "))
+            let compact = if lang.is_zh() {
+                format!("已关联 {} 台", names.len())
+            } else {
+                format!("{} hosts", names.len())
+            };
+            let full = format!("{} · {}", tr(lang, "Hosts", "关联主机"), names.join(", "));
+            (compact, full)
         };
         library::button(
             "note-associate-hosts",
@@ -2553,8 +3707,8 @@ impl AppShell {
         )
         .flex_shrink_0()
         .px(px(6.))
-        .accessibility_label(label.clone())
-        .tooltip(label.clone())
+        .accessibility_label(tooltip.clone())
+        .tooltip(tooltip)
         .child(
             div()
                 .max_w(px(144.))
@@ -2641,9 +3795,7 @@ impl AppShell {
         if !linked {
             return content;
         }
-        let query = if modal {
-            String::new()
-        } else {
+        let query = {
             content = content.child(library::input(&self.notes.host_search, p).h(px(32.)));
             self.notes
                 .host_search
@@ -2669,7 +3821,19 @@ impl AppShell {
                     .filter(|id| !hosts.iter().any(|h| h.meta.id == **id))
                     .map(|id| (*id, tr(lang, "Deleted host", "已删除主机").to_owned())),
             )
-            .filter(|(_, name)| name.to_lowercase().contains(&query))
+            .filter(|(id, name)| {
+                if query.is_empty() {
+                    return true;
+                }
+                if name.to_lowercase().contains(&query) {
+                    return true;
+                }
+                hosts
+                    .iter()
+                    .find(|h| h.meta.id == *id)
+                    .and_then(|h| super::home_page::network_hostname(&h.protocol))
+                    .is_some_and(|addr| addr.to_lowercase().contains(&query))
+            })
         {
             count += 1;
             let active = selected.contains(&id);
@@ -2905,12 +4069,28 @@ impl AppShell {
     fn render_note_markdown(
         &self,
         id: &'static str,
-        _note_id: Option<Uuid>,
+        note_id: Option<Uuid>,
         text: &str,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let lang = self.lang();
         let p = LibraryPalette::current(cx);
+        let note_title = note_id
+            .and_then(|target| {
+                self.notes
+                    .draft
+                    .as_ref()
+                    .filter(|d| d.record.is_some_and(|(cur, _)| cur == target))
+                    .map(|d| d.title.read(cx).value().to_string())
+                    .or_else(|| {
+                        self.vault
+                            .list_notes()
+                            .ok()
+                            .and_then(|list| list.into_iter().find(|n| n.meta.id == target))
+                            .map(|n| n.title)
+                    })
+            })
+            .unwrap_or_default();
         let mut view = v_flex()
             .w_full()
             .min_w_0()
@@ -2954,6 +4134,8 @@ impl AppShell {
                     let copy = body.clone();
                     let fill = body.clone();
                     let save = body.clone();
+                    let save_language = language.clone();
+                    let snippet_title = snippet_title_from_code(&note_title, &language, index, lang);
                     let actions = h_flex()
                         .items_center()
                         .gap(px(4.))
@@ -3013,13 +4195,11 @@ impl AppShell {
                                     if this.vault.status() == VaultStatus::Unlocked
                                         && this.can_leave_note(cx)
                                     {
-                                        this.new_snippet_from_code(
-                                            format!(
-                                                "{} {}",
-                                                tr(this.lang(), "Code block", "代码块"),
-                                                index + 1
-                                            ),
+                                        this.new_snippet_from_code_with_language(
+                                            snippet_title.clone(),
                                             save.clone(),
+                                            (!save_language.trim().is_empty())
+                                                .then_some(save_language.clone()),
                                             window,
                                             cx,
                                         );
@@ -3062,6 +4242,7 @@ impl AppShell {
         &self,
         entries: Vec<(String, SecretText)>,
         directory: bool,
+        default_filename: Option<String>,
         cx: &mut Context<Self>,
     ) {
         let selection = if directory {
@@ -3081,7 +4262,10 @@ impl AppShell {
             })
         } else {
             let start = dirs::download_dir().unwrap_or_default();
-            let path = cx.prompt_for_new_path(&start, Some("note.md"));
+            let path = cx.prompt_for_new_path(
+                &start,
+                Some(default_filename.as_deref().unwrap_or("note.md")),
+            );
             cx.spawn(async move |_, _| path.await.ok().and_then(Result::ok).flatten())
         };
         let runtime = self.tokio_handle.clone();
@@ -3126,6 +4310,176 @@ fn is_pin_tag(tag: &str) -> bool {
 
 fn is_pinned(note: &NoteRecord) -> bool {
     note.tags.iter().any(|tag| is_pin_tag(tag))
+}
+
+fn format_note_vault_error(lang: ResolvedLanguage, error: &pipit_vault::VaultError) -> String {
+    match error {
+        pipit_vault::VaultError::RecordChanged => tr(
+            lang,
+            "This note was updated elsewhere. Review changes or reload.",
+            "笔记已被其他操作更新，请先确认内容或恢复原稿。",
+        )
+        .into(),
+        pipit_vault::VaultError::InvalidNote(
+            "title is required and Markdown is limited to 512 KiB",
+        ) => tr(
+            lang,
+            "Enter a note title and keep Markdown under 512 KiB.",
+            "请填写笔记标题，且正文不超过 512 KiB。",
+        )
+        .into(),
+        pipit_vault::VaultError::InvalidNote("the selected directory no longer exists") => tr(
+            lang,
+            "The selected notebook no longer exists. Choose another one.",
+            "所选笔记本已不存在，请重新选择。",
+        )
+        .into(),
+        pipit_vault::VaultError::InvalidNote("a folder with this name already exists") => tr(
+            lang,
+            "A notebook with this name already exists.",
+            "同级目录中已存在同名笔记本。",
+        )
+        .into(),
+        pipit_vault::VaultError::InvalidNote("enter a directory name") => tr(
+            lang,
+            "Enter a notebook name (up to 160 bytes).",
+            "请输入笔记本名称（最多 160 字节）。",
+        )
+        .into(),
+        pipit_vault::VaultError::InvalidNote("folder must be empty before it can be deleted") => {
+            tr(
+                lang,
+                "Notebook is not empty. Remove notes and subfolders first.",
+                "笔记本内仍有笔记或子目录，清空后才能删除。",
+            )
+            .into()
+        }
+        pipit_vault::VaultError::Locked => tr(
+            lang,
+            "Workspace is locked. Unlock it to save changes.",
+            "工作台已锁定，解锁后再保存更改。",
+        )
+        .into(),
+        _ => error.to_string(),
+    }
+}
+
+fn sanitize_export_filename(title: &str, fallback_id: Option<Uuid>) -> String {
+    let cleaned: String = title
+        .chars()
+        .map(|c| {
+            if matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') || c.is_control() {
+                ' '
+            } else {
+                c
+            }
+        })
+        .collect();
+    let collapsed = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
+    let trimmed = collapsed.trim_matches(|c: char| c.is_whitespace() || c == '.');
+    let without_ext = if trimmed
+        .get(trimmed.len().saturating_sub(3)..)
+        .is_some_and(|suffix| suffix.eq_ignore_ascii_case(".md"))
+    {
+        trimmed[..trimmed.len() - 3].trim_matches(|c: char| c.is_whitespace() || c == '.')
+    } else {
+        trimmed
+    };
+    let stem: String = without_ext
+        .chars()
+        .take(80)
+        .collect::<String>()
+        .trim_end_matches(|c: char| c.is_whitespace() || c == '.')
+        .to_owned();
+    let stem = if stem.is_empty() {
+        fallback_id
+            .map(|id| id.to_string())
+            .unwrap_or_else(|| "note".to_owned())
+    } else {
+        stem
+    };
+    format!("{stem}.md")
+}
+
+fn unique_export_filenames(notes: &[NoteRecord]) -> Vec<(String, SecretText)> {
+    let mut used = HashSet::new();
+    let mut entries = Vec::with_capacity(notes.len());
+    for note in notes {
+        let base = sanitize_export_filename(&note.title, Some(note.meta.id));
+        let stem = base.strip_suffix(".md").unwrap_or(&base);
+        let mut candidate = base.clone();
+        let mut suffix = 2usize;
+        while !used.insert(candidate.to_lowercase()) {
+            candidate = format!("{stem}-{suffix}.md");
+            suffix += 1;
+        }
+        entries.push((candidate, note.body_markdown.clone()));
+    }
+    entries
+}
+
+fn note_card_summary(body: &str, lang: ResolvedLanguage) -> (String, bool) {
+    let mut has_code = false;
+    let mut text_parts = Vec::new();
+    for section in markdown_sections(body) {
+        match section {
+            MarkdownSection::Text(text) => text_parts.push(text),
+            MarkdownSection::Code { .. } => has_code = true,
+        }
+    }
+    let summary = text_parts
+        .join(" ")
+        .replace(['#', '>', '*', '`', '[', ']'], "");
+    let summary = summary
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(80)
+        .collect::<String>();
+    if !summary.is_empty() {
+        (summary, false)
+    } else if has_code {
+        (
+            tr(lang, "Contains code block", "包含代码块").to_owned(),
+            true,
+        )
+    } else {
+        (tr(lang, "Empty note", "暂无正文内容").to_owned(), true)
+    }
+}
+
+fn sorted_note_tags(notes: &[NoteRecord]) -> Vec<(String, usize)> {
+    let mut counts: HashMap<String, usize> = HashMap::new();
+    for tag in notes
+        .iter()
+        .flat_map(|n| n.tags.iter())
+        .filter(|tag| !is_pin_tag(tag))
+    {
+        *counts.entry(tag.clone()).or_default() += 1;
+    }
+    let mut tags: Vec<_> = counts.into_iter().collect();
+    tags.sort_by(|a, b| {
+        b.1.cmp(&a.1)
+            .then_with(|| a.0.to_lowercase().cmp(&b.0.to_lowercase()))
+    });
+    tags
+}
+
+fn snippet_title_from_code(
+    note_title: &str,
+    language: &str,
+    index: usize,
+    lang: ResolvedLanguage,
+) -> String {
+    let title = note_title.trim();
+    let language = language.trim();
+    match (!title.is_empty(), !language.is_empty()) {
+        (true, true) => format!("{title} · {language}"),
+        (true, false) => title.to_owned(),
+        (false, true) => format!("{} · {language}", tr(lang, "Code block", "代码块")),
+        (false, false) => format!("{} {}", tr(lang, "Code block", "代码块"), index + 1),
+    }
 }
 
 fn matches_note_query(note: &NoteRecord, query: &str) -> bool {
@@ -3327,6 +4681,81 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&path).unwrap(), markdown);
         assert!(super::write_markdown(&path, "must not overwrite", true).is_err());
         assert_eq!(std::fs::read_to_string(path).unwrap(), markdown);
+    }
+
+    #[gpui_kit::test]
+    fn context_pin_preserves_dirty_notes_and_rejects_concurrent_updates(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let directory = tempfile::tempdir().unwrap();
+        let vault = Arc::new(VaultService::open(&directory.path().join("vault.db")).unwrap());
+        vault.initialize("fixture password").unwrap();
+        let note = vault
+            .save_note(
+                NoteRecord {
+                    meta: VaultRecordMeta::new(Uuid::nil()),
+                    title: "Fixture note".into(),
+                    folder_id: None,
+                    linked_host_ids: Vec::new(),
+                    tags: Vec::new(),
+                    body_markdown: SecretText::new("Original body"),
+                },
+                None,
+            )
+            .unwrap();
+        let settings = Arc::new(SettingsStore::open(directory.path().join("settings.json")));
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let (handle, shell) = cx.update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                cx.new(|cx| {
+                    AppShell::new(
+                        Arc::new(SessionRegistry::new()),
+                        vault.clone(),
+                        settings,
+                        Arc::new(RwLock::new(ThemeRegistry::new())),
+                        runtime.handle().clone(),
+                        window,
+                        cx,
+                    )
+                })
+            })
+            .unwrap()
+        });
+        cx.update_window(handle, |_, window, cx| {
+            shell.update(cx, |shell, cx| {
+                shell.edit_note(Some(note.clone()), window, cx);
+                let body = shell.notes.draft.as_ref().unwrap().body.clone();
+                edit_body(&body, "Local edit", window, cx);
+                shell.note_item_action(note.meta.id, 1, window, cx);
+                assert!(shell.notes.error.is_none());
+                assert_eq!(body.read(cx).value(), "Local edit");
+                assert!(shell.save_note_now(cx));
+                let saved = vault.list_notes().unwrap().remove(0);
+                assert_eq!(saved.body_markdown.expose(), "Local edit");
+                assert!(is_pinned(&saved));
+
+                edit_body(&body, "Unsaved next edit", window, cx);
+                let mut external = saved.clone();
+                external.body_markdown = SecretText::new("Concurrent body");
+                let external = vault
+                    .save_note(external, Some(saved.meta.revision))
+                    .unwrap();
+                shell.note_item_action(note.meta.id, 1, window, cx);
+                assert_eq!(shell.notes.save_state, SaveState::Failed);
+                assert!(shell.notes.error.is_some());
+                assert_eq!(
+                    shell.notes.draft.as_ref().unwrap().record,
+                    Some((saved.meta.id, saved.meta.revision))
+                );
+                assert!(!shell.save_note_now(cx));
+                assert_eq!(body.read(cx).value(), "Unsaved next edit");
+                assert_eq!(vault.list_notes().unwrap().remove(0), external);
+            });
+            window.remove_window();
+        })
+        .unwrap();
     }
 
     #[gpui_kit::test]
@@ -4282,5 +5711,232 @@ mod tests {
         });
         cx.update_window(handle, |_, window, _| window.remove_window())
             .unwrap();
+    }
+
+    #[test]
+    fn sanitize_export_filename_cleans_invalid_chars_and_deduplicates() {
+        for (title, expected) in [
+            ("笔记1", "笔记1.md"),
+            ("部署v2", "部署v2.md"),
+            ("📒", "📒.md"),
+            ("笔记1.MD", "笔记1.md"),
+            ("📒.md", "📒.md"),
+            ("a", "a.md"),
+        ] {
+            assert_eq!(super::sanitize_export_filename(title, None), expected);
+        }
+        assert_eq!(
+            super::sanitize_export_filename("Prod / Deploy: v2*?", None),
+            "Prod Deploy v2.md"
+        );
+        assert_eq!(
+            super::sanitize_export_filename("  ...  ", None),
+            "note.md"
+        );
+        let fallback = Uuid::new_v4();
+        assert_eq!(
+            super::sanitize_export_filename("///", Some(fallback)),
+            format!("{fallback}.md")
+        );
+        assert_eq!(
+            super::sanitize_export_filename("Runbook.MD", None),
+            "Runbook.md"
+        );
+        let long_title = "a".repeat(120);
+        assert_eq!(super::sanitize_export_filename(&long_title, None).len(), 83);
+
+        let make_note = |title: &str| NoteRecord {
+            meta: VaultRecordMeta::new(Uuid::nil()),
+            title: title.into(),
+            folder_id: None,
+            tags: Vec::new(),
+            linked_host_ids: Vec::new(),
+            body_markdown: SecretText::new("body"),
+        };
+        let entries = super::unique_export_filenames(&[
+            make_note("Deploy Guide"),
+            make_note("Deploy/Guide"),
+            make_note("deploy guide"),
+        ]);
+        let names: Vec<_> = entries.into_iter().map(|(name, _)| name).collect();
+        assert_eq!(
+            names,
+            vec!["Deploy Guide.md", "Deploy Guide-2.md", "deploy guide-3.md"]
+        );
+    }
+
+    #[test]
+    fn format_note_vault_error_localizes_known_errors() {
+        use pipit_core::ResolvedLanguage;
+        use pipit_vault::VaultError;
+
+        assert_eq!(
+            super::format_note_vault_error(ResolvedLanguage::ZhCn, &VaultError::RecordChanged),
+            "笔记已被其他操作更新，请先确认内容或恢复原稿。"
+        );
+        assert_eq!(
+            super::format_note_vault_error(
+                ResolvedLanguage::ZhCn,
+                &VaultError::InvalidNote("a folder with this name already exists")
+            ),
+            "同级目录中已存在同名笔记本。"
+        );
+        assert_eq!(
+            super::format_note_vault_error(
+                ResolvedLanguage::En,
+                &VaultError::InvalidNote("folder must be empty before it can be deleted")
+            ),
+            "Notebook is not empty. Remove notes and subfolders first."
+        );
+        assert_eq!(
+            super::note_card_summary("```sh\necho hi\n```", ResolvedLanguage::ZhCn),
+            ("包含代码块".into(), true)
+        );
+        assert_eq!(
+            super::note_card_summary("   \n  ", ResolvedLanguage::ZhCn),
+            ("暂无正文内容".into(), true)
+        );
+        assert_eq!(
+            super::snippet_title_from_code("Nginx 排障", "sh", 0, ResolvedLanguage::ZhCn),
+            "Nginx 排障 · sh"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn split_preview_toggles_between_read_split_and_edit_modes(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let settings = Arc::new(SettingsStore::open(dir.path().join("settings.json")));
+        settings.update(|s| s.reduce_motion = true).unwrap();
+        let vault = Arc::new(VaultService::open(&dir.path().join("vault.db")).unwrap());
+        vault.initialize("fixture master password").unwrap();
+        vault
+            .save_note(
+                NoteRecord {
+                    meta: VaultRecordMeta::new(Uuid::nil()),
+                    title: "Split test".into(),
+                    folder_id: None,
+                    tags: vec!["ops".into()],
+                    linked_host_ids: Vec::new(),
+                    body_markdown: SecretText::new("# Heading\n\nSome content"),
+                },
+                None,
+            )
+            .unwrap();
+        let (handle, shell) = cx.update(|cx| {
+            let options = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                    point(px(0.), px(0.)),
+                    size(px(1280.), px(800.)),
+                ))),
+                ..Default::default()
+            };
+            gpui_kit::open_window(options, cx, |window, cx| {
+                cx.new(|cx| {
+                    AppShell::new(
+                        Arc::new(SessionRegistry::new()),
+                        vault.clone(),
+                        settings,
+                        Arc::new(RwLock::new(ThemeRegistry::new())),
+                        runtime.handle().clone(),
+                        window,
+                        cx,
+                    )
+                })
+            })
+            .unwrap()
+        });
+        let mut visual = VisualTestContext::from_window(handle, cx);
+        visual.update(|window, cx| {
+            shell.update(cx, |shell, cx| shell.show_notes_library(cx));
+            window.render_frame(cx);
+            assert!(window.try_find("note-read-active").is_some());
+            assert!(window.try_find("note-split-preview").is_some());
+            window.click("note-split-preview", cx);
+            window.render_frame(cx);
+            assert!(shell.read(cx).notes.split_preview);
+            assert!(!shell.read(cx).notes.show_preview);
+            assert!(window.try_find("note-split-live-preview").is_some());
+            assert!(window.try_find("note-edit-active").is_some());
+            window.click("note-toggle-preview", cx);
+            window.render_frame(cx);
+            assert!(!shell.read(cx).notes.split_preview);
+            assert!(shell.read(cx).notes.show_preview);
+            assert!(window.try_find("note-read-active").is_some());
+            assert!(window.try_find("note-split-live-preview").is_none());
+            window.remove_window();
+        });
+    }
+
+    #[gpui_kit::test]
+    fn note_folder_rename_updates_name_and_validates_duplicates(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let settings = Arc::new(SettingsStore::open(dir.path().join("settings.json")));
+        settings.update(|s| s.reduce_motion = true).unwrap();
+        let vault = Arc::new(VaultService::open(&dir.path().join("vault.db")).unwrap());
+        vault.initialize("fixture master password").unwrap();
+        let first = vault.save_note_folder("Alpha", None).unwrap();
+        let _second = vault.save_note_folder("Beta", None).unwrap();
+        let (handle, shell) = cx.update(|cx| {
+            let options = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                    point(px(0.), px(0.)),
+                    size(px(1280.), px(800.)),
+                ))),
+                ..Default::default()
+            };
+            gpui_kit::open_window(options, cx, |window, cx| {
+                cx.new(|cx| {
+                    AppShell::new(
+                        Arc::new(SessionRegistry::new()),
+                        vault.clone(),
+                        settings,
+                        Arc::new(RwLock::new(ThemeRegistry::new())),
+                        runtime.handle().clone(),
+                        window,
+                        cx,
+                    )
+                })
+            })
+            .unwrap()
+        });
+        let mut visual = VisualTestContext::from_window(handle, cx);
+        visual.update(|window, cx| {
+            shell.update(cx, |shell, cx| {
+                shell.show_notes_library(cx);
+                shell.note_folder_action(Some(first.meta.id), 1, window, cx);
+            });
+            window.render_frame(cx);
+            assert_eq!(shell.read(cx).notes.folder_name.read(cx).value(), "Alpha");
+            let input = shell.read(cx).notes.folder_name.clone();
+            input.update(cx, |input, cx| input.set_value("Beta", window, cx));
+            window.click("note-folder-save", cx);
+            window.render_frame(cx);
+            assert!(shell.read(cx).notes.error.is_some());
+            input.update(cx, |input, cx| input.set_value("Gamma", window, cx));
+            window.click("note-folder-save", cx);
+            window.render_frame(cx);
+            assert!(shell.read(cx).notes.error.is_none());
+            assert_eq!(
+                vault
+                    .list_note_folders()
+                    .unwrap()
+                    .into_iter()
+                    .find(|f| f.meta.id == first.meta.id)
+                    .unwrap()
+                    .name,
+                "Gamma"
+            );
+            window.remove_window();
+        });
     }
 }

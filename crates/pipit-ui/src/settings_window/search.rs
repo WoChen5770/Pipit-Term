@@ -117,7 +117,7 @@ settings! {
     AutoLockAfterInactivity => VaultSecurity, "Auto-Lock After Inactivity", "空闲自动锁定", "空闲自动锁定界面 idle lock 空闲锁定 界面锁定",
     LockOnSystemSleepAndWake => VaultSecurity, "Lock on System Sleep & Wake", "休眠与唤醒时锁定", "系统休眠与唤醒时锁定界面 sleep wake 休眠",
     BiometricUnlock => VaultSecurity, "Biometric Quick Unlock", "生物识别快速解锁", "touch id windows hello biometric 指纹 生物识别",
-    ChangeMasterPassword => VaultSecurity, "Change Master Password", "修改主密码", "master password rotate 主密码",
+    ChangeMasterPassword => VaultSecurity, "Master Password", "主密码", "set change master password rotate 设置主密码 修改主密码 设置密码 主密码",
     KnownHosts => VaultSecurity, "SSH Known Hosts", "SSH 主机密钥", "受信任的 SSH 主机密钥 known hosts fingerprint revoke 主机密钥 指纹 ssh",
 
     // Cloud Sync

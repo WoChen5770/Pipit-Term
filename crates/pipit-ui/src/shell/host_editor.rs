@@ -15,8 +15,8 @@ use pipit_core::{
     AdbConfig, AdbTarget, AuthMethod, DesktopScalingMode, HostAppearance, HostColor, HostOs,
     HostProfile, MoshConfig, MoshPredictionPolicy, ProtocolConfig, ProxyJumpSpec,
     RdpClipboardFileMode, RdpClipboardMode, RdpConfig, ResolvedLanguage, SecretText, SerialConfig,
-    SshHostConfig, SshProxyConfig, TelnetConfig, TerminalSize, TotpConfig, VaultRecordMeta,
-    VncConfig,
+    SshFileTransferProtocol, SshHostConfig, SshProxyConfig, TelnetConfig, TerminalSize, TotpConfig,
+    VaultRecordMeta, VncConfig,
 };
 use pipit_transport::{SshAttempt, SshFailure, SshProgress, SshTransport, discover_serial_ports};
 use pipit_ui_controls::Button;
@@ -383,6 +383,7 @@ pub(crate) struct HostEditor {
     forward_x11: bool,
     auto_reconnect: bool,
     legacy_algorithms: bool,
+    file_transfer_protocol: Option<SshFileTransferProtocol>,
     error: Option<String>,
     connection_test: Option<HostEditorTest>,
     _subscriptions: Vec<Subscription>,
@@ -596,6 +597,7 @@ impl HostEditor {
                 ssh.forward_x11 = self.forward_x11;
                 ssh.auto_reconnect = self.auto_reconnect;
                 ssh.legacy_algorithms = self.legacy_algorithms;
+                ssh.file_transfer_protocol = self.file_transfer_protocol;
                 Ok(if self.protocol == EditorProtocolKind::Mosh {
                     ProtocolConfig::Mosh(match original {
                         Some(ProtocolConfig::Mosh(mosh)) => MoshConfig {
@@ -1416,6 +1418,7 @@ impl AppShell {
         let mut forward_x11 = false;
         let mut auto_reconnect = self.settings.ssh_defaults.default_auto_reconnect;
         let mut legacy_algorithms = false;
+        let mut file_transfer_protocol = None;
         let keepalive_secs = ssh.map_or(self.settings.ssh_defaults.default_keepalive_secs, |ssh| {
             ssh.keepalive_secs
         });
@@ -1444,6 +1447,7 @@ impl AppShell {
             forward_x11 = ssh.forward_x11;
             auto_reconnect = ssh.auto_reconnect;
             legacy_algorithms = ssh.legacy_algorithms;
+            file_transfer_protocol = ssh.file_transfer_protocol;
         }
 
         let (proxy_address, proxy_password) = match ssh.and_then(|config| config.proxy.as_ref()) {
@@ -1584,6 +1588,7 @@ impl AppShell {
             forward_x11,
             auto_reconnect,
             legacy_algorithms,
+            file_transfer_protocol,
             error: None,
             connection_test: None,
             _subscriptions: Vec::new(),
@@ -3843,6 +3848,48 @@ impl AppShell {
                     ),
             )
             .child(
+                editor_field(
+                    tr(lang, "File transfer", "文件传输"),
+                    segmented_shell(palette).children(
+                        [
+                            (None, "host-editor-transfer-auto", tr(lang, "Auto", "自动")),
+                            (
+                                Some(SshFileTransferProtocol::Sftp),
+                                "host-editor-transfer-sftp",
+                                "SFTP",
+                            ),
+                            (
+                                Some(SshFileTransferProtocol::Scp),
+                                "host-editor-transfer-scp",
+                                "SCP",
+                            ),
+                        ]
+                        .into_iter()
+                        .map(|(option, id, label)| {
+                            segmented_option(
+                                id,
+                                label,
+                                editor.file_transfer_protocol == option,
+                                palette,
+                            )
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if let Some(ActiveModal::HostEditor(editor)) =
+                                    this.active_modal.as_mut()
+                                {
+                                    editor.file_transfer_protocol = option;
+                                    editor.clear_test();
+                                    cx.notify();
+                                }
+                            }))
+                            .test_support()
+                        }),
+                    ),
+                    palette,
+                )
+                .id("host-editor-file-transfer-field")
+                .test_support(),
+            )
+            .child(
                 h_flex()
                     .w_full()
                     .items_center()
@@ -5865,6 +5912,117 @@ mod tests {
                 Some(RdpClipboardFileMode::Disabled)
             );
             assert_eq!(rdp.map_cmd_clipboard_shortcuts, Some(true));
+
+            window.remove_window();
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn ssh_host_editor_loads_and_saves_file_transfer_protocol(cx: &mut TestAppContext) {
+        use gpui_kit::test::TestWindowExt;
+        use parking_lot::RwLock;
+        use pipit_core::{AppLanguage, SessionRegistry, SettingsStore};
+        use pipit_vault::VaultService;
+        use std::sync::Arc;
+
+        cx.update(gpui_kit::init);
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Arc::new(VaultService::open(&dir.path().join("vault.db")).unwrap());
+        vault.initialize("fixture master password").unwrap();
+        let settings = Arc::new(SettingsStore::open(dir.path().join("settings.json")));
+        settings
+            .update(|s| {
+                s.language = AppLanguage::En;
+                s.reduce_motion = true;
+            })
+            .unwrap();
+        let mut initial_ssh = SshHostConfig::new("192.0.2.55", 22, "ops");
+        initial_ssh.file_transfer_protocol = Some(SshFileTransferProtocol::Scp);
+        let host = vault
+            .save_host(HostProfile {
+                meta: VaultRecordMeta::new(Uuid::nil()),
+                name: "scp-router".into(),
+                group_id: None,
+                tags: Vec::new(),
+                protocol: ProtocolConfig::Ssh(initial_ssh),
+                notes: None,
+                appearance: HostAppearance::default(),
+            })
+            .unwrap();
+
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let (window_handle, shell) = cx.update(|cx| {
+            let bounds = Bounds::centered(None, size(px(960.0), px(760.0)), cx);
+            gpui_kit::open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(bounds)),
+                    ..Default::default()
+                },
+                cx,
+                |window, cx| {
+                    cx.new(|cx| {
+                        AppShell::new(
+                            Arc::new(SessionRegistry::new()),
+                            vault.clone(),
+                            settings.clone(),
+                            Arc::new(RwLock::new(crate::ThemeRegistry::new())),
+                            runtime.handle().clone(),
+                            window,
+                            cx,
+                        )
+                    })
+                },
+            )
+            .unwrap()
+        });
+
+        cx.update_window(window_handle, |_, window, cx| {
+            shell.update(cx, |shell, cx| {
+                shell.open_host_editor(Some(&host), window, cx);
+                let Some(ActiveModal::HostEditor(editor)) = shell.active_modal.as_ref() else {
+                    panic!("expected host editor");
+                };
+                assert_eq!(
+                    editor.file_transfer_protocol,
+                    Some(SshFileTransferProtocol::Scp)
+                );
+            });
+            window.render_frame(cx);
+            window.scroll(
+                "host-editor-workspace",
+                ScrollDelta::Pixels(point(px(0.0), px(-600.0))),
+                cx,
+            );
+            window.render_frame(cx);
+            assert!(window.find("host-editor-file-transfer-field").visible());
+            window.click("host-editor-transfer-sftp", cx);
+            window.render_frame(cx);
+            shell.update(cx, |shell, cx| shell.submit_host_editor(false, window, cx));
+            let updated = vault.get_host(host.meta.id).unwrap();
+            assert_eq!(
+                updated.try_ssh_config().unwrap().file_transfer_protocol,
+                Some(SshFileTransferProtocol::Sftp)
+            );
+
+            shell.update(cx, |shell, cx| {
+                shell.open_host_editor(Some(&updated), window, cx);
+            });
+            window.render_frame(cx);
+            window.scroll(
+                "host-editor-workspace",
+                ScrollDelta::Pixels(point(px(0.0), px(-600.0))),
+                cx,
+            );
+            window.render_frame(cx);
+            window.click("host-editor-transfer-auto", cx);
+            window.render_frame(cx);
+            shell.update(cx, |shell, cx| shell.submit_host_editor(false, window, cx));
+            let reset = vault.get_host(host.meta.id).unwrap();
+            assert_eq!(reset.try_ssh_config().unwrap().file_transfer_protocol, None);
 
             window.remove_window();
         })

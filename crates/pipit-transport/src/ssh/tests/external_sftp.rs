@@ -1358,3 +1358,122 @@ async fn sftp_reports_both_protocol_failures() {
     assert_eq!(state.auth_attempts.load(Ordering::SeqCst), 1);
     connection.disconnect_route().await;
 }
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn configured_scp_protocol_connects_directly_without_probing_sftp() {
+    use pipit_core::SshFileTransferProtocol;
+
+    let (port, state) = spawn_mock_server(None).await;
+    state.sftp_enabled.store(true, Ordering::Relaxed);
+    state.sftp_stalled.store(true, Ordering::Relaxed);
+    state.scp_enabled.store(true, Ordering::Relaxed);
+
+    let mut config = password_target(port, "secret-pass");
+    config.file_transfer_protocol = Some(SshFileTransferProtocol::Scp);
+    let route = SshRoute::resolve(config.clone(), inline_jump).unwrap();
+    let options = handshake_options(
+        config,
+        Arc::new(MemoryHostKeyStore::default()),
+        Arc::new(|_| Box::pin(async { HostKeyDecision::TrustOnce })),
+    );
+    let connection = SshTransport::connect_handle(options, route, &SshAttempt::new(|_| {}))
+        .await
+        .unwrap();
+    assert_eq!(
+        connection.file_transfer_protocol(),
+        Some(SshFileTransferProtocol::Scp)
+    );
+
+    // Must succeed quickly without waiting on the stalled SFTP subsystem timeout.
+    let service = timeout(Duration::from_secs(3), SftpService::from_ssh(&connection))
+        .await
+        .expect("SCP direct connect must not stall on SFTP")
+        .unwrap();
+    assert_eq!(service.protocol(), SshFileTransferProtocol::Scp);
+    assert_eq!(service.protocol_label(), "SCP");
+    assert_eq!(state.sftp_subsystems.load(Ordering::SeqCst), 0);
+    connection.disconnect_route().await;
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn configured_sftp_protocol_does_not_fall_back_to_scp() {
+    use pipit_core::SshFileTransferProtocol;
+
+    let (port, state) = spawn_mock_server(None).await;
+    state.sftp_enabled.store(true, Ordering::Relaxed);
+    state.scp_enabled.store(true, Ordering::Relaxed);
+
+    let mut config = password_target(port, "secret-pass");
+    config.file_transfer_protocol = Some(SshFileTransferProtocol::Sftp);
+    let route = SshRoute::resolve(config.clone(), inline_jump).unwrap();
+    let options = handshake_options(
+        config,
+        Arc::new(MemoryHostKeyStore::default()),
+        Arc::new(|_| Box::pin(async { HostKeyDecision::TrustOnce })),
+    );
+    let connection = SshTransport::connect_handle(options, route, &SshAttempt::new(|_| {}))
+        .await
+        .unwrap();
+    let error = timeout(Duration::from_secs(5), SftpService::from_ssh(&connection))
+        .await
+        .unwrap()
+        .err()
+        .expect("explicit SFTP must fail instead of falling back to SCP")
+        .to_string();
+    assert!(error.contains("SFTP unavailable"), "{error}");
+    assert!(!error.contains("SCP"), "{error}");
+    connection.disconnect_route().await;
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn auto_detected_scp_protocol_is_cached_on_connection_handle() {
+    use pipit_core::SshFileTransferProtocol;
+
+    let (port, state) = spawn_mock_server(None).await;
+    state.sftp_enabled.store(true, Ordering::Relaxed);
+    state.sftp_stalled.store(true, Ordering::Relaxed);
+    state.scp_enabled.store(true, Ordering::Relaxed);
+
+    let config = password_target(port, "secret-pass");
+    let route = SshRoute::resolve(config.clone(), inline_jump).unwrap();
+    let options = handshake_options(
+        config,
+        Arc::new(MemoryHostKeyStore::default()),
+        Arc::new(|_| Box::pin(async { HostKeyDecision::TrustOnce })),
+    );
+    let connection = SshTransport::connect_handle(options, route, &SshAttempt::new(|_| {}))
+        .await
+        .unwrap();
+    assert_eq!(connection.file_transfer_protocol(), None);
+
+    let first = timeout(Duration::from_secs(7), SftpService::from_ssh(&connection))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(first.protocol(), SshFileTransferProtocol::Scp);
+    assert_eq!(
+        connection.file_transfer_protocol(),
+        Some(SshFileTransferProtocol::Scp)
+    );
+    let execs_after_first = state.exec_requests.load(Ordering::SeqCst);
+    assert_eq!(
+        execs_after_first, 3,
+        "first auto-detect runs SFTP server exec plus the two SCP handshake execs"
+    );
+
+    // Second open must skip the stalled SFTP subsystem and SFTP server exec probe entirely.
+    let second = timeout(Duration::from_secs(2), SftpService::from_ssh(&connection))
+        .await
+        .expect("cached SCP must not stall on SFTP subsystem again")
+        .unwrap();
+    assert_eq!(second.protocol(), SshFileTransferProtocol::Scp);
+    assert_eq!(
+        state.exec_requests.load(Ordering::SeqCst) - execs_after_first,
+        2,
+        "subsequent file transfer opens must only run the two SCP handshake execs, not the SFTP exec probe"
+    );
+    connection.disconnect_route().await;
+}

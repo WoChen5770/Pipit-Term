@@ -8,8 +8,8 @@ use base64::Engine as _;
 use bytes::Bytes;
 use pipit_core::{
     AuthMethod, AuthPromptKind, AuthPromptRequest, AuthPromptResponse, CoreError, CoreResult,
-    HostKeyChallenge, HostKeyDecision, SshHostConfig, TerminalSize, TerminalTransport,
-    TransportOutput,
+    HostKeyChallenge, HostKeyDecision, SshFileTransferProtocol, SshHostConfig, TerminalSize,
+    TerminalTransport, TransportOutput,
 };
 use russh::client::{self, AuthResult, KeyboardInteractiveAuthResponse};
 use russh::keys::{HashAlg, PrivateKeyWithHashAlg, PublicKeyBase64, decode_secret_key, ssh_key};
@@ -80,6 +80,7 @@ pub struct SshConnectionHandle {
     x11: X11State,
     remote_forwards: RemoteForwardState,
     archive_caps: Arc<tokio::sync::OnceCell<crate::sftp::archive::RemoteArchiveCapabilities>>,
+    file_transfer_protocol: Arc<parking_lot::Mutex<Option<SshFileTransferProtocol>>>,
 }
 
 /// Derive the OpenSSH public representation without sending the private credential.
@@ -130,6 +131,7 @@ impl SshConnectionHandle {
         handle: client::Handle<SshClientHandler>,
         x11: X11State,
         remote_forwards: RemoteForwardState,
+        file_transfer_protocol: Option<SshFileTransferProtocol>,
     ) -> Self {
         Self {
             inner: Arc::new(TokioMutex::new(handle)),
@@ -137,7 +139,16 @@ impl SshConnectionHandle {
             x11,
             remote_forwards,
             archive_caps: Arc::new(tokio::sync::OnceCell::new()),
+            file_transfer_protocol: Arc::new(parking_lot::Mutex::new(file_transfer_protocol)),
         }
+    }
+
+    pub fn file_transfer_protocol(&self) -> Option<SshFileTransferProtocol> {
+        *self.file_transfer_protocol.lock()
+    }
+
+    pub fn set_file_transfer_protocol(&self, protocol: Option<SshFileTransferProtocol>) {
+        *self.file_transfer_protocol.lock() = protocol;
     }
 
     pub(crate) fn register_remote_forward(&self, target: RemoteForwardTarget) {
@@ -1218,7 +1229,12 @@ pub(crate) async fn authenticate_route(
                 authenticate(&mut handle, &endpoint, opts.auth_prompt_cb.as_ref()),
             )
             .await?;
-        hops.push(SshConnectionHandle::new(handle, x11, remote_forwards));
+        hops.push(SshConnectionHandle::new(
+            handle,
+            x11,
+            remote_forwards,
+            endpoint.file_transfer_protocol,
+        ));
     }
     let mut connection = hops.pop().expect("SSH route has a destination");
     connection.jump_connections = hops;

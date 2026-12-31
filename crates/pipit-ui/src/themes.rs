@@ -2,7 +2,8 @@ use std::path::{Path, PathBuf};
 
 use pipit_core::{AppearanceMode, RgbColor, TerminalPalette, ThemeSpec, default_themes_dir};
 
-pub(crate) const DARK_THEME_ID: &str = "graphite";
+pub(crate) const DARK_THEME_ID: &str = "abyss";
+pub(crate) const GRAPHITE_THEME_ID: &str = "graphite";
 pub(crate) const LIGHT_THEME_ID: &str = "cloud";
 pub(crate) const DARK_TERMINAL_BG: u32 = 0x121417;
 pub(crate) const LIGHT_TERMINAL_BG: u32 = 0xF9FAFC;
@@ -12,9 +13,9 @@ fn legacy_theme_id(id: &str) -> &str {
     match id {
         "paper-light" | "apple-light" | "pipit-light" | "catppuccin-latte" => LIGHT_THEME_ID,
         "linen" | "pipit-linen" => "stone",
-        "nord-frost" | "solar-dusk" => "abyss",
+        "nord-frost" | "solar-dusk" => DARK_THEME_ID,
         "obsidian-aurora" | "pipit-obsidian" | "tokyo-night" | "catppuccin-mocha"
-        | "gruvbox-dark" => DARK_THEME_ID,
+        | "gruvbox-dark" => GRAPHITE_THEME_ID,
         id => id,
     }
 }
@@ -96,8 +97,8 @@ impl ThemeRegistry {
     pub fn new() -> Self {
         Self {
             themes: Self::builtin_themes(),
-            // The gallery begins with the light pair; the default remains dark.
-            active_index: 2,
+            // The gallery begins with the light pair; the default dark theme is Abyss.
+            active_index: 3,
             custom_dir: None,
         }
     }
@@ -181,7 +182,7 @@ impl ThemeRegistry {
                 ],
             ),
             make_theme(
-                DARK_THEME_ID,
+                GRAPHITE_THEME_ID,
                 "Graphite",
                 true,
                 DARK_TERMINAL_BG,
@@ -196,7 +197,7 @@ impl ThemeRegistry {
                 ],
             ),
             make_theme(
-                "abyss",
+                DARK_THEME_ID,
                 "Abyss",
                 true,
                 0x0D1720,
@@ -482,14 +483,14 @@ mod tests {
     fn builtin_catalog_has_exactly_four_themes_and_dark_default() {
         let mut reg = ThemeRegistry::new();
         let ids: Vec<&str> = reg.list().iter().map(|t| t.id.as_str()).collect();
-        assert_eq!(ids, [LIGHT_THEME_ID, "stone", DARK_THEME_ID, "abyss"]);
+        assert_eq!(ids, [LIGHT_THEME_ID, "stone", GRAPHITE_THEME_ID, DARK_THEME_ID]);
         assert_eq!(reg.active().id, DARK_THEME_ID);
 
         for (id, bg, fg, cursor) in [
             (LIGHT_THEME_ID, 0xF9FAFC, 0x1A212D, 0x1C66BE),
             ("stone", 0xFAFAF9, 0x1E1D1B, 0x423F3B),
-            (DARK_THEME_ID, 0x121417, 0xE4E7EC, 0x79A7FF),
-            ("abyss", 0x0D1720, 0xDCE8EF, 0x5DD6C0),
+            (GRAPHITE_THEME_ID, 0x121417, 0xE4E7EC, 0x79A7FF),
+            (DARK_THEME_ID, 0x0D1720, 0xDCE8EF, 0x5DD6C0),
         ] {
             let palette = &reg.find_by_id(id).unwrap().palette;
             assert_eq!(palette.background.to_u32(), bg);
@@ -497,8 +498,8 @@ mod tests {
             assert_eq!(palette.cursor.to_u32(), cursor);
         }
 
-        assert_eq!(reg.cycle_next().id, "abyss");
         assert_eq!(reg.cycle_next().id, LIGHT_THEME_ID);
+        assert_eq!(reg.cycle_next().id, "stone");
     }
 
     #[test]
@@ -516,7 +517,7 @@ mod tests {
                 false,
             ),
             (&["linen", "pipit-linen"][..], "stone", false),
-            (&["nord-frost", "solar-dusk"][..], "abyss", true),
+            (&["nord-frost", "solar-dusk"][..], DARK_THEME_ID, true),
             (
                 &[
                     "obsidian-aurora",
@@ -525,7 +526,7 @@ mod tests {
                     "catppuccin-mocha",
                     "gruvbox-dark",
                 ][..],
-                DARK_THEME_ID,
+                GRAPHITE_THEME_ID,
                 true,
             ),
         ] {
@@ -543,14 +544,14 @@ mod tests {
                 );
             }
         }
-        for id in [
-            "pipit-obsidian",
-            "tokyo-night",
-            "catppuccin-mocha",
-            "missing",
+        for (id, expected) in [
+            ("pipit-obsidian", GRAPHITE_THEME_ID),
+            ("tokyo-night", GRAPHITE_THEME_ID),
+            ("catppuccin-mocha", GRAPHITE_THEME_ID),
+            ("missing", DARK_THEME_ID),
         ] {
             let dark = reg.resolve_active_theme(AppearanceMode::System, id, "pipit-light", true);
-            assert_eq!(dark.id, DARK_THEME_ID);
+            assert_eq!(dark.id, expected);
         }
         for id in ["pipit-light", "catppuccin-latte", "missing"] {
             let light =
@@ -560,7 +561,7 @@ mod tests {
 
         let dark =
             reg.resolve_active_theme(AppearanceMode::Dark, "gruvbox-dark", "apple-light", false);
-        assert_eq!(dark.id, DARK_THEME_ID);
+        assert_eq!(dark.id, GRAPHITE_THEME_ID);
         let light =
             reg.resolve_active_theme(AppearanceMode::Light, "gruvbox-dark", "apple-light", true);
         assert_eq!(light.id, LIGHT_THEME_ID);

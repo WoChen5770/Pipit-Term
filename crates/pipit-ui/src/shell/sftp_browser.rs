@@ -23,7 +23,7 @@ use crate::actions::ui_mono_font;
 use crate::design_tokens::{SPACE_1, SPACE_2};
 use crate::i18n::tr;
 use crate::ui_kit::{
-    ConfirmAction, ConfirmTone, modal_header_title, modal_shell, protocol_badge, small_input,
+    ConfirmAction, ConfirmTone, modal_header_title, modal_shell, small_input,
 };
 use crate::ui_theme::UiSemanticPalette;
 
@@ -1284,8 +1284,7 @@ impl AppShell {
         let lang = self.lang();
         let palette = UiSemanticPalette::current(cx);
         let browser = &state.browser;
-        let protocol = state.sftp.as_ref()
-            .map_or(tr(lang, "Auto", "自动"), |service| service.protocol_label());
+        let protocol = state.effective_file_transfer_protocol();
         let follow_cwd = state.follow_terminal_cwd;
         let cwd = state.sftp_navigation.cwd.clone();
         let crumbs = sftp_path_crumbs(&cwd);
@@ -1518,7 +1517,16 @@ impl AppShell {
             .min_w_0()
             .gap(px(SPACE_1))
             .items_center()
-            .when(workspace, |row| row.child(protocol_badge(protocol, &palette)))
+            .when(workspace, |row| {
+                row.when_some(protocol, |row, protocol| {
+                    row.child(self.render_file_transfer_protocol_switcher(
+                        "files-protocol-switch",
+                        id,
+                        protocol,
+                        cx,
+                    ))
+                })
+            })
             .child(path_control)
             .when(!browser.path_editing, |row| {
                 row.child(
@@ -2793,5 +2801,212 @@ mod path_input_tests {
             })
             .unwrap();
         }
+    }
+
+    #[gpui_kit::test]
+    fn file_transfer_protocol_header_hides_auto_persists_to_host_and_switches(
+        cx: &mut TestAppContext,
+    ) {
+        use gpui_kit::base::test_support::texts;
+        use pipit_core::{
+            HostAppearance, HostProfile, ProtocolConfig, SessionDestination, SessionMetadata,
+            SessionState, SshFileTransferProtocol, SshHostConfig, VaultRecordMeta,
+            connection_address,
+        };
+        use pipit_transport::SshShell;
+
+        struct HeaderFixture {
+            shell: Entity<AppShell>,
+            session: SessionId,
+            workspace: bool,
+        }
+
+        impl Render for HeaderFixture {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let content = self.shell.update(cx, |shell, cx| {
+                    if self.workspace {
+                        let state = &shell.session_drawers[&self.session];
+                        shell
+                            .render_sftp_controls(self.session, state, true, true, cx)
+                            .into_any_element()
+                    } else {
+                        shell.render_left_sftp_panel(cx).into_any_element()
+                    }
+                });
+                div().size_full().child(content)
+            }
+        }
+
+        cx.update(gpui_kit::init);
+        let directory = tempfile::tempdir().unwrap();
+        let settings = Arc::new(SettingsStore::open(directory.path().join("settings.json")));
+        let vault = Arc::new(VaultService::open(&directory.path().join("vault.db")).unwrap());
+        vault.initialize("fixture master password").unwrap();
+        let saved_host = vault
+            .save_host(HostProfile {
+                meta: VaultRecordMeta::new(uuid::Uuid::nil()),
+                name: "scp-box".into(),
+                group_id: None,
+                tags: Vec::new(),
+                protocol: ProtocolConfig::Ssh(SshHostConfig::new("192.0.2.42", 22, "ops")),
+                notes: None,
+                appearance: HostAppearance::default(),
+            })
+            .unwrap();
+        let registry = Arc::new(SessionRegistry::new());
+        let session = SessionId::new();
+        let mut meta = SessionMetadata::new_terminal(session, "scp-box", "SSH");
+        meta.state = SessionState::Running;
+        meta.destination = Some(SessionDestination {
+            host_profile_id: Some(saved_host.meta.id),
+            address: connection_address("ops", "192.0.2.42", 22),
+            temporary_ssh: false,
+        });
+        registry
+            .register_terminal(
+                meta,
+                Arc::new(SshShell::new(pipit_core::TerminalSize::default())),
+                None,
+            )
+            .unwrap();
+
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let (handle, fixture) = cx.update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                let shell = cx.new(|cx| {
+                    AppShell::new(
+                        registry.clone(),
+                        vault.clone(),
+                        settings,
+                        Arc::new(RwLock::new(ThemeRegistry::new())),
+                        runtime.handle().clone(),
+                        window,
+                        cx,
+                    )
+                });
+                shell.update(cx, |shell, cx| {
+                    let browser = SftpBrowser::new(session, shell.lang(), window, cx);
+                    shell
+                        .session_drawers
+                        .insert(session, SessionDrawerState::new(None, true, browser));
+                    shell.active_session = Some(session);
+                    shell.active_view = super::super::ActiveWorkspaceView::Session(session);
+                });
+                cx.new(|cx| {
+                    cx.observe(&shell, |_, _, cx| cx.notify()).detach();
+                    HeaderFixture {
+                        shell,
+                        session,
+                        workspace: false,
+                    }
+                })
+            })
+            .unwrap()
+        });
+
+        let select_menu_item = |cx: &mut TestAppContext, item: usize| {
+            cx.update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                assert!(window.find("popup-menu").visible());
+                for _ in 0..=item {
+                    window.press("down", cx);
+                }
+                window.press("enter", cx);
+            })
+            .unwrap();
+        };
+
+        // 1. Before a protocol is resolved, neither panel shows "Auto" / "自动" or a switcher.
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find("sftp-protocol-switch").is_none());
+            assert!(
+                !texts(window)
+                    .iter()
+                    .any(|t| matches!(t.text(), "Auto" | "自动"))
+            );
+            fixture.update(cx, |f, cx| {
+                f.workspace = true;
+                cx.notify();
+            });
+            window.render_frame(cx);
+            assert!(window.try_find("files-protocol-switch").is_none());
+            assert!(
+                !texts(window)
+                    .iter()
+                    .any(|t| matches!(t.text(), "Auto" | "自动"))
+            );
+        })
+        .unwrap();
+
+        // 2. Persisting a resolved SCP protocol writes it to the saved host once (idempotent).
+        cx.update_window(handle, |_, window, cx| {
+            let shell = fixture.read(cx).shell.clone();
+            shell.update(cx, |shell, cx| {
+                shell.persist_host_file_transfer_protocol(session, SshFileTransferProtocol::Scp);
+                shell
+                    .session_drawers
+                    .get_mut(&session)
+                    .unwrap()
+                    .file_transfer_protocol = Some(SshFileTransferProtocol::Scp);
+                cx.notify();
+            });
+            let after_first = vault.get_host(saved_host.meta.id).unwrap();
+            assert_eq!(
+                after_first.try_ssh_config().unwrap().file_transfer_protocol,
+                Some(SshFileTransferProtocol::Scp)
+            );
+            let rev = after_first.meta.revision;
+            shell.update(cx, |shell, _| {
+                shell.persist_host_file_transfer_protocol(session, SshFileTransferProtocol::Scp);
+            });
+            assert_eq!(
+                vault.get_host(saved_host.meta.id).unwrap().meta.revision,
+                rev,
+                "saving an unchanged protocol must not bump vault revision"
+            );
+
+            // 3. Left panel header displays "SCP" and lets the user switch to "SFTP".
+            fixture.update(cx, |f, cx| {
+                f.workspace = false;
+                cx.notify();
+            });
+            window.render_frame(cx);
+            assert_eq!(window.find("sftp-protocol-switch").label(), Some("SCP"));
+            window.click("sftp-protocol-switch", cx);
+        })
+        .unwrap();
+        select_menu_item(cx, 0);
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(
+                fixture.read(cx).shell.read(cx).session_drawers[&session].file_transfer_protocol,
+                Some(SshFileTransferProtocol::Sftp)
+            );
+            assert_eq!(window.find("sftp-protocol-switch").label(), Some("SFTP"));
+
+            // 4. File workspace toolbar displays "SFTP" and switches back to "SCP".
+            fixture.update(cx, |f, cx| {
+                f.workspace = true;
+                cx.notify();
+            });
+            window.render_frame(cx);
+            assert_eq!(window.find("files-protocol-switch").label(), Some("SFTP"));
+            window.click("files-protocol-switch", cx);
+        })
+        .unwrap();
+        select_menu_item(cx, 1);
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(
+                fixture.read(cx).shell.read(cx).session_drawers[&session].file_transfer_protocol,
+                Some(SshFileTransferProtocol::Scp)
+            );
+            assert_eq!(window.find("files-protocol-switch").label(), Some("SCP"));
+        })
+        .unwrap();
     }
 }

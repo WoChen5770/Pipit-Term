@@ -176,12 +176,8 @@ impl AppShell {
                                 .opacity(label_opacity)
                                 .child(
                                     truncate_text(label)
-                                        .text_size(palette.font_item())
-                                        .font_weight(if active {
-                                            FontWeight::SEMIBOLD
-                                        } else {
-                                            FontWeight::MEDIUM
-                                        }),
+                                        .text_size(palette.font_subtitle())
+                                        .font_weight(FontWeight::BOLD),
                                 ),
                         )
                     });

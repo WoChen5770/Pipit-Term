@@ -582,6 +582,7 @@ impl AppShell {
         );
         let browser = super::sftp_browser::SftpBrowser::new(session, self.lang(), window, cx);
         let mut drawer = SessionDrawerState::new(None, false, browser);
+        drawer.file_transfer_protocol = config.file_transfer_protocol;
         drawer.follow_terminal_cwd = false;
         self.session_drawers.insert(session, drawer);
         self.mount_external_file_panel(session, window, cx);
@@ -743,6 +744,7 @@ impl AppShell {
                 }
                 match result {
                     Ok(service) => {
+                        let protocol = service.protocol();
                         let connection = self
                             .external_tools
                             .active
@@ -751,9 +753,11 @@ impl AppShell {
                             .and_then(|file| file.connection());
                         if let Some(drawer) = self.session_drawers.get_mut(&session) {
                             drawer.ssh_conn = connection;
+                            drawer.file_transfer_protocol = Some(protocol);
                             drawer.sftp = Some(service);
                             drawer.follow_terminal_cwd = false;
                         }
+                        self.persist_host_file_transfer_protocol(session, protocol);
                         let _ = self.registry.set_state(session, SessionState::Running);
                         self.load_sftp_dir(session, None, cx);
                     }

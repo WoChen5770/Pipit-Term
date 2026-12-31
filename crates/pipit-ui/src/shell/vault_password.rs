@@ -77,13 +77,13 @@ impl AppShell {
                 } => {
                     reset_password_input(
                         password_input,
-                        tr(lang, "New Master Password", "设置新主密码"),
+                        crate::ui_kit::vault_setup_password_placeholder(lang),
                         window,
                         cx,
                     );
                     reset_password_input(
                         confirm_input,
-                        tr(lang, "Confirm Master Password", "确认主密码"),
+                        crate::ui_kit::vault_setup_confirm_placeholder(lang),
                         window,
                         cx,
                     );
@@ -174,7 +174,7 @@ impl AppShell {
                 if let Some(ActiveModal::VaultSetup { confirm_input, .. }) = &self.active_modal {
                     reset_password_input(
                         confirm_input,
-                        tr(lang, "Confirm Master Password", "确认主密码"),
+                        crate::ui_kit::vault_setup_confirm_placeholder(lang),
                         window,
                         cx,
                     );
@@ -775,6 +775,193 @@ mod tests {
             // A newly typed password can still be submitted after resetting the field.
             window.input("new master password", cx);
             assert_eq!(input.read(cx).value(), "new master password");
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn fresh_install_defaults_to_abyss_theme_and_collapsed_sidebar(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let directory = tempfile::tempdir().unwrap();
+        let vault = Arc::new(VaultService::open(&directory.path().join("vault.db")).unwrap());
+        let settings = Arc::new(SettingsStore::open(directory.path().join("settings.json")));
+        let themes = Arc::new(RwLock::new(ThemeRegistry::new()));
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let (handle, shell) = cx.update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                cx.new(|cx| {
+                    AppShell::new(
+                        Arc::new(SessionRegistry::new()),
+                        vault,
+                        settings.clone(),
+                        themes.clone(),
+                        runtime.handle().clone(),
+                        window,
+                        cx,
+                    )
+                })
+            })
+            .unwrap()
+        });
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(settings.snapshot().dark_theme_id, "abyss");
+            assert_eq!(themes.read().active().id, "abyss");
+            assert_eq!(shell.read(cx).sidebar_mode, pipit_core::SidebarMode::IconRail);
+            assert!(window.find("rail-expand-sidebar").visible());
+            assert!(window.try_find("rail-collapse-sidebar").is_none());
+            window.remove_window();
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn embedded_cloud_sync_and_workspace_security_share_vault_setup_modal(
+        cx: &mut TestAppContext,
+    ) {
+        cx.background_executor.allow_parking();
+        cx.update(gpui_kit::init);
+        let directory = tempfile::tempdir().unwrap();
+        let vault = Arc::new(VaultService::open(&directory.path().join("vault.db")).unwrap());
+        let settings = Arc::new(SettingsStore::open(directory.path().join("settings.json")));
+        settings
+            .update(|s| {
+                s.reduce_motion = true;
+                s.mcp.enabled = false;
+                let mut dest =
+                    pipit_core::cloud::CloudDestination::for_provider(pipit_core::cloud::CloudProvider::WebDav);
+                dest.endpoint = "https://dav.example.com/pipit".into();
+                s.cloud_destinations.push(dest);
+            })
+            .unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let (handle, shell) = cx.update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                cx.new(|cx| {
+                    AppShell::new(
+                        Arc::new(SessionRegistry::new()),
+                        vault.clone(),
+                        settings.clone(),
+                        Arc::new(RwLock::new(ThemeRegistry::new())),
+                        runtime.handle().clone(),
+                        window,
+                        cx,
+                    )
+                })
+            })
+            .unwrap()
+        });
+
+        // 1. Opening Cloud Sync while uninitialized triggers AppShell's shared VaultSetup modal.
+        cx.update_window(handle, |_, window, cx| {
+            shell.update(cx, |shell, cx| {
+                shell.open_settings_tab(SettingsSection::Cloud, window, cx)
+            });
+            window.render_frame(cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(matches!(
+                shell.read(cx).active_modal,
+                Some(ActiveModal::VaultSetup { .. })
+            ));
+            assert!(window.find("vault-setup-why").visible());
+            assert!(window.find("vault-setup-password").visible());
+            assert!(window.find("vault-setup-confirm").visible());
+
+            // 2. Canceling the modal keeps every Cloud Sync control unclickable.
+            window.click("vault-setup-cancel", cx);
+            window.render_frame(cx);
+            assert!(shell.read(cx).active_modal.is_none());
+
+            let settings_tab = shell.read(cx).settings_tab.clone().unwrap();
+            assert!(settings.snapshot().cloud_sync_scope.hosts);
+            assert!(settings.snapshot().cloud_destinations[0].enabled);
+            window.click("cloud-scope-hosts", cx);
+            window.click(("cloud-provider", 0usize), cx);
+            window.click(("cloud-edit", 0usize), cx);
+            window.click(("cloud-enable-toggle", 0usize), cx);
+            window.render_frame(cx);
+            assert!(settings.snapshot().cloud_sync_scope.hosts);
+            assert!(settings.snapshot().cloud_destinations[0].enabled);
+            assert!(!settings_tab.read(cx).has_open_cloud_editor());
+
+            // 3. Workspace Security places Master Password at the top even before setup.
+            window.click("pref-nav-vault", cx);
+            window.render_frame(cx);
+            let master_pw_top = window.find("pref-item-ChangeMasterPassword").bounds().top();
+            let lock_switch_top = window.find("sec-workspace-lock-enabled").bounds().top();
+            assert!(master_pw_top < lock_switch_top);
+            assert!(window.find("sec-setup-master-pw").visible());
+            assert!(window.try_find("sec-toggle-pw-form").is_none());
+
+            // 4. Setting Master Password from Workspace Security opens the same shared modal.
+            window.click("sec-setup-master-pw", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            let (pw_input, confirm_input) = match &shell.read(cx).active_modal {
+                Some(ActiveModal::VaultSetup {
+                    password_input,
+                    confirm_input,
+                    ..
+                }) => (password_input.clone(), confirm_input.clone()),
+                _ => panic!("expected shared VaultSetup modal to open"),
+            };
+            pw_input.update(cx, |state, cx| {
+                state.set_value("fixture master password", window, cx)
+            });
+            confirm_input.update(cx, |state, cx| {
+                state.set_value("fixture master password", window, cx)
+            });
+            window.click("vault-setup-submit", cx);
+        })
+        .unwrap();
+
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            cx.run_until_parked();
+            if vault.status() == VaultStatus::Unlocked
+                && cx.update(|cx| shell.read(cx).active_modal.is_none())
+            {
+                break;
+            }
+            assert!(Instant::now() < deadline, "vault setup did not complete");
+            runtime.block_on(async {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            });
+        }
+
+        // 5. After setup, Workspace Security switches to Change Password (still at top) and Cloud Sync unlocks.
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            let master_pw_top = window.find("pref-item-ChangeMasterPassword").bounds().top();
+            let lock_switch_top = window.find("sec-workspace-lock-enabled").bounds().top();
+            assert!(master_pw_top < lock_switch_top);
+            assert!(window.find("sec-toggle-pw-form").visible());
+            assert!(window.try_find("sec-setup-master-pw").is_none());
+
+            window.click("pref-nav-cloud", cx);
+            window.render_frame(cx);
+            assert!(shell.read(cx).active_modal.is_none());
+            window.click("cloud-scope-hosts", cx);
+            window.render_frame(cx);
+            assert!(!settings.snapshot().cloud_sync_scope.hosts);
+            window.click(("cloud-provider", 0usize), cx);
+            window.render_frame(cx);
+            let settings_tab = shell.read(cx).settings_tab.clone().unwrap();
+            assert!(settings_tab.read(cx).has_open_cloud_editor());
+            window.remove_window();
         })
         .unwrap();
     }

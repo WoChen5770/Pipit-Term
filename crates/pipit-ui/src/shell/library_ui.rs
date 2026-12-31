@@ -190,8 +190,17 @@ pub(super) fn icon(name: &str, size: f32, color: Hsla) -> Icon {
         "save" => LucideIcon::Save,
         "heading" => LucideIcon::Heading2,
         "bold" => LucideIcon::Bold,
+        "italic" => LucideIcon::Italic,
+        "inline-code" => LucideIcon::CodeXml,
+        "list" => LucideIcon::List,
         "task" => LucideIcon::ListTodo,
         "quote" => LucideIcon::Quote,
+        "zap" => LucideIcon::Zap,
+        "folder-plus" => LucideIcon::FolderPlus,
+        "play" => LucideIcon::Play,
+        "split" => LucideIcon::Columns2,
+        "rotate" => LucideIcon::RotateCw,
+        "refresh" => LucideIcon::RefreshCw,
         _ => LucideIcon::File,
     };
     Icon::new(icon_name)
@@ -368,6 +377,55 @@ pub(super) fn input(state: &Entity<InputState>, p: LibraryPalette) -> Input {
         .border_1()
         .border_color(p.line2)
         .rounded(p.style.radius_control())
+}
+pub(super) fn search_box(
+    clear_id: impl Into<ElementId>,
+    state: &Entity<InputState>,
+    has_query: bool,
+    clear_label: &'static str,
+    shortcut_hint: &'static str,
+    p: LibraryPalette,
+    on_clear: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Div {
+    h_flex()
+        .h(p.style.omnibox_h())
+        .items_center()
+        .px(px(10.))
+        .gap(px(8.))
+        .bg(p.panel)
+        .border_1()
+        .border_color(p.line2)
+        .rounded(p.style.radius_control())
+        .child(icon("search", 14., p.muted))
+        .child(
+            Input::new(state)
+                .appearance(false)
+                .bordered(false)
+                .h(p.style.omnibox_h() - px(2.))
+                .px_0()
+                .flex_1()
+                .min_w_0()
+                .text_size(p.style.font_item())
+                .text_color(p.text),
+        )
+        .when(has_query, |row| {
+            row.child(
+                Button::new(clear_id)
+                    .ghost()
+                    .preserve_layout()
+                    .size(px(20.))
+                    .flex_shrink_0()
+                    .p_0()
+                    .rounded(p.style.radius_badge())
+                    .accessibility_label(clear_label)
+                    .tooltip(clear_label)
+                    .on_click(on_clear)
+                    .child(icon("x", 12., p.muted)),
+            )
+        })
+        .when(!has_query && !shortcut_hint.is_empty(), |row| {
+            row.child(key(shortcut_hint, p))
+        })
 }
 pub(super) fn badge(label: impl Into<SharedString>, tone: &str, p: LibraryPalette) -> Div {
     let (bg, fg) = match tone {
@@ -696,7 +754,9 @@ pub(super) fn code_lines(
     };
     for (index, line) in normalized.split('\n').enumerate() {
         static TOKENS: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
-        let tokens=TOKENS.get_or_init(||regex::Regex::new(r#"(\{\{[^}]*\}\}|"[^"\n]*"|'[^'\n]*'|#[^\n]*|--?[a-zA-Z][\w-]*|\b(?:docker|sudo|nginx|systemctl|journalctl|curl|grep|lsof|df|free|uptime|du|sort|ls|stat)\b)"#).unwrap());
+        let tokens = TOKENS.get_or_init(|| {
+            regex::Regex::new(r#"(\{\{[^}]*\}\}|"[^"\n]*"|'[^'\n]*'|#[^\n]*|--?[a-zA-Z][\w-]*|\b(?:docker|sudo|nginx|systemctl|journalctl|curl|grep|lsof|df|free|uptime|du|sort|ls|stat|git|kubectl|helm|ssh|scp|rsync|tar|awk|sed|find|ps|ss|netstat|tail|head|cat|echo|chmod|chown|apt|yum|dnf|brew|cargo|npm|python|python3|psql|mysql|redis-cli|SELECT|FROM|WHERE|JOIN|UPDATE|DELETE|INSERT)\b)"#).unwrap()
+        });
         let mut text = h_flex().min_w(px(1.)).flex_shrink_0().whitespace_nowrap();
         let mut cursor = 0;
         for token in tokens.find_iter(line) {

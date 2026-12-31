@@ -156,6 +156,116 @@ mod tests {
         cx.update_window(handle, |_, window, _| window.remove_window())
             .unwrap();
     }
+
+    #[gpui_kit::test]
+    fn uninitialized_cloud_sync_opens_setup_modal_and_disables_controls_until_initialized(
+        cx: &mut TestAppContext,
+    ) {
+        use pipit_core::VaultStatus;
+        use std::time::{Duration, Instant};
+
+        cx.background_executor.allow_parking();
+        cx.update(gpui_kit::init);
+        let directory = tempfile::tempdir().unwrap();
+        let store = Arc::new(SettingsStore::open(directory.path().join("settings.json")));
+        store
+            .update(|s| {
+                s.reduce_motion = true;
+                let mut dest = CloudDestination::for_provider(CloudProvider::WebDav);
+                dest.endpoint = "https://dav.example.com/pipit".into();
+                s.cloud_destinations.push(dest);
+            })
+            .unwrap();
+        let vault = Arc::new(VaultService::open(&directory.path().join("vault.db")).unwrap());
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let (handle, settings) = cx.update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                cx.new(|cx| {
+                    SettingsWindow::new(
+                        SettingsSection::Cloud,
+                        Arc::clone(&store),
+                        Arc::clone(&vault),
+                        Arc::new(RwLock::new(ThemeRegistry::new())),
+                        runtime.handle().clone(),
+                        window,
+                        cx,
+                    )
+                })
+            })
+            .unwrap()
+        });
+
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(settings.read(cx).vault_setup_open);
+            assert!(window.find("vault-setup-why").visible());
+            assert!(window.find("vault-setup-password").visible());
+            assert!(window.find("vault-setup-confirm").visible());
+
+            // Dismissing the setup modal leaves every Cloud Sync control disabled.
+            window.click("vault-setup-cancel", cx);
+            window.render_frame(cx);
+            assert!(!settings.read(cx).vault_setup_open);
+            window.click("cloud-scope-hosts", cx);
+            window.click(("cloud-provider", 0usize), cx);
+            window.click(("cloud-edit", 0usize), cx);
+            window.click(("cloud-enable-toggle", 0usize), cx);
+            window.render_frame(cx);
+            assert!(store.snapshot().cloud_sync_scope.hosts);
+            assert!(store.snapshot().cloud_destinations[0].enabled);
+            assert!(!settings.read(cx).has_open_cloud_editor());
+
+            // Clicking Cloud Sync in the nav re-opens the shared setup modal.
+            window.click("pref-nav-cloud", cx);
+            window.render_frame(cx);
+            assert!(settings.read(cx).vault_setup_open);
+
+            let (pw_input, confirm_input) = {
+                let s = settings.read(cx);
+                (
+                    s.vault_setup_password_input.clone(),
+                    s.vault_setup_confirm_input.clone(),
+                )
+            };
+            pw_input.update(cx, |state, cx| {
+                state.set_value("fixture master password", window, cx)
+            });
+            confirm_input.update(cx, |state, cx| {
+                state.set_value("fixture master password", window, cx)
+            });
+            window.click("vault-setup-submit", cx);
+        })
+        .unwrap();
+
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            cx.run_until_parked();
+            if vault.status() == VaultStatus::Unlocked
+                && cx.update(|cx| !settings.read(cx).vault_setup_open)
+            {
+                break;
+            }
+            assert!(Instant::now() < deadline, "vault setup did not complete");
+            runtime.block_on(async {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            });
+        }
+
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.click("cloud-scope-hosts", cx);
+            window.render_frame(cx);
+            assert!(!store.snapshot().cloud_sync_scope.hosts);
+            window.click(("cloud-provider", 0usize), cx);
+            window.render_frame(cx);
+            assert!(settings.read(cx).has_open_cloud_editor());
+            window.remove_window();
+        })
+        .unwrap();
+    }
 }
 
 struct Editor {
@@ -316,7 +426,7 @@ fn scope_items(
 }
 
 impl SettingsWindow {
-    pub(super) fn has_open_cloud_editor(&self) -> bool {
+    pub(crate) fn has_open_cloud_editor(&self) -> bool {
         self.cloud.editor.is_some()
     }
 
@@ -424,6 +534,9 @@ impl SettingsWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.vault.status() != VaultStatus::Unlocked {
+            return;
+        }
         let lang = self.lang();
         let placeholder = endpoint_placeholder(config.provider);
         let name_default = if !config.name.trim().is_empty() {
@@ -1053,26 +1166,7 @@ impl SettingsWindow {
                 &palette,
             ));
 
-        if locked {
-            let (title, detail) = if vault_status == VaultStatus::Uninitialized {
-                (
-                    tr(lang, "Set a Master Password First", "请先设置主密码"),
-                    tr(
-                        lang,
-                        "On a new device, set a local Master Password first. Then add this device's cloud credentials and the synchronization passphrase to restore encrypted data.",
-                        "在新设备上，请先设置本机主密码，再填写此设备的云服务凭据与同步口令，即可恢复云端加密数据。",
-                    ),
-                )
-            } else {
-                (
-                    tr(lang, "Unlock the Workspace First", "请先解锁工作台"),
-                    tr(
-                        lang,
-                        "Cloud credentials and the synchronization passphrase are stored inside the encrypted Vault. Unlock the workspace before configuring or restoring cloud sync.",
-                        "云服务凭据与同步口令保存在加密保险库中，请先解锁工作台后再配置或恢复云同步。",
-                    ),
-                )
-            };
+        if vault_status == VaultStatus::Locked {
             page = page.child(
                 inset_group_card(&palette).child(
                     v_flex()
@@ -1086,13 +1180,17 @@ impl SettingsWindow {
                                 .text_size(palette.font_item())
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(palette.text_primary)
-                                .child(title),
+                                .child(tr(lang, "Unlock the Workspace First", "请先解锁工作台")),
                         )
                         .child(
                             div()
                                 .text_size(palette.font_caption())
                                 .text_color(palette.text_muted)
-                                .child(detail),
+                                .child(tr(
+                                    lang,
+                                    "Cloud credentials and the synchronization passphrase are stored inside the encrypted Vault. Unlock the workspace before configuring or restoring cloud sync.",
+                                    "云服务凭据与同步口令保存在加密保险库中，请先解锁工作台后再配置或恢复云同步。",
+                                )),
                         ),
                 ),
             );
@@ -1139,9 +1237,12 @@ impl SettingsWindow {
                             Button::new("migrate-legacy-webdav")
                                 .small()
                                 .primary()
-                                .disabled(locked)
+                                .disabled(!enabled_global)
                                 .label(tr(lang, "Migrate…", "一键迁移"))
                                 .on_click(cx.listener(|this, _, window, cx| {
+                                    if this.vault.status() != VaultStatus::Unlocked {
+                                        return;
+                                    }
                                     let wd = &this.settings.webdav_sync;
                                     let existing = this
                                         .settings
@@ -1407,11 +1508,17 @@ impl SettingsWindow {
                                                                 idx,
                                                             ))
                                                             .checked(config.enabled)
+                                                            .disabled(locked)
                                                             .on_click(cx.listener(
                                                                 move |this,
                                                                       checked: &bool,
                                                                       _,
                                                                       cx| {
+                                                                    if this.vault.status()
+                                                                        != VaultStatus::Unlocked
+                                                                    {
+                                                                        return;
+                                                                    }
                                                                     let enabled_val = *checked;
                                                                     let mut updated_cfg = None;
                                                                     if this.mutate_settings(
@@ -1628,7 +1735,7 @@ impl SettingsWindow {
                                             Button::new(("cloud-edit", idx))
                                                 .small()
                                                 .ghost()
-                                                .disabled(operation_busy)
+                                                .disabled(!enabled_global)
                                                 .label(tr(lang, "Edit", "编辑"))
                                                 .on_click(cx.listener(
                                                     move |this, _, window, cx| {
@@ -1847,14 +1954,18 @@ impl SettingsWindow {
                     .bg(bg_c)
                     .border_1()
                     .border_color(border_c)
-                    .when(!operation_busy, |tile| {
+                    .when(enabled_global, |tile| {
                         tile.cursor_pointer()
                             .hover(move |st| st.border_color(hover_border))
                             .on_click(cx.listener(move |this, _, window, cx| {
+                                if this.vault.status() != VaultStatus::Unlocked {
+                                    return;
+                                }
                                 let config = CloudDestination::for_provider(provider);
                                 this.edit_cloud(config, true, None, false, window, cx);
                             }))
                     })
+                    .when(!enabled_global, |tile| tile.cursor_default().opacity(0.5))
                     .child(
                         h_flex()
                             .items_center()
@@ -1897,6 +2008,7 @@ impl SettingsWindow {
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(palette.text_secondary),
                     )
+                    .test_support()
                     .into_any_element()
             })
             .collect();
@@ -2008,7 +2120,6 @@ impl SettingsWindow {
                                                 .gap(px(7.0))
                                                 .items_center()
                                                 .rounded(palette.radius_control())
-                                                .cursor_pointer()
                                                 .bg(if checked {
                                                     palette.accent_soft.opacity(0.65)
                                                 } else {
@@ -2020,15 +2131,30 @@ impl SettingsWindow {
                                                 } else {
                                                     palette.border_subtle
                                                 })
-                                                .hover(move |st| st.border_color(hover_border))
-                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                    if this.mutate_settings(cx, |s| {
-                                                        toggle(&mut s.cloud_sync_scope);
-                                                    }) {
-                                                        CloudSyncRuntime::shared_or_detached(cx)
-                                                            .notify_wake();
-                                                    }
-                                                }))
+                                                .when(!locked, |opt| {
+                                                    opt.cursor_pointer()
+                                                        .hover(move |st| {
+                                                            st.border_color(hover_border)
+                                                        })
+                                                        .on_click(cx.listener(
+                                                            move |this, _, _, cx| {
+                                                                if this.vault.status()
+                                                                    != VaultStatus::Unlocked
+                                                                {
+                                                                    return;
+                                                                }
+                                                                if this.mutate_settings(cx, |s| {
+                                                                    toggle(&mut s.cloud_sync_scope);
+                                                                }) {
+                                                                    CloudSyncRuntime::shared_or_detached(cx)
+                                                                        .notify_wake();
+                                                                }
+                                                            },
+                                                        ))
+                                                })
+                                                .when(locked, |opt| {
+                                                    opt.cursor_default().opacity(0.5)
+                                                })
                                                 .child(
                                                     div()
                                                         .flex_shrink_0()
@@ -2072,6 +2198,7 @@ impl SettingsWindow {
                                                         })
                                                         .child(label),
                                                 )
+                                                .test_support()
                                         },
                                     ),
                                 )),

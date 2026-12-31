@@ -253,6 +253,209 @@ impl SettingsWindow {
         }
     }
 
+    pub(super) fn clear_vault_setup_inputs(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let lang = self.lang();
+        super::reset_secret_input(
+            &self.vault_setup_password_input,
+            crate::ui_kit::vault_setup_password_placeholder(lang),
+            window,
+            cx,
+        );
+        super::reset_secret_input(
+            &self.vault_setup_confirm_input,
+            crate::ui_kit::vault_setup_confirm_placeholder(lang),
+            window,
+            cx,
+        );
+    }
+
+    pub(super) fn open_local_vault_setup_modal(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.vault.status() != VaultStatus::Uninitialized {
+            return;
+        }
+        if self.vault_setup_open {
+            window.focus(&self.vault_setup_password_input.focus_handle(cx), cx);
+            cx.notify();
+            return;
+        }
+        if let Some(attempt) = self.vault_setup_attempt.take() {
+            self.vault.cancel_unlock_attempt(attempt);
+        }
+        self.clear_vault_setup_inputs(window, cx);
+        self.vault_setup_error = None;
+        self.vault_setup_open = true;
+        window.focus(&self.vault_setup_password_input.focus_handle(cx), cx);
+        cx.notify();
+    }
+
+    pub(super) fn close_local_vault_setup_modal(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(attempt) = self.vault_setup_attempt.take() {
+            self.vault.cancel_unlock_attempt(attempt);
+        }
+        self.vault_setup_open = false;
+        self.pending_vault_setup_open = false;
+        self.vault_setup_error = None;
+        self.clear_vault_setup_inputs(window, cx);
+        cx.notify();
+    }
+
+    pub(super) fn submit_local_vault_setup(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.vault_setup_open
+            || self.vault_setup_attempt.is_some()
+            || self.vault.status() != VaultStatus::Uninitialized
+            || self.vault_setup_password_input.read(cx).is_composing()
+            || self.vault_setup_confirm_input.read(cx).is_composing()
+        {
+            return;
+        }
+        let lang = self.lang();
+        let password =
+            SecretText::new(self.vault_setup_password_input.read(cx).value().to_string());
+        let confirm =
+            SecretText::new(self.vault_setup_confirm_input.read(cx).value().to_string());
+        if password.is_empty() {
+            self.vault_setup_error =
+                Some(tr(lang, "Enter your master password.", "请输入主密码。").to_owned());
+            window.focus(&self.vault_setup_password_input.focus_handle(cx), cx);
+            cx.notify();
+            return;
+        }
+        if password.expose().chars().count() < pipit_vault::MIN_MASTER_PASSWORD_CHARS {
+            self.vault_setup_error = Some(
+                tr(
+                    lang,
+                    "Master password must be at least 6 characters.",
+                    "主密码长度至少为 6 个字符。",
+                )
+                .to_owned(),
+            );
+            window.focus(&self.vault_setup_password_input.focus_handle(cx), cx);
+            cx.notify();
+            return;
+        }
+        if password != confirm {
+            super::reset_secret_input(
+                &self.vault_setup_confirm_input,
+                crate::ui_kit::vault_setup_confirm_placeholder(lang),
+                window,
+                cx,
+            );
+            self.vault_setup_error =
+                Some(tr(lang, "Passwords do not match.", "两次输入的密码不一致。").to_owned());
+            window.focus(&self.vault_setup_confirm_input.focus_handle(cx), cx);
+            cx.notify();
+            return;
+        }
+        drop(confirm);
+        self.clear_vault_setup_inputs(window, cx);
+        self.vault_setup_error = None;
+        let attempt = self.vault.begin_unlock_attempt();
+        self.vault_setup_attempt = Some(attempt);
+        let vault = Arc::clone(&self.vault);
+        let task = self
+            .tokio_handle
+            .spawn_blocking(move || vault.prepare_initialize(attempt, password.expose()));
+        cx.spawn_in(window, async move |this, cx| {
+            let result = task.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if this.vault_setup_attempt != Some(attempt) {
+                    return;
+                }
+                this.vault_setup_attempt = None;
+                if !this.vault_setup_open {
+                    this.clear_vault_setup_inputs(window, cx);
+                    cx.notify();
+                    return;
+                }
+                let l = this.lang();
+                let completion = match result {
+                    Ok(Ok(prepared)) => this.vault.complete_unlock(prepared),
+                    Ok(Err(error)) => Err(error),
+                    Err(_) => Err(pipit_vault::VaultError::Crypto(
+                        tr(
+                            l,
+                            "Password setup could not complete.",
+                            "主密码设置未能完成。",
+                        )
+                        .to_owned(),
+                    )),
+                };
+                match completion {
+                    Ok(()) => {
+                        this.vault.touch_activity();
+                        if !this.settings.vault_security.workspace_lock_enabled {
+                            let _ = this.vault.enable_device_auto_unlock();
+                        }
+                        this.close_local_vault_setup_modal(window, cx);
+                        this.show_toast(
+                            BannerTone::Success,
+                            tr(l, "Master password set", "主密码已设置"),
+                            cx,
+                        );
+                    }
+                    Err(pipit_vault::VaultError::Canceled) => {
+                        this.vault_setup_error = None;
+                    }
+                    Err(err) => {
+                        this.vault_setup_error = Some(localize_vault_error(&err, l));
+                        window.focus(&this.vault_setup_password_input.focus_handle(cx), cx);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    pub(super) fn render_local_vault_setup_modal(
+        &self,
+        viewport: Size<Pixels>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let palette = UiSemanticPalette::current(cx);
+        let lang = self.lang();
+        let busy = self.vault_setup_attempt.is_some();
+
+        crate::ui_kit::vault_setup_dialog_shell(
+            "pref-vault-setup-modal",
+            viewport,
+            lang,
+            &palette,
+            &self.vault_setup_password_input,
+            &self.vault_setup_confirm_input,
+            self.vault_setup_error.as_deref(),
+            busy,
+            cx.listener(|this, _, window, cx| {
+                this.close_local_vault_setup_modal(window, cx);
+            }),
+            cx.listener(|this, _, window, cx| {
+                this.close_local_vault_setup_modal(window, cx);
+            }),
+            cx.listener(|this, _, window, cx| {
+                this.submit_local_vault_setup(window, cx);
+            }),
+            cx,
+        )
+        .into_any_element()
+    }
+
     pub(crate) fn render_active_pane(
         &mut self,
         window: &mut Window,
@@ -3295,11 +3498,19 @@ impl SettingsWindow {
                         .py(px(12.0))
                         .text_size(palette.font_caption())
                         .text_color(muted)
-                        .child(tr(
-                            lang,
-                            "Unlock the workspace in the main window to change the Master Password or manage trusted SSH Known Hosts.",
-                            "请在主窗口解锁工作台后再修改主密码或管理已信任的 SSH 主机密钥。",
-                        )),
+                        .child(if status == VaultStatus::Uninitialized {
+                            tr(
+                                lang,
+                                "Set a Master Password to manage trusted SSH host keys.",
+                                "设置主密码后可管理已信任的 SSH 主机密钥。",
+                            )
+                        } else {
+                            tr(
+                                lang,
+                                "Unlock the workspace in the main window to manage trusted SSH Known Hosts.",
+                                "请在主窗口解锁工作台后再管理已信任的 SSH 主机密钥。",
+                            )
+                        }),
                 );
             }
 
@@ -3317,6 +3528,95 @@ impl SettingsWindow {
             )
         };
 
+        let master_password_group = {
+            let (row_title, row_desc, chip_label, chip_tone, action_btn) = match status {
+                VaultStatus::Uninitialized => (
+                    tr(lang, "Set Master Password", "设置主密码"),
+                    tr(
+                        lang,
+                        "Encrypts saved hosts, credentials, cloud sync keys, snippets, and notes locally.",
+                        "将主机连接信息、凭据、云同步密钥、快捷片段与笔记加密存储在本地。",
+                    ),
+                    tr(lang, "Not Set", "未设置"),
+                    StatusChip::Warn,
+                    Button::new("sec-setup-master-pw")
+                        .small()
+                        .primary()
+                        .label(tr(lang, "Set Password", "设置密码"))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.request_vault_setup_modal(false, Some(window), cx);
+                        })),
+                ),
+                VaultStatus::Unlocked => (
+                    tr(lang, "Change Master Password", "修改主密码"),
+                    tr(
+                        lang,
+                        "Re-wraps the local Vault key without affecting saved records.",
+                        "重新封装本地保险库密钥，已保存的数据不受影响。",
+                    ),
+                    tr(lang, "Configured", "已设置"),
+                    StatusChip::Ok,
+                    Button::new("sec-toggle-pw-form")
+                        .small()
+                        .primary()
+                        .label(tr(lang, "Change Password", "修改密码"))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.pw_change_open = true;
+                            this.pw_change_disable_unlock = false;
+                            window.focus(&this.current_pw_input.focus_handle(cx), cx);
+                            cx.notify();
+                        })),
+                ),
+                VaultStatus::Locked => (
+                    tr(lang, "Master Password", "主密码"),
+                    tr(
+                        lang,
+                        "Unlock the workspace in the main window to change the Master Password.",
+                        "请在主窗口解锁工作台后再修改主密码。",
+                    ),
+                    tr(lang, "Locked", "已锁定"),
+                    StatusChip::Warn,
+                    Button::new("sec-toggle-pw-form")
+                        .small()
+                        .primary()
+                        .disabled(true)
+                        .label(tr(lang, "Change Password", "修改密码")),
+                ),
+            };
+
+            self.searchable_block(
+                SettingItem::ChangeMasterPassword,
+                &palette,
+                v_flex()
+                    .w_full()
+                    .min_w_0()
+                    .child(setting_group_title(
+                        tr(lang, "Master Password", "主密码"),
+                        &palette,
+                    ))
+                    .child(
+                        inset_group_card(&palette).child(
+                            div()
+                                .w_full()
+                                .min_w_0()
+                                .px(palette.style.inset_row_px())
+                                .py(palette.style.inset_row_py())
+                                .child(setting_row(
+                                    row_title,
+                                    row_desc,
+                                    &palette,
+                                    is_narrow,
+                                    h_flex()
+                                        .items_center()
+                                        .gap(px(SPACE_2))
+                                        .child(status_chip(chip_label, chip_tone, &palette))
+                                        .child(action_btn),
+                                )),
+                        ),
+                    ),
+            )
+        };
+
         v_flex()
             .w_full()
             .min_w_0()
@@ -3325,12 +3625,14 @@ impl SettingsWindow {
                 tr(lang, "Workspace Security", "工作台安全"),
                 tr(
                     lang,
-                    "Workspace locking, biometrics, master password, and trusted SSH host keys. Vault data is always encrypted.",
-                    "工作台锁定、生物识别、主密码与 SSH 主机密钥。保险库数据始终加密保存。",
+                    "Master password, workspace locking, biometrics, and trusted SSH host keys. Vault data is always encrypted.",
+                    "主密码、工作台锁定、生物识别与 SSH 主机密钥。保险库数据始终加密保存。",
                 ),
                 &palette,
             ))
-            // Workspace Lock
+            // Group 1: Master Password (always visible at top; set or change)
+            .child(master_password_group)
+            // Group 2: Workspace Lock
             .child(
                 v_flex()
                     .w_full()
@@ -3541,50 +3843,6 @@ impl SettingsWindow {
                             ),
                     ),
             )
-            // Group 2: Change Master Password (button-triggered modal)
-            .when(status == VaultStatus::Unlocked, |el| {
-                el.child(self.searchable_block(
-                    SettingItem::ChangeMasterPassword,
-                    &palette,
-                    v_flex()
-                        .w_full()
-                        .min_w_0()
-                        .child(setting_group_title(
-                            tr(lang, "Master Password", "主密码"),
-                            &palette,
-                        ))
-                        .child(
-                            inset_group_card(&palette).child(
-                                div()
-                                    .w_full()
-                                    .min_w_0()
-                                    .px(palette.style.inset_row_px())
-                                    .py(palette.style.inset_row_py())
-                                    .child(
-                                    setting_row(
-                                        tr(lang, "Change Master Password", "修改主密码"),
-                                        "",
-                                        &palette,
-                                        false,
-                                        Button::new("sec-toggle-pw-form")
-                                            .small()
-                                            .primary()
-                                            .label(tr(lang, "Change Password…", "修改密码…"))
-                                            .on_click(cx.listener(|this, _, window, cx| {
-                                                this.pw_change_open = true;
-                                                this.pw_change_disable_unlock = false;
-                                                window.focus(
-                                                    &this.current_pw_input.focus_handle(cx),
-                                                    cx,
-                                                );
-                                                cx.notify();
-                                            })),
-                                    ),
-                                ),
-                            ),
-                        ),
-                ))
-            })
             // Group 3: Trusted SSH Known Hosts
             .child(known_hosts_group)
     }

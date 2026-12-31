@@ -675,6 +675,12 @@ pub struct SettingsWindow {
     pub(crate) hl_sample_input: Entity<InputState>,
     pub(crate) hl_error: Option<String>,
     // Vault & Security form inputs & drawer state
+    pub(crate) vault_setup_open: bool,
+    pub(crate) pending_vault_setup_open: bool,
+    pub(crate) vault_setup_password_input: Entity<InputState>,
+    pub(crate) vault_setup_confirm_input: Entity<InputState>,
+    pub(crate) vault_setup_error: Option<String>,
+    pub(crate) vault_setup_attempt: Option<VaultUnlockAttempt>,
     pub(crate) pw_change_open: bool,
     pub(crate) current_pw_input: Entity<InputState>,
     pub(crate) new_pw_input: Entity<InputState>,
@@ -755,11 +761,39 @@ impl SettingsWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let settings = (*settings_store.snapshot()).clone();
+        let mut settings = (*settings_store.snapshot()).clone();
         let lang = settings.language.resolve();
         #[cfg(target_os = "macos")]
         if !embedded {
             crate::mac_window_controls::install(window);
+        }
+
+        {
+            let system_is_dark = matches!(
+                window.appearance(),
+                WindowAppearance::Dark | WindowAppearance::VibrantDark
+            );
+            let resolved = {
+                let mut reg = themes.write();
+                reg.resolve_active_theme(
+                    settings.appearance_mode,
+                    &settings.dark_theme_id,
+                    &settings.light_theme_id,
+                    system_is_dark,
+                )
+                .clone()
+            };
+            settings.palette = resolved.palette.clone();
+            apply_ui_theme_from_settings(
+                if resolved.is_dark {
+                    ThemeMode::Dark
+                } else {
+                    ThemeMode::Light
+                },
+                &resolved,
+                &settings,
+                cx,
+            );
         }
 
         let search_input = cx.new(|cx| {
@@ -794,32 +828,6 @@ impl SettingsWindow {
             state.set_selected_value(&settings.ui_font_family.trim().to_string(), window, cx);
             state
         });
-        {
-            let system_is_dark = matches!(
-                window.appearance(),
-                WindowAppearance::Dark | WindowAppearance::VibrantDark
-            );
-            let resolved = {
-                let mut reg = themes.write();
-                reg.resolve_active_theme(
-                    settings.appearance_mode,
-                    &settings.dark_theme_id,
-                    &settings.light_theme_id,
-                    system_is_dark,
-                )
-                .clone()
-            };
-            apply_ui_theme_from_settings(
-                if resolved.is_dark {
-                    ThemeMode::Dark
-                } else {
-                    ThemeMode::Light
-                },
-                &resolved,
-                &settings,
-                cx,
-            );
-        }
         let initial_accent = settings
             .accent_color
             .map(hsla_from_accent)
@@ -856,6 +864,16 @@ impl SettingsWindow {
                 .default_value("2026-12-06 ERROR upstream 10.0.1.42 WARN retry -> SUCCESS")
         });
 
+        let vault_setup_password_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(crate::ui_kit::vault_setup_password_placeholder(lang))
+                .masked(true)
+        });
+        let vault_setup_confirm_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(crate::ui_kit::vault_setup_confirm_placeholder(lang))
+                .masked(true)
+        });
         let current_pw_input = cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder(tr(lang, "Current Master Password", "当前主密码"))
@@ -1018,6 +1036,22 @@ impl SettingsWindow {
                 }
             },
         ));
+        for inp in [&vault_setup_password_input, &vault_setup_confirm_input] {
+            subscriptions.push(cx.subscribe_in(
+                inp,
+                window,
+                |this: &mut Self, _, ev: &InputEvent, window, cx| match ev {
+                    InputEvent::Change => {
+                        this.vault_setup_error = None;
+                        cx.notify();
+                    }
+                    InputEvent::PressEnter { .. } if this.vault_setup_open => {
+                        this.submit_local_vault_setup(window, cx);
+                    }
+                    _ => {}
+                },
+            ));
+        }
         subscriptions.push(cx.subscribe_in(
             &confirm_pw_input,
             window,
@@ -1132,6 +1166,9 @@ impl SettingsWindow {
                             win.clear_master_password_inputs(window, cx);
                             win.clear_ai_secrets(window, cx);
                             win.clear_cloud_inputs(window, cx);
+                            if win.vault.status() != pipit_core::VaultStatus::Uninitialized {
+                                win.close_local_vault_setup_modal(window, cx);
+                            }
                             if win.vault.status() != pipit_core::VaultStatus::Unlocked {
                                 win.pw_change_open = false;
                                 win.pw_change_disable_unlock = false;
@@ -1174,6 +1211,9 @@ impl SettingsWindow {
         }
 
         subscriptions.push(cx.on_release(|this, cx| {
+            if let Some(attempt) = this.vault_setup_attempt.take() {
+                this.vault.cancel_unlock_attempt(attempt);
+            }
             if let Some(attempt) = this.biometric_enrollment_attempt.take() {
                 this.vault.cancel_unlock_attempt(attempt);
             }
@@ -1228,6 +1268,12 @@ impl SettingsWindow {
             hl_underline: false,
             hl_sample_input,
             hl_error: None,
+            vault_setup_open: false,
+            pending_vault_setup_open: false,
+            vault_setup_password_input,
+            vault_setup_confirm_input,
+            vault_setup_error: None,
+            vault_setup_attempt: None,
             pw_change_open: false,
             current_pw_input,
             new_pw_input,
@@ -1260,7 +1306,41 @@ impl SettingsWindow {
             );
             panel.update(cx, |panel, cx| panel.on_panel_opened(cx));
         }
+        if initial_section == SettingsSection::Cloud
+            && win.vault.status() == pipit_core::VaultStatus::Uninitialized
+        {
+            win.request_vault_setup_modal(true, Some(window), cx);
+        }
         win
+    }
+
+    pub(super) fn request_vault_setup_modal(
+        &mut self,
+        require_cloud_section: bool,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.vault.status() != pipit_core::VaultStatus::Uninitialized {
+            return;
+        }
+        if self.embedded && crate::shell::WorkspaceServices::has_attached_shell(cx) {
+            let weak = cx.weak_entity();
+            cx.defer(move |cx| {
+                let still_valid = weak.upgrade().is_some_and(|win| {
+                    let win = win.read(cx);
+                    win.vault.status() == pipit_core::VaultStatus::Uninitialized
+                        && (!require_cloud_section || win.active_section == SettingsSection::Cloud)
+                });
+                if still_valid {
+                    crate::shell::WorkspaceServices::open_vault_setup_modal(cx);
+                }
+            });
+        } else if let Some(window) = window {
+            self.open_local_vault_setup_modal(window, cx);
+        } else {
+            self.pending_vault_setup_open = true;
+            cx.notify();
+        }
     }
 
     pub(crate) fn set_banner(&mut self, tone: BannerTone, message: impl Into<String>) {
@@ -1322,6 +1402,16 @@ impl SettingsWindow {
         self.scroll_to_setting = false;
         self.pending_auto_record_consent = false;
         self.mcp_host_dropdown_open = false;
+        if section != SettingsSection::Cloud {
+            self.pending_vault_setup_open = false;
+            if self.vault_setup_open {
+                self.vault_setup_open = false;
+                self.vault_setup_error = None;
+                if let Some(attempt) = self.vault_setup_attempt.take() {
+                    self.vault.cancel_unlock_attempt(attempt);
+                }
+            }
+        }
         self.setting_scroll.set_offset(point(px(0.0), px(0.0)));
         if section == SettingsSection::Ai {
             self.refresh_ai_audit_silently();
@@ -1333,6 +1423,11 @@ impl SettingsWindow {
                 cx,
             );
             panel.update(cx, |panel, cx| panel.on_panel_opened(cx));
+        }
+        if section == SettingsSection::Cloud
+            && self.vault.status() == pipit_core::VaultStatus::Uninitialized
+        {
+            self.request_vault_setup_modal(true, None, cx);
         }
         cx.notify();
     }
@@ -1496,6 +1591,10 @@ impl SettingsWindow {
             self.close_highlight_rule_editor(cx);
             return true;
         }
+        if self.vault_setup_open {
+            self.close_local_vault_setup_modal(window, cx);
+            return true;
+        }
         if self.pw_change_open {
             self.pw_change_open = false;
             self.pw_change_disable_unlock = false;
@@ -1623,6 +1722,20 @@ impl SettingsWindow {
                     r"Regex (e.g. \b5\d{2}\b)",
                     r"正则表达式（如 \b5\d{2}\b）",
                 ),
+                window,
+                cx,
+            );
+        });
+        self.vault_setup_password_input.update(cx, |s, cx| {
+            s.set_placeholder(
+                crate::ui_kit::vault_setup_password_placeholder(lang),
+                window,
+                cx,
+            );
+        });
+        self.vault_setup_confirm_input.update(cx, |s, cx| {
+            s.set_placeholder(
+                crate::ui_kit::vault_setup_confirm_placeholder(lang),
                 window,
                 cx,
             );
@@ -2023,6 +2136,10 @@ impl SettingsWindow {
             dialog
         } else if self.hl_editor_open {
             self.render_highlight_rule_modal(viewport, cx)
+        } else if self.vault_setup_open
+            && self.vault.status() == pipit_core::VaultStatus::Uninitialized
+        {
+            self.render_local_vault_setup_modal(viewport, cx)
         } else if self.pw_change_open && self.vault.status() == pipit_core::VaultStatus::Unlocked {
             self.render_change_master_password_modal(viewport, cx)
         } else if let Some(modal) = self.render_cloud_editor_modal(viewport, cx) {
@@ -2052,6 +2169,11 @@ impl Focusable for SettingsWindow {
 
 impl Render for SettingsWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if std::mem::take(&mut self.pending_vault_setup_open)
+            && self.vault.status() == pipit_core::VaultStatus::Uninitialized
+        {
+            self.open_local_vault_setup_modal(window, cx);
+        }
         let palette = UiSemanticPalette::current(cx);
         let bg = palette.canvas;
         let sidebar_bg = palette.sidebar;
@@ -2263,7 +2385,8 @@ impl Render for SettingsWindow {
                                 FontWeight::MEDIUM
                             })
                             .child(sec.title(lang)),
-                    ),
+                    )
+                    .test_support(),
             );
         }
 

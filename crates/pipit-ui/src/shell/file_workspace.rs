@@ -2361,26 +2361,34 @@ impl AppShell {
                             .into_any_element()
                     }
                 }
-                Some(id) => v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .p(px(16.0))
-                    .gap(px(8.0))
-                    .child(protocol_badge(tr(lang, "Auto", "自动"), &p))
-                    .child(
-                        div()
-                            .text_size(p.font_caption())
-                            .text_color(p.text_muted)
-                            .child(tr(
-                                lang,
-                                "Waiting for the SSH connection…",
-                                "正在等待 SSH 连接…",
-                            )),
-                    )
-                    .when_some(self.render_ssh_status(id, cx), |panel, status| {
-                        panel.child(status)
-                    })
-                    .into_any_element(),
+                Some(id) => {
+                    let protocol = self
+                        .session_drawers
+                        .get(&id)
+                        .and_then(|st| st.effective_file_transfer_protocol());
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .p(px(16.0))
+                        .gap(px(8.0))
+                        .when_some(protocol, |panel, protocol| {
+                            panel.child(protocol_badge(protocol.label(), &p))
+                        })
+                        .child(
+                            div()
+                                .text_size(p.font_caption())
+                                .text_color(p.text_muted)
+                                .child(tr(
+                                    lang,
+                                    "Waiting for the SSH connection…",
+                                    "正在等待 SSH 连接…",
+                                )),
+                        )
+                        .when_some(self.render_ssh_status(id, cx), |panel, status| {
+                            panel.child(status)
+                        })
+                        .into_any_element()
+                }
                 None => v_flex()
                     .flex_1()
                     .min_w_0()

@@ -278,7 +278,7 @@ impl HostPool {
 
     /// Obtain or open a pooled `SftpService` for the given saved SSH host.
     pub async fn get_sftp(&self, host_id: Uuid) -> Result<(HostProfile, Arc<SftpService>), String> {
-        let (host, conn) = self.get_ssh(host_id).await?;
+        let (mut host, conn) = self.get_ssh(host_id).await?;
         if let Some(existing) = {
             let mut guard = self.entries.lock();
             guard.get_mut(&host_id).and_then(|entry| {
@@ -296,9 +296,26 @@ impl HostPool {
                 return Err(format!("Failed to open SFTP subsystem on '{}': {e}", host.name));
             }
         };
+        let resolved_protocol = sftp.protocol();
+        if host
+            .try_ssh_config()
+            .is_some_and(|cfg| cfg.file_transfer_protocol != Some(resolved_protocol))
+        {
+            let mut updated = host.clone();
+            if let Some(ssh) = updated.try_ssh_config_mut() {
+                ssh.file_transfer_protocol = Some(resolved_protocol);
+                if let Ok(saved) = self
+                    .vault
+                    .save_host_if_current(updated, Some(host.meta.revision))
+                {
+                    host = saved;
+                }
+            }
+        }
         if let Some(entry) = self.entries.lock().get_mut(&host_id)
             && entry.conn.same_connection(&conn)
         {
+            entry.revision = host.meta.revision;
             entry.sftp = Some(Arc::clone(&sftp));
             entry.last_used = Instant::now();
         }

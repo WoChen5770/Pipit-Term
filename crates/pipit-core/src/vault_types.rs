@@ -200,6 +200,25 @@ impl Zeroize for AuthMethod {
     }
 }
 
+/// Preferred remote file transfer protocol for an SSH host.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SshFileTransferProtocol {
+    Sftp,
+    Scp,
+}
+
+impl SshFileTransferProtocol {
+    pub const ALL: [Self; 2] = [Self::Sftp, Self::Scp];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Sftp => "SFTP",
+            Self::Scp => "SCP",
+        }
+    }
+}
+
 /// SSH2 connection parameters.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SshHostConfig {
@@ -232,6 +251,9 @@ pub struct SshHostConfig {
     /// Automatically reconnect with exponential backoff on unexpected disconnect.
     #[serde(default)]
     pub auto_reconnect: bool,
+    /// Remembered or explicitly chosen file transfer protocol (`None` probes SFTP then SCP).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_transfer_protocol: Option<SshFileTransferProtocol>,
 }
 
 fn default_keepalive_secs() -> u64 {
@@ -263,6 +285,7 @@ impl SshHostConfig {
             forward_x11: false,
             keepalive_secs: 30,
             auto_reconnect: false,
+            file_transfer_protocol: None,
         }
     }
 }
@@ -590,6 +613,14 @@ impl HostProfile {
         }
     }
 
+    pub fn try_ssh_config_mut(&mut self) -> Option<&mut SshHostConfig> {
+        match &mut self.protocol {
+            ProtocolConfig::Ssh(cfg) => Some(cfg),
+            ProtocolConfig::Mosh(cfg) => Some(&mut cfg.ssh),
+            _ => None,
+        }
+    }
+
     pub fn subtitle(&self) -> String {
         match &self.protocol {
             ProtocolConfig::Ssh(c) => format!("{}@{}", c.username, c.hostname),
@@ -717,4 +748,35 @@ pub enum VaultEvent {
     Locked,
     RecordsChanged,
     PasswordChanged,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{SshFileTransferProtocol, SshHostConfig};
+
+    #[test]
+    fn ssh_host_config_file_transfer_protocol_round_trips_and_defaults_to_none() {
+        let mut config = SshHostConfig::new("example.invalid", 22, "ops");
+        assert_eq!(config.file_transfer_protocol, None);
+
+        let serialized_default = serde_json::to_value(&config).unwrap();
+        assert!(
+            serialized_default.get("file_transfer_protocol").is_none(),
+            "unset file_transfer_protocol should be omitted for backward compatibility"
+        );
+        let decoded_legacy: SshHostConfig = serde_json::from_value(serialized_default).unwrap();
+        assert_eq!(decoded_legacy.file_transfer_protocol, None);
+
+        for (protocol, expected_wire, expected_label) in [
+            (SshFileTransferProtocol::Sftp, "sftp", "SFTP"),
+            (SshFileTransferProtocol::Scp, "scp", "SCP"),
+        ] {
+            assert_eq!(protocol.label(), expected_label);
+            config.file_transfer_protocol = Some(protocol);
+            let value = serde_json::to_value(&config).unwrap();
+            assert_eq!(value["file_transfer_protocol"], expected_wire);
+            let decoded: SshHostConfig = serde_json::from_value(value).unwrap();
+            assert_eq!(decoded.file_transfer_protocol, Some(protocol));
+        }
+    }
 }

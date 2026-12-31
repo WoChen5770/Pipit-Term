@@ -1,8 +1,8 @@
 use gpui_kit::assets::IconName as LucideIcon;
-use gpui_kit::base::{Disableable, Placement};
+use gpui_kit::base::Placement;
 use gpui_kit::component::button::ButtonVariants;
 use pipit_ui_controls::Button;
-use gpui_kit::component::input::InputState;
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::{Icon, IconName, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -183,6 +183,14 @@ impl AppShell {
 
     pub(crate) fn open_vault_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.active_context_menu = None;
+        if self.vault.status() == VaultStatus::Uninitialized
+            && let Some(ActiveModal::VaultSetup { password_input, .. }) = &self.active_modal
+        {
+            let focus = password_input.focus_handle(cx);
+            window.focus(&focus, cx);
+            cx.notify();
+            return;
+        }
         self.cancel_vault_password_attempt();
         self.clear_vault_password_inputs(window, cx);
         self.home_vault_error = None;
@@ -191,17 +199,33 @@ impl AppShell {
             VaultStatus::Uninitialized => {
                 let password_input = cx.new(|cx| {
                     InputState::new(window, cx)
-                        .placeholder(tr(
-                            lang,
-                            "Set Master Password (min 6 chars)",
-                            "设置主密码（至少 6 位）",
-                        ))
+                        .placeholder(crate::ui_kit::vault_setup_password_placeholder(lang))
                         .masked(true)
                 });
                 let confirm_input = cx.new(|cx| {
                     InputState::new(window, cx)
-                        .placeholder(tr(lang, "Confirm Master Password", "确认主密码"))
+                        .placeholder(crate::ui_kit::vault_setup_confirm_placeholder(lang))
                         .masked(true)
+                });
+                let sub_pw = cx.subscribe(&password_input, |this, _, ev: &InputEvent, cx| {
+                    if matches!(ev, InputEvent::Change) {
+                        if let Some(ActiveModal::VaultSetup { error, .. }) =
+                            this.active_modal.as_mut()
+                        {
+                            *error = None;
+                        }
+                        cx.notify();
+                    }
+                });
+                let sub_confirm = cx.subscribe(&confirm_input, |this, _, ev: &InputEvent, cx| {
+                    if matches!(ev, InputEvent::Change) {
+                        if let Some(ActiveModal::VaultSetup { error, .. }) =
+                            this.active_modal.as_mut()
+                        {
+                            *error = None;
+                        }
+                        cx.notify();
+                    }
                 });
                 let focus = password_input.focus_handle(cx);
                 window.focus(&focus, cx);
@@ -209,6 +233,7 @@ impl AppShell {
                     password_input,
                     confirm_input,
                     error: None,
+                    _subs: [sub_pw, sub_confirm],
                 });
             }
             VaultStatus::Locked => {
@@ -609,11 +634,13 @@ impl AppShell {
                 self.session_tab_actions(session_id, cx).len()
             }
             Some(ActiveContextMenu::SnippetFolder { folder_id, .. }) => {
-                1 + usize::from(folder_id.is_some())
+                if folder_id.is_some() { 3 } else { 1 }
             }
             Some(ActiveContextMenu::NoteFolder { folder_id, .. }) => {
-                1 + usize::from(folder_id.is_some())
+                if folder_id.is_some() { 4 } else { 1 }
             }
+            Some(ActiveContextMenu::SnippetItem { .. }) => 6,
+            Some(ActiveContextMenu::NoteItem { .. }) => 6,
             Some(ActiveContextMenu::Encoding { .. }) => 5,
             Some(ActiveContextMenu::Theme { .. }) => self.themes.read().list().len(),
             Some(ActiveContextMenu::FontSize { .. }) => {
@@ -716,6 +743,12 @@ impl AppShell {
             }
             ActiveContextMenu::NoteFolder { folder_id, .. } => {
                 self.note_folder_action(folder_id, idx, window, cx);
+            }
+            ActiveContextMenu::SnippetItem { snippet_id, .. } => {
+                self.snippet_item_action(snippet_id, idx, window, cx);
+            }
+            ActiveContextMenu::NoteItem { note_id, .. } => {
+                self.note_item_action(note_id, idx, window, cx);
             }
             ActiveContextMenu::Encoding { session_id, .. } => {
                 if let Some(encoding) = pipit_terminal::TerminalEncoding::ALL.get(idx) {
@@ -898,28 +931,50 @@ impl AppShell {
                 folder_id,
                 position,
             } => {
-                let count = 1 + usize::from(folder_id.is_some());
-                let items = (0..count)
-                    .map(|index| {
-                        let is_delete = index == 1;
+                let actions: &[(usize, &'static str, &str, bool)] = if folder_id.is_some() {
+                    &[
+                        (
+                            0,
+                            "ctx-note-folder-new",
+                            tr(lang, "New sub-notebook", "新建子目录"),
+                            false,
+                        ),
+                        (
+                            1,
+                            "ctx-note-folder-rename",
+                            tr(lang, "Rename", "重命名"),
+                            false,
+                        ),
+                        (
+                            2,
+                            "ctx-note-folder-export",
+                            tr(lang, "Export Markdown", "导出目录"),
+                            false,
+                        ),
+                        (
+                            3,
+                            "ctx-note-folder-delete",
+                            tr(lang, "Delete", "删除目录"),
+                            true,
+                        ),
+                    ]
+                } else {
+                    &[(
+                        0,
+                        "ctx-note-folder-new",
+                        tr(lang, "New notebook", "新建笔记本"),
+                        false,
+                    )]
+                };
+                let items = actions
+                    .iter()
+                    .map(|&(index, id, label, danger)| {
                         self.ctx_item_styled(
                             index,
                             selected_idx,
-                            if index == 0 {
-                                "ctx-note-folder-new"
-                            } else {
-                                "ctx-note-folder-delete"
-                            },
-                            if index == 0 {
-                                if folder_id.is_some() {
-                                    tr(lang, "New subfolder", "新建子文件夹")
-                                } else {
-                                    tr(lang, "New folder", "新建文件夹")
-                                }
-                            } else {
-                                tr(lang, "Delete folder", "删除文件夹")
-                            },
-                            is_delete,
+                            id,
+                            label,
+                            danger,
                             false,
                             &palette,
                             cx.listener(move |this, _, window, cx| {
@@ -935,33 +990,188 @@ impl AppShell {
                 folder_id,
                 position,
             } => {
-                let count = 1 + usize::from(folder_id.is_some());
-                let items = (0..count)
-                    .map(|index| {
-                        let is_delete = index == 1;
+                let actions: &[(usize, &'static str, &str, bool)] = if folder_id.is_some() {
+                    &[
+                        (
+                            0,
+                            "ctx-snippet-folder-new",
+                            tr(lang, "New subfolder", "新建子文件夹"),
+                            false,
+                        ),
+                        (
+                            1,
+                            "ctx-snippet-folder-rename",
+                            tr(lang, "Rename folder", "重命名"),
+                            false,
+                        ),
+                        (
+                            2,
+                            "ctx-snippet-folder-delete",
+                            tr(lang, "Delete folder", "删除文件夹"),
+                            true,
+                        ),
+                    ]
+                } else {
+                    &[(
+                        0,
+                        "ctx-snippet-folder-new",
+                        tr(lang, "New folder", "新建文件夹"),
+                        false,
+                    )]
+                };
+                let items = actions
+                    .iter()
+                    .map(|&(index, id, label, danger)| {
                         self.ctx_item_styled(
                             index,
                             selected_idx,
-                            if index == 0 {
-                                "ctx-snippet-folder-new"
-                            } else {
-                                "ctx-snippet-folder-delete"
-                            },
-                            if index == 0 {
-                                if folder_id.is_some() {
-                                    tr(lang, "New subfolder", "新建子文件夹")
-                                } else {
-                                    tr(lang, "New folder", "新建文件夹")
-                                }
-                            } else {
-                                tr(lang, "Delete folder", "删除文件夹")
-                            },
-                            is_delete,
+                            id,
+                            label,
+                            danger,
                             false,
                             &palette,
                             cx.listener(move |this, _, window, cx| {
                                 this.active_context_menu = None;
                                 this.snippet_folder_action(folder_id, index, window, cx);
+                            }),
+                        )
+                    })
+                    .collect();
+                (position, items)
+            }
+            ActiveContextMenu::SnippetItem {
+                snippet_id,
+                favorite,
+                line_by_line,
+                position,
+            } => {
+                let actions = [
+                    (
+                        0usize,
+                        "ctx-snippet-item-fill",
+                        if line_by_line {
+                            tr(lang, "Send lines", "逐行发送")
+                        } else {
+                            tr(lang, "Insert into terminal", "填入终端")
+                        },
+                        false,
+                    ),
+                    (
+                        1,
+                        "ctx-snippet-item-copy",
+                        tr(lang, "Copy command", "复制命令"),
+                        false,
+                    ),
+                    (
+                        2,
+                        "ctx-snippet-item-edit",
+                        tr(lang, "Edit snippet", "编辑片段"),
+                        false,
+                    ),
+                    (
+                        3,
+                        "ctx-snippet-item-favorite",
+                        if favorite {
+                            tr(lang, "Unfavorite", "取消收藏")
+                        } else {
+                            tr(lang, "Favorite", "收藏")
+                        },
+                        false,
+                    ),
+                    (
+                        4,
+                        "ctx-snippet-item-duplicate",
+                        tr(lang, "Create a copy", "创建副本"),
+                        false,
+                    ),
+                    (
+                        5,
+                        "ctx-snippet-item-delete",
+                        tr(lang, "Delete snippet", "删除片段"),
+                        true,
+                    ),
+                ];
+                let items = actions
+                    .into_iter()
+                    .map(|(index, id, label, danger)| {
+                        self.ctx_item_styled(
+                            index,
+                            selected_idx,
+                            id,
+                            label,
+                            danger,
+                            false,
+                            &palette,
+                            cx.listener(move |this, _, window, cx| {
+                                this.active_context_menu = None;
+                                this.snippet_item_action(snippet_id, index, window, cx);
+                            }),
+                        )
+                    })
+                    .collect();
+                (position, items)
+            }
+            ActiveContextMenu::NoteItem {
+                note_id,
+                pinned,
+                position,
+            } => {
+                let actions = [
+                    (
+                        0usize,
+                        "ctx-note-item-edit",
+                        tr(lang, "Edit document", "编辑文档"),
+                        false,
+                    ),
+                    (
+                        1,
+                        "ctx-note-item-pin",
+                        if pinned {
+                            tr(lang, "Unpin", "取消置顶")
+                        } else {
+                            tr(lang, "Pin", "置顶")
+                        },
+                        false,
+                    ),
+                    (
+                        2,
+                        "ctx-note-item-hosts",
+                        tr(lang, "Link hosts", "关联主机"),
+                        false,
+                    ),
+                    (
+                        3,
+                        "ctx-note-item-duplicate",
+                        tr(lang, "Create a copy", "创建副本"),
+                        false,
+                    ),
+                    (
+                        4,
+                        "ctx-note-item-export",
+                        tr(lang, "Export Markdown", "导出文档"),
+                        false,
+                    ),
+                    (
+                        5,
+                        "ctx-note-item-delete",
+                        tr(lang, "Delete note", "删除笔记"),
+                        true,
+                    ),
+                ];
+                let items = actions
+                    .into_iter()
+                    .map(|(index, id, label, danger)| {
+                        self.ctx_item_styled(
+                            index,
+                            selected_idx,
+                            id,
+                            label,
+                            danger,
+                            false,
+                            &palette,
+                            cx.listener(move |this, _, window, cx| {
+                                this.active_context_menu = None;
+                                this.note_item_action(note_id, index, window, cx);
                             }),
                         )
                     })
@@ -2150,6 +2360,7 @@ impl AppShell {
                 password_input,
                 confirm_input,
                 error,
+                ..
             } => self.render_vault_setup_modal(password_input, confirm_input, error, viewport, cx),
 
             ActiveModal::QuickConnect {
@@ -3106,82 +3317,27 @@ impl AppShell {
     ) -> AnyElement {
         let palette = UiSemanticPalette::current(cx);
         let lang = self.lang();
-        let muted = palette.text_muted;
+        let busy = self.vault_auth_attempt.is_some();
 
-        let header = v_flex()
-            .gap(px(2.0))
-            .child(modal_header_title(
-                tr(lang, "Set Master Password", "设置主密码"),
-                &palette,
-            ))
-            .child(
-                div()
-                    .text_size(palette.font_caption())
-                    .line_height(palette.style.line_height(17.5))
-                    .text_color(muted)
-                    .child(tr(
-                        lang,
-                        "At least 6 characters; 12+ mixed recommended. Protected with Argon2id + AES-256-GCM envelope encryption.",
-                        "至少 6 位，建议使用 12 位以上组合；使用 Argon2id + AES-256-GCM 信封加密保护。",
-                    )),
-            );
-
-        let body = v_flex()
-            .w_full()
-            .min_w_0()
-            .gap(px(10.0))
-            .child(
-                small_input(password_input)
-                    .mask_toggle()
-                    .disabled(self.vault_auth_attempt.is_some()),
-            )
-            .child(
-                small_input(confirm_input)
-                    .mask_toggle()
-                    .disabled(self.vault_auth_attempt.is_some()),
-            )
-            .when_some(error.clone(), |el, msg| {
-                el.child(
-                    div()
-                        .text_size(palette.font_caption())
-                        .text_color(palette.danger_fg)
-                        .child(msg),
-                )
-            });
-
-        let footer = h_flex()
-            .w_full()
-            .justify_end()
-            .gap(px(SPACE_2))
-            .child(
-                Button::new("vault-setup-cancel")
-                    .ghost()
-                    .small()
-                    .label(tr(lang, "Cancel", "取消"))
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.dismiss_modal(window, cx);
-                    })),
-            )
-            .child(
-                Button::new("vault-setup-submit")
-                    .primary()
-                    .small()
-                    .disabled(self.vault_auth_attempt.is_some())
-                    .label(tr(lang, "Set Master Password", "设置密码"))
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.submit_vault_password(VaultPasswordEntry::Setup, window, cx);
-                    })),
-            )
-            .into_any_element();
-
-        modal_shell(
+        crate::ui_kit::vault_setup_dialog_shell(
             "modal-vault-setup-scroll",
-            px(MODAL_WIDTH_SM_PX),
             viewport,
+            lang,
             &palette,
-            header,
-            body,
-            Some(footer),
+            password_input,
+            confirm_input,
+            error.as_deref(),
+            busy,
+            cx.listener(|this, _, window, cx| {
+                this.dismiss_modal(window, cx);
+            }),
+            cx.listener(|this, _, window, cx| {
+                this.dismiss_modal(window, cx);
+            }),
+            cx.listener(|this, _, window, cx| {
+                this.submit_vault_password(VaultPasswordEntry::Setup, window, cx);
+            }),
+            cx,
         )
         .into_any_element()
     }

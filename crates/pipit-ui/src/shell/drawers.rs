@@ -6,11 +6,13 @@ use chrono::{Local, TimeZone};
 use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::base::Disableable;
 use gpui_kit::component::button::ButtonVariants;
+use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::component::{Icon, IconName, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use pipit_core::{
-    SessionId, SessionKind, TunnelDirection, TunnelRule, VaultRecordMeta, VaultStatus,
+    SessionId, SessionKind, SshFileTransferProtocol, TunnelDirection, TunnelRule, VaultRecordMeta,
+    VaultStatus,
 };
 use pipit_terminal::TerminalSession;
 use pipit_transport::{
@@ -201,6 +203,7 @@ impl DrawerTab {
 pub(crate) struct SessionDrawerState {
     pub ssh_conn: Option<SshConnectionHandle>,
     pub sftp: Option<Arc<SftpService>>,
+    pub file_transfer_protocol: Option<SshFileTransferProtocol>,
     pub sftp_visible: bool,
     pub sftp_navigation: SftpNavigation,
     pub(super) browser: SftpBrowser,
@@ -218,10 +221,14 @@ impl SessionDrawerState {
         auto_open: bool,
         browser: SftpBrowser,
     ) -> Self {
+        let file_transfer_protocol = ssh_conn
+            .as_ref()
+            .and_then(SshConnectionHandle::file_transfer_protocol);
         Self {
             sftp_visible: ssh_conn.is_some() && auto_open,
             ssh_conn,
             sftp: None,
+            file_transfer_protocol,
             sftp_navigation: SftpNavigation::new(),
             browser,
             sftp_entries: Vec::new(),
@@ -231,6 +238,13 @@ impl SessionDrawerState {
             remote_home: None,
             tunnel_manager: Arc::new(TunnelManager::new()),
         }
+    }
+
+    pub(crate) fn effective_file_transfer_protocol(&self) -> Option<SshFileTransferProtocol> {
+        self.sftp
+            .as_ref()
+            .map(|service| service.protocol())
+            .or(self.file_transfer_protocol)
     }
 
     pub fn teardown(&mut self) {
@@ -526,6 +540,12 @@ impl AppShell {
         }
         self.active_context_menu = None;
         if tool == Some(RightRailTool::Snippets) {
+            if self.snippets.library {
+                self.active_right_tool = None;
+                self.snippets.library = false;
+                cx.notify();
+                return;
+            }
             self.show_snippets_library(cx);
             return;
         }
@@ -815,6 +835,87 @@ impl AppShell {
         }
     }
 
+    pub(super) fn switch_file_transfer_protocol(
+        &mut self,
+        sid: SessionId,
+        protocol: SshFileTransferProtocol,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(st) = self.session_drawers.get_mut(&sid) else {
+            return;
+        };
+        if st.file_transfer_protocol == Some(protocol)
+            && st
+                .sftp
+                .as_ref()
+                .is_some_and(|service| service.protocol() == protocol)
+            && st.sftp_error.is_none()
+            && st.sftp_navigation.pending.is_none()
+        {
+            return;
+        }
+        let target_path = st
+            .sftp_navigation
+            .pending
+            .as_ref()
+            .map(|(path, _)| path.clone());
+        let has_conn = st.ssh_conn.is_some();
+        st.file_transfer_protocol = Some(protocol);
+        st.sftp = None;
+        st.sftp_entries.clear();
+        st.sftp_error = None;
+        st.browser.clear_selection();
+        if let Some(conn) = st.ssh_conn.as_ref() {
+            conn.set_file_transfer_protocol(Some(protocol));
+        }
+        self.set_ssh_fallback_file_transfer_protocol(sid, protocol);
+        if has_conn {
+            self.request_sftp_dir(sid, target_path, false, false, cx);
+        } else {
+            cx.notify();
+        }
+    }
+
+    pub(super) fn render_file_transfer_protocol_switcher(
+        &self,
+        id: &'static str,
+        session_id: SessionId,
+        protocol: SshFileTransferProtocol,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let lang = self.lang();
+        let shell = cx.weak_entity();
+        Button::new(id)
+            .ghost()
+            .xsmall()
+            .tab_stop(true)
+            .label(protocol.label())
+            .dropdown_caret(true)
+            .tooltip(tr(
+                lang,
+                "Switch file transfer protocol",
+                "切换文件传输协议",
+            ))
+            .dropdown_menu(move |menu, _, _| {
+                SshFileTransferProtocol::ALL
+                    .into_iter()
+                    .fold(menu, |menu, option| {
+                        let shell = shell.clone();
+                        menu.item(
+                            PopupMenuItem::new(option.label())
+                                .checked(option == protocol)
+                                .on_click(move |_, _, cx| {
+                                    let _ = shell.update(cx, |shell, cx| {
+                                        shell.switch_file_transfer_protocol(
+                                            session_id, option, cx,
+                                        );
+                                    });
+                                }),
+                        )
+                    })
+            })
+    }
+
     fn request_sftp_dir(
         &mut self,
         sid: SessionId,
@@ -834,6 +935,7 @@ impl AppShell {
             .auto_refresh
             .reset(cx.background_executor().now());
         let existing_sftp = st.sftp.clone();
+        let requested_protocol = st.file_transfer_protocol;
         let need_home = st.remote_home.is_none();
         let path = target_path.unwrap_or_else(|| st.sftp_navigation.cwd.clone());
         let directory_changed = path != st.sftp_navigation.cwd;
@@ -853,8 +955,14 @@ impl AppShell {
             let result = tokio::time::timeout(Duration::from_secs(20), async {
                 let sftp = match existing_sftp {
                     Some(sftp) => sftp,
-                    None => Arc::new(SftpService::from_ssh(&conn).await?),
+                    None => match requested_protocol {
+                        Some(protocol) => {
+                            Arc::new(SftpService::from_ssh_with_protocol(&conn, protocol).await?)
+                        }
+                        None => Arc::new(SftpService::from_ssh(&conn).await?),
+                    },
                 };
+                conn.set_file_transfer_protocol(Some(sftp.protocol()));
                 let remote_home = if need_home {
                     sftp.realpath(".").await.ok()
                 } else {
@@ -983,12 +1091,12 @@ impl AppShell {
         let drawer_session = self
             .contextual_session()
             .map(|id| self.sftp_drawer_session(id));
-        let protocol = drawer_session
-            .and_then(|id| self.session_drawers.get(&id))
-            .and_then(|state| state.sftp.as_ref())
-            .map_or(tr(lang, "Auto", "自动"), |service| {
-                service.protocol_label()
-            });
+        let protocol = drawer_session.and_then(|id| {
+            self.session_drawers
+                .get(&id)
+                .and_then(SessionDrawerState::effective_file_transfer_protocol)
+                .map(|protocol| (id, protocol))
+        });
         let drop_target = drawer_session
             .and_then(|sid| self.ready_sftp_directory(sid).map(|cwd| (sid, cwd)));
 
@@ -1051,13 +1159,14 @@ impl AppShell {
                                     .text_color(palette.text_primary)
                                     .child(tr(lang, "Files", "文件")),
                             )
-                            .child(
-                                div()
-                                    .flex_shrink_0()
-                                    .text_size(palette.font_micro())
-                                    .text_color(palette.text_muted)
-                                    .child(protocol),
-                            ),
+                            .when_some(protocol, |row, (sid, protocol)| {
+                                row.child(self.render_file_transfer_protocol_switcher(
+                                    "sftp-protocol-switch",
+                                    sid,
+                                    protocol,
+                                    cx,
+                                ))
+                            }),
                     )
                     .child(
                         Button::new("left-sftp-close")
@@ -1879,12 +1988,30 @@ impl AppShell {
                     .child(err.clone()),
             );
             if st.sftp.is_none() {
+                let hint = match st.file_transfer_protocol {
+                    Some(SshFileTransferProtocol::Sftp) => tr(
+                        lang,
+                        "SFTP is unavailable on this host. Switch to SCP from the header above if the host supports SCP.",
+                        "当前主机无法连接 SFTP。若主机支持 SCP，可在顶部切换为 SCP。",
+                    ),
+                    Some(SshFileTransferProtocol::Scp) => tr(
+                        lang,
+                        "SCP is unavailable on this host. SCP requires an existing scp command and a compatible shell; you can switch to SFTP from the header above.",
+                        "当前主机无法使用 SCP（需要主机已有 scp 命令和兼容的 Shell），可在顶部切换为 SFTP。",
+                    ),
+                    None => tr(
+                        lang,
+                        "SFTP and SCP were both unavailable. SCP requires an existing scp command and a compatible shell; no server packages are installed automatically.",
+                        "SFTP 和 SCP 均不可用。SCP 需要主机已有 scp 命令和兼容的 Shell；不会自动安装服务。",
+                    ),
+                };
                 list = list.child(
-                    div().w_full().min_w_0().text_size(palette.font_caption())
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .text_size(palette.font_caption())
                         .text_color(palette.text_muted)
-                        .child(tr(lang,
-                            "SFTP and SCP were both unavailable. SCP requires an existing scp command and a compatible shell; no server packages are installed automatically.",
-                            "SFTP 和 SCP 均不可用。SCP 需要主机已有 scp 命令和兼容的 Shell；不会自动安装服务。")),
+                        .child(hint),
                 );
             }
         } else {
