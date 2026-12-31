@@ -538,8 +538,7 @@ fn assert_compact_card_layout(window: &gpui_kit::Window, index: usize, online: b
     let footer = window.find((footer_id, index)).bounds();
     assert_eq!(card.size.height, px(144.0), "{card_id} {index}: {card:?}");
     assert!(
-        accent.origin.y >= card.origin.y + px(6.0)
-            && accent.bottom() <= card.bottom() - px(6.0),
+        accent.origin.y >= card.origin.y + px(6.0) && accent.bottom() <= card.bottom() - px(6.0),
         "accent bar extends into card corners: {accent:?}, {card:?}"
     );
     assert!(

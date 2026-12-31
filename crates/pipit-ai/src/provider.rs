@@ -1069,7 +1069,11 @@ impl ToolCallAccumulator {
                     let index = value["output_index"]
                         .as_u64()
                         .map(|i| i as usize)
-                        .or_else(|| item["id"].as_str().and_then(|id| self.item_index.get(id).copied()))
+                        .or_else(|| {
+                            item["id"]
+                                .as_str()
+                                .and_then(|id| self.item_index.get(id).copied())
+                        })
                         .unwrap_or_else(|| {
                             let seq = self.next_seq;
                             self.next_seq += 1;
@@ -1118,7 +1122,10 @@ impl ToolCallAccumulator {
                         if let Some(name) = block["name"].as_str().filter(|s| !s.is_empty()) {
                             slot.name = name.to_owned();
                         }
-                        if block["input"].as_object().is_some_and(|obj| !obj.is_empty()) {
+                        if block["input"]
+                            .as_object()
+                            .is_some_and(|obj| !obj.is_empty())
+                        {
                             slot.fallback_input = Some(block["input"].clone());
                         }
                     }
@@ -1183,7 +1190,8 @@ impl ToolCallAccumulator {
                         if let Some(id) = tc["id"].as_str().filter(|s| !s.is_empty()) {
                             slot.id = id.to_owned();
                         }
-                        if let Some(name) = tc["function"]["name"].as_str().filter(|s| !s.is_empty())
+                        if let Some(name) =
+                            tc["function"]["name"].as_str().filter(|s| !s.is_empty())
                         {
                             slot.name = name.to_owned();
                         }
@@ -1803,7 +1811,8 @@ mod tests {
                         if line == "\r\n" {
                             break;
                         }
-                        if let Some(len) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                        if let Some(len) = line.to_ascii_lowercase().strip_prefix("content-length:")
+                        {
                             content_length = len.trim().parse().unwrap();
                         }
                     }
@@ -1858,16 +1867,25 @@ mod tests {
             assert_eq!(outcome.tool_calls[0].name, "run_command", "{protocol:?}");
             let parsed_args: Value =
                 serde_json::from_str(&outcome.tool_calls[0].arguments).unwrap();
-            assert_eq!(parsed_args["command"].as_str(), Some("df -h"), "{protocol:?}");
+            assert_eq!(
+                parsed_args["command"].as_str(),
+                Some("df -h"),
+                "{protocol:?}"
+            );
 
             let mut reply_text = String::new();
             let follow_outcome = client
-                .stream_agent(Some("ops helper"), &follow_up_messages, &tool_defs, |delta| {
-                    if let Delta::Text(t) = delta {
-                        reply_text.push_str(&t);
-                    }
-                    true
-                })
+                .stream_agent(
+                    Some("ops helper"),
+                    &follow_up_messages,
+                    &tool_defs,
+                    |delta| {
+                        if let Delta::Text(t) = delta {
+                            reply_text.push_str(&t);
+                        }
+                        true
+                    },
+                )
                 .await
                 .unwrap();
             assert!(follow_outcome.tool_calls.is_empty());
@@ -1899,7 +1917,10 @@ mod tests {
                     // Consecutive tool results MUST be grouped into a single user message.
                     assert_eq!(second["messages"].as_array().unwrap().len(), 3);
                     assert_eq!(second["messages"][2]["role"], "user");
-                    assert_eq!(second["messages"][2]["content"].as_array().unwrap().len(), 2);
+                    assert_eq!(
+                        second["messages"][2]["content"].as_array().unwrap().len(),
+                        2
+                    );
                     assert_eq!(second["messages"][2]["content"][0]["type"], "tool_result");
                 }
                 AiProtocol::Gemini => {

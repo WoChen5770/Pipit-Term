@@ -1,10 +1,9 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::base::Disableable;
 use gpui_kit::component::button::ButtonVariants;
-use pipit_ui_controls::Button;
-use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::component::input::{Editor, EditorState, GutterStyle, InputEvent, InputState};
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{Icon, IconName, Sizable, TitleBar, h_flex, v_flex};
@@ -12,6 +11,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use pipit_core::{SessionId, SettingsStore};
 use pipit_transport::{RemoteEditPolicy, SftpRevision, SftpService, TransferError};
+use pipit_ui_controls::Button;
 use tokio::runtime::Handle as TokioHandle;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
@@ -129,7 +129,9 @@ impl EditorWindowManager {
         }
 
         let opened = gpui_kit::open_window(options, cx, |window, cx| {
-            cx.new(|cx| EditorWindow::new(request, settings_store, tokio_handle, locked, window, cx))
+            cx.new(|cx| {
+                EditorWindow::new(request, settings_store, tokio_handle, locked, window, cx)
+            })
         });
         let Ok((handle, view)) = opened else {
             return false;
@@ -793,11 +795,9 @@ impl EditorWindow {
                     .rsplit_once('/')
                     .map_or(String::new(), |(directory, _)| format!("{directory}/"));
                 let candidate = format!("{prefix}{name}");
-                if self
-                    .tabs
-                    .iter()
-                    .any(|other| other.id != id && other.session == session && other.remote == candidate)
-                {
+                if self.tabs.iter().any(|other| {
+                    other.id != id && other.session == session && other.remote == candidate
+                }) {
                     self.tabs[index].status = Some(
                         tr(
                             lang,
@@ -1145,22 +1145,14 @@ impl EditorWindow {
         #[cfg(not(target_os = "macos"))]
         let bar = TitleBar::new().bg(palette.canvas).border_b_0();
         #[cfg(target_os = "macos")]
-        let chrome_state = crate::mac_window_controls::WindowChromeState::current(
-            _window,
-            palette.is_dark,
-        );
+        let chrome_state =
+            crate::mac_window_controls::WindowChromeState::current(_window, palette.is_dark);
         #[cfg(target_os = "macos")]
         let on_close = cx.listener(|this, _, window, cx| this.close_from_titlebar(window, cx));
         #[cfg(target_os = "macos")]
         let leading_controls = Some(
-            crate::mac_window_controls::render(
-                lang,
-                chrome_state,
-                _window,
-                cx,
-                on_close,
-            )
-            .into_any_element(),
+            crate::mac_window_controls::render(lang, chrome_state, _window, cx, on_close)
+                .into_any_element(),
         );
         #[cfg(not(target_os = "macos"))]
         let leading_controls: Option<AnyElement> = None;
@@ -1696,11 +1688,7 @@ impl EditorWindow {
                     position.character + 1
                 )
             } else {
-                format!(
-                    "Ln {}, Col {}",
-                    position.line + 1,
-                    position.character + 1
-                )
+                format!("Ln {}, Col {}", position.line + 1, position.character + 1)
             });
         }
 

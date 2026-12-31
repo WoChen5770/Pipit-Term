@@ -1207,8 +1207,13 @@ impl AppShell {
             );
             first = false;
             for &kind in items {
-                source_list =
-                    source_list.child(self.render_import_source_row(kind, modal.source, palette, lang, cx));
+                source_list = source_list.child(self.render_import_source_row(
+                    kind,
+                    modal.source,
+                    palette,
+                    lang,
+                    cx,
+                ));
             }
         }
 
@@ -1233,8 +1238,7 @@ impl AppShell {
                             .xsmall()
                             .label(tr(lang, "Clear search", "清空搜索"))
                             .on_click(cx.listener(|this, _, window, cx| {
-                                if let Some(ActiveModal::HostImport(m)) =
-                                    this.active_modal.as_mut()
+                                if let Some(ActiveModal::HostImport(m)) = this.active_modal.as_mut()
                                 {
                                     m.source_search_input.update(cx, |input, cx| {
                                         input.set_value("", window, cx);
@@ -1321,53 +1325,52 @@ impl AppShell {
         let tile_id = SharedString::from(format!("import-source-{}", item.id));
         let hover_bg = palette.hover;
 
-        let trailing = if item.supports_master_password {
-            let tip = tr(
-                lang,
-                "Supports master/export password decryption",
-                "支持主密码或导出密码解密",
-            );
-            Some(
-                div()
-                    .id(SharedString::from(format!("import-src-lock-{}", item.id)))
-                    .flex_shrink_0()
-                    .tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
-                    .child(
-                        Icon::new(LucideIcon::LockKeyhole)
-                            .size(px(12.0))
-                            .text_color(if active {
-                                palette.accent_ink(palette.active_pill)
-                            } else {
-                                palette.text_muted
-                            }),
-                    )
-                    .into_any_element(),
-            )
-        } else if item.supports_password_import {
-            let tip = tr(
-                lang,
-                "Supports importing saved passwords",
-                "支持导入已保存密码",
-            );
-            Some(
-                div()
-                    .id(SharedString::from(format!("import-src-key-{}", item.id)))
-                    .flex_shrink_0()
-                    .tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
-                    .child(
-                        Icon::new(LucideIcon::KeyRound)
-                            .size(px(12.0))
-                            .text_color(if active {
+        let trailing =
+            if item.supports_master_password {
+                let tip = tr(
+                    lang,
+                    "Supports master/export password decryption",
+                    "支持主密码或导出密码解密",
+                );
+                Some(
+                    div()
+                        .id(SharedString::from(format!("import-src-lock-{}", item.id)))
+                        .flex_shrink_0()
+                        .tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
+                        .child(
+                            Icon::new(LucideIcon::LockKeyhole)
+                                .size(px(12.0))
+                                .text_color(if active {
+                                    palette.accent_ink(palette.active_pill)
+                                } else {
+                                    palette.text_muted
+                                }),
+                        )
+                        .into_any_element(),
+                )
+            } else if item.supports_password_import {
+                let tip = tr(
+                    lang,
+                    "Supports importing saved passwords",
+                    "支持导入已保存密码",
+                );
+                Some(
+                    div()
+                        .id(SharedString::from(format!("import-src-key-{}", item.id)))
+                        .flex_shrink_0()
+                        .tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
+                        .child(Icon::new(LucideIcon::KeyRound).size(px(12.0)).text_color(
+                            if active {
                                 palette.success_fg
                             } else {
                                 palette.text_muted
-                            }),
-                    )
-                    .into_any_element(),
-            )
-        } else {
-            None
-        };
+                            },
+                        ))
+                        .into_any_element(),
+                )
+            } else {
+                None
+            };
 
         h_flex()
             .id(tile_id)
@@ -1500,11 +1503,9 @@ impl AppShell {
                     ImportInputMode::Directory => {
                         tr(lang, "No folder selected yet", "尚未选择目录")
                     }
-                    ImportInputMode::FileOrDirectory => tr(
-                        lang,
-                        "No file or folder selected yet",
-                        "尚未选择文件或目录",
-                    ),
+                    ImportInputMode::FileOrDirectory => {
+                        tr(lang, "No file or folder selected yet", "尚未选择文件或目录")
+                    }
                 }
                 .to_string()
             });
@@ -1699,8 +1700,7 @@ impl AppShell {
                     .map(|(id, label, value)| {
                         segmented_option(id, label, enc == value, palette)
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                if let Some(ActiveModal::HostImport(m)) =
-                                    this.active_modal.as_mut()
+                                if let Some(ActiveModal::HostImport(m)) = this.active_modal.as_mut()
                                 {
                                     m.invalidate_parse();
                                     m.encoding = value;
@@ -1742,12 +1742,8 @@ impl AppShell {
             ResolvedLanguage::ZhCn => format!("导入 · {}", modal.source.spec().name_zh),
         });
 
-        let matching_indices = compute_matching_preview_indices(
-            modal,
-            report,
-            wrap_prefix.as_deref(),
-            &preview_query,
-        );
+        let matching_indices =
+            compute_matching_preview_indices(modal, report, wrap_prefix.as_deref(), &preview_query);
 
         let top_toolbar =
             self.render_import_preview_toolbar(modal, report, narrow, palette, lang, window, cx);
@@ -2207,8 +2203,7 @@ impl AppShell {
                             .xsmall()
                             .label("UTF-8")
                             .on_click(cx.listener(|this, _, window, cx| {
-                                if let Some(ActiveModal::HostImport(m)) =
-                                    this.active_modal.as_mut()
+                                if let Some(ActiveModal::HostImport(m)) = this.active_modal.as_mut()
                                 {
                                     m.encoding = ImportTextEncoding::Utf8;
                                 }
@@ -2221,8 +2216,7 @@ impl AppShell {
                             .xsmall()
                             .label("GB18030")
                             .on_click(cx.listener(|this, _, window, cx| {
-                                if let Some(ActiveModal::HostImport(m)) =
-                                    this.active_modal.as_mut()
+                                if let Some(ActiveModal::HostImport(m)) = this.active_modal.as_mut()
                                 {
                                     m.encoding = ImportTextEncoding::Gb18030;
                                 }
@@ -2546,8 +2540,7 @@ impl AppShell {
                             .xsmall()
                             .label(tr(lang, "Reset Filter", "重置筛选"))
                             .on_click(cx.listener(|this, _, window, cx| {
-                                if let Some(ActiveModal::HostImport(m)) =
-                                    this.active_modal.as_mut()
+                                if let Some(ActiveModal::HostImport(m)) = this.active_modal.as_mut()
                                 {
                                     m.preview_filter = PreviewFilter::All;
                                     m.preview_search_input.update(cx, |input, cx| {
@@ -2678,8 +2671,7 @@ impl AppShell {
                             .gap(px(6.0))
                             .cursor_pointer()
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                if let Some(ActiveModal::HostImport(m)) =
-                                    this.active_modal.as_mut()
+                                if let Some(ActiveModal::HostImport(m)) = this.active_modal.as_mut()
                                 {
                                     let target_state = !all_visible_checked;
                                     for &orig_idx in &ids_for_all {
@@ -2756,8 +2748,7 @@ impl AppShell {
             && modal.save_passwords
             && host_has_password(&host.protocol);
 
-        let (status_label, status_tone, dimmed) =
-            preview_row_status_badge(checked, action, lang);
+        let (status_label, status_tone, dimmed) = preview_row_status_badge(checked, action, lang);
 
         let rename_to = match action {
             Some(ImportAction::Rename(name)) if checked => Some(name.clone()),
@@ -2884,9 +2875,7 @@ fn compute_matching_preview_indices(
                 PreviewFilter::New => {
                     matches!(action, Some(ImportAction::Add | ImportAction::Rename(_)))
                 }
-                PreviewFilter::Duplicate => {
-                    action.is_some_and(|a| !matches!(a, ImportAction::Add))
-                }
+                PreviewFilter::Duplicate => action.is_some_and(|a| !matches!(a, ImportAction::Add)),
                 PreviewFilter::Password => host_has_password(&host.protocol),
                 PreviewFilter::Excluded => !checked,
             };
@@ -3421,12 +3410,10 @@ fn search_field_box(
                 }),
         )
         .child(
-            div().flex_1().min_w_0().child(
-                small_input(state)
-                    .appearance(false)
-                    .cleanable(true)
-                    .p_0(),
-            ),
+            div()
+                .flex_1()
+                .min_w_0()
+                .child(small_input(state).appearance(false).cleanable(true).p_0()),
         )
         .test_support()
         .into_any_element()
@@ -4283,9 +4270,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn host_import_preview_supports_per_host_selection_search_and_filter(
-        cx: &mut TestAppContext,
-    ) {
+    fn host_import_preview_supports_per_host_selection_search_and_filter(cx: &mut TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
         let (vault, _runtime, window_handle) = open_test_shell(cx, dir.path());
 
@@ -4310,11 +4295,8 @@ mod tests {
                 let Some(ActiveModal::HostImport(modal)) = shell.active_modal.as_mut() else {
                     unreachable!()
                 };
-                let report = import_from_path(
-                    ImportSourceKind::Electerm,
-                    &path,
-                    &ImportOptions::default(),
-                );
+                let report =
+                    import_from_path(ImportSourceKind::Electerm, &path, &ImportOptions::default());
                 modal.selected_path = Some(path.clone());
                 modal.show_report(report, &vault);
                 cx.notify();

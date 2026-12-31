@@ -84,15 +84,21 @@ fn host_color_serializes_backwards_compatibly_across_all_three_modes() {
         r#"{"r":214,"g":63,"b":75}"#
     );
     assert_eq!(
-        serde_json::from_str::<HostAppearance>(r#"{"color":null}"#).unwrap().color,
+        serde_json::from_str::<HostAppearance>(r#"{"color":null}"#)
+            .unwrap()
+            .color,
         HostColor::None
     );
     assert_eq!(
-        serde_json::from_str::<HostAppearance>(r#"{"color":"none"}"#).unwrap().color,
+        serde_json::from_str::<HostAppearance>(r#"{"color":"none"}"#)
+            .unwrap()
+            .color,
         HostColor::None
     );
     assert_eq!(
-        serde_json::from_str::<HostAppearance>(r#"{"color":"theme"}"#).unwrap().color,
+        serde_json::from_str::<HostAppearance>(r#"{"color":"theme"}"#)
+            .unwrap()
+            .color,
         HostColor::Theme
     );
     assert_eq!(

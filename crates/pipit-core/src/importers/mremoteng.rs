@@ -39,11 +39,7 @@ pub fn parse_mremoteng_bytes(raw_bytes: &[u8], options: &ImportOptions<'_>) -> I
     report
 }
 
-fn parse_mremoteng_into(
-    raw_bytes: &[u8],
-    options: &ImportOptions<'_>,
-    report: &mut ImportReport,
-) {
+fn parse_mremoteng_into(raw_bytes: &[u8], options: &ImportOptions<'_>, report: &mut ImportReport) {
     let text = decode_text_with_bom(raw_bytes);
     let parse_opts = roxmltree::ParsingOptions {
         nodes_limit: 250_000,
@@ -91,8 +87,7 @@ fn parse_mremoteng_into(
             Some(custom.to_owned())
         } else {
             report.requires_master_password = true;
-            report.master_password_error =
-                Some("Incorrect mRemoteNG master password.".to_string());
+            report.master_password_error = Some("Incorrect mRemoteNG master password.".to_string());
             None
         }
     } else if protected.is_empty()
@@ -123,7 +118,11 @@ fn parse_mremoteng_into(
                 Some("Could not decrypt full-file-encrypted mRemoteNG export.".to_string());
             return;
         };
-        let wrapped = if decrypted_xml.expose().trim_start().starts_with("<Connections") {
+        let wrapped = if decrypted_xml
+            .expose()
+            .trim_start()
+            .starts_with("<Connections")
+        {
             decrypted_xml.expose().to_owned()
         } else {
             format!("<Connections>{}</Connections>", decrypted_xml.expose())

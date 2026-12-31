@@ -385,7 +385,10 @@ mod tests {
             "cat /tmp/10.0.1.5/config.json",
         ] {
             let (before, after) = render_with_rules(input, vec![rule.clone()]);
-            assert_eq!(before, after, "file path should not be highlighted: {input}");
+            assert_eq!(
+                before, after,
+                "file path should not be highlighted: {input}"
+            );
         }
     }
 
@@ -566,8 +569,7 @@ mod tests {
             enabled: true,
         };
         let matcher = HighlightMatcher::compile(vec![rule]).unwrap();
-        let engine =
-            TerminalEngine::new(TerminalSize::new(20, 1), 100, TerminalPalette::default());
+        let engine = TerminalEngine::new(TerminalSize::new(20, 1), 100, TerminalPalette::default());
         engine.feed_bytes("日志错误结束".as_bytes());
         engine.set_highlighter(Some(std::sync::Arc::new(matcher)));
 

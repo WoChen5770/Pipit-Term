@@ -1,12 +1,12 @@
 use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::base::Placement;
 use gpui_kit::component::button::ButtonVariants;
-use pipit_ui_controls::Button;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::{Icon, IconName, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use pipit_core::{AuthMethod, CredentialRecord, SecretText, VaultRecordMeta, VaultStatus};
+use pipit_ui_controls::Button;
 use uuid::Uuid;
 
 use crate::actions::{shortcut_label, ui_mono_font};
@@ -882,15 +882,17 @@ impl AppShell {
                                             !is_key,
                                             &palette,
                                         )
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            if this.new_cred_is_key_file {
-                                                this.new_cred_is_key_file = false;
-                                                this.cred_secret_input.update(cx, |s, cx| {
-                                                    s.set_masked(true, window, cx);
-                                                });
-                                                cx.notify();
-                                            }
-                                        })),
+                                        .on_click(
+                                            cx.listener(|this, _, window, cx| {
+                                                if this.new_cred_is_key_file {
+                                                    this.new_cred_is_key_file = false;
+                                                    this.cred_secret_input.update(cx, |s, cx| {
+                                                        s.set_masked(true, window, cx);
+                                                    });
+                                                    cx.notify();
+                                                }
+                                            }),
+                                        ),
                                     )
                                     .child(
                                         segmented_option(
@@ -899,15 +901,17 @@ impl AppShell {
                                             is_key,
                                             &palette,
                                         )
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            if !this.new_cred_is_key_file {
-                                                this.new_cred_is_key_file = true;
-                                                this.cred_secret_input.update(cx, |s, cx| {
-                                                    s.set_masked(false, window, cx);
-                                                });
-                                                cx.notify();
-                                            }
-                                        })),
+                                        .on_click(
+                                            cx.listener(|this, _, window, cx| {
+                                                if !this.new_cred_is_key_file {
+                                                    this.new_cred_is_key_file = true;
+                                                    this.cred_secret_input.update(cx, |s, cx| {
+                                                        s.set_masked(false, window, cx);
+                                                    });
+                                                    cx.notify();
+                                                }
+                                            }),
+                                        ),
                                     ),
                             )
                             .child(

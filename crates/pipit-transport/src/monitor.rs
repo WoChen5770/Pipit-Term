@@ -288,10 +288,7 @@ impl MonitorRingBuffer {
             .and_then(|(prev, _)| {
                 let total = parsed.counters.cpu_total.checked_sub(prev.cpu_total)?;
                 let idle = parsed.counters.cpu_idle.checked_sub(prev.cpu_idle)?;
-                let iowait = parsed
-                    .counters
-                    .cpu_iowait
-                    .saturating_sub(prev.cpu_iowait);
+                let iowait = parsed.counters.cpu_iowait.saturating_sub(prev.cpu_iowait);
                 (total > 0).then(|| {
                     (
                         (100.0 * total.saturating_sub(idle) as f32 / total as f32)
@@ -301,20 +298,23 @@ impl MonitorRingBuffer {
                 })
             })
             .map_or((None, 0.0), |(c, io)| (Some(c), io));
-        let network = self.prev_counters.as_ref().and_then(|(prev, network_available)| {
-            if !network_available || !parsed.network_available {
-                return None;
-            }
-            let rx = parsed
-                .counters
-                .net_rx_bytes
-                .checked_sub(prev.net_rx_bytes)?;
-            let tx = parsed
-                .counters
-                .net_tx_bytes
-                .checked_sub(prev.net_tx_bytes)?;
-            Some(((rx as f64 / secs) as u64, (tx as f64 / secs) as u64))
-        });
+        let network = self
+            .prev_counters
+            .as_ref()
+            .and_then(|(prev, network_available)| {
+                if !network_available || !parsed.network_available {
+                    return None;
+                }
+                let rx = parsed
+                    .counters
+                    .net_rx_bytes
+                    .checked_sub(prev.net_rx_bytes)?;
+                let tx = parsed
+                    .counters
+                    .net_tx_bytes
+                    .checked_sub(prev.net_tx_bytes)?;
+                Some(((rx as f64 / secs) as u64, (tx as f64 / secs) as u64))
+            });
         let mut net_interfaces: Vec<NetInterface> = parsed
             .counters
             .net_ifaces

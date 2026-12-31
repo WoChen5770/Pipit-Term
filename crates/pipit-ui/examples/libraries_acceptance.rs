@@ -5,8 +5,8 @@
 use std::sync::Arc;
 
 use gpui_kit::component::{ThemeMode, TitleBar};
-use gpui_kit::*;
 use gpui_kit::test::TestWindowExt;
+use gpui_kit::*;
 use parking_lot::RwLock;
 use pipit_core::{
     AppLanguage, AppearanceMode, HostProfile, NoteRecord, ProtocolConfig, SecretText,
@@ -27,7 +27,10 @@ impl Global for AcceptanceResources {}
 
 fn main() {
     let arguments: Vec<_> = std::env::args().collect();
-    let capture = arguments.iter().find_map(|arg| arg.strip_prefix("--capture=")).map(std::path::PathBuf::from);
+    let capture = arguments
+        .iter()
+        .find_map(|arg| arg.strip_prefix("--capture="))
+        .map(std::path::PathBuf::from);
     let light = arguments.iter().any(|arg| arg == "--light");
     let english = arguments.iter().any(|arg| arg == "--en");
     let (window_width, window_height) = if std::env::args().any(|arg| arg == "--wide") {
@@ -49,8 +52,16 @@ fn main() {
     let settings = Arc::new(SettingsStore::open(directory.path().join("settings.json")));
     settings
         .update(|settings| {
-            settings.language = if english { AppLanguage::En } else { AppLanguage::ZhCn };
-            settings.appearance_mode = if light { AppearanceMode::Light } else { AppearanceMode::Dark };
+            settings.language = if english {
+                AppLanguage::En
+            } else {
+                AppLanguage::ZhCn
+            };
+            settings.appearance_mode = if light {
+                AppearanceMode::Light
+            } else {
+                AppearanceMode::Dark
+            };
             settings.reduce_motion = true;
         })
         .unwrap();
@@ -251,8 +262,9 @@ fn main() {
             .unwrap();
     }
     eprintln!("Disposable acceptance data: {}", directory.path().display());
-    let evidence = capture.clone().unwrap_or_else(||
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../测试/片段笔记库验收"));
+    let evidence = capture.clone().unwrap_or_else(|| {
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../测试/片段笔记库验收")
+    });
     std::fs::create_dir_all(&evidence).unwrap();
     let data_path = directory.path().to_owned();
     gpui_kit::application().with_assets(pipit_ui::CrispIconAssets).run(move |cx| {

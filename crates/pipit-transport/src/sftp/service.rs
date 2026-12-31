@@ -17,16 +17,17 @@ impl SftpService {
         if let Some(protocol) = connection.file_transfer_protocol() {
             return Self::from_ssh_with_protocol(connection, protocol).await;
         }
-        let service = match Self::from_ssh_with_protocol(connection, SshFileTransferProtocol::Sftp)
-            .await
-        {
-            Ok(service) => service,
-            Err(sftp_error) => {
-                Self::from_ssh_with_protocol(connection, SshFileTransferProtocol::Scp)
-                    .await
-                    .map_err(|scp_error| CoreError::Transport(format!("{sftp_error}; {scp_error}")))?
-            }
-        };
+        let service =
+            match Self::from_ssh_with_protocol(connection, SshFileTransferProtocol::Sftp).await {
+                Ok(service) => service,
+                Err(sftp_error) => {
+                    Self::from_ssh_with_protocol(connection, SshFileTransferProtocol::Scp)
+                        .await
+                        .map_err(|scp_error| {
+                            CoreError::Transport(format!("{sftp_error}; {scp_error}"))
+                        })?
+                }
+            };
         connection.set_file_transfer_protocol(Some(service.protocol()));
         Ok(service)
     }
@@ -36,7 +37,9 @@ impl SftpService {
         protocol: SshFileTransferProtocol,
     ) -> CoreResult<Self> {
         let backend = match protocol {
-            SshFileTransferProtocol::Sftp => Backend::Sftp(SftpBackend::from_ssh(connection).await?),
+            SshFileTransferProtocol::Sftp => {
+                Backend::Sftp(SftpBackend::from_ssh(connection).await?)
+            }
             SshFileTransferProtocol::Scp => {
                 let service =
                     tokio::time::timeout(Duration::from_secs(6), ScpService::connect(connection))

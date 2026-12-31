@@ -1576,10 +1576,8 @@ impl AppShell {
                 .filter(|s| in_folder(s.folder_id, fid, folders))
                 .count();
             let has_children = folders.iter().any(|f| f.parent_id == Some(fid));
-            let direct_items: Vec<&SnippetRecord> = sorted
-                .iter()
-                .filter(|s| s.folder_id == Some(fid))
-                .collect();
+            let direct_items: Vec<&SnippetRecord> =
+                sorted.iter().filter(|s| s.folder_id == Some(fid)).collect();
             let expandable = has_children || !direct_items.is_empty();
             out.push(self.snippet_folder_row(folders, folder, count, expandable, tree, cx));
             if expandable && !self.snippets.collapsed.contains(&fid) {
@@ -2054,11 +2052,7 @@ impl AppShell {
                     .line_height(palette.style.line_height(16.))
                     .text_color(palette.dim)
                     .child(if is_tree_mode {
-                        format!(
-                            "{} {}",
-                            all.len(),
-                            tr(lang, "items", "项")
-                        )
+                        format!("{} {}", all.len(), tr(lang, "items", "项"))
                     } else if lang.is_zh() {
                         format!("匹配 {} 项", filtered.len())
                     } else {
@@ -2228,17 +2222,19 @@ impl AppShell {
                                     cx,
                                 )
                                 .mt(px(4.))
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.snippets
-                                        .search
-                                        .update(cx, |input, cx| input.set_value("", window, cx));
-                                    this.snippets.scope = Scope::All;
-                                    this.snippets.active_folder = None;
-                                    this.snippets.tag_menu_open = false;
-                                    this.snippets.selected = None;
-                                    this.snippets.variables.clear();
-                                    cx.notify();
-                                })),
+                                .on_click(cx.listener(
+                                    |this, _, window, cx| {
+                                        this.snippets.search.update(cx, |input, cx| {
+                                            input.set_value("", window, cx)
+                                        });
+                                        this.snippets.scope = Scope::All;
+                                        this.snippets.active_folder = None;
+                                        this.snippets.tag_menu_open = false;
+                                        this.snippets.selected = None;
+                                        this.snippets.variables.clear();
+                                        cx.notify();
+                                    },
+                                )),
                             )
                         }),
                 );
@@ -5102,10 +5098,7 @@ mod tests {
             assert!(window.try_find(snippet_row_id.clone()).is_some());
             window.click(child_row_id.clone(), cx);
             window.render_frame(cx);
-            assert_eq!(
-                shell.read(cx).snippets.active_folder,
-                Some(child.meta.id)
-            );
+            assert_eq!(shell.read(cx).snippets.active_folder, Some(child.meta.id));
             assert!(window.try_find(snippet_row_id.clone()).is_none());
             window.click(child_row_id, cx);
             window.render_frame(cx);

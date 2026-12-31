@@ -1328,9 +1328,7 @@ impl VaultService {
                 sort_order: state
                     .groups
                     .values()
-                    .filter(|group| {
-                        !group.meta.is_deleted() && group.parent_id == parent_id
-                    })
+                    .filter(|group| !group.meta.is_deleted() && group.parent_id == parent_id)
                     .map(|group| group.sort_order)
                     .max()
                     .map_or(0, |order| order.saturating_add(1)),
@@ -1428,12 +1426,7 @@ impl VaultService {
         let rows = changed
             .iter()
             .map(|group| {
-                Self::encode_entity(
-                    &state.dek,
-                    &group.meta,
-                    VaultRecordKind::Group,
-                    group,
-                )
+                Self::encode_entity(&state.dek, &group.meta, VaultRecordKind::Group, group)
             })
             .collect::<VaultResult<Vec<_>>>()?;
         self.store.lock().put_records(&rows)?;
@@ -2932,7 +2925,9 @@ mod tests {
         vault.initialize("fixture password").unwrap();
         let root = vault.create_group_in("Root", None).unwrap();
         let middle = vault.create_group_in("Middle", Some(root.meta.id)).unwrap();
-        let child = vault.create_group_in("Child", Some(middle.meta.id)).unwrap();
+        let child = vault
+            .create_group_in("Child", Some(middle.meta.id))
+            .unwrap();
         let other = vault.create_group_in("Other", None).unwrap();
 
         assert!(matches!(
@@ -2948,11 +2943,15 @@ mod tests {
             Err(VaultError::NotFound(_))
         ));
 
-        let unchanged = vault.move_group(middle.meta.id, Some(root.meta.id)).unwrap();
+        let unchanged = vault
+            .move_group(middle.meta.id, Some(root.meta.id))
+            .unwrap();
         assert_eq!(unchanged.parent_id, Some(root.meta.id));
         assert_eq!(unchanged.meta.revision, middle.meta.revision);
 
-        let moved = vault.move_group(child.meta.id, Some(other.meta.id)).unwrap();
+        let moved = vault
+            .move_group(child.meta.id, Some(other.meta.id))
+            .unwrap();
         assert_eq!(moved.parent_id, Some(other.meta.id));
         assert!(moved.meta.revision > child.meta.revision);
 
@@ -3020,17 +3019,13 @@ mod tests {
             vec![child_a1.meta.id, child_a2.meta.id, child_a3.meta.id]
         );
 
-        vault
-            .reorder_group(root_c.meta.id, None, 0)
-            .unwrap();
+        vault.reorder_group(root_c.meta.id, None, 0).unwrap();
         assert_eq!(
             sibling_order(None),
             vec![root_c.meta.id, root_a.meta.id, root_b.meta.id]
         );
 
-        vault
-            .reorder_group(child_a2.meta.id, None, 1)
-            .unwrap();
+        vault.reorder_group(child_a2.meta.id, None, 1).unwrap();
         assert_eq!(
             sibling_order(None),
             vec![
@@ -3709,7 +3704,9 @@ mod tests {
         drop(vault);
         let reopened = make_test_vault(&path);
         let attempt = reopened.begin_unlock_attempt();
-        let prepared = reopened.prepare_unlock_with_password(attempt, "fixture password").unwrap();
+        let prepared = reopened
+            .prepare_unlock_with_password(attempt, "fixture password")
+            .unwrap();
         reopened.complete_unlock(prepared).unwrap();
         assert_eq!(reopened.get_host(profile.meta.id).unwrap(), profile);
     }
@@ -4344,9 +4341,7 @@ mod tests {
         let dir = tempdir().unwrap();
         let svc = make_test_vault(&dir.path().join("vault.db"));
         svc.initialize("master").unwrap();
-        let observed_epoch = svc
-            .read_epoch()
-            .load(std::sync::atomic::Ordering::Acquire);
+        let observed_epoch = svc.read_epoch().load(std::sync::atomic::Ordering::Acquire);
         let host = svc
             .save_host(HostProfile {
                 meta: VaultRecordMeta::new(Uuid::nil()),
@@ -4371,8 +4366,7 @@ mod tests {
             .unwrap();
         assert_eq!(svc.status(), VaultStatus::Unlocked);
         assert_eq!(
-            svc.read_epoch()
-                .load(std::sync::atomic::Ordering::Acquire),
+            svc.read_epoch().load(std::sync::atomic::Ordering::Acquire),
             observed_epoch
         );
         assert_eq!(svc.list_hosts().unwrap()[0].meta.id, host.meta.id);

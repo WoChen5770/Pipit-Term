@@ -276,8 +276,8 @@ impl CloudSyncShared {
         let mut changed = false;
         let generation = if let Some(existing) = snap.destinations.get_mut(&destination.id) {
             let location_changed = !existing.destination.same_location(destination);
-            let mode_to_push = !existing.destination.mode.is_push_only()
-                && destination.mode.is_push_only();
+            let mode_to_push =
+                !existing.destination.mode.is_push_only() && destination.mode.is_push_only();
             let disabled = existing.destination.enabled && !destination.enabled;
             let enabled_toggled = existing.destination.enabled != destination.enabled;
 
@@ -362,12 +362,7 @@ impl CloudSyncShared {
         self.emit_shell_status(overall);
     }
 
-    pub(crate) fn record_sync_report(
-        &self,
-        id: Uuid,
-        generation: u64,
-        report: Option<SyncReport>,
-    ) {
+    pub(crate) fn record_sync_report(&self, id: Uuid, generation: u64, report: Option<SyncReport>) {
         let mut snap = self.snapshot.write();
         let Some(state) = snap.destinations.get_mut(&id) else {
             return;
@@ -836,7 +831,8 @@ fn spawn_auto_sync_loop(
                     .map(|s| s.consecutive_failures)
                     .unwrap_or(0);
                 let backoff = failure_backoff(failures);
-                let interval = Duration::from_secs(config.auto_sync.interval_secs.clamp(60, 86_400));
+                let interval =
+                    Duration::from_secs(config.auto_sync.interval_secs.clamp(60, 86_400));
                 let has_unresolved_conflicts = config.mode == CloudSyncMode::Bidirectional
                     && shared
                         .snapshot()
@@ -963,9 +959,8 @@ fn spawn_auto_sync_loop(
                         {
                             continue;
                         }
-                        let backoff = failure_backoff(
-                            state.map(|s| s.consecutive_failures).unwrap_or(0),
-                        );
+                        let backoff =
+                            failure_backoff(state.map(|s| s.consecutive_failures).unwrap_or(0));
                         let interval =
                             Duration::from_secs(dest.auto_sync.interval_secs.clamp(60, 86_400));
                         let sched = schedules.get(&dest.id);

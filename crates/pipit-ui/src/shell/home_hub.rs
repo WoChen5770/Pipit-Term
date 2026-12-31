@@ -4,15 +4,15 @@ use std::collections::{HashMap, HashSet};
 
 use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::component::button::ButtonVariants;
-use pipit_ui_controls::Button;
 use gpui_kit::component::{Icon, IconName, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use pipit_ui_controls::Button;
 
 use crate::actions::ui_mono_font;
 use crate::design_tokens::{
-    HOST_GROUP_GUIDE_PX, HOST_GROUP_INDENT_PX, HOSTS_HUB_NAV_WIDTH_PX,
-    SPACE_1, SPACE_2, SPACE_3, SPACE_4, environment_colors,
+    HOST_GROUP_GUIDE_PX, HOST_GROUP_INDENT_PX, HOSTS_HUB_NAV_WIDTH_PX, SPACE_1, SPACE_2, SPACE_3,
+    SPACE_4, environment_colors,
 };
 use crate::i18n::tr;
 use crate::smooth_scroll::SmoothScrollExt;
@@ -372,9 +372,7 @@ impl AppShell {
                                 } else {
                                     palette.text_secondary
                                 })
-                                .when(live_only, |row| {
-                                    row.font_weight(FontWeight::SEMIBOLD)
-                                })
+                                .when(live_only, |row| row.font_weight(FontWeight::SEMIBOLD))
                                 .child(
                                     h_flex()
                                         .w(px(SPACE_4))
@@ -498,9 +496,7 @@ impl AppShell {
                                         } else {
                                             transparent_black()
                                         })
-                                        .when(selected_group, |row| {
-                                            row.bg(palette.accent_soft)
-                                        })
+                                        .when(selected_group, |row| row.bg(palette.accent_soft))
                                         .on_drag(GroupDrag { group_id: id }, move |_, _, _, cx| {
                                             let preview = cx.new(|_| {
                                                 DragPreview::new(group_preview_label.clone())
@@ -654,14 +650,16 @@ impl AppShell {
                                                 palette,
                                                 cx,
                                             ))
-                                            .child(group_drop_zone(
-                                                id,
-                                                zone_path,
-                                                GroupDropPlacement::After,
-                                                drop_zone_h,
-                                                palette,
-                                                cx,
-                                            ))
+                                            .child(
+                                                group_drop_zone(
+                                                    id,
+                                                    zone_path,
+                                                    GroupDropPlacement::After,
+                                                    drop_zone_h,
+                                                    palette,
+                                                    cx,
+                                                ),
+                                            )
                                         })
                                         .test_support()
                                 }),
@@ -686,16 +684,11 @@ impl AppShell {
                             h_flex()
                                 .items_center()
                                 .gap(px(6.0))
-                                .child(
-                                    div()
-                                        .size(px(5.0))
-                                        .rounded_full()
-                                        .bg(if live_count > 0 {
-                                            palette.success_dot
-                                        } else {
-                                            palette.border_strong
-                                        }),
-                                )
+                                .child(div().size(px(5.0)).rounded_full().bg(if live_count > 0 {
+                                    palette.success_dot
+                                } else {
+                                    palette.border_strong
+                                }))
                                 .child(match lang {
                                     pipit_core::ResolvedLanguage::En => {
                                         format!("{} hosts", hosts.len())
@@ -705,18 +698,14 @@ impl AppShell {
                                     }
                                 }),
                         )
-                        .child(
-                            div()
-                                .font_family(ui_mono_font())
-                                .child(match lang {
-                                    pipit_core::ResolvedLanguage::En => {
-                                        format!("{} groups", groups.len())
-                                    }
-                                    pipit_core::ResolvedLanguage::ZhCn => {
-                                        format!("{} 组", groups.len())
-                                    }
-                                }),
-                        )
+                        .child(div().font_family(ui_mono_font()).child(match lang {
+                            pipit_core::ResolvedLanguage::En => {
+                                format!("{} groups", groups.len())
+                            }
+                            pipit_core::ResolvedLanguage::ZhCn => {
+                                format!("{} 组", groups.len())
+                            }
+                        }))
                         .test_support(),
                 )
             })
@@ -860,9 +849,7 @@ fn group_drop_zone(
             })
         })
         .drag_over::<GroupDrag>(move |style, _, _, _| {
-            style
-                .bg(palette.accent_soft)
-                .border_color(palette.accent)
+            style.bg(palette.accent_soft).border_color(palette.accent)
         })
         .on_drop(cx.listener(move |this, drag: &GroupDrag, _, cx| {
             this.reorder_host_group_relative(drag.group_id, target_id, placement, cx);

@@ -420,7 +420,11 @@ impl UiSemanticPalette {
             palette.card = palette.sidebar;
             palette.popover = palette.sidebar;
             palette.input_bg = palette.sidebar;
-            let shift_tint = if is_dark { rgb(0xFFFFFF) } else { rgb(0x000000) };
+            let shift_tint = if is_dark {
+                rgb(0xFFFFFF)
+            } else {
+                rgb(0x000000)
+            };
             palette.bg_2 = palette.card.blend(Hsla::from(shift_tint).opacity(0.04));
             palette.hover = palette.card.blend(Hsla::from(shift_tint).opacity(0.07));
             palette.card_hover = palette.hover;
@@ -437,7 +441,9 @@ impl UiSemanticPalette {
             palette.danger_bg = palette.danger_fg.opacity(if is_dark { 0.16 } else { 0.12 });
             palette.danger_dot = palette.danger_fg;
             palette.warning_fg = color(ui.warning);
-            palette.warning_bg = palette.warning_fg.opacity(if is_dark { 0.16 } else { 0.12 });
+            palette.warning_bg = palette
+                .warning_fg
+                .opacity(if is_dark { 0.16 } else { 0.12 });
             palette.warning_dot = palette.warning_fg;
             return palette.with_accent_override(color(ui.accent));
         }
@@ -814,15 +820,12 @@ fn tint_syntax_colors(syntax: &mut SyntaxColors, palette: &UiSemanticPalette) {
     }
 
     let keyword_ink = palette.accent_ink(palette.card);
-    let accent_secondary_ink = if contrast_ratio(
-        color_hex(palette.accent_secondary),
-        color_hex(palette.card),
-    ) >= 4.5
-    {
-        palette.accent_secondary
-    } else {
-        keyword_ink
-    };
+    let accent_secondary_ink =
+        if contrast_ratio(color_hex(palette.accent_secondary), color_hex(palette.card)) >= 4.5 {
+            palette.accent_secondary
+        } else {
+            keyword_ink
+        };
     paint(&mut syntax.keyword, keyword_ink);
     paint(&mut syntax.preproc, keyword_ink);
     paint(&mut syntax.tag, keyword_ink);

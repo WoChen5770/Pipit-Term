@@ -1,16 +1,14 @@
 use std::collections::{HashMap, HashSet};
 
 use gpui_kit::component::button::ButtonVariants;
-use pipit_ui_controls::Button;
 use gpui_kit::component::dock::DockPlacement;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use pipit_core::{
-    ResolvedLanguage, SessionDestination, SessionId, SessionMetadata, SessionState,
-};
+use pipit_core::{ResolvedLanguage, SessionDestination, SessionId, SessionMetadata, SessionState};
+use pipit_ui_controls::Button;
 
 use crate::actions::shortcut_label;
 use crate::i18n::tr;
@@ -581,46 +579,55 @@ impl AppShell {
                     })
                     .when(rename.is_none(), |row| {
                         let title_id = SharedString::from(format!("top-tab-title-{sid}"));
-                        let title_content = if let Some((ip, title_width, underline)) = ip_title_layout {
-                            div()
-                                .id(title_id)
-                                .relative()
-                                .flex_none()
-                                .w(title_width)
-                                .min_w_0()
-                                .text_size(tab_text_size)
-                                .font_weight(tab_text_weight)
-                                .child(div().overflow_hidden().whitespace_nowrap().truncate().child(ip))
-                                .when_some(underline, |title, (color, left, width)| {
-                                    title.child(
+                        let title_content =
+                            if let Some((ip, title_width, underline)) = ip_title_layout {
+                                div()
+                                    .id(title_id)
+                                    .relative()
+                                    .flex_none()
+                                    .w(title_width)
+                                    .min_w_0()
+                                    .text_size(tab_text_size)
+                                    .font_weight(tab_text_weight)
+                                    .child(
                                         div()
-                                            .id(SharedString::from(format!("top-tab-ip-color-{sid}")))
-                                            .absolute()
-                                            .left(left)
-                                            .w(width)
-                                            .top_full()
-                                            .h(px(2.0))
-                                            .rounded_full()
-                                            .bg(color)
-                                            .test_support(),
+                                            .overflow_hidden()
+                                            .whitespace_nowrap()
+                                            .truncate()
+                                            .child(ip),
                                     )
-                                })
-                                .test_support()
-                                .into_any_element()
-                        } else {
-                            div()
-                                .id(title_id)
-                                .flex_1()
-                                .min_w_0()
-                                .overflow_hidden()
-                                .whitespace_nowrap()
-                                .truncate()
-                                .text_size(tab_text_size)
-                                .font_weight(tab_text_weight)
-                                .child(title)
-                                .test_support()
-                                .into_any_element()
-                        };
+                                    .when_some(underline, |title, (color, left, width)| {
+                                        title.child(
+                                            div()
+                                                .id(SharedString::from(format!(
+                                                    "top-tab-ip-color-{sid}"
+                                                )))
+                                                .absolute()
+                                                .left(left)
+                                                .w(width)
+                                                .top_full()
+                                                .h(px(2.0))
+                                                .rounded_full()
+                                                .bg(color)
+                                                .test_support(),
+                                        )
+                                    })
+                                    .test_support()
+                                    .into_any_element()
+                            } else {
+                                div()
+                                    .id(title_id)
+                                    .flex_1()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .truncate()
+                                    .text_size(tab_text_size)
+                                    .font_weight(tab_text_weight)
+                                    .child(title)
+                                    .test_support()
+                                    .into_any_element()
+                            };
                         row.child(title_content)
                     })
                     .when_some(rename, |row, rename| {
@@ -656,9 +663,7 @@ impl AppShell {
                                 .size(px(24.0))
                                 .child(
                                     div()
-                                        .id(SharedString::from(format!(
-                                            "top-tab-shortcut-{sid}"
-                                        )))
+                                        .id(SharedString::from(format!("top-tab-shortcut-{sid}")))
                                         .flex()
                                         .size_full()
                                         .items_center()
@@ -667,7 +672,9 @@ impl AppShell {
                                         .text_color(p.text_muted)
                                         .child(label)
                                         .opacity(1.0)
-                                        .group_hover(hover_group.clone(), |style| style.opacity(0.0)),
+                                        .group_hover(hover_group.clone(), |style| {
+                                            style.opacity(0.0)
+                                        }),
                                 )
                                 .child(
                                     div()
@@ -677,7 +684,9 @@ impl AppShell {
                                         .items_center()
                                         .justify_center()
                                         .opacity(0.0)
-                                        .group_hover(hover_group.clone(), |style| style.opacity(1.0))
+                                        .group_hover(hover_group.clone(), |style| {
+                                            style.opacity(1.0)
+                                        })
                                         .child(
                                             Button::new(SharedString::from(format!(
                                                 "top-tab-close-{sid}"
@@ -690,7 +699,11 @@ impl AppShell {
                                             .rounded(p.radius_badge())
                                             .tab_stop(false)
                                             .icon(Icon::new(IconName::Close).size(px(12.0)))
-                                            .accessibility_label(tr(lang, "Close Tab", "关闭标签页"))
+                                            .accessibility_label(tr(
+                                                lang,
+                                                "Close Tab",
+                                                "关闭标签页",
+                                            ))
                                             .on_click(cx.listener(move |this, _, window, cx| {
                                                 cx.stop_propagation();
                                                 this.close_workspace_tab(sid, window, cx);
@@ -1076,9 +1089,7 @@ impl AppShell {
         if metadata.destination.is_some() {
             actions.push(SessionTabAction::CopyAddress);
         }
-        if self.is_live_ssh(id)
-            && !ephemeral
-            && !matches!(metadata.state, SessionState::Connecting)
+        if self.is_live_ssh(id) && !ephemeral && !matches!(metadata.state, SessionState::Connecting)
         {
             actions.push(SessionTabAction::Reconnect);
         }
@@ -1861,17 +1872,13 @@ mod tests {
             }
             let first_tab = window.find(SharedString::from(format!("top-tab-{}", ids[0])));
             assert!(first_tab.visible(), "the first tab must remain visible");
-            let first_title = window.find(SharedString::from(format!(
-                "top-tab-title-{}",
-                ids[0]
-            )));
+            let first_title = window.find(SharedString::from(format!("top-tab-title-{}", ids[0])));
             assert!(
                 first_title.bounds().size.height < first_tab.bounds().size.height,
                 "tab text must use its natural line height instead of filling the bar"
             );
             assert!(
-                (first_title.bounds().center().y - first_tab.bounds().center().y).abs()
-                    <= px(1.0),
+                (first_title.bounds().center().y - first_tab.bounds().center().y).abs() <= px(1.0),
                 "tab text must be vertically centered in the tab"
             );
             let pinned_home = window.find("tab-pinned-home");
@@ -1968,9 +1975,7 @@ mod tests {
             );
             let old_full_label_id = SharedString::from(format!("top-tab-title-full-{id}"));
             assert!(
-                window
-                    .try_find(old_full_label_id)
-                    .is_none(),
+                window.try_find(old_full_label_id).is_none(),
                 "the host name must not be rendered in the tab"
             );
             assert!(title.visible());
@@ -2114,15 +2119,31 @@ mod tests {
             let icon = window.find(SharedString::from(format!("top-tab-host-icon-{sid}")));
             assert!(icon.visible());
             assert_eq!(icon.label(), Some("Debian"));
-            assert!(window.try_find(SharedString::from(format!("top-tab-wash-{sid}"))).is_none());
-            assert!(window.try_find(SharedString::from(format!("top-tab-ip-color-{sid}"))).is_none());
+            assert!(
+                window
+                    .try_find(SharedString::from(format!("top-tab-wash-{sid}")))
+                    .is_none()
+            );
+            assert!(
+                window
+                    .try_find(SharedString::from(format!("top-tab-ip-color-{sid}")))
+                    .is_none()
+            );
             let mut themed_host = vault.get_host(host.meta.id).unwrap();
             themed_host.appearance.color = HostColor::Theme;
             vault.save_host(themed_host).unwrap();
             shell.update(cx, |_, cx| cx.notify());
             window.render_frame(cx);
-            assert!(window.find(SharedString::from(format!("top-tab-wash-{sid}"))).visible());
-            assert!(window.try_find(SharedString::from(format!("top-tab-ip-color-{sid}"))).is_some());
+            assert!(
+                window
+                    .find(SharedString::from(format!("top-tab-wash-{sid}")))
+                    .visible()
+            );
+            assert!(
+                window
+                    .try_find(SharedString::from(format!("top-tab-ip-color-{sid}")))
+                    .is_some()
+            );
             let icon_bounds = icon.bounds();
             let title = window
                 .find(SharedString::from(format!("top-tab-title-{sid}")))
@@ -2139,8 +2160,12 @@ mod tests {
                 title.size.width >= expected_width,
                 "IPv4 must not be truncated: {title:?}"
             );
-            let tab = window.find(SharedString::from(format!("top-tab-{sid}"))).bounds();
-            let close = window.find(SharedString::from(format!("top-tab-close-{sid}"))).bounds();
+            let tab = window
+                .find(SharedString::from(format!("top-tab-{sid}")))
+                .bounds();
+            let close = window
+                .find(SharedString::from(format!("top-tab-close-{sid}")))
+                .bounds();
             assert_eq!(close.size, size(px(24.0), px(24.0)));
             assert!(title.right() <= close.left());
             assert!(close.top() >= tab.top() && close.bottom() <= tab.bottom());
@@ -2150,9 +2175,15 @@ mod tests {
             );
             shell.update(cx, |shell, _| {
                 let rdp = SessionMetadata::new_desktop(SessionId::new(), "192.0.2.3", "RDP");
-                assert_eq!(shell.session_tab_host_icon(&rdp, &palette).unwrap().1, Some("Windows"));
+                assert_eq!(
+                    shell.session_tab_host_icon(&rdp, &palette).unwrap().1,
+                    Some("Windows")
+                );
             });
-            for state in [SessionState::Running, SessionState::Disconnected { reason: None }] {
+            for state in [
+                SessionState::Running,
+                SessionState::Disconnected { reason: None },
+            ] {
                 registry.set_state(sid, state).unwrap();
                 shell.update(cx, |_, cx| cx.notify());
                 window.render_frame(cx);

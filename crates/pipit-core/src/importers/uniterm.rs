@@ -110,11 +110,7 @@ pub fn parse_uniterm_bytes(raw_bytes: &[u8], options: &ImportOptions<'_>) -> Imp
     report
 }
 
-fn parse_uniterm_into(
-    raw_bytes: &[u8],
-    options: &ImportOptions<'_>,
-    report: &mut ImportReport,
-) {
+fn parse_uniterm_into(raw_bytes: &[u8], options: &ImportOptions<'_>, report: &mut ImportReport) {
     let text = decode_text_with_bom(raw_bytes);
     let file: UnitermFile = match serde_json::from_str(&text) {
         Ok(f) => f,
@@ -124,7 +120,10 @@ fn parse_uniterm_into(
         }
     };
     if !file.format.is_empty() && !file.format.to_ascii_lowercase().contains("uniterm") {
-        report.push_warning("UniTerm", "File does not identify as a UniTerm .utm export.");
+        report.push_warning(
+            "UniTerm",
+            "File does not identify as a UniTerm .utm export.",
+        );
         return;
     }
 
@@ -224,17 +223,23 @@ fn parse_uniterm_into(
 
         let proto = match kind.as_str() {
             "" | "ssh" | "sftp" => {
-                let key_path = (!conn.key_path.trim().is_empty())
-                    .then(|| conn.key_path.trim().to_owned());
+                let key_path =
+                    (!conn.key_path.trim().is_empty()).then(|| conn.key_path.trim().to_owned());
                 if key_path.is_some() || !conn.key_content.trim().is_empty() {
                     report.key_reference_count += 1;
                 }
-                build_ssh_protocol(&conn.host, port.unwrap_or(22), &conn.user, password, key_path)
+                build_ssh_protocol(
+                    &conn.host,
+                    port.unwrap_or(22),
+                    &conn.user,
+                    password,
+                    key_path,
+                )
             }
             "telnet" => build_telnet_protocol(&conn.host, port.unwrap_or(23)),
             "rdp" => {
-                let domain = (!conn.rdp_domain.trim().is_empty())
-                    .then(|| conn.rdp_domain.trim().to_owned());
+                let domain =
+                    (!conn.rdp_domain.trim().is_empty()).then(|| conn.rdp_domain.trim().to_owned());
                 build_rdp_protocol(
                     &conn.host,
                     port.unwrap_or(3389),

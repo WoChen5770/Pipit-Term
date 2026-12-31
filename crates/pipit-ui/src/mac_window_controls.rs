@@ -122,7 +122,12 @@ pub(crate) fn render(
             0,
             "mac-window-close",
             tr(lang, "Close Window", "关闭窗口"),
-            dot_style(show_active, palette, CLOSE_COLORS, pressed_button == Some(0)),
+            dot_style(
+                show_active,
+                palette,
+                CLOSE_COLORS,
+                pressed_button == Some(0),
+            ),
             ControlGlyph::Icon(LucideIcon::X),
             glyphs_visible,
             hover_state.clone(),

@@ -161,13 +161,9 @@ fn parse_mobaxterm_inner(
                         &user,
                         cred_name.as_deref(),
                     );
-                    if let Some(proto) = build_ssh_protocol(
-                        host,
-                        port,
-                        &user,
-                        password,
-                        key_path.map(str::to_owned),
-                    ) {
+                    if let Some(proto) =
+                        build_ssh_protocol(host, port, &user, password, key_path.map(str::to_owned))
+                    {
                         if key_path.is_some() {
                             report.key_reference_count += 1;
                         }
@@ -444,9 +440,7 @@ fn extract_mobaxterm_credentials(
             report.master_password_error =
                 Some("MobaXterm master password could not decrypt stored credentials.".to_string());
         } else {
-            report.push_note(
-                "MobaXterm stored credentials require a master password to decrypt.",
-            );
+            report.push_note("MobaXterm stored credentials require a master password to decrypt.");
         }
     } else if failed > 0 {
         report.push_warning(
@@ -496,10 +490,11 @@ fn match_mobaxterm_password(
     cred_name: Option<&str>,
 ) -> Option<SecretText> {
     if let Some(name) = cred_name {
-        if let Some(found) = creds
-            .iter()
-            .find(|c| c.named_key.as_deref().is_some_and(|n| n.eq_ignore_ascii_case(name)))
-        {
+        if let Some(found) = creds.iter().find(|c| {
+            c.named_key
+                .as_deref()
+                .is_some_and(|n| n.eq_ignore_ascii_case(name))
+        }) {
             return Some(found.password.clone());
         }
     }

@@ -12,12 +12,12 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use pipit_core::external_tools::{PluginManifest, ToolId};
+#[cfg(windows)]
+use pipit_plugin_ipc::plugin_root;
 use pipit_plugin_ipc::{
     MAX_STATE_BYTES, PLUGIN_STATE_SCHEMA_VERSION, PluginState, STATE_FILE_NAME, tool_directory,
     tool_executable_path,
 };
-#[cfg(windows)]
-use pipit_plugin_ipc::plugin_root;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -25,7 +25,12 @@ const MAX_PACKAGE: u64 = 64 * 1024 * 1024;
 const MAX_EXECUTABLE: u64 = 32 * 1024 * 1024;
 const MAX_MANIFEST: u64 = 16 * 1024;
 const MAX_SIGNATURE: u64 = 1024;
-const KNOWN_FILES: [&str; 4] = ["manifest.json", "state.json", "manifest.sig", "binding.json"];
+const KNOWN_FILES: [&str; 4] = [
+    "manifest.json",
+    "state.json",
+    "manifest.sig",
+    "binding.json",
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum PluginError {
@@ -33,9 +38,13 @@ pub enum PluginError {
     InvalidPackage,
     #[error("The plugin package exceeds the supported size limit.")]
     SizeLimit,
-    #[error("The plugin contains an unsafe path or file type, or the destination directory contains other files. Import was rejected.")]
+    #[error(
+        "The plugin contains an unsafe path or file type, or the destination directory contains other files. Import was rejected."
+    )]
     UnsafePath,
-    #[error("The plugin directory is not writable. Check permissions or choose a writable location.")]
+    #[error(
+        "The plugin directory is not writable. Check permissions or choose a writable location."
+    )]
     PermissionDenied,
     #[error("This plugin is disabled. Enable it in Plugin Management.")]
     Disabled,
@@ -43,9 +52,13 @@ pub enum PluginError {
     Busy,
     #[error("The plugin files or state are missing. Import it again.")]
     Missing,
-    #[error("The previous plugin update did not complete. Existing files were kept — close any program using them and retry.")]
+    #[error(
+        "The previous plugin update did not complete. Existing files were kept — close any program using them and retry."
+    )]
     Recovery,
-    #[error("The plugin files could not be read or replaced. Check file access permissions and retry.")]
+    #[error(
+        "The plugin files could not be read or replaced. Check file access permissions and retry."
+    )]
     Io,
 }
 
@@ -248,9 +261,7 @@ impl PluginManager {
             .manifest
             .validate()
             .map_err(|_| PluginError::InvalidPackage)?;
-        if plugin.executable.is_empty()
-            || plugin.executable.len() as u64 > MAX_EXECUTABLE
-        {
+        if plugin.executable.is_empty() || plugin.executable.len() as u64 > MAX_EXECUTABLE {
             return Err(PluginError::SizeLimit);
         }
         let tool = plugin.manifest.tool_id;
@@ -738,7 +749,11 @@ fn open_lease(path: &Path, exclusive: bool) -> Result<File, PluginError> {
 #[cfg(windows)]
 fn apply_lease_sharing(options: &mut OpenOptions, exclusive: bool) {
     use std::os::windows::fs::OpenOptionsExt;
-    options.share_mode(if exclusive { 0 } else { 0x00000001 | 0x00000002 });
+    options.share_mode(if exclusive {
+        0
+    } else {
+        0x00000001 | 0x00000002
+    });
 }
 
 #[cfg(not(windows))]
@@ -1097,7 +1112,8 @@ impl pipit_core::external_plugin_service::ExternalPluginService for PluginManage
         preview: &pipit_core::external_plugin_service::PluginPreview,
     ) -> Result<(), pipit_core::external_plugin_service::PluginError> {
         use pipit_core::external_plugin_service::PluginError as Error;
-        let package = PluginManager::preview_package(self, &preview.source).map_err(service_error)?;
+        let package =
+            PluginManager::preview_package(self, &preview.source).map_err(service_error)?;
         if package.manifest != preview.manifest
             || package.manifest.tool_id.executable_name() != preview.manifest.executable
         {
@@ -1126,7 +1142,9 @@ impl pipit_core::external_plugin_service::ExternalPluginService for PluginManage
     }
 }
 
-pub(crate) fn service_error(error: PluginError) -> pipit_core::external_plugin_service::PluginError {
+pub(crate) fn service_error(
+    error: PluginError,
+) -> pipit_core::external_plugin_service::PluginError {
     use pipit_core::external_plugin_service::PluginError as Error;
     match error {
         PluginError::InvalidPackage => Error::InvalidPackage,

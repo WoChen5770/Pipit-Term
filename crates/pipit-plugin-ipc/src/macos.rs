@@ -114,11 +114,8 @@ impl Endpoint {
         }
         let listener =
             UnixListener::bind(&self.socket_path).map_err(|_| HandoffError::Unavailable)?;
-        fs::set_permissions(
-            &self.socket_path,
-            fs::Permissions::from_mode(0o600),
-        )
-        .map_err(|_| HandoffError::Unavailable)?;
+        fs::set_permissions(&self.socket_path, fs::Permissions::from_mode(0o600))
+            .map_err(|_| HandoffError::Unavailable)?;
         Ok(listener)
     }
 
@@ -195,8 +192,7 @@ pub fn discover_main_executable() -> Result<PathBuf, HandoffError> {
         .map(|app| app.join("Contents").join("MacOS").join(APP_EXECUTABLE_NAME))
         .collect::<Vec<_>>();
     candidates.push(
-        PathBuf::from("/Applications/PipitTerm.app/Contents/MacOS")
-            .join(APP_EXECUTABLE_NAME),
+        PathBuf::from("/Applications/PipitTerm.app/Contents/MacOS").join(APP_EXECUTABLE_NAME),
     );
     if let Some(home) = std::env::var_os("HOME") {
         candidates.push(
@@ -285,13 +281,8 @@ fn process_path(pid: libc::pid_t) -> Result<PathBuf, HandoffError> {
         return Err(HandoffError::Identity);
     }
     let mut buffer = vec![0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
-    let length = unsafe {
-        libc::proc_pidpath(
-            pid,
-            buffer.as_mut_ptr().cast(),
-            buffer.len() as u32,
-        )
-    };
+    let length =
+        unsafe { libc::proc_pidpath(pid, buffer.as_mut_ptr().cast(), buffer.len() as u32) };
     if length <= 0 {
         return Err(HandoffError::Identity);
     }
@@ -351,13 +342,7 @@ fn cf_string(value: &str) -> CFStringRef {
     let Ok(value) = CString::new(value) else {
         return ptr::null();
     };
-    unsafe {
-        CFStringCreateWithCString(
-            ptr::null(),
-            value.as_ptr(),
-            CF_STRING_ENCODING_UTF8,
-        )
-    }
+    unsafe { CFStringCreateWithCString(ptr::null(), value.as_ptr(), CF_STRING_ENCODING_UTF8) }
 }
 
 fn cf_string_to_string(value: CFStringRef) -> Option<String> {
@@ -365,8 +350,7 @@ fn cf_string_to_string(value: CFStringRef) -> Option<String> {
         return None;
     }
     let length = unsafe { CFStringGetLength(value) };
-    let maximum =
-        unsafe { CFStringGetMaximumSizeForEncoding(length, CF_STRING_ENCODING_UTF8) };
+    let maximum = unsafe { CFStringGetMaximumSizeForEncoding(length, CF_STRING_ENCODING_UTF8) };
     if maximum < 0 || maximum > 64 * 1024 {
         return None;
     }
@@ -434,11 +418,10 @@ mod tests {
         .unwrap();
         assert!(blocked);
         drop(first);
-        let next = std::thread::spawn(move || {
-            endpoint.acquire_launch(Duration::from_millis(20)).is_ok()
-        })
-        .join()
-        .unwrap();
+        let next =
+            std::thread::spawn(move || endpoint.acquire_launch(Duration::from_millis(20)).is_ok())
+                .join()
+                .unwrap();
         assert!(next);
     }
 
@@ -453,8 +436,7 @@ mod tests {
 
     #[test]
     fn installed_app_discovery_finds_the_standard_bundle_when_present() {
-        let standard =
-            PathBuf::from("/Applications/PipitTerm.app/Contents/MacOS/PipitTerm");
+        let standard = PathBuf::from("/Applications/PipitTerm.app/Contents/MacOS/PipitTerm");
         if standard.is_file() {
             assert_eq!(
                 discover_main_executable().unwrap(),

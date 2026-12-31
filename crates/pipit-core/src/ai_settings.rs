@@ -671,7 +671,10 @@ mod tests {
 
         // Enabling another model preserves legacy model too
         provider.set_model_enabled("gpt-4.1", true);
-        assert_eq!(provider.effective_enabled_models(), vec!["gpt-4o", "gpt-4.1"]);
+        assert_eq!(
+            provider.effective_enabled_models(),
+            vec!["gpt-4o", "gpt-4.1"]
+        );
         assert_eq!(provider.model, "gpt-4o");
 
         // Disabling the primary model shifts primary to remaining enabled model
@@ -704,7 +707,10 @@ mod tests {
             "babbage-002".into(),
             "  ".into(),
         ]);
-        assert_eq!(provider.models, vec!["babbage-002", "gpt-4o", "gpt-4o-mini"]);
+        assert_eq!(
+            provider.models,
+            vec!["babbage-002", "gpt-4o", "gpt-4o-mini"]
+        );
         assert_eq!(provider.effective_enabled_models(), vec!["gpt-4o"]);
 
         let mut empty = AiProvider::new(AiProtocol::OpenAiChat);
@@ -799,9 +805,6 @@ mod tests {
             let parsed: AiApprovalMode = serde_json::from_str(json).unwrap();
             assert_eq!(parsed, expected, "json={json}");
         }
-        assert_eq!(
-            AiSettings::default().approval,
-            AiApprovalMode::Confirm
-        );
+        assert_eq!(AiSettings::default().approval, AiApprovalMode::Confirm);
     }
 }

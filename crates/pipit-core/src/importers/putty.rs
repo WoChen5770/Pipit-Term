@@ -17,13 +17,19 @@ pub fn parse_putty_path(path: &Path) -> ImportReport {
     let meta = match fs::metadata(path) {
         Ok(m) => m,
         Err(e) => {
-            report.push_warning(path.display().to_string(), format!("Cannot access path: {e}"));
+            report.push_warning(
+                path.display().to_string(),
+                format!("Cannot access path: {e}"),
+            );
             return report;
         }
     };
     if meta.is_dir() {
         let Ok(entries) = fs::read_dir(path) else {
-            report.push_warning(path.display().to_string(), "Cannot read PuTTY sessions folder.");
+            report.push_warning(
+                path.display().to_string(),
+                "Cannot read PuTTY sessions folder.",
+            );
             return report;
         };
         let mut children: Vec<_> = entries.flatten().collect();

@@ -86,9 +86,8 @@ where
         let result = autoreleasepool(|_| f());
         let _ = tx.send(result);
     });
-    rx.recv_timeout(timeout).map_err(|_| {
-        BridgeError::Timeout("macOS main-queue clipboard poll timed out".to_string())
-    })
+    rx.recv_timeout(timeout)
+        .map_err(|_| BridgeError::Timeout("macOS main-queue clipboard poll timed out".to_string()))
 }
 
 fn pasteboard_sequence() -> u64 {
@@ -193,19 +192,13 @@ fn read_pasteboard_raw() -> (u64, Option<RawMacClipboard>) {
         }
         return (seq, None);
     }
-    if has_text
-        && let Some(ns_str) = pb.stringForType(text_type)
-    {
+    if has_text && let Some(ns_str) = pb.stringForType(text_type) {
         return (seq, Some(RawMacClipboard::Text(ns_str.to_string())));
     }
-    if has_png
-        && let Some(data) = pb.dataForType(png_type)
-    {
+    if has_png && let Some(data) = pb.dataForType(png_type) {
         return (seq, Some(RawMacClipboard::Png(data.to_vec())));
     }
-    if has_tiff
-        && let Some(data) = pb.dataForType(tiff_type)
-    {
+    if has_tiff && let Some(data) = pb.dataForType(tiff_type) {
         return (seq, Some(RawMacClipboard::Tiff(data.to_vec())));
     }
     (seq, None)
@@ -302,7 +295,8 @@ impl RdpClipboardBridge for MacOsClipboardBridge {
                     let ns_path = NSString::from_str(&path.to_string_lossy());
                     let is_dir = path.is_dir();
                     let url = NSURL::fileURLWithPath_isDirectory(&ns_path, is_dir);
-                    objects.push(ProtocolObject::from_retained(url) as objc2::rc::Retained<ProtocolObject<dyn NSPasteboardWriting>>);
+                    objects.push(ProtocolObject::from_retained(url)
+                        as objc2::rc::Retained<ProtocolObject<dyn NSPasteboardWriting>>);
                 }
                 let array = NSArray::from_retained_slice(&objects);
                 let ok = pb.writeObjects(&array);
@@ -310,7 +304,9 @@ impl RdpClipboardBridge for MacOsClipboardBridge {
                 if ok { Ok(seq) } else { Err(()) }
             })
             .await?
-            .map_err(|_| BridgeError::Io("NSPasteboard writeObjects for file URLs failed".to_string()))?;
+            .map_err(|_| {
+                BridgeError::Io("NSPasteboard writeObjects for file URLs failed".to_string())
+            })?;
             Ok(Some(seq))
         })
     }

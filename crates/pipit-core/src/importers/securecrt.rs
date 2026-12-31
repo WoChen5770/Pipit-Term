@@ -18,7 +18,10 @@ pub fn parse_securecrt_path(path: &Path) -> ImportReport {
     let meta = match fs::metadata(path) {
         Ok(m) => m,
         Err(e) => {
-            report.push_warning(path.display().to_string(), format!("Cannot access path: {e}"));
+            report.push_warning(
+                path.display().to_string(),
+                format!("Cannot access path: {e}"),
+            );
             return report;
         }
     };
@@ -90,10 +93,11 @@ fn parse_securecrt_xml_str(text: &str, report: &mut ImportReport) {
             return;
         }
     };
-    let Some(sessions_node) = doc
-        .descendants()
-        .find(|n| n.has_tag_name("key") && n.attribute("name").is_some_and(|a| a.eq_ignore_ascii_case("Sessions")))
-    else {
+    let Some(sessions_node) = doc.descendants().find(|n| {
+        n.has_tag_name("key")
+            && n.attribute("name")
+                .is_some_and(|a| a.eq_ignore_ascii_case("Sessions"))
+    }) else {
         report.push_warning("SecureCRT XML", "No <key name=\"Sessions\"> section found.");
         return;
     };

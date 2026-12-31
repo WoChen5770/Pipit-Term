@@ -333,8 +333,8 @@ impl<H: ScrollbarHandle + Clone + 'static> RenderOnce for SmoothScrollStack<H> {
         let handle_for_scroll = self.handle.clone();
         let user_on_scroll = self.on_scroll;
         let view = window.current_view();
-        let bounce = ScrollBounce::new((self.key, "bounce"), &self.handle, self.child)
-            .on_scroll(move |window, cx| {
+        let bounce = ScrollBounce::new((self.key, "bounce"), &self.handle, self.child).on_scroll(
+            move |window, cx| {
                 let captured = state_for_scroll.borrow_mut().pending_event.take();
                 let Some(captured) = captured else {
                     return;
@@ -389,7 +389,8 @@ impl<H: ScrollbarHandle + Clone + 'static> RenderOnce for SmoothScrollStack<H> {
                 if let Some(callback) = &user_on_scroll {
                     callback(&captured.event, effective_delta_y, window, cx);
                 }
-            });
+            },
+        );
 
         SmoothScrollDriver {
             handle: self.handle,
@@ -717,7 +718,10 @@ mod tests {
                 break;
             }
         }
-        assert!((y - rev_target).abs() < 0.01, "expected settle at {rev_target}, got {y}");
+        assert!(
+            (y - rev_target).abs() < 0.01,
+            "expected settle at {rev_target}, got {y}"
+        );
     }
 
     #[test]
@@ -738,32 +742,36 @@ mod tests {
 
     impl Render for SmoothScrollFixture {
         fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-            v_flex()
-                .size_full()
-                .child(
-                    v_flex()
-                        .id("fixture-outer-scroll")
-                        .flex_1()
-                        .min_h_0()
-                        .w_full()
-                        .overflow_y_scroll()
-                        .child(
-                            v_flex()
-                                .id("fixture-inner-scroll")
-                                .flex_shrink_0()
-                                .w_full()
-                                .h(px(140.0))
-                                .overflow_y_scroll()
-                                .children((0..20).map(|i| {
-                                    div().flex_shrink_0().h(px(30.0)).child(format!("inner-{i}"))
-                                }))
-                                .smooth_y_scroll_with("fixture-inner-scroll", &self.inner),
-                        )
-                        .children((0..40).map(|i| {
-                            div().flex_shrink_0().h(px(36.0)).child(format!("outer-{i}"))
-                        }))
-                        .smooth_y_scroll_with("fixture-outer-scroll", &self.outer),
-                )
+            v_flex().size_full().child(
+                v_flex()
+                    .id("fixture-outer-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .overflow_y_scroll()
+                    .child(
+                        v_flex()
+                            .id("fixture-inner-scroll")
+                            .flex_shrink_0()
+                            .w_full()
+                            .h(px(140.0))
+                            .overflow_y_scroll()
+                            .children((0..20).map(|i| {
+                                div()
+                                    .flex_shrink_0()
+                                    .h(px(30.0))
+                                    .child(format!("inner-{i}"))
+                            }))
+                            .smooth_y_scroll_with("fixture-inner-scroll", &self.inner),
+                    )
+                    .children((0..40).map(|i| {
+                        div()
+                            .flex_shrink_0()
+                            .h(px(36.0))
+                            .child(format!("outer-{i}"))
+                    }))
+                    .smooth_y_scroll_with("fixture-outer-scroll", &self.outer),
+            )
         }
     }
 
@@ -784,7 +792,11 @@ mod tests {
             _ = window.draw(cx);
         });
         let (outer_max, inner_max, outer_bounds) = view.read_with(cx, |v, _| {
-            (v.outer.max_offset().y, v.inner.max_offset().y, v.outer.bounds())
+            (
+                v.outer.max_offset().y,
+                v.inner.max_offset().y,
+                v.outer.bounds(),
+            )
         });
         assert!(
             outer_max > px(200.0),

@@ -1,13 +1,13 @@
 use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::base::Popover;
 use gpui_kit::component::button::ButtonVariants;
-use pipit_ui_controls::Button;
 use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, IconName, Sizable, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use pipit_core::{HostColor, HostProfile, RgbColor};
+use pipit_ui_controls::Button;
 
 use super::AppShell;
 use crate::actions::ui_mono_font;
@@ -250,10 +250,7 @@ impl AppShell {
             Hsla::from(rgb(0x000000)).opacity(if palette.is_dark { 0.50 } else { 0.16 });
         let btn_h = palette.style.row_height(30.0, 28.0);
         let color_open = self.home_batch_color_open;
-        let color_label = format!(
-            "{} ({selected_count})",
-            tr(lang, "Host Color", "主机颜色")
-        );
+        let color_label = format!("{} ({selected_count})", tr(lang, "Host Color", "主机颜色"));
         let color_trigger = Button::new("inventory-host-color")
             .preserve_layout()
             .ghost()
@@ -320,80 +317,76 @@ impl AppShell {
                         .text_color(palette.text_secondary)
                         .child(tr(lang, "Host Color", "主机颜色")),
                 )
-                .child(
-                    h_flex()
-                        .gap(px(6.0))
-                        .items_center()
-                        .children(HOST_COLOR_PRESETS.into_iter().enumerate().map(
-                            |(index, (en_name, zh_name, rgb_color))| {
-                                let is_active =
-                                    uniform_color == Some(HostColor::Custom(rgb_color));
-                                let swatch_label = tr(lang, en_name, zh_name);
-                                let click_ids = selected_for_color.clone();
-                                let key_ids = selected_for_color.clone();
-                                let fill = super::host_color::hsla_from_rgb(rgb_color);
-                                div()
-                                    .id(SharedString::from(format!(
-                                        "inventory-host-color-swatch-{index}"
-                                    )))
-                                    .role(Role::Button)
-                                    .tab_stop(true)
-                                    .focusable()
-                                    .aria_label(swatch_label.to_owned())
-                                    .tooltip(move |window, cx| {
-                                        Tooltip::new(swatch_label).build(window, cx)
-                                    })
-                                    .size(px(22.0))
-                                    .flex_shrink_0()
-                                    .rounded_full()
-                                    .bg(fill)
-                                    .border_1()
-                                    .border_color(if is_active {
-                                        active_border
-                                    } else {
-                                        Hsla::from(rgb(0x000000)).opacity(0.14)
-                                    })
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .cursor_pointer()
-                                    .hover(move |style| style.border_color(accent))
-                                    .focus_visible(move |style| style.border_color(accent))
-                                    .when(is_active, |el| {
-                                        el.child(
-                                            Icon::new(IconName::Check)
-                                                .size(px(12.0))
-                                                .text_color(rgb(0xFFFFFF)),
-                                        )
-                                    })
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.home_batch_color_open = false;
-                                        this.set_hosts_color_by_id(
-                                            &click_ids,
-                                            HostColor::Custom(rgb_color),
-                                            cx,
-                                        );
-                                    }))
-                                    .on_key_down(cx.listener(
-                                        move |this, event: &KeyDownEvent, window, cx| {
-                                            if matches!(event.keystroke.key.as_str(), "enter" | "space")
-                                                && !event.keystroke.modifiers.modified()
-                                            {
-                                                window.prevent_default();
-                                                cx.stop_propagation();
-                                                this.home_batch_color_open = false;
-                                                this.set_hosts_color_by_id(
-                                                    &key_ids,
-                                                    HostColor::Custom(rgb_color),
-                                                    cx,
-                                                );
-                                            }
-                                        },
-                                    ))
-                                    .test_support()
-                            },
-                        )),
-                )
+                .child(h_flex().gap(px(6.0)).items_center().children(
+                    HOST_COLOR_PRESETS.into_iter().enumerate().map(
+                        |(index, (en_name, zh_name, rgb_color))| {
+                            let is_active = uniform_color == Some(HostColor::Custom(rgb_color));
+                            let swatch_label = tr(lang, en_name, zh_name);
+                            let click_ids = selected_for_color.clone();
+                            let key_ids = selected_for_color.clone();
+                            let fill = super::host_color::hsla_from_rgb(rgb_color);
+                            div()
+                                .id(SharedString::from(format!(
+                                    "inventory-host-color-swatch-{index}"
+                                )))
+                                .role(Role::Button)
+                                .tab_stop(true)
+                                .focusable()
+                                .aria_label(swatch_label.to_owned())
+                                .tooltip(move |window, cx| {
+                                    Tooltip::new(swatch_label).build(window, cx)
+                                })
+                                .size(px(22.0))
+                                .flex_shrink_0()
+                                .rounded_full()
+                                .bg(fill)
+                                .border_1()
+                                .border_color(if is_active {
+                                    active_border
+                                } else {
+                                    Hsla::from(rgb(0x000000)).opacity(0.14)
+                                })
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .cursor_pointer()
+                                .hover(move |style| style.border_color(accent))
+                                .focus_visible(move |style| style.border_color(accent))
+                                .when(is_active, |el| {
+                                    el.child(
+                                        Icon::new(IconName::Check)
+                                            .size(px(12.0))
+                                            .text_color(rgb(0xFFFFFF)),
+                                    )
+                                })
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.home_batch_color_open = false;
+                                    this.set_hosts_color_by_id(
+                                        &click_ids,
+                                        HostColor::Custom(rgb_color),
+                                        cx,
+                                    );
+                                }))
+                                .on_key_down(cx.listener(
+                                    move |this, event: &KeyDownEvent, window, cx| {
+                                        if matches!(event.keystroke.key.as_str(), "enter" | "space")
+                                            && !event.keystroke.modifiers.modified()
+                                        {
+                                            window.prevent_default();
+                                            cx.stop_propagation();
+                                            this.home_batch_color_open = false;
+                                            this.set_hosts_color_by_id(
+                                                &key_ids,
+                                                HostColor::Custom(rgb_color),
+                                                cx,
+                                            );
+                                        }
+                                    },
+                                ))
+                                .test_support()
+                        },
+                    ),
+                ))
                 .child(div().w_full().h(px(1.0)).bg(palette.border_hairline))
                 .child(
                     Button::new("inventory-host-color-theme")
@@ -577,9 +570,8 @@ impl AppShell {
                                         menu.item(PopupMenuItem::new(label).on_click(
                                             move |_, _, cx| {
                                                 let _ = shell.update(cx, |shell, cx| {
-                                                    shell.move_hosts_by_id(
-                                                        &ids, group_id, true, cx,
-                                                    );
+                                                    shell
+                                                        .move_hosts_by_id(&ids, group_id, true, cx);
                                                 });
                                             },
                                         ))

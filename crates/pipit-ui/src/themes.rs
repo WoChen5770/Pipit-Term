@@ -483,7 +483,10 @@ mod tests {
     fn builtin_catalog_has_exactly_four_themes_and_dark_default() {
         let mut reg = ThemeRegistry::new();
         let ids: Vec<&str> = reg.list().iter().map(|t| t.id.as_str()).collect();
-        assert_eq!(ids, [LIGHT_THEME_ID, "stone", GRAPHITE_THEME_ID, DARK_THEME_ID]);
+        assert_eq!(
+            ids,
+            [LIGHT_THEME_ID, "stone", GRAPHITE_THEME_ID, DARK_THEME_ID]
+        );
         assert_eq!(reg.active().id, DARK_THEME_ID);
 
         for (id, bg, fg, cursor) in [

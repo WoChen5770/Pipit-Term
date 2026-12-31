@@ -502,7 +502,10 @@ mod tests {
         match &decoded.hosts[1].profile.protocol {
             ProtocolConfig::Rdp(rdp) => {
                 assert!(rdp.password.is_none());
-                assert_eq!(rdp.clipboard_mode, Some(RdpClipboardMode::LocalToRemoteOnly));
+                assert_eq!(
+                    rdp.clipboard_mode,
+                    Some(RdpClipboardMode::LocalToRemoteOnly)
+                );
                 assert_eq!(
                     rdp.clipboard_file_transfer,
                     Some(RdpClipboardFileMode::LocalToRemoteOnly)

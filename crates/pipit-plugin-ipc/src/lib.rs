@@ -7,10 +7,10 @@ mod reply;
 mod state;
 mod wire;
 
-#[cfg(windows)]
-pub mod windows;
 #[cfg(target_os = "macos")]
 pub mod macos;
+#[cfg(windows)]
+pub mod windows;
 
 pub use layout::{
     APP_EXECUTABLE_NAME, PLUGINS_DIR_NAME, STATE_FILE_NAME, ToolLayout, plugin_root,
@@ -31,7 +31,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 pub enum HandoffError {
     #[error("The local workspace is unavailable.")]
     Unavailable,
-    #[error("The tool plugin is disabled or unavailable. Enable or reimport it in Plugin Management.")]
+    #[error(
+        "The tool plugin is disabled or unavailable. Enable or reimport it in Plugin Management."
+    )]
     PluginUnavailable,
     #[error("The local workspace identity could not be verified.")]
     Identity,

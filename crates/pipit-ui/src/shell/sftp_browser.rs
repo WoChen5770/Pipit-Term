@@ -4,7 +4,6 @@ use chrono::{DateTime, Local};
 use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::base::Disableable;
 use gpui_kit::component::button::ButtonVariants;
-use pipit_ui_controls::Button;
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
@@ -14,6 +13,7 @@ use gpui_kit::*;
 use pipit_core::{ResolvedLanguage, SessionId, SftpColumnsSettings};
 use pipit_terminal::TerminalSession;
 use pipit_transport::{RemoteFileOperation, SftpEntry, TransferOperation};
+use pipit_ui_controls::Button;
 
 use super::drawers::{SessionDrawerState, shell_escape};
 use super::file_transfers::SftpUploadKind;
@@ -22,9 +22,7 @@ use super::{ActiveModal, AppShell};
 use crate::actions::ui_mono_font;
 use crate::design_tokens::{SPACE_1, SPACE_2};
 use crate::i18n::tr;
-use crate::ui_kit::{
-    ConfirmAction, ConfirmTone, modal_header_title, modal_shell, small_input,
-};
+use crate::ui_kit::{ConfirmAction, ConfirmTone, modal_header_title, modal_shell, small_input};
 use crate::ui_theme::UiSemanticPalette;
 
 /// Monospace tabular-numeral font features shared by SFTP size / perms / mtime cells.
@@ -581,7 +579,9 @@ const SFTP_PATH_VISIBLE_TAIL: usize = 3;
 const SFTP_PATH_ALL_VISIBLE_LIMIT: usize = 4;
 
 /// Keep the current directory and its closest ancestors visible, collapsing the rest behind `…`.
-pub(super) fn visible_sftp_path_crumbs(crumbs: &[SftpPathCrumb]) -> (Vec<SftpPathCrumb>, Vec<SftpPathCrumb>) {
+pub(super) fn visible_sftp_path_crumbs(
+    crumbs: &[SftpPathCrumb],
+) -> (Vec<SftpPathCrumb>, Vec<SftpPathCrumb>) {
     if crumbs.len() <= SFTP_PATH_ALL_VISIBLE_LIMIT + 1 {
         return (Vec::new(), crumbs.to_vec());
     }
@@ -1149,67 +1149,68 @@ impl AppShell {
         }
 
         let presets = [(0o755u32, "0755"), (0o644u32, "0644"), (0o600u32, "0600")];
-        let body = v_flex().w_full().gap(px(10.0)).child(matrix).child(
-            h_flex()
+        let body =
+            v_flex()
                 .w_full()
-                .items_center()
-                .gap(px(8.0))
+                .gap(px(10.0))
+                .child(matrix)
                 .child(
-                    div()
-                        .text_size(palette.font_item())
-                        .text_color(palette.text_secondary)
-                        .child(tr(lang, "Octal", "八进制")),
+                    h_flex()
+                        .w_full()
+                        .items_center()
+                        .gap(px(8.0))
+                        .child(
+                            div()
+                                .text_size(palette.font_item())
+                                .text_color(palette.text_secondary)
+                                .child(tr(lang, "Octal", "八进制")),
+                        )
+                        .child(
+                            div()
+                                .w(px(90.0))
+                                .child(small_input(mode_input).font_family(ui_mono_font())),
+                        )
+                        .child(
+                            div()
+                                .px(px(7.0))
+                                .py(px(3.0))
+                                .rounded(palette.radius_badge())
+                                .bg(palette.card)
+                                .border_1()
+                                .border_color(palette.border_subtle)
+                                .font_family(ui_mono_font())
+                                .text_size(palette.font_caption())
+                                .text_color(palette.text_secondary)
+                                .child(format_mode_symbolic(mode)),
+                        ),
                 )
-                .child(
-                    div()
-                        .w(px(90.0))
-                        .child(small_input(mode_input).font_family(ui_mono_font())),
-                )
-                .child(
-                    div()
-                        .px(px(7.0))
-                        .py(px(3.0))
-                        .rounded(palette.radius_badge())
-                        .bg(palette.card)
-                        .border_1()
-                        .border_color(palette.border_subtle)
-                        .font_family(ui_mono_font())
-                        .text_size(palette.font_caption())
-                        .text_color(palette.text_secondary)
-                        .child(format_mode_symbolic(mode)),
-                ),
-        )
-        .child(
-            h_flex()
-                .w_full()
-                .justify_end()
-                .gap(px(4.0))
-                .children(presets.into_iter().map(|(preset_mode, label)| {
-                    Button::new(SharedString::from(format!("sftp-perm-preset-{label}")))
-                        .xsmall()
-                        .map(|btn| {
-                            if (mode & 0o7777) == preset_mode {
-                                btn.primary()
-                            } else {
-                                btn.outline()
-                            }
-                        })
-                        .label(label)
-                        .on_click(cx.listener(move |shell, _, window, cx| {
-                            if let Some(ActiveModal::SftpPermissions {
-                                mode, mode_input, ..
-                            }) = shell.active_modal.as_mut()
-                            {
-                                *mode = preset_mode;
-                                let formatted = format_mode_octal(preset_mode);
-                                mode_input.update(cx, |input, cx| {
-                                    input.set_value(formatted, window, cx)
-                                });
-                                cx.notify();
-                            }
-                        }))
-                })),
-        );
+                .child(h_flex().w_full().justify_end().gap(px(4.0)).children(
+                    presets.into_iter().map(|(preset_mode, label)| {
+                        Button::new(SharedString::from(format!("sftp-perm-preset-{label}")))
+                            .xsmall()
+                            .map(|btn| {
+                                if (mode & 0o7777) == preset_mode {
+                                    btn.primary()
+                                } else {
+                                    btn.outline()
+                                }
+                            })
+                            .label(label)
+                            .on_click(cx.listener(move |shell, _, window, cx| {
+                                if let Some(ActiveModal::SftpPermissions {
+                                    mode, mode_input, ..
+                                }) = shell.active_modal.as_mut()
+                                {
+                                    *mode = preset_mode;
+                                    let formatted = format_mode_octal(preset_mode);
+                                    mode_input.update(cx, |input, cx| {
+                                        input.set_value(formatted, window, cx)
+                                    });
+                                    cx.notify();
+                                }
+                            }))
+                    }),
+                ));
 
         let target_path = entry.path.clone();
         let footer = h_flex()
@@ -1700,9 +1701,8 @@ impl AppShell {
                         .label(tr(lang, "Show Size", "显示大小"))
                         .checked(cols.show_size)
                         .on_change(cx.listener(move |shell, _: &bool, _, cx| {
-                            shell.update_sftp_columns(workspace, cx, |c| {
-                                c.show_size = !c.show_size
-                            });
+                            shell
+                                .update_sftp_columns(workspace, cx, |c| c.show_size = !c.show_size);
                         })),
                 )
                 .child(
@@ -1804,38 +1804,39 @@ impl AppShell {
                 IconName::ChevronDown
             })
         };
-        let header_cell = |cell_id: &'static str, label: &'static str, active: bool, col: FileSort| {
-            h_flex()
-                .id(cell_id)
-                .cursor_pointer()
-                .items_center()
-                .gap(px(2.0))
-                .whitespace_nowrap()
-                .text_size(palette.font_micro())
-                .font_weight(if active {
-                    FontWeight::SEMIBOLD
-                } else {
-                    FontWeight::MEDIUM
-                })
-                .text_color(if active {
-                    active_ink
-                } else {
-                    palette.text_muted
-                })
-                .hover(|el| el.text_color(palette.text_primary))
-                .child(label)
-                .when_some(sort_icon(col), |row, icon| {
-                    row.child(Icon::new(icon).size(px(11.0)).text_color(active_ink))
-                })
-                .on_click(cx.listener(move |shell, _, _, cx| {
-                    if let Some(state) = shell.session_drawers.get_mut(&id) {
-                        state.browser.toggle_sort(col);
-                    }
-                    shell.files.reset_remote_scroll();
-                    cx.notify();
-                }))
-                .test_support()
-        };
+        let header_cell =
+            |cell_id: &'static str, label: &'static str, active: bool, col: FileSort| {
+                h_flex()
+                    .id(cell_id)
+                    .cursor_pointer()
+                    .items_center()
+                    .gap(px(2.0))
+                    .whitespace_nowrap()
+                    .text_size(palette.font_micro())
+                    .font_weight(if active {
+                        FontWeight::SEMIBOLD
+                    } else {
+                        FontWeight::MEDIUM
+                    })
+                    .text_color(if active {
+                        active_ink
+                    } else {
+                        palette.text_muted
+                    })
+                    .hover(|el| el.text_color(palette.text_primary))
+                    .child(label)
+                    .when_some(sort_icon(col), |row, icon| {
+                        row.child(Icon::new(icon).size(px(11.0)).text_color(active_ink))
+                    })
+                    .on_click(cx.listener(move |shell, _, _, cx| {
+                        if let Some(state) = shell.session_drawers.get_mut(&id) {
+                            state.browser.toggle_sort(col);
+                        }
+                        shell.files.reset_remote_scroll();
+                        cx.notify();
+                    }))
+                    .test_support()
+            };
 
         h_flex()
             .w_full()

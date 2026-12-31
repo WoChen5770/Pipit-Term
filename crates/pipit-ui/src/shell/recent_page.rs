@@ -5,14 +5,11 @@ use crate::actions::ui_mono_font;
 use crate::design_tokens::{SPACE_1, SPACE_2, SPACE_3, protocol_badge_colors};
 use crate::i18n::tr;
 use crate::smooth_scroll::SmoothScrollExt;
-use crate::ui_kit::{
-    StatusChip, segmented_option, segmented_shell, status_chip, surface_card,
-};
+use crate::ui_kit::{StatusChip, segmented_option, segmented_shell, status_chip, surface_card};
 use crate::ui_theme::UiSemanticPalette;
 use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::component::Disableable;
 use gpui_kit::component::button::ButtonVariants;
-use pipit_ui_controls::Button;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
 use gpui_kit::component::{Icon, IconName, Sizable, h_flex, v_flex};
@@ -27,6 +24,7 @@ use pipit_core::session_history::{
 use pipit_core::{ResolvedLanguage, SessionId, SessionState, VaultStatus};
 use pipit_terminal::{RecordedSegment, RecordingPlayer, SessionRecordingIndex, TerminalSession};
 use pipit_terminal_gpui::TerminalView;
+use pipit_ui_controls::Button;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use uuid::Uuid;
@@ -120,8 +118,7 @@ mod tests {
         settings
             .update(|settings| settings.language = pipit_core::AppLanguage::ZhCn)
             .unwrap();
-        let vault =
-            Arc::new(VaultService::open(&directory.path().join("vault.db")).unwrap());
+        let vault = Arc::new(VaultService::open(&directory.path().join("vault.db")).unwrap());
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .enable_all()
             .build()
@@ -779,12 +776,10 @@ impl AppShell {
                     .min_w_0()
                     .items_baseline()
                     .gap(px(14.))
-                    .child(
-                        crate::ui_kit::workspace_page_title(
-                            tr(lang, "Recent Connections", "最近连接"),
-                            &palette,
-                        ),
-                    )
+                    .child(crate::ui_kit::workspace_page_title(
+                        tr(lang, "Recent Connections", "最近连接"),
+                        &palette,
+                    ))
                     .child(
                         div()
                             .text_size(palette.font_item())
@@ -1069,7 +1064,8 @@ impl AppShell {
             "RDP" | "VNC" => LucideIcon::Monitor,
             _ => LucideIcon::Terminal,
         };
-        let time_col_w = px(((if narrow { 46. } else { 68. }) * palette.style.font_scale.max(1.)).round());
+        let time_col_w =
+            px(((if narrow { 46. } else { 68. }) * palette.style.font_scale.max(1.)).round());
         let time_text = if narrow {
             local_time_short(row.start_ms)
         } else {

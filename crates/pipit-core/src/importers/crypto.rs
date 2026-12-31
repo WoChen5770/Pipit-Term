@@ -98,7 +98,12 @@ pub struct WindTermCipher {
 impl WindTermCipher {
     pub fn derive(master_password: &[u8], fingerprint: &str) -> Self {
         let mut material = Zeroizing::new([0u8; 48]);
-        pbkdf2_hmac_sha3_512(master_password, fingerprint.as_bytes(), 100_000, &mut *material);
+        pbkdf2_hmac_sha3_512(
+            master_password,
+            fingerprint.as_bytes(),
+            100_000,
+            &mut *material,
+        );
         let mut key = Zeroizing::new([0u8; 32]);
         let mut iv = Zeroizing::new([0u8; 16]);
         key.copy_from_slice(&material[..32]);
@@ -480,7 +485,10 @@ mod tests {
         let nonce_bytes = [7u8; 12];
         let cipher = Aes256Gcm::new_from_slice(&*key).unwrap();
         let sealed = cipher
-            .encrypt(Nonce::<U12>::from_slice(&nonce_bytes), b"login-pwd".as_ref())
+            .encrypt(
+                Nonce::<U12>::from_slice(&nonce_bytes),
+                b"login-pwd".as_ref(),
+            )
             .unwrap();
         let field = format!(
             "{UNITERM_SECRET_PREFIX}{}:{}",

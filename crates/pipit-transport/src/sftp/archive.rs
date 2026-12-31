@@ -25,9 +25,9 @@ pub const EXTRACT_OK_SENTINEL: &str = "__PIPIT_TAR_OK__";
 
 const COMPRESSED_EXTENSIONS: &[&str] = &[
     "zip", "gz", "tgz", "bz2", "tbz2", "xz", "txz", "zst", "tzst", "7z", "rar", "jpg", "jpeg",
-    "png", "webp", "gif", "heic", "heif", "avif", "mp4", "mkv", "mov", "avi", "webm", "mp3",
-    "aac", "flac", "ogg", "opus", "m4a", "jar", "war", "whl", "dmg", "iso", "pkg", "deb", "rpm",
-    "apk", "ipa", "pdf", "woff", "woff2",
+    "png", "webp", "gif", "heic", "heif", "avif", "mp4", "mkv", "mov", "avi", "webm", "mp3", "aac",
+    "flac", "ogg", "opus", "m4a", "jar", "war", "whl", "dmg", "iso", "pkg", "deb", "rpm", "apk",
+    "ipa", "pdf", "woff", "woff2",
 ];
 
 /// Compression codec selected for a streaming tar batch.
@@ -184,7 +184,11 @@ pub fn create_command(
 ) -> String {
     let flags = compression.tar_create_flags();
     let dir_q = shell_quote(remote_dir);
-    let list_flag = if null_delimited { "--null -T -" } else { "-T -" };
+    let list_flag = if null_delimited {
+        "--null -T -"
+    } else {
+        "-T -"
+    };
     if flags.is_empty() {
         format!("tar -cf - -C {dir_q} {list_flag}")
     } else {
@@ -387,7 +391,11 @@ pub struct DirectoryPlan {
 }
 
 impl DirectoryPlan {
-    pub fn should_compress_batch(&self, batch: &ArchiveBatch, base: ArchiveCompression) -> ArchiveCompression {
+    pub fn should_compress_batch(
+        &self,
+        batch: &ArchiveBatch,
+        base: ArchiveCompression,
+    ) -> ArchiveCompression {
         if batch.skip_compression {
             ArchiveCompression::None
         } else {
@@ -445,7 +453,8 @@ pub fn plan_directory_transfer(files: &[PlannedFile], mode: DirectoryArchiveMode
             return;
         }
         let total = *bytes;
-        let skip_compression = total > 0 && (*compressed_bytes).saturating_mul(100) >= total.saturating_mul(80);
+        let skip_compression =
+            total > 0 && (*compressed_bytes).saturating_mul(100) >= total.saturating_mul(80);
         batches.push(ArchiveBatch {
             files: std::mem::take(files),
             total_bytes: total,
@@ -457,8 +466,8 @@ pub fn plan_directory_transfer(files: &[PlannedFile], mode: DirectoryArchiveMode
 
     for file in small_files {
         let exceeds_count = current_files.len() >= ARCHIVE_BATCH_MAX_FILES;
-        let exceeds_bytes =
-            !current_files.is_empty() && current_bytes.saturating_add(file.size) > ARCHIVE_BATCH_MAX_BYTES;
+        let exceeds_bytes = !current_files.is_empty()
+            && current_bytes.saturating_add(file.size) > ARCHIVE_BATCH_MAX_BYTES;
         if exceeds_count || exceeds_bytes {
             flush_batch(
                 &mut small_batches,
@@ -513,7 +522,10 @@ impl ChannelSyncWriter {
             return Ok(());
         }
         if self.cancelled.load(Ordering::Acquire) {
-            return Err(io::Error::new(io::ErrorKind::Interrupted, "transfer cancelled"));
+            return Err(io::Error::new(
+                io::ErrorKind::Interrupted,
+                "transfer cancelled",
+            ));
         }
         let chunk = std::mem::replace(&mut self.buffer, Vec::with_capacity(64 * 1024));
         self.tx
@@ -525,7 +537,10 @@ impl ChannelSyncWriter {
 impl Write for ChannelSyncWriter {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         if self.cancelled.load(Ordering::Acquire) {
-            return Err(io::Error::new(io::ErrorKind::Interrupted, "transfer cancelled"));
+            return Err(io::Error::new(
+                io::ErrorKind::Interrupted,
+                "transfer cancelled",
+            ));
         }
         self.buffer.extend_from_slice(buf);
         if self.buffer.len() >= 64 * 1024 {
@@ -564,7 +579,10 @@ impl ChannelSyncReader {
 impl Read for ChannelSyncReader {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         if self.cancelled.load(Ordering::Acquire) {
-            return Err(io::Error::new(io::ErrorKind::Interrupted, "transfer cancelled"));
+            return Err(io::Error::new(
+                io::ErrorKind::Interrupted,
+                "transfer cancelled",
+            ));
         }
         if self.pos >= self.current.len() {
             match self.rx.blocking_recv() {
@@ -625,7 +643,10 @@ fn write_tar_entries<W: Write>(
 
         for item in files {
             if cancelled.load(Ordering::Acquire) {
-                return Err(io::Error::new(io::ErrorKind::Interrupted, "transfer cancelled"));
+                return Err(io::Error::new(
+                    io::ErrorKind::Interrupted,
+                    "transfer cancelled",
+                ));
             }
             let safe_rel = validate_archive_entry_path(Path::new(&item.relative))
                 .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
@@ -678,7 +699,10 @@ struct ProgressReader<'a, R> {
 impl<R: Read> Read for ProgressReader<'_, R> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         if self.cancelled.load(Ordering::Acquire) {
-            return Err(io::Error::new(io::ErrorKind::Interrupted, "transfer cancelled"));
+            return Err(io::Error::new(
+                io::ErrorKind::Interrupted,
+                "transfer cancelled",
+            ));
         }
         let n = self.inner.read(buf)?;
         if n > 0 {
@@ -726,7 +750,10 @@ fn read_tar_entries<R: Read>(
 
     for entry_result in archive.entries()? {
         if cancelled.load(Ordering::Acquire) {
-            return Err(io::Error::new(io::ErrorKind::Interrupted, "transfer cancelled"));
+            return Err(io::Error::new(
+                io::ErrorKind::Interrupted,
+                "transfer cancelled",
+            ));
         }
         let mut entry = entry_result?;
         let entry_type = entry.header().entry_type();
@@ -738,7 +765,10 @@ fn read_tar_entries<R: Read>(
         if !target.starts_with(staging_dir) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                format!("archive entry escapes staging directory: {}", safe_rel.display()),
+                format!(
+                    "archive entry escapes staging directory: {}",
+                    safe_rel.display()
+                ),
             ));
         }
 
@@ -749,7 +779,10 @@ fn read_tar_entries<R: Read>(
         if !entry_type.is_file() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                format!("archive contains disallowed entry type: {}", safe_rel.display()),
+                format!(
+                    "archive contains disallowed entry type: {}",
+                    safe_rel.display()
+                ),
             ));
         }
 
@@ -763,7 +796,10 @@ fn read_tar_entries<R: Read>(
             .open(&target)?;
         loop {
             if cancelled.load(Ordering::Acquire) {
-                return Err(io::Error::new(io::ErrorKind::Interrupted, "transfer cancelled"));
+                return Err(io::Error::new(
+                    io::ErrorKind::Interrupted,
+                    "transfer cancelled",
+                ));
             }
             let n = entry.read(&mut buffer)?;
             if n == 0 {
@@ -986,7 +1022,9 @@ mod tests {
         let data = b"D\t0\t0\t./sub\0F\t42\t1700000000.5\t./sub/a.txt\0";
         let items = parse_remote_find_manifest(data).unwrap();
         assert_eq!(items.len(), 2);
-        assert!(matches!(&items[0], RemoteManifestItem::Directory { relative } if relative == "sub"));
+        assert!(
+            matches!(&items[0], RemoteManifestItem::Directory { relative } if relative == "sub")
+        );
         assert!(matches!(
             &items[1],
             RemoteManifestItem::File { relative, size: 42, mtime_secs: 1700000000, mtime_nanos: 500_000_000 }

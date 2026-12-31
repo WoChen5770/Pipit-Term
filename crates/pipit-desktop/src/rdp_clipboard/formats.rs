@@ -10,7 +10,9 @@ use std::io::Cursor;
 
 use image::codecs::bmp::BmpEncoder;
 use image::codecs::png::PngEncoder;
-use image::{ExtendedColorType, ImageDecoder as _, ImageEncoder as _, ImageFormat, ImageReader, Limits};
+use image::{
+    ExtendedColorType, ImageDecoder as _, ImageEncoder as _, ImageFormat, ImageReader, Limits,
+};
 use sha2::{Digest as _, Sha256};
 use thiserror::Error;
 
@@ -225,18 +227,10 @@ pub fn dib_to_png(
     }
 
     let bit_count = u16::from_le_bytes([dib_bytes[14], dib_bytes[15]]);
-    let compression = u32::from_le_bytes([
-        dib_bytes[16],
-        dib_bytes[17],
-        dib_bytes[18],
-        dib_bytes[19],
-    ]);
-    let colors_used = u32::from_le_bytes([
-        dib_bytes[32],
-        dib_bytes[33],
-        dib_bytes[34],
-        dib_bytes[35],
-    ]);
+    let compression =
+        u32::from_le_bytes([dib_bytes[16], dib_bytes[17], dib_bytes[18], dib_bytes[19]]);
+    let colors_used =
+        u32::from_le_bytes([dib_bytes[32], dib_bytes[33], dib_bytes[34], dib_bytes[35]]);
 
     let extra_bytes: usize = if bit_count <= 8 && bit_count > 0 {
         let entry_count = if colors_used != 0 {
@@ -422,7 +416,10 @@ mod tests {
     fn cf_unicodetext_stops_at_nul_and_rejects_malformed_or_oversize() {
         let mut with_trailing = encode_cf_unicodetext("first", 1024).unwrap();
         with_trailing.extend_from_slice(&encode_cf_unicodetext("ignored", 1024).unwrap());
-        assert_eq!(decode_cf_unicodetext(&with_trailing, 1024).unwrap(), "first");
+        assert_eq!(
+            decode_cf_unicodetext(&with_trailing, 1024).unwrap(),
+            "first"
+        );
 
         // Odd length rejected.
         assert!(matches!(

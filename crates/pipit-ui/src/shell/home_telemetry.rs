@@ -664,7 +664,11 @@ impl AppShell {
                 .items_center()
                 .gap(px(5.0))
                 .when(metrics.actionable, |row| {
-                    row.child(Icon::new(IconName::RefreshCw).size(px(11.0)).flex_shrink_0())
+                    row.child(
+                        Icon::new(IconName::RefreshCw)
+                            .size(px(11.0))
+                            .flex_shrink_0(),
+                    )
                 })
                 .when(!metrics.actionable, |row| {
                     let icon = match metrics.kind {
@@ -739,11 +743,13 @@ impl AppShell {
                 .min_w_0()
                 .h(line_h)
                 .aria_label(label)
-                .text_color(if inline || metrics.kind == TelemetryStateKind::RequiresSession {
-                    palette.warning_fg
-                } else {
-                    palette.text_muted
-                })
+                .text_color(
+                    if inline || metrics.kind == TelemetryStateKind::RequiresSession {
+                        palette.warning_fg
+                    } else {
+                        palette.text_muted
+                    },
+                )
                 .tooltip(move |window, cx| {
                     gpui_kit::component::tooltip::Tooltip::new(explanation.clone())
                         .build(window, cx)
@@ -1092,7 +1098,10 @@ impl AppShell {
                     ),
             )
             .child(render_segmented_ticks(
-                SharedString::from(format!("host-metric-meter-{}-{}", host.meta.id, metric as usize)),
+                SharedString::from(format!(
+                    "host-metric-meter-{}-{}",
+                    host.meta.id, metric as usize
+                )),
                 host.meta.id,
                 metric as usize,
                 value,
@@ -2006,8 +2015,7 @@ mod tests {
         let id = host.meta.id;
         let element =
             |prefix: &str, metric: usize| SharedString::from(format!("{prefix}-{id}-{metric}"));
-        let expected_band_width =
-            HOST_METRIC_COLUMN_WIDTHS_PX.iter().sum::<f32>() + 4.0 * 5.0;
+        let expected_band_width = HOST_METRIC_COLUMN_WIDTHS_PX.iter().sum::<f32>() + 4.0 * 5.0;
         let mut resource_height = None;
         for (name, metrics) in states {
             let sample = metrics.sample.clone();

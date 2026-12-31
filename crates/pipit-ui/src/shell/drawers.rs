@@ -25,9 +25,7 @@ use uuid::Uuid;
 
 use super::file_transfers::TransferFilter;
 use super::sftp_browser::SftpBrowser;
-use super::{
-    ActiveContextMenu, ActiveWorkspaceView, AppShell, DragPreview, ShellAsyncMessage,
-};
+use super::{ActiveContextMenu, ActiveWorkspaceView, AppShell, DragPreview, ShellAsyncMessage};
 use crate::design_tokens::{
     LEFT_SFTP_COLLAPSED_WIDTH_PX, RIGHT_INSPECTOR_DEFAULT_WIDTH_PX, RIGHT_UTILITY_RAIL_WIDTH_PX,
     SPACE_1, SPACE_2, SPACE_3,
@@ -381,7 +379,11 @@ pub(super) fn format_transfer_time(timestamp_ms: i64) -> Option<(String, String)
     Some((compact, full))
 }
 
-pub(super) fn format_transfer_size_stats(job: &TransferJob, is_active: bool, percent: f32) -> String {
+pub(super) fn format_transfer_size_stats(
+    job: &TransferJob,
+    is_active: bool,
+    percent: f32,
+) -> String {
     if is_active {
         if job.bytes_total > 0 {
             format!(
@@ -911,9 +913,7 @@ impl AppShell {
                                 .checked(option == protocol)
                                 .on_click(move |_, _, cx| {
                                     let _ = shell.update(cx, |shell, cx| {
-                                        shell.switch_file_transfer_protocol(
-                                            session_id, option, cx,
-                                        );
+                                        shell.switch_file_transfer_protocol(session_id, option, cx);
                                     });
                                 }),
                         )
@@ -1143,8 +1143,8 @@ impl AppShell {
                 .and_then(SessionDrawerState::effective_file_transfer_protocol)
                 .map(|protocol| (id, protocol))
         });
-        let drop_target = drawer_session
-            .and_then(|sid| self.ready_sftp_directory(sid).map(|cwd| (sid, cwd)));
+        let drop_target =
+            drawer_session.and_then(|sid| self.ready_sftp_directory(sid).map(|cwd| (sid, cwd)));
 
         v_flex()
             .id("left-sftp-panel")
@@ -1456,8 +1456,10 @@ impl AppShell {
         } else {
             tool.title(lang)
         };
-        let command_jobs_header_extras = (tool == RightRailTool::CommandJobs)
-            .then(|| self.render_command_jobs_header_extras(cx).into_any_element());
+        let command_jobs_header_extras = (tool == RightRailTool::CommandJobs).then(|| {
+            self.render_command_jobs_header_extras(cx)
+                .into_any_element()
+        });
         let assistant_header_extras = (tool == RightRailTool::Assistant)
             .then(|| self.render_assistant_header_extras(cx).into_any_element());
 
@@ -2423,10 +2425,9 @@ impl AppShell {
                             .disabled(!has_completed)
                             .label(tr(lang, "Clear completed", "清除已完成"))
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                this.transfer_manager
-                                    .clear_completed_matching(|target| {
-                                        target_matches_host_scope(target, clear_scope.as_ref())
-                                    });
+                                this.transfer_manager.clear_completed_matching(|target| {
+                                    target_matches_host_scope(target, clear_scope.as_ref())
+                                });
                                 cx.notify();
                             })),
                     ),
@@ -2639,19 +2640,16 @@ impl AppShell {
                 let is_conflict = job.state == TransferState::Conflict;
                 let can_resume = job.can_resume();
                 let mode_badge = match job.mode {
-                    TransferMode::ArchiveStream => Some((
-                        tr(lang, "Archive", "打包加速"),
-                        StatusChip::Ok,
-                    )),
-                    TransferMode::ArchiveFallback => Some((
-                        tr(lang, "SFTP", "SFTP 回退"),
-                        StatusChip::Neutral,
-                    )),
+                    TransferMode::ArchiveStream => {
+                        Some((tr(lang, "Archive", "打包加速"), StatusChip::Ok))
+                    }
+                    TransferMode::ArchiveFallback => {
+                        Some((tr(lang, "SFTP", "SFTP 回退"), StatusChip::Neutral))
+                    }
                     TransferMode::Standard => None,
                 };
-                let can_pause_job = is_active
-                    && !job.operation.is_stream()
-                    && !job.operation.is_file_operation();
+                let can_pause_job =
+                    is_active && !job.operation.is_stream() && !job.operation.is_file_operation();
                 let can_cancel_saved = !is_active
                     && !job.state.is_complete()
                     && (can_resume && !job.operation.is_stream()
@@ -2735,9 +2733,12 @@ impl AppShell {
                                         .gap(px(2.0))
                                         .font_family(font)
                                         .text_size(tooltip_text_size)
-                                        .children(lines.iter().cloned().map(|line| {
-                                            div().whitespace_normal().child(line)
-                                        }))
+                                        .children(
+                                            lines
+                                                .iter()
+                                                .cloned()
+                                                .map(|line| div().whitespace_normal().child(line)),
+                                        )
                                         .test_support()
                                 })
                                 .build(window, cx)
@@ -4969,11 +4970,7 @@ impl AppShell {
                 div()
                     .text_size(palette.font_caption())
                     .text_color(muted)
-                    .child(tr(
-                        lang,
-                        "Loading local recordings…",
-                        "正在加载本地录像…",
-                    )),
+                    .child(tr(lang, "Loading local recordings…", "正在加载本地录像…")),
             );
         } else if self.legacy_recordings.is_empty() {
             list = list.child(

@@ -14,11 +14,8 @@ pub const STATE_FILE_NAME: &str = "state.json";
 
 pub fn plugin_root(app_executable: &Path) -> Result<PathBuf, HandoffError> {
     ensure_plain_path(app_executable)?;
-    let app_executable =
-        fs::canonicalize(app_executable).map_err(|_| HandoffError::Unavailable)?;
-    let directory = app_executable
-        .parent()
-        .ok_or(HandoffError::Unavailable)?;
+    let app_executable = fs::canonicalize(app_executable).map_err(|_| HandoffError::Unavailable)?;
+    let directory = app_executable.parent().ok_or(HandoffError::Unavailable)?;
     Ok(directory.join(PLUGINS_DIR_NAME))
 }
 
@@ -59,7 +56,9 @@ pub fn tool_layout_from_executable(
     if plugins_directory.file_name().and_then(|name| name.to_str()) != Some(PLUGINS_DIR_NAME) {
         return Err(HandoffError::Unavailable);
     }
-    let install_directory = plugins_directory.parent().ok_or(HandoffError::Unavailable)?;
+    let install_directory = plugins_directory
+        .parent()
+        .ok_or(HandoffError::Unavailable)?;
     #[cfg(target_os = "macos")]
     let main_executable = {
         let co_located = install_directory.join(APP_EXECUTABLE_NAME);
@@ -97,10 +96,7 @@ mod tests {
             let layout = tool_layout_from_executable(ToolId::Putty, &executable).unwrap();
             assert_eq!(layout.tool_directory, fs::canonicalize(&tool_dir).unwrap());
             assert_eq!(layout.state_path, layout.tool_directory.join("state.json"));
-            assert_eq!(
-                layout.main_executable,
-                fs::canonicalize(&app).unwrap()
-            );
+            assert_eq!(layout.main_executable, fs::canonicalize(&app).unwrap());
             assert_eq!(
                 plugin_root(&app).unwrap(),
                 fs::canonicalize(install.join("plugins")).unwrap()

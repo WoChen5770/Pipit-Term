@@ -636,7 +636,10 @@ mod tests {
             },
         };
         let conflict_id = Uuid::new_v4();
-        let local_path = directory.path().join("very-long-subdir").join("trade-center.jar");
+        let local_path = directory
+            .path()
+            .join("very-long-subdir")
+            .join("trade-center.jar");
         let timestamp_ms = chrono::Utc::now().timestamp_millis();
         let jobs = vec![serde_json::json!({
             "id": conflict_id,
@@ -909,16 +912,32 @@ mod tests {
                 shell.toggle_right_tool(Some(super::super::drawers::RightRailTool::Transfers), cx);
             });
             window.render_frame(cx);
-            assert!(window.find(SharedString::from(format!("transfer-copy-path-{job_a}"))).visible());
-            assert!(window.try_find(SharedString::from(format!("transfer-copy-path-{job_b}"))).is_none());
+            assert!(
+                window
+                    .find(SharedString::from(format!("transfer-copy-path-{job_a}")))
+                    .visible()
+            );
+            assert!(
+                window
+                    .try_find(SharedString::from(format!("transfer-copy-path-{job_b}")))
+                    .is_none()
+            );
 
             // Switching to host-b shows only host-b's transfer.
             shell.update(cx, |shell, cx| {
                 shell.select_session_tab(session_b, window, cx);
             });
             window.render_frame(cx);
-            assert!(window.find(SharedString::from(format!("transfer-copy-path-{job_b}"))).visible());
-            assert!(window.try_find(SharedString::from(format!("transfer-copy-path-{job_a}"))).is_none());
+            assert!(
+                window
+                    .find(SharedString::from(format!("transfer-copy-path-{job_b}")))
+                    .visible()
+            );
+            assert!(
+                window
+                    .try_find(SharedString::from(format!("transfer-copy-path-{job_a}")))
+                    .is_none()
+            );
 
             // Clearing completed on host-b only removes host-b's record.
             window.click("transfer-clear-completed", cx);
@@ -942,7 +961,11 @@ mod tests {
             window.click("transfer-clear-completed", cx);
             window.render_frame(cx);
             assert!(shell.read(cx).transfer_manager.list().is_empty());
-            assert!(window.try_find(SharedString::from(format!("transfer-copy-path-{job_a}"))).is_none());
+            assert!(
+                window
+                    .try_find(SharedString::from(format!("transfer-copy-path-{job_a}")))
+                    .is_none()
+            );
 
             // On HostsHome (no active host tab), the Transfers rail button and drawer are hidden.
             shell.update(cx, |shell, cx| {

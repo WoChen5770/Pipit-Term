@@ -194,7 +194,9 @@ impl SshConnectionHandle {
         channel
             .exec(true, SFTP_SERVER_COMMAND)
             .await
-            .map_err(|error| CoreError::Transport(format!("SFTP server exec request failed: {error}")))?;
+            .map_err(|error| {
+                CoreError::Transport(format!("SFTP server exec request failed: {error}"))
+            })?;
         await_channel_request(&mut channel, "SFTP server exec", None, false).await?;
         Ok(channel)
     }
@@ -246,13 +248,13 @@ impl SshConnectionHandle {
     }
 
     /// Open a multiplexed SSH exec channel for streaming stdin/stdout/stderr operations.
-    pub async fn open_exec_channel(&self, command: &str) -> CoreResult<russh::Channel<client::Msg>> {
-        let channel = tokio::time::timeout(
-            Duration::from_secs(15),
-            self.open_session_channel(),
-        )
-        .await
-        .map_err(|_| CoreError::Transport("SSH exec channel open timed out".into()))??;
+    pub async fn open_exec_channel(
+        &self,
+        command: &str,
+    ) -> CoreResult<russh::Channel<client::Msg>> {
+        let channel = tokio::time::timeout(Duration::from_secs(15), self.open_session_channel())
+            .await
+            .map_err(|_| CoreError::Transport("SSH exec channel open timed out".into()))??;
         tokio::time::timeout(Duration::from_secs(15), channel.exec(true, command))
             .await
             .map_err(|_| CoreError::Transport("SSH exec request timed out".into()))?
@@ -261,7 +263,9 @@ impl SshConnectionHandle {
     }
 
     /// Probe and cache remote streaming tar archive capabilities once per SSH session.
-    pub async fn probe_archive_capabilities(&self) -> crate::sftp::archive::RemoteArchiveCapabilities {
+    pub async fn probe_archive_capabilities(
+        &self,
+    ) -> crate::sftp::archive::RemoteArchiveCapabilities {
         use crate::sftp::archive::RemoteArchiveCapabilities;
         *self
             .archive_caps
@@ -344,11 +348,7 @@ impl SshConnectionHandle {
     }
 
     /// Execute a remote command that is expected to exit cleanly with status 0 (e.g. `rm -rf`).
-    pub async fn exec_status(
-        &self,
-        command: &str,
-        timeout: Duration,
-    ) -> CoreResult<()> {
+    pub async fn exec_status(&self, command: &str, timeout: Duration) -> CoreResult<()> {
         let mut channel = tokio::time::timeout(timeout, self.open_exec_channel(command))
             .await
             .map_err(|_| CoreError::Transport("SSH exec timed out".into()))??;
@@ -555,12 +555,10 @@ impl SshConnectionHandle {
     }
 
     pub async fn exec_stdout_capped(&self, command: &str, max_bytes: usize) -> CoreResult<String> {
-        let mut channel = tokio::time::timeout(
-            Duration::from_secs(30),
-            self.open_session_channel(),
-        )
-        .await
-        .map_err(|_| CoreError::Transport("SSH exec channel open timed out".into()))??;
+        let mut channel =
+            tokio::time::timeout(Duration::from_secs(30), self.open_session_channel())
+                .await
+                .map_err(|_| CoreError::Transport("SSH exec channel open timed out".into()))??;
         tokio::time::timeout(Duration::from_secs(30), channel.exec(true, command))
             .await
             .map_err(|_| CoreError::Transport("SSH exec request timed out".into()))?
@@ -626,7 +624,11 @@ pub struct SshClientHandler {
     remote_forwards: RemoteForwardState,
 }
 
-fn remote_forward_matches(target: &RemoteForwardTarget, connected_address: &str, connected_port: u16) -> bool {
+fn remote_forward_matches(
+    target: &RemoteForwardTarget,
+    connected_address: &str,
+    connected_port: u16,
+) -> bool {
     if target.bind_port != connected_port {
         return false;
     }
@@ -2063,12 +2065,16 @@ mod tests {
         ) -> Result<(), Self::Error> {
             self.state.exec_requests.fetch_add(1, Ordering::SeqCst);
             #[cfg(target_os = "macos")]
-            if self.state.scp_enabled.load(Ordering::Relaxed) && _data == SFTP_SERVER_COMMAND.as_bytes() {
+            if self.state.scp_enabled.load(Ordering::Relaxed)
+                && _data == SFTP_SERVER_COMMAND.as_bytes()
+            {
                 session.channel_failure(channel)?;
                 return Ok(());
             }
             #[cfg(target_os = "macos")]
-            if self.state.scp_enabled.load(Ordering::Relaxed) && _data != SFTP_SERVER_COMMAND.as_bytes() {
+            if self.state.scp_enabled.load(Ordering::Relaxed)
+                && _data != SFTP_SERVER_COMMAND.as_bytes()
+            {
                 let ssh_channel = self.subsystem_channels.remove(&channel).unwrap();
                 self.forwarded_channels.insert(channel);
                 session.channel_success(channel)?;
@@ -2096,7 +2102,9 @@ mod tests {
                     {
                         Ok(c) => c,
                         Err(e) => {
-                            let _ = handle.extended_data(channel, 1, e.to_string().as_bytes().into()).await;
+                            let _ = handle
+                                .extended_data(channel, 1, e.to_string().as_bytes().into())
+                                .await;
                             let _ = handle.exit_status_request(channel, 127).await;
                             let _ = handle.close(channel).await;
                             return;
@@ -2126,7 +2134,11 @@ mod tests {
                             match stderr.read(&mut buf).await {
                                 Ok(0) | Err(_) => break,
                                 Ok(n) => {
-                                    if handle_err.extended_data(channel, 1, buf[..n].into()).await.is_err() {
+                                    if handle_err
+                                        .extended_data(channel, 1, buf[..n].into())
+                                        .await
+                                        .is_err()
+                                    {
                                         break;
                                     }
                                 }
@@ -2186,7 +2198,8 @@ mod tests {
                 russh_sftp::server::run(
                     ssh_channel.into_stream(),
                     external_sftp::SftpOnly::new(self.state.clone()),
-                ).await;
+                )
+                .await;
                 return Ok(());
             }
             #[cfg(any(target_os = "macos", target_os = "windows"))]
@@ -3647,9 +3660,7 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[tokio::test]
     async fn folder_streaming_archive_upload_download_and_sftp_fallback() {
-        use crate::{
-            ConflictPolicy, SftpService, TransferCopy, TransferMode, TransferOutcome,
-        };
+        use crate::{ConflictPolicy, SftpService, TransferCopy, TransferMode, TransferOutcome};
         use pipit_core::DirectoryArchiveMode;
 
         // Build a fixture folder with 25 small files + 1 large file (>2 MiB) + 1 empty dir.
@@ -3708,7 +3719,10 @@ mod tests {
         );
         assert!(remote_up.join("sub/empty").is_dir());
         assert!(!remote_up.join("sub/._small_00.txt").exists());
-        assert_eq!(std::fs::read(remote_up.join("big.bin")).unwrap(), large_bytes);
+        assert_eq!(
+            std::fs::read(remote_up.join("big.bin")).unwrap(),
+            large_bytes
+        );
         for i in 0..25 {
             assert_eq!(
                 std::fs::read_to_string(remote_up.join(format!("sub/small_{i:02}.txt"))).unwrap(),
@@ -3736,7 +3750,10 @@ mod tests {
             TransferMode::ArchiveStream
         );
         assert!(local_dl.join("sub/empty").is_dir());
-        assert_eq!(std::fs::read(local_dl.join("big.bin")).unwrap(), large_bytes);
+        assert_eq!(
+            std::fs::read(local_dl.join("big.bin")).unwrap(),
+            large_bytes
+        );
         for i in 0..25 {
             assert_eq!(
                 std::fs::read_to_string(local_dl.join(format!("sub/small_{i:02}.txt"))).unwrap(),

@@ -32,7 +32,8 @@ fn make_plugin_package(tool: ToolId, version: &str, padding_len: usize) -> Vec<u
     let mut cursor = std::io::Cursor::new(Vec::new());
     {
         let mut writer = zip::ZipWriter::new(&mut cursor);
-        let stored = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+        let stored =
+            SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
         writer.start_file("manifest.json", stored).unwrap();
         writer
             .write_all(&serde_json::to_vec(&manifest).unwrap())
@@ -125,10 +126,7 @@ async fn start_mock_server(
                         "HTTP/1.1 {}\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n",
                         resp.status
                     ),
-                    None => format!(
-                        "HTTP/1.1 {}\r\nConnection: close\r\n\r\n",
-                        resp.status
-                    ),
+                    None => format!("HTTP/1.1 {}\r\nConnection: close\r\n\r\n", resp.status),
                 };
                 if stream.write_all(header.as_bytes()).await.is_err() {
                     return;
@@ -202,8 +200,11 @@ async fn concurrent_multi_tool_downloads_report_monotonic_progress_and_install()
     let (base, _hits, server) = start_mock_server(routes).await;
 
     let service = Arc::new(
-        ReqwestOnlinePluginService::new_for_test(Arc::clone(&manager), format!("{base}/registry.json"))
-            .unwrap(),
+        ReqwestOnlinePluginService::new_for_test(
+            Arc::clone(&manager),
+            format!("{base}/registry.json"),
+        )
+        .unwrap(),
     );
 
     let (p1, cb1) = progress_collector();
@@ -211,9 +212,27 @@ async fn concurrent_multi_tool_downloads_report_monotonic_progress_and_install()
     let (p3, cb3) = progress_collector();
 
     let jobs = [
-        (ToolId::Putty, "1.0.0", "/putty.pipit-plugin", putty_pkg, cb1),
-        (ToolId::Xshell, "2.1.0", "/xshell.pipit-plugin", xshell_pkg, cb2),
-        (ToolId::Winscp, "1.3.0", "/winscp.pipit-plugin", winscp_pkg, cb3),
+        (
+            ToolId::Putty,
+            "1.0.0",
+            "/putty.pipit-plugin",
+            putty_pkg,
+            cb1,
+        ),
+        (
+            ToolId::Xshell,
+            "2.1.0",
+            "/xshell.pipit-plugin",
+            xshell_pkg,
+            cb2,
+        ),
+        (
+            ToolId::Winscp,
+            "1.3.0",
+            "/winscp.pipit-plugin",
+            winscp_pkg,
+            cb3,
+        ),
     ];
 
     let handles: Vec<_> = jobs
@@ -250,7 +269,11 @@ async fn concurrent_multi_tool_downloads_report_monotonic_progress_and_install()
     assert_eq!(tool_status(&manager, ToolId::Xshell), PluginStatus::Enabled);
     assert_eq!(tool_status(&manager, ToolId::Winscp), PluginStatus::Enabled);
     assert_eq!(
-        manager.verify_installed(ToolId::Xshell).unwrap().manifest.version,
+        manager
+            .verify_installed(ToolId::Xshell)
+            .unwrap()
+            .manifest
+            .version,
         "2.1.0"
     );
 
@@ -266,7 +289,10 @@ async fn concurrent_multi_tool_downloads_report_monotonic_progress_and_install()
         assert_eq!(download_percents.last().copied(), Some(100));
         assert!(download_percents.windows(2).all(|w| w[0] <= w[1]));
         assert!(log.iter().any(|e| e.phase == OnlineInstallPhase::Verifying));
-        assert!(log.iter().any(|e| e.phase == OnlineInstallPhase::Installing));
+        assert!(
+            log.iter()
+                .any(|e| e.phase == OnlineInstallPhase::Installing)
+        );
     }
 
     server.abort();
@@ -315,7 +341,10 @@ async fn cancel_in_flight_download_stops_and_leaves_plugin_uninstalled() {
         .await
         .unwrap_err();
     assert_eq!(err, OnlinePluginError::Cancelled);
-    assert_eq!(tool_status(&manager, ToolId::Putty), PluginStatus::NotInstalled);
+    assert_eq!(
+        tool_status(&manager, ToolId::Putty),
+        PluginStatus::NotInstalled
+    );
     server.abort();
 }
 
@@ -326,8 +355,14 @@ async fn rejects_sha_mismatch_size_mismatch_oversized_stream_and_tool_mismatch()
     let xshell_pkg = make_plugin_package(ToolId::Xshell, "1.0.0", 1024);
 
     let mut routes = HashMap::new();
-    routes.insert("/putty.pipit-plugin".into(), MockResponse::ok(putty_pkg.clone()));
-    routes.insert("/xshell.pipit-plugin".into(), MockResponse::ok(xshell_pkg.clone()));
+    routes.insert(
+        "/putty.pipit-plugin".into(),
+        MockResponse::ok(putty_pkg.clone()),
+    );
+    routes.insert(
+        "/xshell.pipit-plugin".into(),
+        MockResponse::ok(xshell_pkg.clone()),
+    );
     routes.insert(
         "/overstream.pipit-plugin".into(),
         MockResponse {
@@ -426,7 +461,10 @@ async fn rejects_sha_mismatch_size_mismatch_oversized_stream_and_tool_mismatch()
         .await
         .unwrap_err();
     assert_eq!(err, OnlinePluginError::ToolMismatch);
-    assert_eq!(tool_status(&manager, ToolId::Putty), PluginStatus::NotInstalled);
+    assert_eq!(
+        tool_status(&manager, ToolId::Putty),
+        PluginStatus::NotInstalled
+    );
 
     server.abort();
 }
@@ -438,7 +476,8 @@ async fn mirror_prefix_and_custom_json_registry_with_relative_package_url_work()
     let sha = sha256_hex(&putty_pkg);
     let size = putty_pkg.len() as u64;
 
-    let official_registry = "https://github.com/WoChen5770/PipitTerm-Plugins/releases/download/registry/registry.json";
+    let official_registry =
+        "https://github.com/WoChen5770/PipitTerm-Plugins/releases/download/registry/registry.json";
     let github_pkg_url = "https://github.com/WoChen5770/PipitTerm-Plugins/releases/download/plugin-putty-v1.0.0/pipit-putty-1.0.0.pipit-plugin";
 
     let prefix_registry_body = serde_json::to_vec(&serde_json::json!({
@@ -582,7 +621,10 @@ async fn online_upgrade_preserves_disabled_state_and_rejects_in_use_plugin() {
 
     let v2_bytes = make_plugin_package(ToolId::Putty, "2.0.0", 512);
     let mut routes = HashMap::new();
-    routes.insert("/putty-v2.pipit-plugin".into(), MockResponse::ok(v2_bytes.clone()));
+    routes.insert(
+        "/putty-v2.pipit-plugin".into(),
+        MockResponse::ok(v2_bytes.clone()),
+    );
     let (base, _hits, server) = start_mock_server(routes).await;
 
     let service = ReqwestOnlinePluginService::new_for_test(
@@ -610,7 +652,11 @@ async fn online_upgrade_preserves_disabled_state_and_rejects_in_use_plugin() {
         .unwrap_err();
     assert_eq!(err, OnlinePluginError::Install(ServicePluginError::Busy));
     assert_eq!(
-        manager.verify_installed(ToolId::Putty).unwrap().manifest.version,
+        manager
+            .verify_installed(ToolId::Putty)
+            .unwrap()
+            .manifest
+            .version,
         "1.0.0"
     );
     drop(lease);

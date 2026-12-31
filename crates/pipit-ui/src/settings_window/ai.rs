@@ -5,7 +5,6 @@ use chrono::{Local, TimeZone};
 use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::base::{Disableable, Popover};
 use gpui_kit::component::button::ButtonVariants;
-use pipit_ui_controls::Button;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::{Icon, IconName, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -16,6 +15,7 @@ use pipit_core::ai_settings::{
     McpClientExport, McpExportTransport, McpHeadlessMode, McpTokenMode, McpTransportMode,
 };
 use pipit_core::{ResolvedLanguage, SecretText, SessionKind, SessionState, VaultStatus};
+use pipit_ui_controls::Button;
 use uuid::Uuid;
 
 use super::icons::SettingsIcon;
@@ -70,10 +70,7 @@ struct ProviderEditor {
 
 fn unique_provider_name(protocol: AiProtocol, existing: &[AiProvider]) -> String {
     let base = protocol.label();
-    if !existing
-        .iter()
-        .any(|p| p.name.eq_ignore_ascii_case(base))
-    {
+    if !existing.iter().any(|p| p.name.eq_ignore_ascii_case(base)) {
         return base.to_owned();
     }
     let mut index = 2usize;
@@ -134,8 +131,7 @@ impl ProviderEditor {
         let model_filter = cx.new(|cx| {
             InputState::new(window, cx).placeholder(tr(lang, "Search models…", "搜索模型…"))
         });
-        let manual_model =
-            cx.new(|cx| InputState::new(window, cx).placeholder(model_placeholder));
+        let manual_model = cx.new(|cx| InputState::new(window, cx).placeholder(model_placeholder));
         let filter_sub = cx.subscribe(&model_filter, |_, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
                 cx.notify();
@@ -280,7 +276,11 @@ fn ai_protocol_hint(protocol: AiProtocol, lang: ResolvedLanguage) -> &'static st
 }
 
 impl SettingsWindow {
-    pub(super) fn dismiss_ai_popovers(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    pub(super) fn dismiss_ai_popovers(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         if let Some(editor) = self.ai_preferences.editor.as_mut()
             && editor.model_dropdown_open
         {
@@ -456,7 +456,12 @@ impl SettingsWindow {
                     if let Some(editor) = self.ai_preferences.editor.as_mut() {
                         editor.fetch_status = Some((
                             BannerTone::Warning,
-                            tr(lang, "Timeout must be between 5 and 300 seconds.", "超时时间需在 5 到 300 秒之间。").into(),
+                            tr(
+                                lang,
+                                "Timeout must be between 5 and 300 seconds.",
+                                "超时时间需在 5 到 300 秒之间。",
+                            )
+                            .into(),
                         ));
                     }
                     cx.notify();
@@ -740,7 +745,11 @@ impl SettingsWindow {
     }
 
     fn fetch_provider_models(&mut self, provider: AiProvider, cx: &mut Context<Self>) {
-        if self.ai_preferences.fetching_providers.contains(&provider.id) {
+        if self
+            .ai_preferences
+            .fetching_providers
+            .contains(&provider.id)
+        {
             return;
         }
         let client = match ProviderClient::open(&provider, &self.vault) {
@@ -952,21 +961,19 @@ impl SettingsWindow {
         );
 
         if self.settings.ai.providers.is_empty() {
-            providers_card = providers_card
-                .child(inset_group_divider(&palette))
-                .child(
-                    div()
-                        .w_full()
-                        .px(palette.style.inset_row_px())
-                        .py(palette.style.inset_row_py())
-                        .text_size(palette.font_caption())
-                        .text_color(palette.text_muted)
-                        .child(tr(
-                            lang,
-                            "No AI providers configured yet. Click Add Provider above to get started.",
-                            "尚未配置模型服务商，点击上方「添加服务商」开始配置。",
-                        )),
-                );
+            providers_card = providers_card.child(inset_group_divider(&palette)).child(
+                div()
+                    .w_full()
+                    .px(palette.style.inset_row_px())
+                    .py(palette.style.inset_row_py())
+                    .text_size(palette.font_caption())
+                    .text_color(palette.text_muted)
+                    .child(tr(
+                        lang,
+                        "No AI providers configured yet. Click Add Provider above to get started.",
+                        "尚未配置模型服务商，点击上方「添加服务商」开始配置。",
+                    )),
+            );
         } else {
             for provider in &self.settings.ai.providers {
                 let id = provider.id;
@@ -993,41 +1000,40 @@ impl SettingsWindow {
                     tr(lang, "Select Models", "选择模型").to_owned()
                 };
 
-                let mut models_popover = Popover::new(SharedString::from(format!(
-                    "ai-row-models-popover-{id}"
-                )))
-                .anchor(if is_narrow {
-                    Anchor::TopLeft
-                } else {
-                    Anchor::TopRight
-                })
-                .offset(px(6.0))
-                .open(is_dropdown_open)
-                .trigger(
-                    Button::new(SharedString::from(format!("ai-row-models-trigger-{id}")))
-                        .xsmall()
-                        .outline()
-                        .label(dropdown_label)
-                        .dropdown_caret(true)
-                        .aria_expanded(is_dropdown_open),
-                )
-                .on_open_change(cx.listener(move |this, open: &bool, window, cx| {
-                    if *open {
-                        this.ai_preferences.add_provider_menu_open = false;
-                        this.ai_preferences.open_model_dropdown = Some(id);
-                        this.ensure_row_model_filter(id, window, cx);
-                        if fetch_for_open.all_known_models().is_empty()
-                            && !this.ai_preferences.fetching_providers.contains(&id)
-                            && (!fetch_for_open.requires_credentials
-                                || this.vault.status() == VaultStatus::Unlocked)
-                        {
-                            this.fetch_provider_models(fetch_for_open.clone(), cx);
-                        }
-                    } else if this.ai_preferences.open_model_dropdown == Some(id) {
-                        this.ai_preferences.open_model_dropdown = None;
-                    }
-                    cx.notify();
-                }));
+                let mut models_popover =
+                    Popover::new(SharedString::from(format!("ai-row-models-popover-{id}")))
+                        .anchor(if is_narrow {
+                            Anchor::TopLeft
+                        } else {
+                            Anchor::TopRight
+                        })
+                        .offset(px(6.0))
+                        .open(is_dropdown_open)
+                        .trigger(
+                            Button::new(SharedString::from(format!("ai-row-models-trigger-{id}")))
+                                .xsmall()
+                                .outline()
+                                .label(dropdown_label)
+                                .dropdown_caret(true)
+                                .aria_expanded(is_dropdown_open),
+                        )
+                        .on_open_change(cx.listener(move |this, open: &bool, window, cx| {
+                            if *open {
+                                this.ai_preferences.add_provider_menu_open = false;
+                                this.ai_preferences.open_model_dropdown = Some(id);
+                                this.ensure_row_model_filter(id, window, cx);
+                                if fetch_for_open.all_known_models().is_empty()
+                                    && !this.ai_preferences.fetching_providers.contains(&id)
+                                    && (!fetch_for_open.requires_credentials
+                                        || this.vault.status() == VaultStatus::Unlocked)
+                                {
+                                    this.fetch_provider_models(fetch_for_open.clone(), cx);
+                                }
+                            } else if this.ai_preferences.open_model_dropdown == Some(id) {
+                                this.ai_preferences.open_model_dropdown = None;
+                            }
+                            cx.notify();
+                        }));
 
                 if is_dropdown_open {
                     let filter_state = self
@@ -1215,10 +1221,7 @@ impl SettingsWindow {
                                     .disabled(is_fetching)
                                     .label(tr(lang, "Refresh", "刷新"))
                                     .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.fetch_provider_models(
-                                            fetch_for_dropdown.clone(),
-                                            cx,
-                                        );
+                                        this.fetch_provider_models(fetch_for_dropdown.clone(), cx);
                                     })),
                                 ),
                         );
@@ -1409,17 +1412,13 @@ impl SettingsWindow {
                     .min_w_0()
                     .items_center()
                     .gap(px(8.0))
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .size(px(7.0))
-                            .rounded_full()
-                            .bg(if enabled_count > 0 {
-                                palette.success_dot
-                            } else {
-                                palette.border_strong
-                            }),
-                    )
+                    .child(div().flex_shrink_0().size(px(7.0)).rounded_full().bg(
+                        if enabled_count > 0 {
+                            palette.success_dot
+                        } else {
+                            palette.border_strong
+                        },
+                    ))
                     .child(
                         div()
                             .flex_shrink_0()
@@ -1432,13 +1431,11 @@ impl SettingsWindow {
                             .text_color(palette.text_primary)
                             .child(provider.name.clone()),
                     )
-                    .child(
-                        div().flex_shrink_0().child(status_chip(
-                            ai_protocol_tag(provider.protocol),
-                            StatusChip::Accent,
-                            &palette,
-                        )),
-                    )
+                    .child(div().flex_shrink_0().child(status_chip(
+                        ai_protocol_tag(provider.protocol),
+                        StatusChip::Accent,
+                        &palette,
+                    )))
                     .when(!is_narrow, |el| {
                         el.child(
                             truncate_text(provider.endpoint.clone())
@@ -1985,11 +1982,7 @@ impl SettingsWindow {
             .child(
                 self.searchable_inset_row(
                     SettingItem::McpEnableBridge,
-                    tr(
-                        lang,
-                        "Allow external client access.",
-                        "供外部客户端接入。",
-                    ),
+                    tr(lang, "Allow external client access.", "供外部客户端接入。"),
                     &palette,
                     false,
                     h_flex()
@@ -2030,102 +2023,97 @@ impl SettingsWindow {
                 )
             })
             .child(inset_group_divider(&palette))
-            .child(self.searchable_inset_row(
-                SettingItem::McpTransportMode,
-                "",
-                &palette,
-                is_narrow,
-                segmented_shell(&palette)
-                    .child(
-                        segmented_option(
-                            "mcp-mode-both",
-                            tr(lang, "HTTP + Stdio", "HTTP + Stdio"),
-                            mcp.transport_mode == McpTransportMode::HttpAndStdio,
-                            &palette,
+            .child(
+                self.searchable_inset_row(
+                    SettingItem::McpTransportMode,
+                    "",
+                    &palette,
+                    is_narrow,
+                    segmented_shell(&palette)
+                        .child(
+                            segmented_option(
+                                "mcp-mode-both",
+                                tr(lang, "HTTP + Stdio", "HTTP + Stdio"),
+                                mcp.transport_mode == McpTransportMode::HttpAndStdio,
+                                &palette,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.mutate_settings(cx, |s| {
+                                    s.mcp.transport_mode = McpTransportMode::HttpAndStdio;
+                                });
+                            })),
                         )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.mutate_settings(cx, |s| {
-                                s.mcp.transport_mode = McpTransportMode::HttpAndStdio;
-                            });
-                        })),
-                    )
-                    .child(
-                        segmented_option(
-                            "mcp-mode-http",
-                            tr(lang, "HTTP Only", "仅 HTTP"),
-                            mcp.transport_mode == McpTransportMode::StreamableHttp,
-                            &palette,
+                        .child(
+                            segmented_option(
+                                "mcp-mode-http",
+                                tr(lang, "HTTP Only", "仅 HTTP"),
+                                mcp.transport_mode == McpTransportMode::StreamableHttp,
+                                &palette,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.mutate_settings(cx, |s| {
+                                    s.mcp.transport_mode = McpTransportMode::StreamableHttp;
+                                });
+                            })),
                         )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.mutate_settings(cx, |s| {
-                                s.mcp.transport_mode = McpTransportMode::StreamableHttp;
-                            });
-                        })),
-                    )
-                    .child(
-                        segmented_option(
-                            "mcp-mode-stdio",
-                            tr(lang, "Stdio Only", "仅 Stdio"),
-                            mcp.transport_mode == McpTransportMode::StdioOnly,
-                            &palette,
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.mutate_settings(cx, |s| {
-                                s.mcp.transport_mode = McpTransportMode::StdioOnly;
-                            });
-                        })),
-                    ),
-            ));
+                        .child(
+                            segmented_option(
+                                "mcp-mode-stdio",
+                                tr(lang, "Stdio Only", "仅 Stdio"),
+                                mcp.transport_mode == McpTransportMode::StdioOnly,
+                                &palette,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.mutate_settings(cx, |s| {
+                                    s.mcp.transport_mode = McpTransportMode::StdioOnly;
+                                });
+                            })),
+                        ),
+                ),
+            );
 
         if mcp.transport_mode.http_enabled() {
             let masked_token_str = pipit_mcp::mask_token(&token_for_export);
-            let token_desc = format!(
-                "{} {}",
-                tr(lang, "Current:", "当前："),
-                masked_token_str
-            );
+            let token_desc = format!("{} {}", tr(lang, "Current:", "当前："), masked_token_str);
             service_card = service_card
                 .child(inset_group_divider(&palette))
-                .child(self.searchable_inset_row(
-                    SettingItem::McpListeningPort,
-                    tr(lang, "Loopback only.", "仅本机回环。"),
-                    &palette,
-                    is_narrow,
-                    h_flex()
-                        .items_center()
-                        .gap(px(SPACE_1))
-                        .child(
-                            div()
-                                .w(px(84.0))
-                                .child(settings_input(&self.mcp_port_input, &palette)),
-                        )
-                        .child(
-                            Button::new("mcp-apply-port")
-                                .small()
-                                .outline()
-                                .label(tr(lang, "Apply", "应用"))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    let raw = this
-                                        .mcp_port_input
-                                        .read(cx)
-                                        .value()
-                                        .trim()
-                                        .to_owned();
-                                    match raw.parse::<u16>() {
-                                        Ok(port) if port >= 1024 => {
-                                            this.mutate_settings(cx, |s| s.mcp.port = port);
-                                            this.show_toast(
-                                                BannerTone::Success,
-                                                if this.lang().is_zh() {
-                                                    "端口已更新".to_owned()
-                                                } else {
-                                                    "Port updated".to_owned()
-                                                },
-                                                cx,
-                                            );
-                                        }
-                                        _ => {
-                                            this.set_banner(
+                .child(
+                    self.searchable_inset_row(
+                        SettingItem::McpListeningPort,
+                        tr(lang, "Loopback only.", "仅本机回环。"),
+                        &palette,
+                        is_narrow,
+                        h_flex()
+                            .items_center()
+                            .gap(px(SPACE_1))
+                            .child(
+                                div()
+                                    .w(px(84.0))
+                                    .child(settings_input(&self.mcp_port_input, &palette)),
+                            )
+                            .child(
+                                Button::new("mcp-apply-port")
+                                    .small()
+                                    .outline()
+                                    .label(tr(lang, "Apply", "应用"))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        let raw =
+                                            this.mcp_port_input.read(cx).value().trim().to_owned();
+                                        match raw.parse::<u16>() {
+                                            Ok(port) if port >= 1024 => {
+                                                this.mutate_settings(cx, |s| s.mcp.port = port);
+                                                this.show_toast(
+                                                    BannerTone::Success,
+                                                    if this.lang().is_zh() {
+                                                        "端口已更新".to_owned()
+                                                    } else {
+                                                        "Port updated".to_owned()
+                                                    },
+                                                    cx,
+                                                );
+                                            }
+                                            _ => {
+                                                this.set_banner(
                                                 BannerTone::Danger,
                                                 tr(
                                                     this.lang(),
@@ -2133,76 +2121,84 @@ impl SettingsWindow {
                                                     "端口必须为 1024 到 65535 之间的数字。",
                                                 ),
                                             );
+                                            }
                                         }
-                                    }
-                                    cx.notify();
-                                })),
-                        ),
-                ))
+                                        cx.notify();
+                                    })),
+                            ),
+                    ),
+                )
                 .child(inset_group_divider(&palette))
-                .child(self.searchable_inset_row(
-                    SettingItem::McpBearerToken,
-                    &token_desc,
-                    &palette,
-                    is_narrow,
-                    h_flex()
-                        .items_center()
-                        .gap(px(SPACE_2))
-                        .child(
-                            segmented_shell(&palette)
-                                .child(
-                                    segmented_option(
-                                        "mcp-token-rotate",
-                                        tr(lang, "Rotate", "重启轮换"),
-                                        mcp.token_mode == McpTokenMode::RotateOnStart,
-                                        &palette,
+                .child(
+                    self.searchable_inset_row(
+                        SettingItem::McpBearerToken,
+                        &token_desc,
+                        &palette,
+                        is_narrow,
+                        h_flex()
+                            .items_center()
+                            .gap(px(SPACE_2))
+                            .child(
+                                segmented_shell(&palette)
+                                    .child(
+                                        segmented_option(
+                                            "mcp-token-rotate",
+                                            tr(lang, "Rotate", "重启轮换"),
+                                            mcp.token_mode == McpTokenMode::RotateOnStart,
+                                            &palette,
+                                        )
+                                        .on_click(
+                                            cx.listener(|this, _, _, cx| {
+                                                this.mutate_settings(cx, |s| {
+                                                    s.mcp.token_mode = McpTokenMode::RotateOnStart;
+                                                });
+                                            }),
+                                        ),
                                     )
+                                    .child(
+                                        segmented_option(
+                                            "mcp-token-fixed",
+                                            tr(lang, "Workspace Fixed", "固定令牌"),
+                                            mcp.token_mode == McpTokenMode::FixedVault,
+                                            &palette,
+                                        )
+                                        .on_click(
+                                            cx.listener(|this, _, _, cx| {
+                                                this.mutate_settings(cx, |s| {
+                                                    s.mcp.token_mode = McpTokenMode::FixedVault;
+                                                });
+                                            }),
+                                        ),
+                                    ),
+                            )
+                            .child(
+                                Button::new("mcp-regen-token")
+                                    .small()
+                                    .outline()
+                                    .label(tr(lang, "Regenerate", "重新生成"))
                                     .on_click(cx.listener(|this, _, _, cx| {
-                                        this.mutate_settings(cx, |s| {
-                                            s.mcp.token_mode = McpTokenMode::RotateOnStart;
-                                        });
-                                    })),
-                                )
-                                .child(
-                                    segmented_option(
-                                        "mcp-token-fixed",
-                                        tr(lang, "Workspace Fixed", "固定令牌"),
-                                        mcp.token_mode == McpTokenMode::FixedVault,
-                                        &palette,
-                                    )
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.mutate_settings(cx, |s| {
-                                            s.mcp.token_mode = McpTokenMode::FixedVault;
-                                        });
-                                    })),
-                                ),
-                        )
-                        .child(
-                            Button::new("mcp-regen-token")
-                                .small()
-                                .outline()
-                                .label(tr(lang, "Regenerate", "重新生成"))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    if this.vault.status() != VaultStatus::Unlocked
-                                        && this.settings.mcp.token_mode == McpTokenMode::FixedVault
-                                    {
-                                        let l = this.lang();
+                                        if this.vault.status() != VaultStatus::Unlocked
+                                            && this.settings.mcp.token_mode
+                                                == McpTokenMode::FixedVault
+                                        {
+                                            let l = this.lang();
+                                            this.show_toast(
+                                                BannerTone::Warning,
+                                                tr(l, "Unlock first", "请先解锁"),
+                                                cx,
+                                            );
+                                            return;
+                                        }
+                                        crate::shell::regenerate_mcp_token(cx);
                                         this.show_toast(
-                                            BannerTone::Warning,
-                                            tr(l, "Unlock first", "请先解锁"),
+                                            BannerTone::Success,
+                                            tr(this.lang(), "Token generated", "已生成令牌"),
                                             cx,
                                         );
-                                        return;
-                                    }
-                                    crate::shell::regenerate_mcp_token(cx);
-                                    this.show_toast(
-                                        BannerTone::Success,
-                                        tr(this.lang(), "Token generated", "已生成令牌"),
-                                        cx,
-                                    );
-                                })),
-                        ),
-                ));
+                                    })),
+                            ),
+                    ),
+                );
         }
 
         // --- Card 2: Permissions & Scope (Access Policy + Host Scope + Headless) ---
@@ -2482,9 +2478,9 @@ impl SettingsWindow {
                                 .bg(palette.accent_soft)
                                 .text_size(palette.font_caption())
                                 .font_weight(FontWeight::MEDIUM)
-                                .text_color(palette.accent_ink(
-                                    palette.card.blend(palette.accent_soft),
-                                ))
+                                .text_color(
+                                    palette.accent_ink(palette.card.blend(palette.accent_soft)),
+                                )
                                 .child(tr(lang, "Choose Hosts…", "选择主机…")),
                         ),
                 );
@@ -3061,7 +3057,10 @@ impl SettingsWindow {
         };
 
         let mut all_editor_models = editor.available_models.clone();
-        merge_unique_models(&mut all_editor_models, editor.enabled_models.iter().cloned());
+        merge_unique_models(
+            &mut all_editor_models,
+            editor.enabled_models.iter().cloned(),
+        );
         let enabled_count = editor.enabled_models.len();
         let total_count = all_editor_models.len();
         let dropdown_summary = if enabled_count == 1 {
@@ -3079,12 +3078,7 @@ impl SettingsWindow {
                 format!("Select models to enable ({total_count} available)")
             }
         } else {
-            tr(
-                lang,
-                "Select models to enable…",
-                "选择要启用的模型…",
-            )
-            .to_owned()
+            tr(lang, "Select models to enable…", "选择要启用的模型…").to_owned()
         };
 
         let mut editor_models_popover = Popover::new("ai-editor-models-popover")
@@ -3231,10 +3225,7 @@ impl SettingsWindow {
                                 if let Some(editor) = this.ai_preferences.editor.as_mut() {
                                     if checked {
                                         editor.enabled_models.retain(|m| m != &model_val);
-                                    } else if !editor
-                                        .enabled_models
-                                        .iter()
-                                        .any(|m| m == &model_val)
+                                    } else if !editor.enabled_models.iter().any(|m| m == &model_val)
                                     {
                                         editor.enabled_models.push(model_val.clone());
                                     }
@@ -3352,14 +3343,9 @@ impl SettingsWindow {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .child(
-                                SettingsIcon::Ai
-                                    .icon()
-                                    .xsmall()
-                                    .text_color(palette.accent_ink(
-                                        palette.popover.blend(palette.accent_soft),
-                                    )),
-                            ),
+                            .child(SettingsIcon::Ai.icon().xsmall().text_color(
+                                palette.accent_ink(palette.popover.blend(palette.accent_soft)),
+                            )),
                     )
                     .child(
                         v_flex()
@@ -3584,51 +3570,55 @@ impl SettingsWindow {
                     .when(!editor.enabled_models.is_empty(), |col| {
                         col.child(
                             h_flex().w_full().flex_wrap().gap(px(5.0)).children(
-                                editor.enabled_models.iter().enumerate().map(|(idx, model)| {
-                                    let model_rm = model.clone();
-                                    h_flex()
-                                        .pl(px(7.0))
-                                        .pr(px(3.0))
-                                        .py(px(1.5))
-                                        .gap(px(4.0))
-                                        .items_center()
-                                        .rounded(palette.radius_badge())
-                                        .bg(palette.accent_soft)
-                                        .border_1()
-                                        .border_color(palette.accent_line)
-                                        .child(
-                                            div()
-                                                .font_family(ui_mono_font())
-                                                .text_size(palette.font_micro())
-                                                .text_color(palette.text_primary)
-                                                .child(model.clone()),
-                                        )
-                                        .child(
-                                            Button::new(SharedString::from(format!(
-                                                "ai-editor-model-chip-rm-{idx}"
-                                            )))
-                                            .ghost()
-                                            .xsmall()
-                                            .size(px(16.0))
-                                            .p_0()
-                                            .icon(Icon::new(IconName::Close).size(px(10.0)))
-                                            .accessibility_label(tr(
-                                                lang,
-                                                "Disable model",
-                                                "禁用模型",
-                                            ))
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                if let Some(editor) =
-                                                    this.ai_preferences.editor.as_mut()
-                                                {
-                                                    editor
-                                                        .enabled_models
-                                                        .retain(|m| m != &model_rm);
-                                                    cx.notify();
-                                                }
-                                            })),
-                                        )
-                                }),
+                                editor
+                                    .enabled_models
+                                    .iter()
+                                    .enumerate()
+                                    .map(|(idx, model)| {
+                                        let model_rm = model.clone();
+                                        h_flex()
+                                            .pl(px(7.0))
+                                            .pr(px(3.0))
+                                            .py(px(1.5))
+                                            .gap(px(4.0))
+                                            .items_center()
+                                            .rounded(palette.radius_badge())
+                                            .bg(palette.accent_soft)
+                                            .border_1()
+                                            .border_color(palette.accent_line)
+                                            .child(
+                                                div()
+                                                    .font_family(ui_mono_font())
+                                                    .text_size(palette.font_micro())
+                                                    .text_color(palette.text_primary)
+                                                    .child(model.clone()),
+                                            )
+                                            .child(
+                                                Button::new(SharedString::from(format!(
+                                                    "ai-editor-model-chip-rm-{idx}"
+                                                )))
+                                                .ghost()
+                                                .xsmall()
+                                                .size(px(16.0))
+                                                .p_0()
+                                                .icon(Icon::new(IconName::Close).size(px(10.0)))
+                                                .accessibility_label(tr(
+                                                    lang,
+                                                    "Disable model",
+                                                    "禁用模型",
+                                                ))
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    if let Some(editor) =
+                                                        this.ai_preferences.editor.as_mut()
+                                                    {
+                                                        editor
+                                                            .enabled_models
+                                                            .retain(|m| m != &model_rm);
+                                                        cx.notify();
+                                                    }
+                                                })),
+                                            )
+                                    }),
                             ),
                         )
                     }),
@@ -3853,14 +3843,9 @@ impl SettingsWindow {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .child(
-                                SettingsIcon::Mcp
-                                    .icon()
-                                    .xsmall()
-                                    .text_color(palette.accent_ink(
-                                        palette.popover.blend(palette.accent_soft),
-                                    )),
-                            ),
+                            .child(SettingsIcon::Mcp.icon().xsmall().text_color(
+                                palette.accent_ink(palette.popover.blend(palette.accent_soft)),
+                            )),
                     )
                     .child(
                         v_flex()
@@ -4236,7 +4221,9 @@ mod multi_provider_tests {
             window.draw(cx).clear(cx);
             assert!(window.find("ai-add-provider-trigger").visible());
             assert!(
-                !window.try_find("ai-add-provider-menu").is_some_and(|e| e.visible()),
+                !window
+                    .try_find("ai-add-provider-menu")
+                    .is_some_and(|e| e.visible()),
                 "protocol menu should start collapsed"
             );
 
@@ -4246,7 +4233,9 @@ mod multi_provider_tests {
             assert!(window.find("ai-add-provider-menu").visible());
             for protocol in AiProtocol::ALL {
                 assert!(
-                    window.find(("add-ai-protocol", protocol as usize)).visible(),
+                    window
+                        .find(("add-ai-protocol", protocol as usize))
+                        .visible(),
                     "missing protocol option {protocol:?}"
                 );
             }
@@ -4277,8 +4266,10 @@ mod multi_provider_tests {
             );
 
             // Open row checkbox dropdown and enable BOTH models
-            let trigger_id = gpui_kit::SharedString::from(format!("ai-row-models-trigger-{provider_id}"));
-            let panel_id = gpui_kit::SharedString::from(format!("ai-row-models-panel-{provider_id}"));
+            let trigger_id =
+                gpui_kit::SharedString::from(format!("ai-row-models-trigger-{provider_id}"));
+            let panel_id =
+                gpui_kit::SharedString::from(format!("ai-row-models-panel-{provider_id}"));
             let opt0 = gpui_kit::SharedString::from(format!("ai-row-model-option-{provider_id}-0"));
             let opt1 = gpui_kit::SharedString::from(format!("ai-row-model-option-{provider_id}-1"));
             window.click(trigger_id, cx);

@@ -22,10 +22,9 @@ use ironrdp_tokio::{FramedWrite as _, NetworkClient, TokioFramed, split_tokio_fr
 use parking_lot::Mutex;
 use pipit_core::{
     CoreError, CoreResult, DesktopClipboardChannelState, DesktopClipboardEvent,
-    DesktopClipboardNoticeSeverity, DesktopClipboardStatus, DesktopFrameFormat,
-    DesktopFrameUpdate, DesktopGeometry, DesktopInputEvent, DesktopTransport,
-    RdpClipboardFileMode, RdpClipboardMode, RdpConfig, RdpDefaultsSettings,
-    ResolvedRdpClipboardPolicy, SessionState,
+    DesktopClipboardNoticeSeverity, DesktopClipboardStatus, DesktopFrameFormat, DesktopFrameUpdate,
+    DesktopGeometry, DesktopInputEvent, DesktopTransport, RdpClipboardFileMode, RdpClipboardMode,
+    RdpConfig, RdpDefaultsSettings, ResolvedRdpClipboardPolicy, SessionState,
 };
 use sha2::Digest as _;
 use tokio::net::TcpStream;
@@ -44,9 +43,9 @@ use crate::rdp_clipboard::{
     cleanup_orphaned_staging_dirs_once, collect_local_file_descriptors, default_platform_bridge,
     normalize_newlines_to_lf,
 };
+use crate::vnc::DesktopStateCallback;
 use ironrdp::svc::SvcProcessorMessages;
 use std::io::{Read as _, Seek as _, SeekFrom, Write as _};
-use crate::vnc::DesktopStateCallback;
 
 /// Key type identifier stored in Vault `known_hosts` for RDP TLS certificates.
 pub const RDP_TLS_KEY_TYPE: &str = "rdp-tls-sha256";
@@ -76,9 +75,7 @@ pub struct RdpServerCert {
 
 /// Async pre-CredSSP certificate verifier (e.g. Vault `known_hosts` TOFU + user confirmation).
 pub type RdpCertVerifier = Arc<
-    dyn Fn(RdpServerCert) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send>>
-        + Send
-        + Sync,
+    dyn Fn(RdpServerCert) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send>> + Send + Sync,
 >;
 
 /// Compute the OpenSSH-style `SHA256:<base64-no-pad>` fingerprint and base64 DER of an X.509 cert.
@@ -541,7 +538,14 @@ async fn tls_upgrade(
     stream: TcpStream,
     hostname: &str,
     port: u16,
-) -> Result<(tokio_rustls::client::TlsStream<TcpStream>, Vec<u8>, RdpServerCert), String> {
+) -> Result<
+    (
+        tokio_rustls::client::TlsStream<TcpStream>,
+        Vec<u8>,
+        RdpServerCert,
+    ),
+    String,
+> {
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let mut tls_cfg = rustls::ClientConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()
@@ -1630,7 +1634,10 @@ mod tests {
         assert_eq!(batches.len(), 5);
         assert!(matches!(
             batches[0].as_slice(),
-            [Operation::UnicodeKeyPressed('a'), Operation::UnicodeKeyReleased('a')]
+            [
+                Operation::UnicodeKeyPressed('a'),
+                Operation::UnicodeKeyReleased('a')
+            ]
         ));
         assert!(matches!(
             batches[1].as_slice(),
@@ -1639,7 +1646,10 @@ mod tests {
         ));
         assert!(matches!(
             batches[2].as_slice(),
-            [Operation::UnicodeKeyPressed('中'), Operation::UnicodeKeyReleased('中')]
+            [
+                Operation::UnicodeKeyPressed('中'),
+                Operation::UnicodeKeyReleased('中')
+            ]
         ));
         assert!(matches!(
             batches[3].as_slice(),
@@ -1648,7 +1658,10 @@ mod tests {
         ));
         assert!(matches!(
             batches[4].as_slice(),
-            [Operation::UnicodeKeyPressed('!'), Operation::UnicodeKeyReleased('!')]
+            [
+                Operation::UnicodeKeyPressed('!'),
+                Operation::UnicodeKeyReleased('!')
+            ]
         ));
 
         // Over-limit text is rejected without silent truncation.
@@ -1695,7 +1708,10 @@ mod tests {
         let first = op_rx.recv().await.unwrap();
         assert!(matches!(
             first.as_slice(),
-            [Operation::UnicodeKeyPressed('a'), Operation::UnicodeKeyReleased('a')]
+            [
+                Operation::UnicodeKeyPressed('a'),
+                Operation::UnicodeKeyReleased('a')
+            ]
         ));
         let _ = cancel_tx.send(2);
         task.await.unwrap();

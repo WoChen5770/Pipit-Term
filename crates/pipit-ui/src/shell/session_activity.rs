@@ -6,7 +6,6 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::component::button::ButtonVariants;
-use pipit_ui_controls::Button;
 use gpui_kit::component::{Icon, IconName, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -16,6 +15,7 @@ use pipit_core::session_history::{
 use pipit_core::{ResolvedLanguage, SessionEvent, SessionId, SessionKind, SessionState};
 use pipit_terminal::TerminalSession;
 use pipit_transport::{SshStage, TransferState};
+use pipit_ui_controls::Button;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -227,11 +227,15 @@ impl SessionActivity {
             return;
         }
         let id = match event {
-            SessionEvent::Registered(metadata) | SessionEvent::MetadataUpdated(metadata) => metadata.id,
+            SessionEvent::Registered(metadata) | SessionEvent::MetadataUpdated(metadata) => {
+                metadata.id
+            }
             SessionEvent::StateChanged { id, .. } | SessionEvent::Closed { id } => *id,
         };
         if self.ephemeral.contains(&id) {
-            if matches!(event, SessionEvent::Closed { .. }) { self.ephemeral.remove(&id); }
+            if matches!(event, SessionEvent::Closed { .. }) {
+                self.ephemeral.remove(&id);
+            }
             return;
         }
         match event {
@@ -289,10 +293,7 @@ impl SessionActivity {
             } => {
                 let outcome = match reason.as_deref() {
                     Some(
-                        "Connection canceled"
-                        | "Workspace locked"
-                        | "连接已取消"
-                        | "工作台已锁定",
+                        "Connection canceled" | "Workspace locked" | "连接已取消" | "工作台已锁定",
                     ) => Outcome::Cancelled,
                     _ if self.attempts.get(id).is_some_and(|attempt| attempt.opened) => {
                         Outcome::Disconnected
@@ -552,7 +553,9 @@ pub(super) fn write_json_atomic(path: &Path, data: &impl Serialize) -> io::Resul
 
 fn diagnostic_connection(record: &ConnectionLog) -> serde_json::Value {
     let protocol = match record.protocol.as_str() {
-        stable @ ("SSH" | "RDP" | "VNC" | "Mosh" | "Serial" | "Telnet" | "Local PTY" | "ADB") => stable,
+        stable @ ("SSH" | "RDP" | "VNC" | "Mosh" | "Serial" | "Telnet" | "Local PTY" | "ADB") => {
+            stable
+        }
         _ => "Unknown",
     };
     serde_json::json!({
@@ -900,24 +903,22 @@ impl AppShell {
                     SessionState::Disconnected { .. } => StatusChip::Warn,
                     SessionState::Exited { .. } => StatusChip::Neutral,
                 };
-                list_card = list_card.child(
-                    v_flex()
-                        .w_full()
-                        .min_w_0()
-                        .gap(px(SPACE_1))
-                        .p(px(SPACE_2))
-                        .child(
-                            h_flex()
-                                .w_full()
-                                .min_w_0()
-                                .items_center()
-                                .gap(px(SPACE_1))
-                                .child(protocol_badge(&metadata.protocol_label, &palette))
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .child(
+                list_card =
+                    list_card.child(
+                        v_flex()
+                            .w_full()
+                            .min_w_0()
+                            .gap(px(SPACE_1))
+                            .p(px(SPACE_2))
+                            .child(
+                                h_flex()
+                                    .w_full()
+                                    .min_w_0()
+                                    .items_center()
+                                    .gap(px(SPACE_1))
+                                    .child(protocol_badge(&metadata.protocol_label, &palette))
+                                    .child(
+                                        div().flex_1().min_w_0().child(
                                             Button::new(SharedString::from(format!(
                                                 "activity-focus-{session}"
                                             )))
@@ -929,35 +930,35 @@ impl AppShell {
                                                 shell.select_session_tab(session, window, cx)
                                             })),
                                         ),
-                                )
-                                .child(status_chip(
-                                    session_state_label(lang, &metadata.state),
-                                    state_tone,
-                                    &palette,
-                                )),
-                        )
-                        .child(
-                            h_flex()
-                                .w_full()
-                                .min_w_0()
-                                .items_center()
-                                .gap(px(SPACE_1))
-                                .child(
-                                    truncate_text(address)
-                                        .font_family(ui_mono_font())
-                                        .text_size(palette.font_micro())
-                                        .text_color(palette.text_muted),
-                                )
-                                .when(recording, |row| {
-                                    row.child(status_chip(
-                                        tr(lang, "Recording", "录制中"),
-                                        StatusChip::Error,
+                                    )
+                                    .child(status_chip(
+                                        session_state_label(lang, &metadata.state),
+                                        state_tone,
                                         &palette,
-                                    ))
-                                }),
-                        )
-                        .child(actions),
-                );
+                                    )),
+                            )
+                            .child(
+                                h_flex()
+                                    .w_full()
+                                    .min_w_0()
+                                    .items_center()
+                                    .gap(px(SPACE_1))
+                                    .child(
+                                        truncate_text(address)
+                                            .font_family(ui_mono_font())
+                                            .text_size(palette.font_micro())
+                                            .text_color(palette.text_muted),
+                                    )
+                                    .when(recording, |row| {
+                                        row.child(status_chip(
+                                            tr(lang, "Recording", "录制中"),
+                                            StatusChip::Error,
+                                            &palette,
+                                        ))
+                                    }),
+                            )
+                            .child(actions),
+                    );
             }
             return body.child(list_card);
         }
@@ -1003,7 +1004,13 @@ impl AppShell {
                 .border_color(palette.border_hairline)
                 .child(
                     Button::new("activity-protocol")
-                        .map(|b| if protocol_filtered { b.primary() } else { b.outline() })
+                        .map(|b| {
+                            if protocol_filtered {
+                                b.primary()
+                            } else {
+                                b.outline()
+                            }
+                        })
                         .xsmall()
                         .label(
                             current
@@ -1017,7 +1024,13 @@ impl AppShell {
                 )
                 .child(
                     Button::new("activity-log-state")
-                        .map(|b| if state_filtered { b.danger() } else { b.outline() })
+                        .map(|b| {
+                            if state_filtered {
+                                b.danger()
+                            } else {
+                                b.outline()
+                            }
+                        })
                         .xsmall()
                         .label(if self.activity.failures_only {
                             tr(lang, "Failed", "失败")
@@ -1297,9 +1310,8 @@ impl AppShell {
                     .label(tr(lang, "Copy Report", "复制报告"))
                     .on_click(cx.listener(move |shell, _, _, cx| {
                         cx.write_to_clipboard(ClipboardItem::new_string(copy_contents.clone()));
-                        shell.toast_message = Some(
-                            tr(lang, "Diagnostic report copied", "已复制诊断报告").into(),
-                        );
+                        shell.toast_message =
+                            Some(tr(lang, "Diagnostic report copied", "已复制诊断报告").into());
                         cx.notify();
                     })),
             )

@@ -147,7 +147,10 @@ impl ClipboardPolicyFilter {
     /// Maximum raw wire bytes accepted for `CF_UNICODETEXT` before decoding (UTF-16LE expansion
     /// is at most 2 bytes per UTF-8 byte for BMP, plus trailing NUL; allow surrogate pairs cleanly).
     pub fn max_utf16_wire_bytes(&self) -> usize {
-        self.policy.max_text_bytes.saturating_mul(2).saturating_add(4)
+        self.policy
+            .max_text_bytes
+            .saturating_mul(2)
+            .saturating_add(4)
     }
 
     pub fn check_image_size(&self, byte_len: usize) -> Result<(), String> {
@@ -238,7 +241,9 @@ impl ClipboardPolicyFilter {
             return true;
         }
         let digest = compute_payload_fingerprint(kind, bytes);
-        self.recent_echoes.iter().any(|entry| entry.digest == digest)
+        self.recent_echoes
+            .iter()
+            .any(|entry| entry.digest == digest)
     }
 
     fn prune_expired_echoes(&mut self, now: Instant) {
@@ -383,7 +388,11 @@ mod tests {
         assert!(filter.check_image_size(257).is_err());
 
         assert_eq!(filter.check_type_clipboard_chars("你好世界").unwrap(), 4);
-        assert!(filter.check_type_clipboard_chars("12345678901234567").is_err());
+        assert!(
+            filter
+                .check_type_clipboard_chars("12345678901234567")
+                .is_err()
+        );
     }
 
     #[test]

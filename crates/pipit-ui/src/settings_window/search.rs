@@ -181,9 +181,8 @@ pub(super) fn matching_settings_for(
     if query.is_empty() {
         return Vec::new();
     }
-    let short_ascii_prefix = raw_trimmed.is_ascii()
-        && query.len() <= 3
-        && !raw_trimmed.contains(char::is_whitespace);
+    let short_ascii_prefix =
+        raw_trimmed.is_ascii() && query.len() <= 3 && !raw_trimmed.contains(char::is_whitespace);
     SettingItem::ALL
         .iter()
         .copied()
@@ -350,9 +349,11 @@ mod tests {
         assert!(rdp_matches.contains(&SettingItem::RdpDefaultClipboardMode));
         assert!(rdp_matches.contains(&SettingItem::RdpDefaultFileTransfer));
         assert!(rdp_matches.contains(&SettingItem::RdpMaxFileTotalMib));
-        assert!(rdp_matches
-            .iter()
-            .all(|item| item.section() == SettingsSection::RemoteDesktop));
+        assert!(
+            rdp_matches
+                .iter()
+                .all(|item| item.section() == SettingsSection::RemoteDesktop)
+        );
         assert!(matching_settings("剪贴板").contains(&SettingItem::RdpDefaultClipboardMode));
         assert!(matching_settings("文件复制").contains(&SettingItem::RdpDefaultFileTransfer));
         assert!(matching_settings("模拟键入").contains(&SettingItem::RdpMaxTypeClipboardChars));
@@ -578,8 +579,16 @@ mod tests {
                 assert_eq!(settings.read(cx).active_section, section);
                 match section {
                     SettingsSection::RemoteMonitoring => {
-                        assert!(window.find(SettingItem::MonitorMetricsInterval.id()).visible());
-                        assert!(window.find(SettingItem::MonitorAcceleratorsInterval.id()).visible());
+                        assert!(
+                            window
+                                .find(SettingItem::MonitorMetricsInterval.id())
+                                .visible()
+                        );
+                        assert!(
+                            window
+                                .find(SettingItem::MonitorAcceleratorsInterval.id())
+                                .visible()
+                        );
                     }
                     SettingsSection::Mcp => {
                         assert!(window.find(SettingItem::McpEnableBridge.id()).visible());

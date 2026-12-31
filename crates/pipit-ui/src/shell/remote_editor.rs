@@ -4,7 +4,6 @@ use std::time::Duration;
 
 use gpui_kit::base::Disableable;
 use gpui_kit::component::button::ButtonVariants;
-use pipit_ui_controls::Button;
 use gpui_kit::component::input::{Editor, EditorState, GutterStyle, InputState};
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{Icon, IconName, Sizable, h_flex, v_flex};
@@ -15,6 +14,7 @@ use pipit_transport::{
     LocalEditWatcher, MAX_EDIT_BYTES, RemoteEditPolicy, RemoteText, SftpEntry, SftpRevision,
     SftpService, TransferError,
 };
+use pipit_ui_controls::Button;
 use tokio::io::AsyncReadExt;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
@@ -357,7 +357,9 @@ impl AppShell {
                         let was_conflict = edit.conflict;
                         edit.conflict |= matches!(error, TransferError::RemoteChanged);
                         let is_conflict = edit.conflict;
-                        if is_conflict && !was_conflict && edit.copy_name.read(cx).value().is_empty()
+                        if is_conflict
+                            && !was_conflict
+                            && edit.copy_name.read(cx).value().is_empty()
                         {
                             let suggested = default_remote_copy_name(&edit.remote);
                             edit.copy_name.update(cx, |input, cx| {
@@ -523,45 +525,44 @@ impl AppShell {
             }
             meta_row = meta_row.child(div().flex_shrink_0().child(address));
         }
-        let mut header = h_flex()
-            .w_full()
-            .min_w_0()
-            .items_center()
-            .gap(px(SPACE_2))
-            .child(
-                div()
-                    .flex_shrink_0()
-                    .size(px(26.0))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(palette.radius_badge())
-                    .bg(palette.accent_soft)
-                    .child(
-                        Icon::new(IconName::FileText)
-                            .xsmall()
-                            .text_color(palette.accent_ink(palette.card.blend(palette.accent_soft))),
-                    ),
-            )
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .gap(px(2.0))
-                    .child(
-                        div()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .truncate()
-                            .font_family(ui_mono_font())
-                            .text_size(palette.font_body())
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(palette.text_primary)
-                            .child(file_name.to_owned()),
-                    )
-                    .child(meta_row),
-            );
+        let mut header =
+            h_flex()
+                .w_full()
+                .min_w_0()
+                .items_center()
+                .gap(px(SPACE_2))
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .size(px(26.0))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(palette.radius_badge())
+                        .bg(palette.accent_soft)
+                        .child(Icon::new(IconName::FileText).xsmall().text_color(
+                            palette.accent_ink(palette.card.blend(palette.accent_soft)),
+                        )),
+                )
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap(px(2.0))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .truncate()
+                                .font_family(ui_mono_font())
+                                .text_size(palette.font_body())
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(palette.text_primary)
+                                .child(file_name.to_owned()),
+                        )
+                        .child(meta_row),
+                );
         if readonly && !edit.busy {
             header = header.child(status_chip(
                 tr(lang, "Read-only", "只读"),
@@ -579,7 +580,8 @@ impl AppShell {
             let editor_height = if edit.busy && readonly {
                 max_editor_height.min(280.0)
             } else {
-                ((edit.line_count.max(1) as f32) * row_height + 32.0).clamp(160.0, max_editor_height)
+                ((edit.line_count.max(1) as f32) * row_height + 32.0)
+                    .clamp(160.0, max_editor_height)
             };
             let editor = Editor::new(buffer)
                 .appearance(false)
@@ -649,12 +651,7 @@ impl AppShell {
                             .min_w_0()
                             .h(px(editor_height))
                             .overflow_hidden()
-                            .child(
-                                v_flex()
-                                    .size_full()
-                                    .overflow_hidden()
-                                    .child(editor),
-                            )
+                            .child(v_flex().size_full().overflow_hidden().child(editor))
                             .when(edit.busy && readonly, |wrap| {
                                 wrap.child(
                                     h_flex()

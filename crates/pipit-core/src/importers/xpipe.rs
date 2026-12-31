@@ -102,8 +102,20 @@ pub fn parse_xpipe_path(path: &Path) -> ImportReport {
             rec.name.as_str()
         };
         let proto = match kind {
-            "ssh" => build_ssh_protocol(&rec.host, rec.port.unwrap_or(22), &identity.username, None, None),
-            "rdp" => build_rdp_protocol(&rec.host, rec.port.unwrap_or(3389), &identity.username, None, None),
+            "ssh" => build_ssh_protocol(
+                &rec.host,
+                rec.port.unwrap_or(22),
+                &identity.username,
+                None,
+                None,
+            ),
+            "rdp" => build_rdp_protocol(
+                &rec.host,
+                rec.port.unwrap_or(3389),
+                &identity.username,
+                None,
+                None,
+            ),
             "vnc" => build_vnc_protocol(&rec.host, rec.port.unwrap_or(5900), None),
             _ => None,
         };
@@ -220,14 +232,16 @@ fn read_xpipe_records(root: &Path, report: &mut ImportReport) -> Vec<XPipeStoreR
             .saturating_add(entry_bytes.len())
             .saturating_add(store_bytes.len());
 
-        let Ok(entry_val) = serde_json::from_str::<Value>(&decode_text_with_bom(&entry_bytes)) else {
+        let Ok(entry_val) = serde_json::from_str::<Value>(&decode_text_with_bom(&entry_bytes))
+        else {
             report.push_warning(
                 entry.file_name().to_string_lossy().to_string(),
                 "Invalid XPipe entry.json; skipped.",
             );
             continue;
         };
-        let Ok(store_val) = serde_json::from_str::<Value>(&decode_text_with_bom(&store_bytes)) else {
+        let Ok(store_val) = serde_json::from_str::<Value>(&decode_text_with_bom(&store_bytes))
+        else {
             report.push_warning(
                 entry.file_name().to_string_lossy().to_string(),
                 "Invalid XPipe store.json; skipped.",
@@ -328,10 +342,7 @@ fn is_xpipe_builtin_category(name: &str) -> bool {
     )
 }
 
-fn resolve_xpipe_group(
-    categories: &HashMap<String, XPipeCategory>,
-    cat_uuid: &str,
-) -> Vec<String> {
+fn resolve_xpipe_group(categories: &HashMap<String, XPipeCategory>, cat_uuid: &str) -> Vec<String> {
     let mut chain = Vec::new();
     let mut visited = HashSet::new();
     let mut cur = cat_uuid;

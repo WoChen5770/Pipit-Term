@@ -73,7 +73,10 @@ pub struct ClipboardWatcherGuard {
 }
 
 impl ClipboardWatcherGuard {
-    pub fn new(stop_flag: Arc<AtomicBool>, join_handle: Option<std::thread::JoinHandle<()>>) -> Self {
+    pub fn new(
+        stop_flag: Arc<AtomicBool>,
+        join_handle: Option<std::thread::JoinHandle<()>>,
+    ) -> Self {
         Self {
             stop_flag,
             join_handle,
@@ -133,7 +136,10 @@ pub trait RdpClipboardBridge: Send + Sync + fmt::Debug {
     }
 
     /// Start monitoring local clipboard changes only while an RDP session has clipboard enabled.
-    fn start_watcher(&self, _tx: mpsc::Sender<ClipboardChangeNotification>) -> Option<ClipboardWatcherGuard> {
+    fn start_watcher(
+        &self,
+        _tx: mpsc::Sender<ClipboardChangeNotification>,
+    ) -> Option<ClipboardWatcherGuard> {
         None
     }
 
@@ -345,9 +351,15 @@ impl RdpClipboardBridge for MockClipboardBridge {
         Box::pin(async move { Ok(Some(seq)) })
     }
 
-    fn start_watcher(&self, tx: mpsc::Sender<ClipboardChangeNotification>) -> Option<ClipboardWatcherGuard> {
+    fn start_watcher(
+        &self,
+        tx: mpsc::Sender<ClipboardChangeNotification>,
+    ) -> Option<ClipboardWatcherGuard> {
         self.inner.lock().watcher_tx = Some(tx);
-        Some(ClipboardWatcherGuard::new(Arc::new(AtomicBool::new(false)), None))
+        Some(ClipboardWatcherGuard::new(
+            Arc::new(AtomicBool::new(false)),
+            None,
+        ))
     }
 
     fn temporary_directory(&self) -> PathBuf {

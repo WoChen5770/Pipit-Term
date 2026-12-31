@@ -461,9 +461,7 @@ impl DesktopTransport for StubRdpTransport {
 }
 
 #[gpui_kit::test]
-fn desktop_pane_has_only_one_protocol_toolbar_without_a_shared_header(
-    cx: &mut TestAppContext,
-) {
+fn desktop_pane_has_only_one_protocol_toolbar_without_a_shared_header(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     let directory = tempfile::tempdir().unwrap();
     let settings = Arc::new(SettingsStore::open(directory.path().join("settings.json")));

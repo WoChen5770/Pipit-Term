@@ -7,11 +7,10 @@ use std::time::{Duration, Instant};
 
 use pipit_core::external_plugin_service::PluginError as ServicePluginError;
 use pipit_core::online_plugin_registry::{
-    MAX_ONLINE_PACKAGE_BYTES, MAX_REGISTRY_BYTES, OFFICIAL_PLUGIN_REGISTRY_URL,
-    OnlineInstallPhase, OnlineInstallProgress, OnlineInstallRequest, OnlinePluginCatalog,
-    OnlinePluginError, OnlinePluginService, OnlineProgressCallback, OnlineServiceFuture,
-    compute_download_percent, is_valid_sha256_hex, resolve_package_url_with_base,
-    resolve_registry_url_with_base,
+    MAX_ONLINE_PACKAGE_BYTES, MAX_REGISTRY_BYTES, OFFICIAL_PLUGIN_REGISTRY_URL, OnlineInstallPhase,
+    OnlineInstallProgress, OnlineInstallRequest, OnlinePluginCatalog, OnlinePluginError,
+    OnlinePluginService, OnlineProgressCallback, OnlineServiceFuture, compute_download_percent,
+    is_valid_sha256_hex, resolve_package_url_with_base, resolve_registry_url_with_base,
 };
 use reqwest::Client;
 use sha2::{Digest as _, Sha256};

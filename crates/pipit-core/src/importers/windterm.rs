@@ -49,7 +49,9 @@ pub fn parse_windterm_path(path: &Path, options: &ImportOptions<'_>) -> ImportRe
         }
     };
     let dir = sessions_path.parent();
-    let profile_cfg = dir.and_then(load_windterm_profile_config).unwrap_or_default();
+    let profile_cfg = dir
+        .and_then(load_windterm_profile_config)
+        .unwrap_or_default();
     let onekeys = dir.and_then(load_windterm_onekeys_raw);
     parse_windterm_inner(&raw, &profile_cfg, onekeys.as_deref(), options, &mut report);
     report
@@ -60,7 +62,13 @@ pub fn parse_windterm_bytes(raw: &[u8], options: &ImportOptions<'_>) -> ImportRe
     if !check_import_size(raw, &mut report) {
         return report;
     }
-    parse_windterm_inner(raw, &WindTermProfileConfig::default(), None, options, &mut report);
+    parse_windterm_inner(
+        raw,
+        &WindTermProfileConfig::default(),
+        None,
+        options,
+        &mut report,
+    );
     report
 }
 
@@ -103,7 +111,10 @@ fn load_windterm_profile_config(sessions_dir: &Path) -> Option<WindTermProfileCo
     // WindTerm places `user.config` either beside `user.sessions` or up 2 levels in the profile root.
     let candidates = [
         sessions_dir.to_path_buf(),
-        sessions_dir.parent().map(Path::to_path_buf).unwrap_or_default(),
+        sessions_dir
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_default(),
         sessions_dir
             .parent()
             .and_then(Path::parent)
@@ -129,7 +140,10 @@ fn load_windterm_profile_config(sessions_dir: &Path) -> Option<WindTermProfileCo
                 let master_enabled = json_truthy(
                     json.get("application.masterPassword")
                         .or_else(|| json.get("masterPassword"))
-                        .or_else(|| json.get("application").and_then(|a| a.get("masterPassword"))),
+                        .or_else(|| {
+                            json.get("application")
+                                .and_then(|a| a.get("masterPassword"))
+                        }),
                 );
                 if !fingerprint.is_empty() {
                     return Some(WindTermProfileConfig {
@@ -205,7 +219,8 @@ fn parse_windterm_inner(
             .unwrap_or("Unnamed")
             .to_string();
 
-        let group_segments = parse_windterm_group(item.get("session.group").and_then(Value::as_str));
+        let group_segments =
+            parse_windterm_group(item.get("session.group").and_then(Value::as_str));
         let group_opt = (!group_segments.is_empty()).then_some(group_segments.as_slice());
 
         if proto.eq_ignore_ascii_case("SSH") {
@@ -340,9 +355,8 @@ fn parse_windterm_inner(
                 report.master_password_error =
                     Some("Incorrect WindTerm master password.".to_string());
             } else {
-                report.push_note(
-                    "Enter WindTerm master password to decrypt saved login passwords.",
-                );
+                report
+                    .push_note("Enter WindTerm master password to decrypt saved login passwords.");
             }
         }
     }
@@ -376,10 +390,17 @@ fn parse_onekeys(
         return map;
     };
     for item in arr {
-        let Some(uuid) = item.get("uuid").or_else(|| item.get("id")).and_then(Value::as_str) else {
+        let Some(uuid) = item
+            .get("uuid")
+            .or_else(|| item.get("id"))
+            .and_then(Value::as_str)
+        else {
             continue;
         };
-        let payload = item.get("oneKey").or_else(|| item.get("autoLogin")).unwrap_or(item);
+        let payload = item
+            .get("oneKey")
+            .or_else(|| item.get("autoLogin"))
+            .unwrap_or(item);
         let (login, was_enc, was_dec) = decode_windterm_login(payload, cipher);
         if was_enc {
             *encrypted_found = true;

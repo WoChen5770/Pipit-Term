@@ -293,7 +293,10 @@ impl HostPool {
             Ok(service) => Arc::new(service),
             Err(e) => {
                 self.invalidate_if_current(host_id, &conn).await;
-                return Err(format!("Failed to open SFTP subsystem on '{}': {e}", host.name));
+                return Err(format!(
+                    "Failed to open SFTP subsystem on '{}': {e}",
+                    host.name
+                ));
             }
         };
         let resolved_protocol = sftp.protocol();
@@ -349,9 +352,7 @@ impl HostPool {
     fn cached_connection(&self, host_id: Uuid, revision: u64) -> Option<SshConnectionHandle> {
         let mut guard = self.entries.lock();
         let entry = guard.get_mut(&host_id)?;
-        if entry.revision == revision
-            && Instant::now().duration_since(entry.last_used) < IDLE_TTL
-        {
+        if entry.revision == revision && Instant::now().duration_since(entry.last_used) < IDLE_TTL {
             entry.last_used = Instant::now();
             Some(entry.conn.clone())
         } else {

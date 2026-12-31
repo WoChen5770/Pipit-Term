@@ -2,7 +2,6 @@ use std::sync::Arc;
 
 use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::component::button::ButtonVariants;
-use pipit_ui_controls::Button;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::select::{
     SearchableVec, Select, SelectEvent, SelectGroup, SelectItem, SelectState,
@@ -16,6 +15,7 @@ use pipit_terminal_gpui::TerminalView;
 use pipit_terminal_gpui::fonts::{
     TerminalFontInfo, register_terminal_fonts, resolve_terminal_font, terminal_font_catalog,
 };
+use pipit_ui_controls::Button;
 
 use super::icons::SettingsIcon;
 use super::search::SettingItem;
@@ -517,8 +517,7 @@ impl SettingsWindow {
             .to_owned(),
         };
         let picker_width = if narrow {
-            (f32::from(window.viewport_size().width) - 286.0)
-                .clamp(180.0, SETTINGS_MENU_WIDTH_PX)
+            (f32::from(window.viewport_size().width) - 286.0).clamp(180.0, SETTINGS_MENU_WIDTH_PX)
         } else {
             SETTINGS_MENU_WIDTH_PX
         };
@@ -530,9 +529,7 @@ impl SettingsWindow {
                 div()
                     .min_w_0()
                     .when(narrow, |control| control.flex_1())
-                    .when(!narrow, |control| {
-                        control.w(px(SETTINGS_SELECT_WIDTH_PX))
-                    })
+                    .when(!narrow, |control| control.w(px(SETTINGS_SELECT_WIDTH_PX)))
                     .child(
                         settings_select(
                             Select::new(&self.typography.font_picker)
@@ -540,11 +537,7 @@ impl SettingsWindow {
                                 .small()
                                 .placeholder(settings.font_family.clone())
                                 .accessibility_label(tr(lang, "Terminal font", "终端字体"))
-                                .search_placeholder(tr(
-                                    lang,
-                                    "Search font names…",
-                                    "搜索字体名称…",
-                                ))
+                                .search_placeholder(tr(lang, "Search font names…", "搜索字体名称…"))
                                 .empty(move |_, cx| {
                                     let p = UiSemanticPalette::current(cx);
                                     v_flex()
@@ -559,8 +552,8 @@ impl SettingsWindow {
                                 }),
                             &palette,
                         )
-                            .menu_width(px(picker_width))
-                            .menu_max_h(px(300.0)),
+                        .menu_width(px(picker_width))
+                        .menu_max_h(px(300.0)),
                     ),
             )
             .child(

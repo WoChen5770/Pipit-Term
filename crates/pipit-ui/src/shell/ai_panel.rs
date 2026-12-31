@@ -3,10 +3,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui_kit::assets::IconName as LucideIcon;
-use gpui_kit::base::{Disableable, Popover};
 use gpui_kit::base::text::{TextView, TextViewStyle};
+use gpui_kit::base::{Disableable, Popover};
 use gpui_kit::component::button::ButtonVariants;
-use pipit_ui_controls::Button;
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, IconName, Sizable, h_flex, v_flex};
@@ -17,12 +16,13 @@ use pipit_ai::{
     CommandSource, Decision, Delta, ProviderClient, Redaction, Role, ToolCall, ToolDefinition,
     ToolResult, review_assistant_command,
 };
-use pipit_core::{ResolvedLanguage, SessionId, SessionKind, SessionState};
 use pipit_core::ai_settings::{
     AiApprovalMode, AiModelSelection, AiProtocol, AiProvider, AiSettings, CommandRisk,
 };
+use pipit_core::{ResolvedLanguage, SessionId, SessionKind, SessionState};
 use pipit_terminal::TerminalSession;
 use pipit_transport::{CommandError, CommandOutput, CommandTarget};
+use pipit_ui_controls::Button;
 use serde_json::json;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
@@ -30,8 +30,8 @@ use uuid::Uuid;
 use super::{AppShell, ShellAsyncMessage, drawers::RightRailTool};
 use crate::design_tokens::{SPACE_1, SPACE_2, SPACE_3, SPACE_8};
 use crate::i18n::tr;
-use crate::smooth_scroll::SmoothScrollExt;
 use crate::settings_window::SettingsSection;
+use crate::smooth_scroll::SmoothScrollExt;
 use crate::ui_kit::{ConfirmAction, ConfirmTone, StatusChip, status_chip};
 use crate::ui_theme::UiSemanticPalette;
 
@@ -136,7 +136,9 @@ fn format_ai_error(error: &AiError, lang: ResolvedLanguage) -> String {
 
 fn build_system_prompt(lang: ResolvedLanguage, session_hint: Option<&str>) -> String {
     let language_rule = match lang {
-        ResolvedLanguage::ZhCn => "Reply concisely in Simplified Chinese unless the user writes in another language.",
+        ResolvedLanguage::ZhCn => {
+            "Reply concisely in Simplified Chinese unless the user writes in another language."
+        }
         ResolvedLanguage::En => "Reply concisely in the same language as the user.",
     };
     let session_line = session_hint
@@ -486,7 +488,9 @@ impl ToolStep {
             }
             ToolStepStatus::Failed { error } => (format!("Error: {}", maybe_redact(error)), true),
             ToolStepStatus::Denied { reason } => (reason.clone(), true),
-            ToolStepStatus::Cancelled => ("Command execution was cancelled by the user.".into(), true),
+            ToolStepStatus::Cancelled => {
+                ("Command execution was cancelled by the user.".into(), true)
+            }
             ToolStepStatus::PendingApproval { .. }
             | ToolStepStatus::Reviewing
             | ToolStepStatus::Running => ("Tool step did not finish.".into(), true),
@@ -911,9 +915,7 @@ fn strip_title_wrapping(mut title: &str) -> &str {
         let trimmed = title.trim();
         let mut stripped = false;
         for &(open, close) in QUOTE_PAIRS {
-            if trimmed.starts_with(open)
-                && trimmed.ends_with(close)
-                && trimmed.chars().count() >= 2
+            if trimmed.starts_with(open) && trimmed.ends_with(close) && trimmed.chars().count() >= 2
             {
                 let start = open.len_utf8();
                 let end = trimmed.len() - close.len_utf8();
@@ -980,8 +982,19 @@ fn sanitize_generated_title(raw: &str) -> Option<String> {
             c.is_whitespace()
                 || matches!(
                     c,
-                    '"' | '\'' | '“' | '”' | '‘' | '’' | '「' | '」' | '『' | '』' | '《' | '》'
-                        | '*' | '`'
+                    '"' | '\''
+                        | '“'
+                        | '”'
+                        | '‘'
+                        | '’'
+                        | '「'
+                        | '」'
+                        | '『'
+                        | '』'
+                        | '《'
+                        | '》'
+                        | '*'
+                        | '`'
                 )
         })
         .trim();
@@ -1002,8 +1015,7 @@ impl AssistantState {
         cx: &mut Context<AppShell>,
     ) -> Self {
         let model_filter_input = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder(tr(lang, "Filter models…", "搜索模型…"))
+            InputState::new(window, cx).placeholder(tr(lang, "Filter models…", "搜索模型…"))
         });
         let _model_filter_sub = cx.subscribe_in(
             &model_filter_input,
@@ -1291,9 +1303,9 @@ impl AssistantState {
     }
 
     pub(super) fn is_busy(&self) -> bool {
-        self.tabs.iter().any(|tab| {
-            tab.conversation.request.is_some() || tab.conversation.has_in_flight_tool()
-        })
+        self.tabs
+            .iter()
+            .any(|tab| tab.conversation.request.is_some() || tab.conversation.has_in_flight_tool())
     }
 
     pub(super) fn has_pending_approval(&self) -> bool {
@@ -1310,10 +1322,9 @@ impl AssistantState {
         let Some((start_y, start_height)) = self.composer_resizing else {
             return false;
         };
-        let max_height = COMPOSER_MAX_HEIGHT
-            .min((viewport_height - 240.0).max(COMPOSER_MIN_HEIGHT));
-        let next = (start_height + (start_y - current_y))
-            .clamp(COMPOSER_MIN_HEIGHT, max_height);
+        let max_height =
+            COMPOSER_MAX_HEIGHT.min((viewport_height - 240.0).max(COMPOSER_MIN_HEIGHT));
+        let next = (start_height + (start_y - current_y)).clamp(COMPOSER_MIN_HEIGHT, max_height);
         if (self.composer_height - next).abs() < 0.5 {
             return false;
         }
@@ -1333,11 +1344,7 @@ impl AppShell {
         }
     }
 
-    pub(super) fn handle_ai_escape(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
+    pub(super) fn handle_ai_escape(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.active_right_tool != Some(RightRailTool::Assistant) {
             return false;
         }
@@ -1394,9 +1401,7 @@ impl AppShell {
             };
             return Some((CommandTarget::Ssh(conn), "SSH".into(), display));
         }
-        if handle.runtime_as::<TerminalSession>().is_some()
-            && meta.protocol_label == "Local PTY"
-        {
+        if handle.runtime_as::<TerminalSession>().is_some() && meta.protocol_label == "Local PTY" {
             let display = if label.is_empty() {
                 tr(self.lang(), "Local terminal", "本地终端").into()
             } else {
@@ -1430,8 +1435,13 @@ impl AppShell {
         let audit_path = self.settings_store.path().to_path_buf();
         let retention_days = self.settings_store.snapshot().ai.audit_retention_days;
         self.tokio_handle.spawn_blocking(move || {
-            let mut event =
-                AuditEvent::new(CommandSource::Assistant, session_id, &command, risk, &decision);
+            let mut event = AuditEvent::new(
+                CommandSource::Assistant,
+                session_id,
+                &command,
+                risk,
+                &decision,
+            );
             event.elapsed_ms = elapsed_ms;
             event.exit_code = exit_code;
             let _ = AuditLog::beside(&audit_path).append(event, retention_days);
@@ -1485,11 +1495,12 @@ impl AppShell {
         self.registry
             .list()
             .into_iter()
-            .filter(|meta| meta.kind == SessionKind::Terminal && meta.state == SessionState::Running)
+            .filter(|meta| {
+                meta.kind == SessionKind::Terminal && meta.state == SessionState::Running
+            })
             .map(|meta| {
                 let title = meta.display_title().trim().to_owned();
-                let addr =
-                    super::session_tabs::session_host_address(&meta).map(str::to_owned);
+                let addr = super::session_tabs::session_host_address(&meta).map(str::to_owned);
                 (meta.id, title, addr)
             })
             .collect()
@@ -1523,12 +1534,7 @@ impl AppShell {
         })
     }
 
-    fn attach_terminal_context(
-        &mut self,
-        tab_id: Uuid,
-        target: SessionId,
-        cx: &mut Context<Self>,
-    ) {
+    fn attach_terminal_context(&mut self, tab_id: Uuid, target: SessionId, cx: &mut Context<Self>) {
         let Some(source) = self.read_terminal_context(target, true) else {
             self.toast_message = Some(
                 tr(
@@ -1559,12 +1565,7 @@ impl AppShell {
         cx.notify();
     }
 
-    fn confirm_clear_ai_chat(
-        &mut self,
-        tab_id: Uuid,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn confirm_clear_ai_chat(&mut self, tab_id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
         let has_messages = self
             .ai_panel
             .tab(tab_id)
@@ -1580,11 +1581,7 @@ impl AppShell {
         let lang = self.lang();
         let answer = self.request_confirmation(
             ConfirmAction::new(
-                tr(
-                    lang,
-                    "Clear this conversation?",
-                    "确认清空当前对话？",
-                ),
+                tr(lang, "Clear this conversation?", "确认清空当前对话？"),
                 tr(lang, "Clear", "清空"),
                 ConfirmTone::Warning,
             )
@@ -1628,11 +1625,7 @@ impl AppShell {
         let (tone, risk_note) = match assessment.level {
             CommandRisk::Low => (
                 ConfirmTone::Warning,
-                tr(
-                    lang,
-                    "Risk: Read-only / Low.",
-                    "风险等级：只读 / 低风险。",
-                ),
+                tr(lang, "Risk: Read-only / Low.", "风险等级：只读 / 低风险。"),
             ),
             CommandRisk::Medium => (
                 ConfirmTone::Warning,
@@ -1721,7 +1714,11 @@ impl AppShell {
             self.ai_panel.create_tab(Some(session), lang, window, cx)
         };
         let prompt = if selected {
-            tr(lang, "Explain this terminal output.", "请解释这段终端输出。")
+            tr(
+                lang,
+                "Explain this terminal output.",
+                "请解释这段终端输出。",
+            )
         } else {
             tr(
                 lang,
@@ -2239,7 +2236,8 @@ impl AppShell {
                         while conversation.message_attachments.len() < conversation.messages.len() {
                             conversation.message_attachments.push(None);
                         }
-                        while conversation.message_reasonings.len() + 1 < conversation.messages.len()
+                        while conversation.message_reasonings.len() + 1
+                            < conversation.messages.len()
                         {
                             conversation.message_reasonings.push(None);
                         }
@@ -2330,7 +2328,15 @@ impl AppShell {
         loop {
             let lang = self.lang();
             let settings = self.settings_store.snapshot();
-            let (run_id, msg_idx, target_session, target_label, call, session_ro_approved, should_continue_llm) = {
+            let (
+                run_id,
+                msg_idx,
+                target_session,
+                target_label,
+                call,
+                session_ro_approved,
+                should_continue_llm,
+            ) = {
                 let Some(tab) = self.ai_panel.tab_mut(tab_id) else {
                     return;
                 };
@@ -2511,8 +2517,12 @@ impl AppShell {
                             target_label,
                             risk: None,
                             status: ToolStepStatus::Failed {
-                                error: tr(lang, "Unknown tool requested.", "模型请求了不支持的工具。")
-                                    .into(),
+                                error: tr(
+                                    lang,
+                                    "Unknown tool requested.",
+                                    "模型请求了不支持的工具。",
+                                )
+                                .into(),
                             },
                             expanded: false,
                             started_at: None,
@@ -2713,11 +2723,9 @@ impl AppShell {
             let Some(tab) = self.ai_panel.tab_mut(frame.tab_id) else {
                 return;
             };
-            let matches_run = tab
-                .conversation
-                .active_run
-                .as_ref()
-                .is_some_and(|run| run.run_id == frame.run_id && run.active_step_id == Some(frame.step_id));
+            let matches_run = tab.conversation.active_run.as_ref().is_some_and(|run| {
+                run.run_id == frame.run_id && run.active_step_id == Some(frame.step_id)
+            });
             if !matches_run {
                 return;
             }
@@ -2839,7 +2847,12 @@ impl AppShell {
         tokio_handle.spawn(async move {
             let started = Instant::now();
             let result = target
-                .run_capped(&command, TOOL_COMMAND_TIMEOUT, cancel, TOOL_OUTPUT_MAX_BYTES)
+                .run_capped(
+                    &command,
+                    TOOL_COMMAND_TIMEOUT,
+                    cancel,
+                    TOOL_OUTPUT_MAX_BYTES,
+                )
                 .await;
             let elapsed_ms = started.elapsed().as_millis() as u64;
             let (final_decision, exit_code) = match &result {
@@ -2891,11 +2904,9 @@ impl AppShell {
             let Some(tab) = self.ai_panel.tab_mut(frame.tab_id) else {
                 return;
             };
-            let matches_run = tab
-                .conversation
-                .active_run
-                .as_ref()
-                .is_some_and(|run| run.run_id == frame.run_id && run.active_step_id == Some(frame.step_id));
+            let matches_run = tab.conversation.active_run.as_ref().is_some_and(|run| {
+                run.run_id == frame.run_id && run.active_step_id == Some(frame.step_id)
+            });
             if !matches_run {
                 return;
             }
@@ -3053,11 +3064,7 @@ impl AppShell {
             return;
         }
         tab.conversation.title_request = None;
-        if let Some(title) = frame
-            .title
-            .as_deref()
-            .and_then(sanitize_generated_title)
-        {
+        if let Some(title) = frame.title.as_deref().and_then(sanitize_generated_title) {
             tab.conversation.title = Some(title);
             cx.notify();
         }
@@ -3178,7 +3185,8 @@ impl AppShell {
             } else {
                 palette.warning_fg
             };
-            let show_ro_session = level == CommandRisk::Low && approval_mode == AiApprovalMode::Confirm;
+            let show_ro_session =
+                level == CommandRisk::Low && approval_mode == AiApprovalMode::Confirm;
             let approve_btn = {
                 let btn = Button::new(SharedString::from(format!("ai-tool-approve-{step_id}")))
                     .xsmall()
@@ -3678,11 +3686,7 @@ impl AppShell {
                                         cx.notify();
                                     }
                                 }))
-                                .child(
-                                    Icon::new(LucideIcon::Brain)
-                                        .size(px(11.0))
-                                        .flex_shrink_0(),
-                                )
+                                .child(Icon::new(LucideIcon::Brain).size(px(11.0)).flex_shrink_0())
                                 .child(toggle_label)
                                 .child(
                                     Icon::new(if expanded {
@@ -4010,12 +4014,8 @@ impl AppShell {
                                         reply_copy_text.clone(),
                                     ));
                                     this.toast_message = Some(
-                                        tr(
-                                            this.lang(),
-                                            "Copied to clipboard",
-                                            "已复制到剪贴板",
-                                        )
-                                        .into(),
+                                        tr(this.lang(), "Copied to clipboard", "已复制到剪贴板")
+                                            .into(),
                                     );
                                     cx.notify();
                                 })),
@@ -4088,11 +4088,17 @@ impl AppShell {
             .ai
             .enabled_model_options()
             .into_iter()
-            .map(|(provider, models)| (provider.id, provider.name.clone(), provider.protocol, models))
+            .map(|(provider, models)| {
+                (
+                    provider.id,
+                    provider.name.clone(),
+                    provider.protocol,
+                    models,
+                )
+            })
             .collect();
         let total_enabled_models: usize = enabled_groups.iter().map(|(_, _, _, m)| m.len()).sum();
-        let busy =
-            conversation.request.is_some() || conversation.has_in_flight_tool();
+        let busy = conversation.request.is_some() || conversation.has_in_flight_tool();
         let approval_mode = self.settings.ai.approval;
         let has_messages = conversation.has_messages();
         let prompt_is_empty = active.prompt.read(cx).value().trim().is_empty();
@@ -4277,9 +4283,7 @@ impl AppShell {
                                                         .bg(code_bg)
                                                         .border_t_1()
                                                         .border_color(palette.border_hairline)
-                                                        .font_family(
-                                                            crate::actions::ui_mono_font(),
-                                                        )
+                                                        .font_family(crate::actions::ui_mono_font())
                                                         .text_size(palette.font_micro())
                                                         .line_height(
                                                             palette.style.line_height(15.5),
@@ -4322,20 +4326,22 @@ impl AppShell {
                                         .icon(Icon::new(IconName::Copy).size(px(10.0)))
                                         .tooltip(tr(lang, "Copy message", "复制消息"))
                                         .accessibility_label(tr(lang, "Copy message", "复制消息"))
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            cx.write_to_clipboard(ClipboardItem::new_string(
-                                                user_copy_text.clone(),
-                                            ));
-                                            this.toast_message = Some(
-                                                tr(
-                                                    this.lang(),
-                                                    "Copied to clipboard",
-                                                    "已复制到剪贴板",
-                                                )
-                                                .into(),
-                                            );
-                                            cx.notify();
-                                        })),
+                                        .on_click(
+                                            cx.listener(move |this, _, _, cx| {
+                                                cx.write_to_clipboard(ClipboardItem::new_string(
+                                                    user_copy_text.clone(),
+                                                ));
+                                                this.toast_message = Some(
+                                                    tr(
+                                                        this.lang(),
+                                                        "Copied to clipboard",
+                                                        "已复制到剪贴板",
+                                                    )
+                                                    .into(),
+                                                );
+                                                cx.notify();
+                                            }),
+                                        ),
                                     ),
                                 ),
                         ),
@@ -4668,16 +4674,15 @@ impl AppShell {
                 .as_ref()
                 .map(|(session, _)| *session)
                 .or(tab.scope);
-            let tooltip_title: SharedString = match tab_scope
-                .and_then(|scope| self.linked_terminal_address(scope))
-            {
-                Some(address) => format!(
-                    "{title}\n{}: {address}",
-                    tr(lang, "Linked terminal", "关联终端")
-                )
-                .into(),
-                None => title.clone(),
-            };
+            let tooltip_title: SharedString =
+                match tab_scope.and_then(|scope| self.linked_terminal_address(scope)) {
+                    Some(address) => format!(
+                        "{title}\n{}: {address}",
+                        tr(lang, "Linked terminal", "关联终端")
+                    )
+                    .into(),
+                    None => title.clone(),
+                };
             let hover_bg = palette.hover;
             let active_bg = palette.active_pill;
             let active_fg = palette.active_pill_fg;
@@ -4712,28 +4717,22 @@ impl AppShell {
                         style.bg(hover_bg).text_color(palette.text_primary)
                     }
                 })
-                .tooltip(move |window, cx| {
-                    Tooltip::new(tooltip_title.clone()).build(window, cx)
-                })
+                .tooltip(move |window, cx| Tooltip::new(tooltip_title.clone()).build(window, cx))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if this.ai_panel.activate(id) {
                         cx.notify();
                     }
                 }))
                 .when(pending_tab || busy_tab || unread, |row| {
-                    row.child(
-                        div()
-                            .flex_shrink_0()
-                            .size(px(6.0))
-                            .rounded_full()
-                            .bg(if pending_tab {
-                                palette.warning_dot
-                            } else if busy_tab {
-                                palette.info_dot
-                            } else {
-                                palette.accent
-                            }),
-                    )
+                    row.child(div().flex_shrink_0().size(px(6.0)).rounded_full().bg(
+                        if pending_tab {
+                            palette.warning_dot
+                        } else if busy_tab {
+                            palette.info_dot
+                        } else {
+                            palette.accent
+                        },
+                    ))
                 })
                 .child(
                     div()
@@ -4809,25 +4808,28 @@ impl AppShell {
             .hover(move |st| st.bg(tab_list_hover).text_color(palette.text_primary))
             .tooltip(move |window, cx| Tooltip::new(tab_list_tooltip.clone()).build(window, cx))
             .child(Icon::new(LucideIcon::MessagesSquare).size(px(13.0)))
-            .when(hidden_pending || hidden_busy || hidden_unread || hidden_count > 0, |el| {
-                el.child(
-                    div()
-                        .absolute()
-                        .top(px(2.0))
-                        .right(px(2.0))
-                        .size(px(5.0))
-                        .rounded_full()
-                        .bg(if hidden_pending {
-                            palette.warning_dot
-                        } else if hidden_busy {
-                            palette.info_dot
-                        } else if hidden_unread {
-                            palette.accent
-                        } else {
-                            palette.text_muted
-                        }),
-                )
-            });
+            .when(
+                hidden_pending || hidden_busy || hidden_unread || hidden_count > 0,
+                |el| {
+                    el.child(
+                        div()
+                            .absolute()
+                            .top(px(2.0))
+                            .right(px(2.0))
+                            .size(px(5.0))
+                            .rounded_full()
+                            .bg(if hidden_pending {
+                                palette.warning_dot
+                            } else if hidden_busy {
+                                palette.info_dot
+                            } else if hidden_unread {
+                                palette.accent
+                            } else {
+                                palette.text_muted
+                            }),
+                    )
+                },
+            );
 
         let mut tab_list_popover = Popover::new("ai-tab-list-popover")
             .anchor(Anchor::TopLeft)
@@ -4896,12 +4898,11 @@ impl AppShell {
                         );
                     }
                     for (id, title, host, is_active, pending_tab, busy_tab, unread) in items {
-                        let subtitle: Option<SharedString> = host.map(SharedString::from).or_else(
-                            || {
+                        let subtitle: Option<SharedString> =
+                            host.map(SharedString::from).or_else(|| {
                                 show_host_fallback
                                     .then(|| tr(lang, "Unlinked", "未关联终端").into())
-                            },
-                        );
+                            });
                         let mut row = h_flex()
                             .id(SharedString::from(format!("ai-tab-menu-item-{id}")))
                             .test_support()
@@ -4932,19 +4933,15 @@ impl AppShell {
                                 }
                             }))
                             .when(pending_tab || busy_tab || unread, |el| {
-                                el.child(
-                                    div()
-                                        .flex_shrink_0()
-                                        .size(px(6.0))
-                                        .rounded_full()
-                                        .bg(if pending_tab {
-                                            palette.warning_dot
-                                        } else if busy_tab {
-                                            palette.info_dot
-                                        } else {
-                                            palette.accent
-                                        }),
-                                )
+                                el.child(div().flex_shrink_0().size(px(6.0)).rounded_full().bg(
+                                    if pending_tab {
+                                        palette.warning_dot
+                                    } else if busy_tab {
+                                        palette.info_dot
+                                    } else {
+                                        palette.accent
+                                    },
+                                ))
                             })
                             .child(
                                 v_flex()
@@ -6196,9 +6193,13 @@ impl AppShell {
                 provider_id: p.id,
                 model,
             });
-        let id = self
-            .ai_panel
-            .create_tab_with_model(self.contextual_session(), initial, lang, window, cx);
+        let id = self.ai_panel.create_tab_with_model(
+            self.contextual_session(),
+            initial,
+            lang,
+            window,
+            cx,
+        );
         if let Some(tab) = self.ai_panel.tab(id) {
             window.focus(&tab.prompt.focus_handle(cx), cx);
         }
@@ -6638,8 +6639,8 @@ mod tests {
     use gpui_kit::{Modifiers, MouseButton, point, px, size};
     use parking_lot::RwLock;
     use pipit_ai::{ChatMessage, Role};
-    use pipit_core::ai_settings::AiSettings;
     use pipit_core::ResolvedLanguage;
+    use pipit_core::ai_settings::AiSettings;
     use tokio_util::sync::CancellationToken;
     use uuid::Uuid;
 
@@ -6725,35 +6726,86 @@ mod tests {
             self.0.lock().push(bytes.to_vec());
             Ok(())
         }
-        fn resize(&self, _: pipit_core::TerminalSize) -> pipit_core::CoreResult<()> { Ok(()) }
-        fn take_output_rx(&self) -> Option<tokio::sync::mpsc::Receiver<pipit_core::TransportOutput>> { None }
-        fn close(&self) -> pipit_core::CoreResult<()> { Ok(()) }
-        fn protocol_label(&self) -> &'static str { "SSH" }
+        fn resize(&self, _: pipit_core::TerminalSize) -> pipit_core::CoreResult<()> {
+            Ok(())
+        }
+        fn take_output_rx(
+            &self,
+        ) -> Option<tokio::sync::mpsc::Receiver<pipit_core::TransportOutput>> {
+            None
+        }
+        fn close(&self) -> pipit_core::CoreResult<()> {
+            Ok(())
+        }
+        fn protocol_label(&self) -> &'static str {
+            "SSH"
+        }
     }
 
     #[gpui_kit::test]
-    fn assistant_execution_requires_confirmation_and_keeps_the_original_target(cx: &mut TestAppContext) {
+    fn assistant_execution_requires_confirmation_and_keeps_the_original_target(
+        cx: &mut TestAppContext,
+    ) {
         cx.background_executor.allow_parking();
         cx.update(gpui_kit::init);
         let directory = tempfile::tempdir().unwrap();
-        let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
-        let vault = Arc::new(pipit_vault::VaultService::open(&directory.path().join("vault.db")).unwrap());
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        let vault =
+            Arc::new(pipit_vault::VaultService::open(&directory.path().join("vault.db")).unwrap());
         vault.initialize("assistant fixture").unwrap();
-        let settings = Arc::new(pipit_core::SettingsStore::open(directory.path().join("settings.json")));
-        settings.update(|settings| { settings.language = pipit_core::AppLanguage::En; settings.reduce_motion = true; }).unwrap();
-        let (shell, cx) = cx.add_window_view(|window, cx| AppShell::new(
-            Arc::new(pipit_core::SessionRegistry::new()), vault, settings,
-            Arc::new(RwLock::new(crate::ThemeRegistry::new())), runtime.handle().clone(), window, cx,
+        let settings = Arc::new(pipit_core::SettingsStore::open(
+            directory.path().join("settings.json"),
         ));
+        settings
+            .update(|settings| {
+                settings.language = pipit_core::AppLanguage::En;
+                settings.reduce_motion = true;
+            })
+            .unwrap();
+        let (shell, cx) = cx.add_window_view(|window, cx| {
+            AppShell::new(
+                Arc::new(pipit_core::SessionRegistry::new()),
+                vault,
+                settings,
+                Arc::new(RwLock::new(crate::ThemeRegistry::new())),
+                runtime.handle().clone(),
+                window,
+                cx,
+            )
+        });
         let first = Arc::new(CommandTransport::default());
         let second = Arc::new(CommandTransport::default());
-        let target = cx.update(|window, cx| shell.update(cx, |shell, cx| {
-            shell.mount_terminal_transport("first".into(), None, None, first.clone(), pipit_core::TerminalSize::default(), None, window, cx);
-            let target = shell.active_session.unwrap();
-            shell.mount_terminal_transport("second".into(), None, None, second.clone(), pipit_core::TerminalSize::default(), None, window, cx);
-            shell.confirm_assistant_command(Some(target), "echo reviewed", window, cx);
-            target
-        }));
+        let target = cx.update(|window, cx| {
+            shell.update(cx, |shell, cx| {
+                shell.mount_terminal_transport(
+                    "first".into(),
+                    None,
+                    None,
+                    first.clone(),
+                    pipit_core::TerminalSize::default(),
+                    None,
+                    window,
+                    cx,
+                );
+                let target = shell.active_session.unwrap();
+                shell.mount_terminal_transport(
+                    "second".into(),
+                    None,
+                    None,
+                    second.clone(),
+                    pipit_core::TerminalSize::default(),
+                    None,
+                    window,
+                    cx,
+                );
+                shell.confirm_assistant_command(Some(target), "echo reviewed", window, cx);
+                target
+            })
+        });
         cx.update(|_, cx| {
             assert!(matches!(
                 shell.read(cx).active_modal,
@@ -6768,11 +6820,13 @@ mod tests {
         });
         cx.run_until_parked();
         assert!(first.0.lock().is_empty());
-        cx.update(|window, cx| shell.update(cx, |shell, cx| shell.confirm_assistant_command(Some(target), "echo reviewed", window, cx)));
         cx.update(|window, cx| {
             shell.update(cx, |shell, cx| {
-                shell.resolve_confirmation(true, window, cx)
-            });
+                shell.confirm_assistant_command(Some(target), "echo reviewed", window, cx)
+            })
+        });
+        cx.update(|window, cx| {
+            shell.update(cx, |shell, cx| shell.resolve_confirmation(true, window, cx));
         });
         cx.run_until_parked();
         assert_eq!(*first.0.lock(), vec![b"echo reviewed\r".to_vec()]);
@@ -7077,9 +7131,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn assistant_tabs_keep_conversations_separate_and_close_independently(
-        cx: &mut TestAppContext,
-    ) {
+    fn assistant_tabs_keep_conversations_separate_and_close_independently(cx: &mut TestAppContext) {
         cx.update(gpui_kit::init);
         let directory = tempfile::tempdir().unwrap();
         let vault =
@@ -7223,9 +7275,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn assistant_follows_terminal_tabs_and_preserves_unlinked_drafts(
-        cx: &mut TestAppContext,
-    ) {
+    fn assistant_follows_terminal_tabs_and_preserves_unlinked_drafts(cx: &mut TestAppContext) {
         cx.update(gpui_kit::init);
         let directory = tempfile::tempdir().unwrap();
         let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -7305,9 +7355,10 @@ mod tests {
                 shell.close_ai_tab(scoped_tab, cx);
                 assert_eq!(shell.ai_panel.active_tab, first_tab);
 
-                let unlinked_tab = shell
-                    .ai_panel
-                    .create_tab(None, pipit_core::ResolvedLanguage::En, window, cx);
+                let unlinked_tab =
+                    shell
+                        .ai_panel
+                        .create_tab(None, pipit_core::ResolvedLanguage::En, window, cx);
                 assert_eq!(shell.ai_panel.active_tab().scope, None);
                 let prompt = shell.ai_panel.active_tab().prompt.clone();
                 prompt.update(cx, |prompt, cx| {
@@ -7319,17 +7370,17 @@ mod tests {
                 assert_eq!(shell.ai_panel.tabs.len(), 3);
                 let unlinked = shell.ai_panel.tab(unlinked_tab).unwrap();
                 assert_eq!(unlinked.scope, None);
-                assert_eq!(
-                    unlinked.prompt.read(cx).value(),
-                    "Keep this draft"
-                );
+                assert_eq!(unlinked.prompt.read(cx).value(), "Keep this draft");
 
                 shell.select_session_tab(first, window, cx);
                 assert_eq!(shell.ai_panel.active_tab, first_tab);
 
-                let recent_first = shell
-                    .ai_panel
-                    .create_tab(Some(first), pipit_core::ResolvedLanguage::En, window, cx);
+                let recent_first = shell.ai_panel.create_tab(
+                    Some(first),
+                    pipit_core::ResolvedLanguage::En,
+                    window,
+                    cx,
+                );
                 shell.select_session_tab(second, window, cx);
                 assert_eq!(shell.ai_panel.active_tab().scope, Some(second));
                 shell.select_session_tab(first, window, cx);
@@ -7449,9 +7500,21 @@ mod tests {
             window.click("ai-tab-list-trigger", cx);
             window.draw(cx).clear(cx);
             assert!(window.find("ai-tab-list-menu").visible());
-            assert!(window.find(format!("ai-tab-menu-item-{first_tab}")).visible());
-            assert!(window.find(format!("ai-tab-menu-item-{second_tab}")).visible());
-            assert!(window.find(format!("ai-tab-menu-item-{unlinked_tab}")).visible());
+            assert!(
+                window
+                    .find(format!("ai-tab-menu-item-{first_tab}"))
+                    .visible()
+            );
+            assert!(
+                window
+                    .find(format!("ai-tab-menu-item-{second_tab}"))
+                    .visible()
+            );
+            assert!(
+                window
+                    .find(format!("ai-tab-menu-item-{unlinked_tab}"))
+                    .visible()
+            );
 
             // Selecting the hidden unlinked tab activates it and reveals it while active.
             window.click(format!("ai-tab-menu-item-{unlinked_tab}"), cx);
@@ -7905,7 +7968,8 @@ mod tests {
 
     #[test]
     fn assistant_system_prompt_is_concise_and_scoped() {
-        let prompt_en = super::build_system_prompt(ResolvedLanguage::En, Some("SSH (Ubuntu Linux)"));
+        let prompt_en =
+            super::build_system_prompt(ResolvedLanguage::En, Some("SSH (Ubuntu Linux)"));
         assert!(prompt_en.contains("PipitTerm"));
         assert!(prompt_en.contains("bash"));
         assert!(prompt_en.contains("SSH (Ubuntu Linux)"));
@@ -7922,7 +7986,10 @@ mod tests {
         let cases = [
             (AiError::Locked, AiErrorKind::Locked),
             (AiError::MissingCredential, AiErrorKind::MissingCredential),
-            (AiError::Configuration("bad url"), AiErrorKind::Configuration),
+            (
+                AiError::Configuration("bad url"),
+                AiErrorKind::Configuration,
+            ),
             (AiError::Http(401), AiErrorKind::Retryable),
             (AiError::Http(429), AiErrorKind::Retryable),
             (AiError::Http(500), AiErrorKind::Retryable),
@@ -7986,9 +8053,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn assistant_stop_preserves_partial_reply_and_reasoning_without_error(
-        cx: &mut TestAppContext,
-    ) {
+    fn assistant_stop_preserves_partial_reply_and_reasoning_without_error(cx: &mut TestAppContext) {
         cx.update(gpui_kit::init);
         let directory = tempfile::tempdir().unwrap();
         let runtime = tokio::runtime::Builder::new_current_thread()
@@ -8109,12 +8174,9 @@ mod tests {
                 match shell.active_modal.as_ref() {
                     Some(ActiveModal::ConfirmPrompt { action, .. }) => {
                         assert_eq!(action.tone, ConfirmTone::Danger);
-                        assert!(
-                            action
-                                .message
-                                .as_deref()
-                                .is_some_and(|m| m.contains("Risk: High") || m.contains("Risk: Critical"))
-                        );
+                        assert!(action.message.as_deref().is_some_and(
+                            |m| m.contains("Risk: High") || m.contains("Risk: Critical")
+                        ));
                     }
                     other => panic!("expected ConfirmPrompt, got {:?}", other.is_some()),
                 }
@@ -8311,7 +8373,9 @@ mod tests {
         });
     }
 
-    struct LocalLabelTransport(parking_lot::Mutex<Option<tokio::sync::mpsc::Receiver<pipit_core::TransportOutput>>>);
+    struct LocalLabelTransport(
+        parking_lot::Mutex<Option<tokio::sync::mpsc::Receiver<pipit_core::TransportOutput>>>,
+    );
     impl LocalLabelTransport {
         fn new() -> (Self, tokio::sync::mpsc::Sender<pipit_core::TransportOutput>) {
             let (tx, rx) = tokio::sync::mpsc::channel(16);
@@ -8461,10 +8525,26 @@ mod tests {
             assert_eq!(window.find("ai-ops-mode").label(), Some("请求批准"));
 
             for (option_id, expected_mode, expected_label) in [
-                ("ai-ops-mode-option-suggest", AiApprovalMode::SuggestOnly, "仅对话"),
-                ("ai-ops-mode-option-smart", AiApprovalMode::Smart, "帮我审批"),
-                ("ai-ops-mode-option-full-access", AiApprovalMode::FullAccess, "完全访问"),
-                ("ai-ops-mode-option-confirm", AiApprovalMode::Confirm, "请求批准"),
+                (
+                    "ai-ops-mode-option-suggest",
+                    AiApprovalMode::SuggestOnly,
+                    "仅对话",
+                ),
+                (
+                    "ai-ops-mode-option-smart",
+                    AiApprovalMode::Smart,
+                    "帮我审批",
+                ),
+                (
+                    "ai-ops-mode-option-full-access",
+                    AiApprovalMode::FullAccess,
+                    "完全访问",
+                ),
+                (
+                    "ai-ops-mode-option-confirm",
+                    AiApprovalMode::Confirm,
+                    "请求批准",
+                ),
             ] {
                 window.click("ai-ops-mode", cx);
                 window.draw(cx).clear(cx);
@@ -8509,7 +8589,10 @@ mod tests {
         let addr = listener.local_addr().unwrap();
         let server = runtime.spawn(async move {
             let (socket, body) = accept_agent_request(&listener).await;
-            assert!(body.get("tools").is_none(), "SuggestOnly must not send tools: {body}");
+            assert!(
+                body.get("tools").is_none(),
+                "SuggestOnly must not send tools: {body}"
+            );
             write_sse(socket, &[text_event("chat only reply")]).await;
         });
 
@@ -8760,7 +8843,10 @@ mod tests {
                 if let Some(id) = found {
                     return id;
                 }
-                assert!(std::time::Instant::now() < deadline, "timed out waiting for PendingApproval");
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "timed out waiting for PendingApproval"
+                );
                 std::thread::sleep(std::time::Duration::from_millis(20));
             }
         };
@@ -8789,7 +8875,10 @@ mod tests {
             cx.run_until_parked();
             let done = cx.update(|_, cx| {
                 let tab = shell.read(cx).ai_panel.tab(tab_id).unwrap();
-                assert!(!tab.conversation.has_pending_approval(), "second Low cmd must auto-run");
+                assert!(
+                    !tab.conversation.has_pending_approval(),
+                    "second Low cmd must auto-run"
+                );
                 tab.conversation
                     .messages
                     .iter()
@@ -8798,13 +8887,23 @@ mod tests {
             if done {
                 break;
             }
-            assert!(std::time::Instant::now() < deadline, "timed out waiting for final reply");
+            assert!(
+                std::time::Instant::now() < deadline,
+                "timed out waiting for final reply"
+            );
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
 
         runtime.block_on(server).unwrap();
         cx.update(|window, cx| {
-            assert!(shell.read(cx).ai_panel.tab(tab_id).unwrap().session_read_only_approved);
+            assert!(
+                shell
+                    .read(cx)
+                    .ai_panel
+                    .tab(tab_id)
+                    .unwrap()
+                    .session_read_only_approved
+            );
             shell.update(cx, |shell, _| shell.close_workspace_sessions());
             window.remove_window();
         });
@@ -8971,14 +9070,24 @@ mod tests {
                 assert_eq!(level, Some(pipit_core::ai_settings::CommandRisk::Critical));
                 break id;
             }
-            assert!(std::time::Instant::now() < deadline, "timed out waiting for Critical guard");
+            assert!(
+                std::time::Instant::now() < deadline,
+                "timed out waiting for Critical guard"
+            );
             std::thread::sleep(std::time::Duration::from_millis(20));
         };
-        assert!(med_dir.exists(), "Medium mkdir command must have auto-executed");
+        assert!(
+            med_dir.exists(),
+            "Medium mkdir command must have auto-executed"
+        );
 
         cx.update(|window, cx| {
             window.draw(cx).clear(cx);
-            assert!(window.try_find(format!("ai-tool-approve-ro-{crit_step_id}")).is_none());
+            assert!(
+                window
+                    .try_find(format!("ai-tool-approve-ro-{crit_step_id}"))
+                    .is_none()
+            );
             window.click(format!("ai-tool-deny-{crit_step_id}"), cx);
         });
 
@@ -9087,9 +9196,13 @@ mod tests {
         });
         let (transport, pty_tx) = LocalLabelTransport::new();
         runtime
-            .block_on(pty_tx.send(pipit_core::TransportOutput::Data(
-                b"PASSWORD=super-secret-value\r\nready\r\n".as_slice().into(),
-            )))
+            .block_on(
+                pty_tx.send(pipit_core::TransportOutput::Data(
+                    b"PASSWORD=super-secret-value\r\nready\r\n"
+                        .as_slice()
+                        .into(),
+                )),
+            )
             .unwrap();
 
         let tab_id = cx.update(|window, cx| {
@@ -9245,7 +9358,10 @@ mod tests {
                 super::ToolStepStatus::Cancelled
             ));
             assert!(tab.conversation.error.is_none());
-            assert_eq!(shell.read(cx).toast_message.as_deref(), Some("Generation stopped"));
+            assert_eq!(
+                shell.read(cx).toast_message.as_deref(),
+                Some("Generation stopped")
+            );
 
             // Also verify Escape cancels an in-flight tool when focused inside AI panel.
             let esc_cancel = CancellationToken::new();

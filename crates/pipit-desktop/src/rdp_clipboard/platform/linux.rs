@@ -42,7 +42,10 @@ impl LinuxClipboardBridge {
 }
 
 fn detect_backend() -> Option<LinuxBackendKind> {
-    if std::env::var_os("WAYLAND_DISPLAY").is_some() && tool_exists("wl-paste") && tool_exists("wl-copy") {
+    if std::env::var_os("WAYLAND_DISPLAY").is_some()
+        && tool_exists("wl-paste")
+        && tool_exists("wl-copy")
+    {
         return Some(LinuxBackendKind::Wayland);
     }
     if std::env::var_os("DISPLAY").is_some() {
@@ -131,10 +134,14 @@ fn read_snapshot_blocking() -> Result<Option<LocalClipboardSnapshot>, BridgeErro
                 .lines()
                 .any(|l| l.trim().starts_with("text/plain") || l.trim() == "UTF8_STRING")
             {
-                run_read_bounded("wl-paste", &["--no-newline", "--type", "text/plain;charset=utf-8"], MAX_LINUX_TEXT_BYTES)
-                    .or_else(|| run_read_bounded("wl-paste", &["--no-newline"], MAX_LINUX_TEXT_BYTES))
-                    .and_then(|b| String::from_utf8(b).ok())
-                    .map(LocalClipboardPayload::Text)
+                run_read_bounded(
+                    "wl-paste",
+                    &["--no-newline", "--type", "text/plain;charset=utf-8"],
+                    MAX_LINUX_TEXT_BYTES,
+                )
+                .or_else(|| run_read_bounded("wl-paste", &["--no-newline"], MAX_LINUX_TEXT_BYTES))
+                .and_then(|b| String::from_utf8(b).ok())
+                .map(LocalClipboardPayload::Text)
             } else if types.lines().any(|l| l.trim() == "image/png") {
                 run_read_bounded("wl-paste", &["--type", "image/png"], MAX_LINUX_IMAGE_BYTES)
                     .map(LocalClipboardPayload::ImagePng)
@@ -143,9 +150,13 @@ fn read_snapshot_blocking() -> Result<Option<LocalClipboardSnapshot>, BridgeErro
             }
         }
         LinuxBackendKind::Xclip => {
-            let targets = run_read_bounded("xclip", &["-selection", "clipboard", "-t", "TARGETS", "-o"], 64 * 1024)
-                .map(|b| String::from_utf8_lossy(&b).into_owned())
-                .unwrap_or_default();
+            let targets = run_read_bounded(
+                "xclip",
+                &["-selection", "clipboard", "-t", "TARGETS", "-o"],
+                64 * 1024,
+            )
+            .map(|b| String::from_utf8_lossy(&b).into_owned())
+            .unwrap_or_default();
             if targets.lines().any(|l| l.trim() == "text/uri-list") {
                 run_read_bounded(
                     "xclip",
@@ -159,12 +170,20 @@ fn read_snapshot_blocking() -> Result<Option<LocalClipboardSnapshot>, BridgeErro
                 .lines()
                 .any(|l| l.trim() == "UTF8_STRING" || l.trim().starts_with("text/plain"))
             {
-                run_read_bounded("xclip", &["-selection", "clipboard", "-o"], MAX_LINUX_TEXT_BYTES)
-                    .and_then(|b| String::from_utf8(b).ok())
-                    .map(LocalClipboardPayload::Text)
+                run_read_bounded(
+                    "xclip",
+                    &["-selection", "clipboard", "-o"],
+                    MAX_LINUX_TEXT_BYTES,
+                )
+                .and_then(|b| String::from_utf8(b).ok())
+                .map(LocalClipboardPayload::Text)
             } else if targets.lines().any(|l| l.trim() == "image/png") {
-                run_read_bounded("xclip", &["-selection", "clipboard", "-t", "image/png", "-o"], MAX_LINUX_IMAGE_BYTES)
-                    .map(LocalClipboardPayload::ImagePng)
+                run_read_bounded(
+                    "xclip",
+                    &["-selection", "clipboard", "-t", "image/png", "-o"],
+                    MAX_LINUX_IMAGE_BYTES,
+                )
+                .map(LocalClipboardPayload::ImagePng)
             } else {
                 None
             }
@@ -200,10 +219,18 @@ impl RdpClipboardBridge for LinuxClipboardBridge {
                 })?;
                 match backend {
                     LinuxBackendKind::Wayland => {
-                        run_write("wl-copy", &["--type", "text/plain;charset=utf-8"], text.as_bytes())?;
+                        run_write(
+                            "wl-copy",
+                            &["--type", "text/plain;charset=utf-8"],
+                            text.as_bytes(),
+                        )?;
                     }
                     LinuxBackendKind::Xclip => {
-                        run_write("xclip", &["-selection", "clipboard", "-in"], text.as_bytes())?;
+                        run_write(
+                            "xclip",
+                            &["-selection", "clipboard", "-in"],
+                            text.as_bytes(),
+                        )?;
                     }
                     LinuxBackendKind::Xsel => {
                         run_write("xsel", &["--clipboard", "--input"], text.as_bytes())?;

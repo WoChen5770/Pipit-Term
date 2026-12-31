@@ -373,12 +373,7 @@ fn format_last_sync(ms: u64, lang: ResolvedLanguage) -> String {
 fn scope_items(
     lang: ResolvedLanguage,
     scope: CloudSyncScope,
-) -> [(
-    &'static str,
-    &'static str,
-    bool,
-    fn(&mut CloudSyncScope),
-); 7] {
+) -> [(&'static str, &'static str, bool, fn(&mut CloudSyncScope)); 7] {
     [
         (
             "hosts",
@@ -398,12 +393,9 @@ fn scope_items(
             scope.snippets,
             |sc| sc.snippets = !sc.snippets,
         ),
-        (
-            "notes",
-            tr(lang, "Notes", "笔记库"),
-            scope.notes,
-            |sc| sc.notes = !sc.notes,
-        ),
+        ("notes", tr(lang, "Notes", "笔记库"), scope.notes, |sc| {
+            sc.notes = !sc.notes
+        }),
         (
             "known-hosts",
             tr(lang, "Known Hosts", "已知主机指纹"),
@@ -548,9 +540,7 @@ impl SettingsWindow {
         };
         let token_val = prefill_token.unwrap_or_default();
         let use_custom_scope = config.sync_scope.is_some();
-        let custom_scope = config
-            .sync_scope
-            .unwrap_or(self.settings.cloud_sync_scope);
+        let custom_scope = config.sync_scope.unwrap_or(self.settings.cloud_sync_scope);
         self.cloud.migrating_legacy_webdav = migrating_legacy;
         self.cloud.editor = Some(Editor {
             name: cx.new(|cx| {
@@ -630,7 +620,11 @@ impl SettingsWindow {
     fn save_cloud_config(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let shared = CloudSyncRuntime::shared_or_detached(cx);
         let Ok(_guard) = shared.sync_lock.try_lock() else {
-            self.show_toast(BannerTone::Info, tr(self.lang(), "Please wait", "请稍候"), cx);
+            self.show_toast(
+                BannerTone::Info,
+                tr(self.lang(), "Please wait", "请稍候"),
+                cx,
+            );
             return;
         };
         let Some(editor) = &self.cloud.editor else {
@@ -1104,7 +1098,10 @@ impl SettingsWindow {
                             this.show_toast(BannerTone::Warning, msg, cx);
                         } else if summary.failed > 0 {
                             let msg = if lang.is_zh() {
-                                format!("已完成 {} 个，{} 个失败", summary.succeeded, summary.failed)
+                                format!(
+                                    "已完成 {} 个，{} 个失败",
+                                    summary.succeeded, summary.failed
+                                )
                             } else {
                                 format!("{} synced, {} failed", summary.succeeded, summary.failed)
                             };
@@ -1318,7 +1315,11 @@ impl SettingsWindow {
                 let sync_chip = if !config.enabled {
                     status_chip(tr(lang, "Paused", "已停用"), StatusChip::Neutral, &palette)
                 } else if syncing_this {
-                    status_chip(tr(lang, "Syncing…", "同步中…"), StatusChip::Accent, &palette)
+                    status_chip(
+                        tr(lang, "Syncing…", "同步中…"),
+                        StatusChip::Accent,
+                        &palette,
+                    )
                 } else if locked {
                     status_chip(
                         if vault_status == VaultStatus::Uninitialized {
@@ -2209,10 +2210,11 @@ impl SettingsWindow {
 
         // Per-destination conflict resolution card
         if !locked {
-            let mut conflict_sources: Vec<(Uuid, SyncReport)> = live_snapshot
-                .conflicting_destinations();
+            let mut conflict_sources: Vec<(Uuid, SyncReport)> =
+                live_snapshot.conflicting_destinations();
             for (id, report) in &self.cloud.manual_reviews {
-                if !report.conflicts.is_empty() && !conflict_sources.iter().any(|(eid, _)| eid == id)
+                if !report.conflicts.is_empty()
+                    && !conflict_sources.iter().any(|(eid, _)| eid == id)
                 {
                     conflict_sources.push((*id, report.clone()));
                 }
@@ -2266,10 +2268,12 @@ impl SettingsWindow {
                                             selected,
                                             &palette,
                                         )
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.cloud.conflict_target = Some(cid);
-                                            cx.notify();
-                                        }))
+                                        .on_click(
+                                            cx.listener(move |this, _, _, cx| {
+                                                this.cloud.conflict_target = Some(cid);
+                                                cx.notify();
+                                            }),
+                                        )
                                     },
                                 )),
                         )
@@ -2444,35 +2448,33 @@ impl SettingsWindow {
 
                 let report_for_apply = report.clone();
                 let choices_complete = current_choices.len() == report.conflicts.len();
-                conflicts_card = conflicts_card
-                    .child(inset_group_divider(&palette))
-                    .child(
-                        h_flex()
-                            .w_full()
-                            .px(palette.style.inset_row_px())
-                            .py(palette.style.inset_row_py())
-                            .justify_end()
-                            .child(
-                                Button::new("apply-cloud-conflicts")
-                                    .small()
-                                    .primary()
-                                    .disabled(!enabled_global || !choices_complete)
-                                    .label(tr(lang, "Apply Resolutions", "应用处理"))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        let choices = this
-                                            .cloud
-                                            .review_choices
-                                            .get(&active_id)
-                                            .cloned()
-                                            .unwrap_or_default();
-                                        this.start_cloud(
-                                            active_id,
-                                            Operation::Resolve(report_for_apply.clone(), choices),
-                                            cx,
-                                        );
-                                    })),
-                            ),
-                    );
+                conflicts_card = conflicts_card.child(inset_group_divider(&palette)).child(
+                    h_flex()
+                        .w_full()
+                        .px(palette.style.inset_row_px())
+                        .py(palette.style.inset_row_py())
+                        .justify_end()
+                        .child(
+                            Button::new("apply-cloud-conflicts")
+                                .small()
+                                .primary()
+                                .disabled(!enabled_global || !choices_complete)
+                                .label(tr(lang, "Apply Resolutions", "应用处理"))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    let choices = this
+                                        .cloud
+                                        .review_choices
+                                        .get(&active_id)
+                                        .cloned()
+                                        .unwrap_or_default();
+                                    this.start_cloud(
+                                        active_id,
+                                        Operation::Resolve(report_for_apply.clone(), choices),
+                                        cx,
+                                    );
+                                })),
+                        ),
+                );
 
                 let title = format!(
                     "{} · {}",
@@ -2837,7 +2839,11 @@ impl SettingsWindow {
                                 div()
                                     .text_size(palette.font_caption())
                                     .text_color(palette.text_muted)
-                                    .child(tr(lang, "Only while unlocked.", "仅在解锁后自动执行。")),
+                                    .child(tr(
+                                        lang,
+                                        "Only while unlocked.",
+                                        "仅在解锁后自动执行。",
+                                    )),
                             ),
                     )
                     .child(
@@ -2864,22 +2870,29 @@ impl SettingsWindow {
                                 .text_color(palette.text_secondary)
                                 .child(tr(lang, "Interval", "同步间隔")),
                         )
-                        .child(segmented_shell(&palette).children(
-                            intervals.into_iter().enumerate().map(|(idx, (secs, label))| {
-                                segmented_option(
-                                    ("cloud-editor-interval", idx),
-                                    label,
-                                    editor.auto_interval_secs == secs,
-                                    &palette,
-                                )
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    if let Some(ed) = this.cloud.editor.as_mut() {
-                                        ed.auto_interval_secs = secs;
-                                        cx.notify();
-                                    }
-                                }))
-                            }),
-                        )),
+                        .child(
+                            segmented_shell(&palette).children(
+                                intervals
+                                    .into_iter()
+                                    .enumerate()
+                                    .map(|(idx, (secs, label))| {
+                                        segmented_option(
+                                            ("cloud-editor-interval", idx),
+                                            label,
+                                            editor.auto_interval_secs == secs,
+                                            &palette,
+                                        )
+                                        .on_click(
+                                            cx.listener(move |this, _, _, cx| {
+                                                if let Some(ed) = this.cloud.editor.as_mut() {
+                                                    ed.auto_interval_secs = secs;
+                                                    cx.notify();
+                                                }
+                                            }),
+                                        )
+                                    }),
+                            ),
+                        ),
                 )
             })
             .child(
@@ -2895,28 +2908,32 @@ impl SettingsWindow {
                             .text_color(palette.text_primary)
                             .child(tr(lang, "Sync Content", "同步内容")),
                     )
-                    .child(segmented_shell(&palette).children(
-                        [
-                            (false, tr(lang, "Use Default", "跟随全局默认")),
-                            (true, tr(lang, "Custom", "自定义")),
-                        ]
-                        .into_iter()
-                        .enumerate()
-                        .map(|(idx, (custom, label))| {
-                            segmented_option(
-                                ("cloud-editor-scope-mode", idx),
-                                label,
-                                editor.use_custom_scope == custom,
-                                &palette,
-                            )
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                if let Some(ed) = this.cloud.editor.as_mut() {
-                                    ed.use_custom_scope = custom;
-                                    cx.notify();
-                                }
-                            }))
-                        }),
-                    )),
+                    .child(
+                        segmented_shell(&palette).children(
+                            [
+                                (false, tr(lang, "Use Default", "跟随全局默认")),
+                                (true, tr(lang, "Custom", "自定义")),
+                            ]
+                            .into_iter()
+                            .enumerate()
+                            .map(|(idx, (custom, label))| {
+                                segmented_option(
+                                    ("cloud-editor-scope-mode", idx),
+                                    label,
+                                    editor.use_custom_scope == custom,
+                                    &palette,
+                                )
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        if let Some(ed) = this.cloud.editor.as_mut() {
+                                            ed.use_custom_scope = custom;
+                                            cx.notify();
+                                        }
+                                    },
+                                ))
+                            }),
+                        ),
+                    ),
             )
             .when(editor.use_custom_scope, |col| {
                 col.child(h_flex().w_full().flex_wrap().gap(px(6.0)).children(

@@ -76,7 +76,8 @@ fn main() {
     let tokio_handle = tokio_rt.handle().clone();
     let mut args = std::env::args_os().skip(1);
     let startup_url = (args.next().as_deref() == Some(std::ffi::OsStr::new("--open-url")))
-        .then(|| args.next().and_then(|value| value.into_string().ok())).flatten();
+        .then(|| args.next().and_then(|value| value.into_string().ok()))
+        .flatten();
 
     #[cfg(any(windows, target_os = "macos"))]
     let (tool_tx, mut tool_rx) = tokio::sync::mpsc::channel(8);
@@ -94,8 +95,8 @@ fn main() {
             main_path,
             control_tx,
             verify_plugin: Arc::new(move |tool| {
-                use pipit_core::external_tools::ToolResultCode;
                 use pipit_app::external_plugins::PluginError;
+                use pipit_core::external_tools::ToolResultCode;
                 verifier_manager
                     .begin_use(tool)
                     .map(|lease| Box::new(lease) as Box<dyn Send>)
@@ -110,17 +111,21 @@ fn main() {
         match external_handoff::start(&tokio_handle, config.clone(), tool_tx) {
             Ok(StartOutcome::Primary(instance)) => Some(instance),
             Ok(StartOutcome::Existing) => {
-                let control = startup_url.clone().map_or(WorkbenchControl::Activate, WorkbenchControl::OpenUrl);
-                if let Err(error) = tokio_rt.block_on(external_handoff::forward_control(&config, control)) {
+                let control = startup_url
+                    .clone()
+                    .map_or(WorkbenchControl::Activate, WorkbenchControl::OpenUrl);
+                if let Err(error) =
+                    tokio_rt.block_on(external_handoff::forward_control(&config, control))
+                {
                     eprintln!("Could not activate the existing workspace: {error}");
                     std::process::exit(1);
                 }
                 return;
-            },
+            }
             Err(error) => {
                 eprintln!("External tool handoff is unavailable: {error}");
                 std::process::exit(1);
-            },
+            }
         }
     };
 

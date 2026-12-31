@@ -415,49 +415,50 @@ impl AppShell {
             });
         let has_existing_group =
             !self.broadcast_targets.read().is_empty() || !self.paused_sync_group.is_empty();
-        let footer = h_flex()
-            .w_full()
-            .gap(px(SPACE_2))
-            .items_center()
-            .justify_between()
-            .child(div().when(has_existing_group, |left| {
-                left.child(
-                    Button::new("sync-group-end")
-                        .small()
-                        .danger()
-                        .label(tr(lang, "End Group", "结束同步"))
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.broadcast_targets.write().clear();
-                            this.paused_sync_group.clear();
-                            this.dismiss_modal(window, cx);
-                            this.sync_broadcast_borders(cx);
-                        })),
-                )
-            }))
-            .child(
-                h_flex()
-                    .gap(px(SPACE_2))
-                    .items_center()
-                    .child(
-                        Button::new("sync-group-cancel")
+        let footer =
+            h_flex()
+                .w_full()
+                .gap(px(SPACE_2))
+                .items_center()
+                .justify_between()
+                .child(div().when(has_existing_group, |left| {
+                    left.child(
+                        Button::new("sync-group-end")
                             .small()
-                            .ghost()
-                            .label(tr(lang, "Cancel", "取消"))
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.dismiss_modal(window, cx)),
-                            ),
+                            .danger()
+                            .label(tr(lang, "End Group", "结束同步"))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.broadcast_targets.write().clear();
+                                this.paused_sync_group.clear();
+                                this.dismiss_modal(window, cx);
+                                this.sync_broadcast_borders(cx);
+                            })),
                     )
-                    .child(
-                        Button::new("sync-group-apply")
-                            .small()
-                            .primary()
-                            .disabled(selected < 2)
-                            .label(tr(lang, "Start Sync", "开始同步"))
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.apply_sync_group(window, cx)),
-                            ),
-                    ),
-            );
+                }))
+                .child(
+                    h_flex()
+                        .gap(px(SPACE_2))
+                        .items_center()
+                        .child(
+                            Button::new("sync-group-cancel")
+                                .small()
+                                .ghost()
+                                .label(tr(lang, "Cancel", "取消"))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.dismiss_modal(window, cx)
+                                })),
+                        )
+                        .child(
+                            Button::new("sync-group-apply")
+                                .small()
+                                .primary()
+                                .disabled(selected < 2)
+                                .label(tr(lang, "Start Sync", "开始同步"))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.apply_sync_group(window, cx)
+                                })),
+                        ),
+                );
         modal_shell(
             "sync-group-scroll",
             px(MODAL_WIDTH_MD_PX),
@@ -1070,11 +1071,8 @@ impl AppShell {
                 && !event.keystroke.modifiers.platform
             {
                 let _ = shell_weak.update(cx, |shell, cx| {
-                    if shell.handle_snippet_popover_tab(
-                        event.keystroke.modifiers.shift,
-                        window,
-                        cx,
-                    ) {
+                    if shell.handle_snippet_popover_tab(event.keystroke.modifiers.shift, window, cx)
+                    {
                         cx.stop_propagation();
                         window.prevent_default();
                     }
@@ -1386,12 +1384,9 @@ impl AppShell {
             .is_some_and(|session| session.engine().modes().bracketed_paste);
         let needs_bp_warning =
             preview.contains(['\n', '\t']) && !supports_bp && !popover.send_line_by_line;
-        let trigger_label = popover
-            .record
-            .trigger
-            .clone()
-            .unwrap_or_default();
-        let shadow_color = Hsla::from(rgb(0x000000)).opacity(if palette.is_dark { 0.45 } else { 0.18 });
+        let trigger_label = popover.record.trigger.clone().unwrap_or_default();
+        let shadow_color =
+            Hsla::from(rgb(0x000000)).opacity(if palette.is_dark { 0.45 } else { 0.18 });
         let two_cols = popover.variables.len() >= 2 && viewport.width >= px(480.0);
 
         let header = h_flex()
@@ -2379,7 +2374,10 @@ mod tests {
             window.render_frame(cx);
             let popover = shell.read(cx).command_bar.snippet_popover.as_ref().unwrap();
             let val = popover.variables[0].2.read(cx).value().to_string();
-            assert_eq!(popover.record.render(&[("file".into(), val)]), "cp app.conf app.conf.bak");
+            assert_eq!(
+                popover.record.render(&[("file".into(), val)]),
+                "cp app.conf app.conf.bak"
+            );
             window.press("enter", cx);
             window.render_frame(cx);
             assert!(

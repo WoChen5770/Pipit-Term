@@ -69,7 +69,10 @@ fn archive(path: &Path, entries: &[(String, Vec<u8>)]) {
 fn package(directory: &Path, tool: ToolId, version: &str) -> PathBuf {
     let path = directory.join(format!("{}-{version}.pipit-plugin", tool.as_str()));
     let exe = executable();
-    archive(&path, &unsigned_entries(&manifest(tool, version), &exe, false));
+    archive(
+        &path,
+        &unsigned_entries(&manifest(tool, version), &exe, false),
+    );
     path
 }
 
@@ -102,7 +105,12 @@ fn status(manager: &PluginManager, tool: ToolId) -> PluginStatus {
 fn a_clean_install_has_no_launchers_and_never_downloads_them() {
     let (_directory, manager) = fixture();
     assert_eq!(manager.list().len(), 6);
-    assert!(manager.list().iter().all(|info| info.status == PluginStatus::NotInstalled));
+    assert!(
+        manager
+            .list()
+            .iter()
+            .all(|info| info.status == PluginStatus::NotInstalled)
+    );
     assert!(
         ToolId::ALL
             .iter()
@@ -121,10 +129,11 @@ fn unsigned_and_legacy_signature_packages_install_enabled_by_default() {
     let path = manager.usable_path(ToolId::Putty).unwrap();
     assert_eq!(path, manager.executable_path(ToolId::Putty));
     assert!(path.is_absolute());
-    assert!(
-        path.to_string_lossy()
-            .contains(&format!("PipitTerm 安装{}plugins{}putty", std::path::MAIN_SEPARATOR, std::path::MAIN_SEPARATOR))
-    );
+    assert!(path.to_string_lossy().contains(&format!(
+        "PipitTerm 安装{}plugins{}putty",
+        std::path::MAIN_SEPARATOR,
+        std::path::MAIN_SEPARATOR
+    )));
     let installed = manager.verify_installed(ToolId::Putty).unwrap();
     assert_eq!(installed.manifest.version, "1.0.0");
     assert!(installed.state.enabled);
@@ -238,14 +247,25 @@ fn symlink_archive_entries_extra_files_and_corrupt_archives_are_rejected() {
         (manifest.executable.clone(), exe.clone()),
     ];
     let missing_executable = vec![
-        ("manifest.json".into(), serde_json::to_vec(&manifest).unwrap()),
+        (
+            "manifest.json".into(),
+            serde_json::to_vec(&manifest).unwrap(),
+        ),
         ("manifest.sig".into(), b"legacy".to_vec()),
     ];
     let wrong_executable = vec![
-        ("manifest.json".into(), serde_json::to_vec(&manifest).unwrap()),
+        (
+            "manifest.json".into(),
+            serde_json::to_vec(&manifest).unwrap(),
+        ),
         (ToolId::Winscp.executable_name().into(), exe.clone()),
     ];
-    for invalid in [extra, missing_manifest, missing_executable, wrong_executable] {
+    for invalid in [
+        extra,
+        missing_manifest,
+        missing_executable,
+        wrong_executable,
+    ] {
         archive(&path, &invalid);
         assert_eq!(
             manager.preview_package(&path).unwrap_err(),
@@ -349,10 +369,7 @@ fn two_upgrades_keep_the_absolute_path_and_enabled_state() {
     let other = fs::read(manager.usable_path(ToolId::Winscp).unwrap()).unwrap();
     let expected = manager.executable_path(ToolId::Putty);
     for version in ["1.0.0", "1.1.0", "1.2.0"] {
-        install(
-            &manager,
-            &package(directory.path(), ToolId::Putty, version),
-        );
+        install(&manager, &package(directory.path(), ToolId::Putty, version));
         assert_eq!(manager.usable_path(ToolId::Putty).unwrap(), expected);
         assert!(expected.is_absolute());
         let installed = manager.verify_installed(ToolId::Putty).unwrap();
@@ -369,10 +386,7 @@ fn two_upgrades_keep_the_absolute_path_and_enabled_state() {
 #[test]
 fn disable_and_enable_preserve_path_and_existing_sessions_while_blocking_new_use() {
     let (directory, manager) = fixture();
-    install(
-        &manager,
-        &package(directory.path(), ToolId::Putty, "1.0.0"),
-    );
+    install(&manager, &package(directory.path(), ToolId::Putty, "1.0.0"));
     let path = manager.usable_path(ToolId::Putty).unwrap();
     let active = manager.begin_use(ToolId::Putty).unwrap();
     assert_eq!(status(&manager, ToolId::Putty), PluginStatus::InUse);
@@ -387,7 +401,11 @@ fn disable_and_enable_preserve_path_and_existing_sessions_while_blocking_new_use
     assert_eq!(status(&manager, ToolId::Putty), PluginStatus::Disabled);
     assert_eq!(manager.usable_path(ToolId::Putty).unwrap(), path);
     assert_eq!(
-        manager.verify_installed(ToolId::Putty).unwrap().manifest.version,
+        manager
+            .verify_installed(ToolId::Putty)
+            .unwrap()
+            .manifest
+            .version,
         "1.0.0"
     );
     assert_eq!(
@@ -396,13 +414,14 @@ fn disable_and_enable_preserve_path_and_existing_sessions_while_blocking_new_use
     );
     drop(active);
 
-    install(
-        &manager,
-        &package(directory.path(), ToolId::Putty, "1.1.0"),
-    );
+    install(&manager, &package(directory.path(), ToolId::Putty, "1.1.0"));
     assert_eq!(status(&manager, ToolId::Putty), PluginStatus::Disabled);
     assert_eq!(
-        manager.verify_installed(ToolId::Putty).unwrap().manifest.version,
+        manager
+            .verify_installed(ToolId::Putty)
+            .unwrap()
+            .manifest
+            .version,
         "1.1.0"
     );
     assert_eq!(manager.usable_path(ToolId::Putty).unwrap(), path);
@@ -419,10 +438,7 @@ fn disable_and_enable_preserve_path_and_existing_sessions_while_blocking_new_use
 fn an_occupied_executable_preserves_every_old_file() {
     use std::os::windows::fs::OpenOptionsExt;
     let (directory, manager) = fixture();
-    install(
-        &manager,
-        &package(directory.path(), ToolId::Putty, "1.0.0"),
-    );
+    install(&manager, &package(directory.path(), ToolId::Putty, "1.0.0"));
     let path = manager.executable_path(ToolId::Putty);
     let busy = OpenOptions::new()
         .read(true)
@@ -439,7 +455,11 @@ fn an_occupied_executable_preserves_every_old_file() {
     assert!(path.parent().unwrap().join("state.json").exists());
     drop(busy);
     assert_eq!(
-        manager.verify_installed(ToolId::Putty).unwrap().manifest.version,
+        manager
+            .verify_installed(ToolId::Putty)
+            .unwrap()
+            .manifest
+            .version,
         "1.0.0"
     );
 }
@@ -447,15 +467,15 @@ fn an_occupied_executable_preserves_every_old_file() {
 #[test]
 fn missing_or_corrupt_files_and_state_are_missing_and_reimport_repairs_the_same_path() {
     let (directory, manager) = fixture();
-    install(
-        &manager,
-        &package(directory.path(), ToolId::Putty, "1.0.0"),
-    );
+    install(&manager, &package(directory.path(), ToolId::Putty, "1.0.0"));
     let path = manager.usable_path(ToolId::Putty).unwrap();
     let state = path.parent().unwrap().join("state.json");
     fs::write(&state, b"corrupt").unwrap();
     assert_eq!(status(&manager, ToolId::Putty), PluginStatus::Missing);
-    assert_eq!(manager.usable_path(ToolId::Putty), Err(PluginError::Missing));
+    assert_eq!(
+        manager.usable_path(ToolId::Putty),
+        Err(PluginError::Missing)
+    );
     assert_eq!(
         manager.begin_use(ToolId::Putty).err(),
         Some(PluginError::Missing)
@@ -464,26 +484,28 @@ fn missing_or_corrupt_files_and_state_are_missing_and_reimport_repairs_the_same_
         manager.set_enabled(ToolId::Putty, true),
         Err(PluginError::Missing)
     );
-    install(
-        &manager,
-        &package(directory.path(), ToolId::Putty, "1.1.0"),
-    );
+    install(&manager, &package(directory.path(), ToolId::Putty, "1.1.0"));
     assert_eq!(manager.usable_path(ToolId::Putty).unwrap(), path);
     assert_eq!(status(&manager, ToolId::Putty), PluginStatus::Enabled);
     assert_eq!(
-        manager.verify_installed(ToolId::Putty).unwrap().manifest.version,
+        manager
+            .verify_installed(ToolId::Putty)
+            .unwrap()
+            .manifest
+            .version,
         "1.1.0"
     );
 
     fs::remove_file(&path).unwrap();
     assert_eq!(status(&manager, ToolId::Putty), PluginStatus::Missing);
-    install(
-        &manager,
-        &package(directory.path(), ToolId::Putty, "1.2.0"),
-    );
+    install(&manager, &package(directory.path(), ToolId::Putty, "1.2.0"));
     assert_eq!(manager.usable_path(ToolId::Putty).unwrap(), path);
     assert_eq!(
-        manager.verify_installed(ToolId::Putty).unwrap().manifest.version,
+        manager
+            .verify_installed(ToolId::Putty)
+            .unwrap()
+            .manifest
+            .version,
         "1.2.0"
     );
 }
@@ -491,18 +513,18 @@ fn missing_or_corrupt_files_and_state_are_missing_and_reimport_repairs_the_same_
 #[test]
 fn reimport_after_a_lost_state_defaults_to_enabled() {
     let (directory, manager) = fixture();
-    install(
-        &manager,
-        &package(directory.path(), ToolId::Putty, "1.0.0"),
-    );
+    install(&manager, &package(directory.path(), ToolId::Putty, "1.0.0"));
     manager.set_enabled(ToolId::Putty, false).unwrap();
-    fs::remove_file(manager.executable_path(ToolId::Putty).parent().unwrap().join("state.json"))
-        .unwrap();
+    fs::remove_file(
+        manager
+            .executable_path(ToolId::Putty)
+            .parent()
+            .unwrap()
+            .join("state.json"),
+    )
+    .unwrap();
     assert_eq!(status(&manager, ToolId::Putty), PluginStatus::Missing);
-    install(
-        &manager,
-        &package(directory.path(), ToolId::Putty, "1.1.0"),
-    );
+    install(&manager, &package(directory.path(), ToolId::Putty, "1.1.0"));
     assert_eq!(status(&manager, ToolId::Putty), PluginStatus::Enabled);
 }
 
@@ -513,11 +535,7 @@ fn preview_is_reverified_and_cannot_install_another_tool() {
     let path = package(directory.path(), ToolId::Putty, "1.0.0");
     let preview = ExternalPluginService::preview_package(&manager, &path).unwrap();
     assert_eq!(preview.destination, manager.executable_path(ToolId::Putty));
-    fs::copy(
-        package(directory.path(), ToolId::Putty, "2.0.0"),
-        &path,
-    )
-    .unwrap();
+    fs::copy(package(directory.path(), ToolId::Putty, "2.0.0"), &path).unwrap();
     assert_eq!(
         ExternalPluginService::install(&manager, &preview),
         Err(pipit_core::external_plugin_service::PluginError::InvalidPackage)
@@ -578,10 +596,7 @@ fn write_staged(manager: &PluginManager, directory: &Path, tool: ToolId, version
 fn interruption_before_switching_or_after_moving_the_old_version_restores_it() {
     for moved_old in [false, true] {
         let (directory, manager) = fixture();
-        install(
-            &manager,
-            &package(directory.path(), ToolId::Putty, "1.0.0"),
-        );
+        install(&manager, &package(directory.path(), ToolId::Putty, "1.0.0"));
         let (transaction, stage, backup) = transaction_fixture(&manager, ToolId::Putty);
         fs::create_dir(&stage).unwrap();
         if moved_old {
@@ -590,7 +605,11 @@ fn interruption_before_switching_or_after_moving_the_old_version_restores_it() {
         atomic_json(&manager.transaction_path(ToolId::Putty), &transaction).unwrap();
         manager.recover(ToolId::Putty).unwrap();
         assert_eq!(
-            manager.verify_installed(ToolId::Putty).unwrap().manifest.version,
+            manager
+                .verify_installed(ToolId::Putty)
+                .unwrap()
+                .manifest
+                .version,
             "1.0.0"
         );
         assert!(!stage.exists());
@@ -602,10 +621,7 @@ fn interruption_before_switching_or_after_moving_the_old_version_restores_it() {
 fn interrupted_activation_keeps_a_valid_new_version_or_restores_the_backup() {
     for tamper in [false, true] {
         let (directory, manager) = fixture();
-        install(
-            &manager,
-            &package(directory.path(), ToolId::Putty, "1.0.0"),
-        );
+        install(&manager, &package(directory.path(), ToolId::Putty, "1.0.0"));
         let (transaction, stage, backup) = transaction_fixture(&manager, ToolId::Putty);
         fs::rename(manager.tool_dir(ToolId::Putty), &backup).unwrap();
         fs::create_dir(manager.tool_dir(ToolId::Putty)).unwrap();
@@ -637,7 +653,11 @@ fn interrupted_activation_keeps_a_valid_new_version_or_restores_the_backup() {
         atomic_json(&manager.transaction_path(ToolId::Putty), &transaction).unwrap();
         manager.recover(ToolId::Putty).unwrap();
         assert_eq!(
-            manager.verify_installed(ToolId::Putty).unwrap().manifest.version,
+            manager
+                .verify_installed(ToolId::Putty)
+                .unwrap()
+                .manifest
+                .version,
             if tamper { "1.0.0" } else { "2.0.0" }
         );
         assert!(!stage.exists());
@@ -648,10 +668,7 @@ fn interrupted_activation_keeps_a_valid_new_version_or_restores_the_backup() {
 #[test]
 fn an_interrupted_repair_uses_its_complete_stage_when_no_old_executable_survives() {
     let (directory, manager) = fixture();
-    install(
-        &manager,
-        &package(directory.path(), ToolId::Putty, "1.0.0"),
-    );
+    install(&manager, &package(directory.path(), ToolId::Putty, "1.0.0"));
     fs::remove_file(manager.executable_path(ToolId::Putty)).unwrap();
     let (transaction, stage, backup) = transaction_fixture(&manager, ToolId::Putty);
     fs::rename(manager.tool_dir(ToolId::Putty), &backup).unwrap();
@@ -659,7 +676,11 @@ fn an_interrupted_repair_uses_its_complete_stage_when_no_old_executable_survives
     atomic_json(&manager.transaction_path(ToolId::Putty), &transaction).unwrap();
     manager.recover(ToolId::Putty).unwrap();
     assert_eq!(
-        manager.verify_installed(ToolId::Putty).unwrap().manifest.version,
+        manager
+            .verify_installed(ToolId::Putty)
+            .unwrap()
+            .manifest
+            .version,
         "1.1.0"
     );
     assert!(!stage.exists());
@@ -669,10 +690,7 @@ fn an_interrupted_repair_uses_its_complete_stage_when_no_old_executable_survives
 #[test]
 fn opening_the_manager_after_an_interruption_recovers_the_old_version() {
     let (directory, manager) = fixture();
-    install(
-        &manager,
-        &package(directory.path(), ToolId::Putty, "1.0.0"),
-    );
+    install(&manager, &package(directory.path(), ToolId::Putty, "1.0.0"));
     let (transaction, stage, backup) = transaction_fixture(&manager, ToolId::Putty);
     fs::rename(manager.tool_dir(ToolId::Putty), &backup).unwrap();
     fs::create_dir(&stage).unwrap();
@@ -735,7 +753,11 @@ fn removing_one_plugin_preserves_unknown_files_and_all_other_plugins() {
     );
     assert_eq!(fs::read(&extra).unwrap(), b"keep");
     assert_eq!(
-        manager.verify_installed(ToolId::Xftp).unwrap().manifest.version,
+        manager
+            .verify_installed(ToolId::Xftp)
+            .unwrap()
+            .manifest
+            .version,
         "1.0.0"
     );
 }
@@ -780,10 +802,7 @@ fn read_only_installation_directory_returns_permission_error_without_fallback() 
 fn a_read_only_installation_still_allows_use_but_rejects_changes() {
     use std::os::unix::fs::PermissionsExt;
     let (directory, manager) = fixture();
-    install(
-        &manager,
-        &package(directory.path(), ToolId::Putty, "1.0.0"),
-    );
+    install(&manager, &package(directory.path(), ToolId::Putty, "1.0.0"));
     let root = manager.root().to_owned();
     fs::set_permissions(&root, fs::Permissions::from_mode(0o500)).unwrap();
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -867,10 +886,7 @@ fn installed_plugins_keep_their_executable_permission() {
     use std::os::unix::fs::PermissionsExt;
 
     let (directory, manager) = fixture();
-    install(
-        &manager,
-        &package(directory.path(), ToolId::Putty, "1.0.0"),
-    );
+    install(&manager, &package(directory.path(), ToolId::Putty, "1.0.0"));
     let path = manager.usable_path(ToolId::Putty).unwrap();
     let mode = fs::metadata(path).unwrap().permissions().mode();
     assert_ne!(mode & 0o111, 0);

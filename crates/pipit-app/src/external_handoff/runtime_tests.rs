@@ -1,7 +1,7 @@
 use super::*;
 use pipit_core::external_tools::{
-    ExternalToolRequest, TemporaryCredential, ToolResult, ToolResultCode,
-    TOOL_COMMUNICATION_VERSION,
+    ExternalToolRequest, TOOL_COMMUNICATION_VERSION, TemporaryCredential, ToolResult,
+    ToolResultCode,
 };
 #[cfg(target_os = "macos")]
 use pipit_plugin_ipc::macos::Endpoint;
@@ -277,7 +277,10 @@ async fn confirmed_caller_can_exit_without_cancelling_or_releasing_the_ui_sessio
     assert!(!ui.reply.is_cancelled());
     assert!(ui.reply.snapshot().result.is_none());
     assert_eq!(released.load(Ordering::SeqCst), 0);
-    assert!(ui.reply.finish(ToolResultCode::Completed, Some(Uuid::new_v4())));
+    assert!(
+        ui.reply
+            .finish(ToolResultCode::Completed, Some(Uuid::new_v4()))
+    );
     drop(ui);
     tokio::task::yield_now().await;
     assert_eq!(released.load(Ordering::SeqCst), 1);
@@ -294,11 +297,11 @@ async fn disabled_plugin_is_rejected_without_entering_the_queue_or_holding_a_lea
         verify_plugin: Arc::new(|_| Err(ToolResultCode::PluginUnavailable)),
     };
     let (sender, inbox) = mpsc::channel(4);
-    let _instance =
-        match start(&tokio::runtime::Handle::current(), config.clone(), sender).unwrap() {
-            StartOutcome::Primary(instance) => instance,
-            StartOutcome::Existing => panic!("fresh installation already owns a workspace"),
-        };
+    let _instance = match start(&tokio::runtime::Handle::current(), config.clone(), sender).unwrap()
+    {
+        StartOutcome::Primary(instance) => instance,
+        StartOutcome::Existing => panic!("fresh installation already owns a workspace"),
+    };
     let mut pipe = submit(&config, &request(ToolId::Putty)).await;
     assert_eq!(
         result(&mut pipe).await.code,

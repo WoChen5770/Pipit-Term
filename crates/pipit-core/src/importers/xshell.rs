@@ -19,7 +19,10 @@ pub fn parse_xshell_path(path: &Path) -> ImportReport {
     let meta = match fs::metadata(path) {
         Ok(m) => m,
         Err(e) => {
-            report.push_warning(path.display().to_string(), format!("Cannot access path: {e}"));
+            report.push_warning(
+                path.display().to_string(),
+                format!("Cannot access path: {e}"),
+            );
             return report;
         }
     };
@@ -53,16 +56,16 @@ pub fn parse_xshell_path(path: &Path) -> ImportReport {
         }
     }
     if !report.hosts.is_empty() {
-        report.push_note("Xshell encrypted passwords are not imported; configure credentials on connect.");
+        report.push_note(
+            "Xshell encrypted passwords are not imported; configure credentials on connect.",
+        );
     }
     report
 }
 
 pub fn parse_xshell_bytes(file_name: &str, raw_bytes: &[u8]) -> ImportReport {
     let mut report = ImportReport::new("Xshell (.xsh / .xts)");
-    if raw_bytes.starts_with(b"PK\x03\x04")
-        || file_name.to_ascii_lowercase().ends_with(".xts")
-    {
+    if raw_bytes.starts_with(b"PK\x03\x04") || file_name.to_ascii_lowercase().ends_with(".xts") {
         if raw_bytes.len() > MAX_ARCHIVE_BYTES {
             report.push_warning(file_name, "Xshell archive exceeds 64 MiB limit.");
             return report;
@@ -79,7 +82,9 @@ pub fn parse_xshell_bytes(file_name: &str, raw_bytes: &[u8]) -> ImportReport {
         parse_xsh_bytes(raw_bytes, stem, None, &mut report);
     }
     if !report.hosts.is_empty() {
-        report.push_note("Xshell encrypted passwords are not imported; configure credentials on connect.");
+        report.push_note(
+            "Xshell encrypted passwords are not imported; configure credentials on connect.",
+        );
     }
     report
 }
@@ -112,7 +117,12 @@ fn parse_xshell_archive_bytes(raw_bytes: &[u8], report: &mut ImportReport) {
         }
         let mut buf = Vec::new();
         let take_limit = (MAX_XSHELL_ENTRY_BYTES + 1) as u64;
-        if entry.by_ref().take(take_limit).read_to_end(&mut buf).is_err() {
+        if entry
+            .by_ref()
+            .take(take_limit)
+            .read_to_end(&mut buf)
+            .is_err()
+        {
             report.push_warning(&normalized, "Failed to read Xshell archive entry.");
             continue;
         }
@@ -122,7 +132,10 @@ fn parse_xshell_archive_bytes(raw_bytes: &[u8], report: &mut ImportReport) {
         }
         total_uncompressed = total_uncompressed.saturating_add(buf.len());
         if total_uncompressed > MAX_ARCHIVE_BYTES {
-            report.push_warning("Archive", "Uncompressed Xshell archive exceeds 64 MiB limit.");
+            report.push_warning(
+                "Archive",
+                "Uncompressed Xshell archive exceeds 64 MiB limit.",
+            );
             break;
         }
         let parts: Vec<String> = normalized
@@ -277,7 +290,10 @@ pub(crate) fn parse_xsh_bytes(
         }
         other => {
             report.skipped_count += 1;
-            report.push_warning(session_name, format!("Unsupported Xshell protocol: {other}"));
+            report.push_warning(
+                session_name,
+                format!("Unsupported Xshell protocol: {other}"),
+            );
             return;
         }
     };

@@ -805,30 +805,28 @@ mod tests {
         let a = Uuid::new_v4();
         let b = Uuid::new_v4();
         let c = Uuid::new_v4();
-        let build = |orders: &[(Uuid, &str, i32)],
-                     revision: u64,
-                     updated_at_ms: i64,
-                     device_id: Uuid| {
-            let mut snapshot = VaultSyncSnapshot::default();
-            for (id, name, sort_order) in orders {
-                snapshot.groups.insert(
-                    *id,
-                    HostGroup {
-                        meta: VaultRecordMeta {
-                            id: *id,
-                            revision,
-                            updated_at_ms,
-                            device_id,
-                            deleted_at_ms: None,
+        let build =
+            |orders: &[(Uuid, &str, i32)], revision: u64, updated_at_ms: i64, device_id: Uuid| {
+                let mut snapshot = VaultSyncSnapshot::default();
+                for (id, name, sort_order) in orders {
+                    snapshot.groups.insert(
+                        *id,
+                        HostGroup {
+                            meta: VaultRecordMeta {
+                                id: *id,
+                                revision,
+                                updated_at_ms,
+                                device_id,
+                                deleted_at_ms: None,
+                            },
+                            name: (*name).into(),
+                            parent_id: None,
+                            sort_order: *sort_order,
                         },
-                        name: (*name).into(),
-                        parent_id: None,
-                        sort_order: *sort_order,
-                    },
-                );
-            }
-            snapshot
-        };
+                    );
+                }
+                snapshot
+            };
         let base = build(&[(a, "A", 0), (b, "B", 1), (c, "C", 2)], 1, 100, device_a);
         let local = build(&[(a, "A", 1), (b, "B", 2), (c, "C", 0)], 2, 200, device_a);
         let remote = build(&[(a, "A", 1), (b, "B", 0), (c, "C", 2)], 2, 300, device_b);
@@ -860,30 +858,28 @@ mod tests {
         let b = Uuid::new_v4();
         let c = Uuid::new_v4();
         let d = Uuid::new_v4();
-        let build = |orders: &[(Uuid, &str, i32)],
-                     revision: u64,
-                     updated_at_ms: i64,
-                     device_id: Uuid| {
-            let mut snapshot = VaultSyncSnapshot::default();
-            for (id, name, sort_order) in orders {
-                snapshot.groups.insert(
-                    *id,
-                    HostGroup {
-                        meta: VaultRecordMeta {
-                            id: *id,
-                            revision,
-                            updated_at_ms,
-                            device_id,
-                            deleted_at_ms: None,
+        let build =
+            |orders: &[(Uuid, &str, i32)], revision: u64, updated_at_ms: i64, device_id: Uuid| {
+                let mut snapshot = VaultSyncSnapshot::default();
+                for (id, name, sort_order) in orders {
+                    snapshot.groups.insert(
+                        *id,
+                        HostGroup {
+                            meta: VaultRecordMeta {
+                                id: *id,
+                                revision,
+                                updated_at_ms,
+                                device_id,
+                                deleted_at_ms: None,
+                            },
+                            name: (*name).into(),
+                            parent_id: None,
+                            sort_order: *sort_order,
                         },
-                        name: (*name).into(),
-                        parent_id: None,
-                        sort_order: *sort_order,
-                    },
-                );
-            }
-            snapshot
-        };
+                    );
+                }
+                snapshot
+            };
         let base = build(
             &[(a, "A", 0), (b, "B", 1), (c, "C", 2), (d, "D", 3)],
             1,
@@ -919,29 +915,26 @@ mod tests {
         let device_a = Uuid::new_v4();
         let device_b = Uuid::new_v4();
         let id = Uuid::new_v4();
-        let build = |name: &str,
-                     sort_order: i32,
-                     revision: u64,
-                     updated_at_ms: i64,
-                     device_id: Uuid| {
-            let mut snapshot = VaultSyncSnapshot::default();
-            snapshot.groups.insert(
-                id,
-                HostGroup {
-                    meta: VaultRecordMeta {
-                        id,
-                        revision,
-                        updated_at_ms,
-                        device_id,
-                        deleted_at_ms: None,
+        let build =
+            |name: &str, sort_order: i32, revision: u64, updated_at_ms: i64, device_id: Uuid| {
+                let mut snapshot = VaultSyncSnapshot::default();
+                snapshot.groups.insert(
+                    id,
+                    HostGroup {
+                        meta: VaultRecordMeta {
+                            id,
+                            revision,
+                            updated_at_ms,
+                            device_id,
+                            deleted_at_ms: None,
+                        },
+                        name: name.into(),
+                        parent_id: None,
+                        sort_order,
                     },
-                    name: name.into(),
-                    parent_id: None,
-                    sort_order,
-                },
-            );
-            snapshot
-        };
+                );
+                snapshot
+            };
         let base = build("Ops", 0, 1, 100, device_a);
         let local = build("Ops local", 1, 2, 200, device_a);
         let remote = build("Ops remote", 0, 2, 300, device_b);

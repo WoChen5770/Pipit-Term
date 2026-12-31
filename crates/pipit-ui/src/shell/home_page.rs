@@ -7,7 +7,6 @@ use std::net::{IpAddr, Ipv6Addr};
 use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::base::Disableable;
 use gpui_kit::component::button::ButtonVariants;
-use pipit_ui_controls::Button;
 use gpui_kit::component::input::Input;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, IconName, Sizable, h_flex, v_flex};
@@ -17,6 +16,7 @@ use pipit_core::{
     HostGroup, HostOs, HostProfile, HostsViewMode, ProtocolConfig, ResolvedLanguage, SessionState,
     VaultStatus,
 };
+use pipit_ui_controls::Button;
 use uuid::Uuid;
 
 use crate::actions::ui_mono_font;
@@ -360,10 +360,7 @@ impl AppShell {
                                     .gap(px(6.0))
                                     .text_size(palette.font_micro())
                                     .child(
-                                        div()
-                                            .size(px(6.0))
-                                            .rounded_full()
-                                            .bg(palette.success_dot),
+                                        div().size(px(6.0)).rounded_full().bg(palette.success_dot),
                                     )
                                     .child(live_label),
                             )
@@ -399,16 +396,13 @@ impl AppShell {
                                     .child(tr(lang, "reachable", "可达")),
                             )
                             .child(
-                                h_flex()
-                                    .gap(px(3.0))
-                                    .child(tr(lang, "avg", "平均"))
-                                    .child(
-                                        div()
-                                            .font_family(ui_mono_font())
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(palette.text_secondary)
-                                            .child(format!("{avg} ms")),
-                                    ),
+                                h_flex().gap(px(3.0)).child(tr(lang, "avg", "平均")).child(
+                                    div()
+                                        .font_family(ui_mono_font())
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(palette.text_secondary)
+                                        .child(format!("{avg} ms")),
+                                ),
                             ),
                     )
                 })
@@ -546,7 +540,9 @@ impl AppShell {
             .id("home-search-field")
             .min_w(px(if narrow { 0.0 } else { 200.0 }))
             .when(narrow, |el| el.w_full().flex_shrink_0())
-            .when(!narrow, |el| el.flex_basis(px(300.0)).flex_shrink(1.0).max_w(px(420.0)))
+            .when(!narrow, |el| {
+                el.flex_basis(px(300.0)).flex_shrink(1.0).max_w(px(420.0))
+            })
             .h(omnibox_h)
             .px(px(SPACE_3))
             .gap(px(SPACE_2))
@@ -708,15 +704,11 @@ impl AppShell {
                             h_flex()
                                 .items_center()
                                 .gap(px(5.0))
-                                .child(
-                                    Icon::new(icon)
-                                        .size(px(14.0))
-                                        .text_color(if active {
-                                            segment_active_ink
-                                        } else {
-                                            palette.text_muted
-                                        }),
-                                )
+                                .child(Icon::new(icon).size(px(14.0)).text_color(if active {
+                                    segment_active_ink
+                                } else {
+                                    palette.text_muted
+                                }))
                                 .when(!narrow, |row| {
                                     row.child(div().text_size(palette.font_caption()).child(label))
                                 }),
@@ -1902,11 +1894,9 @@ impl AppShell {
                 Some(HostOs::FreeBsd.name()),
                 0xAB2B28,
             ),
-            Some(system) if system != HostOs::Server => (
-                IconName::SquareTerminal,
-                Some(system.name()),
-                0x728D50,
-            ),
+            Some(system) if system != HostOs::Server => {
+                (IconName::SquareTerminal, Some(system.name()), 0x728D50)
+            }
             _ => match host.protocol {
                 ProtocolConfig::Rdp(_) | ProtocolConfig::Vnc(_) => {
                     (IconName::LayoutDashboard, None, 0x7B61FF)
@@ -1928,15 +1918,13 @@ impl AppShell {
     }
 
     pub(super) fn host_os(&self, host: &HostProfile) -> Option<HostOs> {
-        host.appearance
-            .icon
-            .or_else(|| {
-                if matches!(host.protocol, ProtocolConfig::Rdp(_)) {
-                    Some(HostOs::Windows)
-                } else {
-                    self.settings.detected_host_os.get(&host.meta.id).copied()
-                }
-            })
+        host.appearance.icon.or_else(|| {
+            if matches!(host.protocol, ProtocolConfig::Rdp(_)) {
+                Some(HostOs::Windows)
+            } else {
+                self.settings.detected_host_os.get(&host.meta.id).copied()
+            }
+        })
     }
 
     fn selection_checkbox_box(state: CheckState, palette: &UiSemanticPalette) -> Div {
@@ -2393,87 +2381,88 @@ impl AppShell {
                     } else {
                         0.0
                     };
-                    let button = Button::new(SharedString::from(format!("home-folder-{id}")))
-                        .preserve_layout()
-                        .ghost()
-                        .small()
-                        .w_full()
-                        .h(px(if compact {
-                            HOST_GROUP_HEADER_HEIGHT_PX
-                        } else {
-                            30.0
-                        }))
-                        .p_0()
-                        .pl(px(indent))
-                        .tab_stop(true)
-                        .tooltip(tooltip.clone())
-                        .accessibility_label(tooltip)
-                        .when(self.home_focused_group == Some(id), |button| {
-                            button.track_focus(&self.home_group_focus_handle)
-                        })
-                        .child(
-                            h_flex()
-                                .relative()
-                                .w_full()
-                                .min_w_0()
-                                .h_full()
-                                .items_center()
-                                .gap(px(SPACE_2))
-                                .when(compact && *depth > 0 && indent > 0.0, |row| {
-                                    let step = HOST_LIST_INDENT_PX;
-                                    row.child(
-                                        div()
-                                            .absolute()
-                                            .left(px(7.0 - step))
-                                            .top_0()
-                                            .h(px(HOST_GROUP_HEADER_HEIGHT_PX / 2.0))
-                                            .w(px(1.0))
-                                            .bg(palette.border_hairline),
+                    let button =
+                        Button::new(SharedString::from(format!("home-folder-{id}")))
+                            .preserve_layout()
+                            .ghost()
+                            .small()
+                            .w_full()
+                            .h(px(if compact {
+                                HOST_GROUP_HEADER_HEIGHT_PX
+                            } else {
+                                30.0
+                            }))
+                            .p_0()
+                            .pl(px(indent))
+                            .tab_stop(true)
+                            .tooltip(tooltip.clone())
+                            .accessibility_label(tooltip)
+                            .when(self.home_focused_group == Some(id), |button| {
+                                button.track_focus(&self.home_group_focus_handle)
+                            })
+                            .child(
+                                h_flex()
+                                    .relative()
+                                    .w_full()
+                                    .min_w_0()
+                                    .h_full()
+                                    .items_center()
+                                    .gap(px(SPACE_2))
+                                    .when(compact && *depth > 0 && indent > 0.0, |row| {
+                                        let step = HOST_LIST_INDENT_PX;
+                                        row.child(
+                                            div()
+                                                .absolute()
+                                                .left(px(7.0 - step))
+                                                .top_0()
+                                                .h(px(HOST_GROUP_HEADER_HEIGHT_PX / 2.0))
+                                                .w(px(1.0))
+                                                .bg(palette.border_hairline),
+                                        )
+                                        .child(
+                                            div()
+                                                .absolute()
+                                                .left(px(7.0 - step))
+                                                .top(px(HOST_GROUP_HEADER_HEIGHT_PX / 2.0))
+                                                .w(px(step - 10.0))
+                                                .h(px(1.0))
+                                                .bg(palette.border_hairline),
+                                        )
+                                    })
+                                    .child(
+                                        Icon::new(if collapsed {
+                                            IconName::ChevronRight
+                                        } else {
+                                            IconName::ChevronDown
+                                        })
+                                        .size(px(14.0))
+                                        .text_color(palette.text_secondary),
                                     )
                                     .child(
-                                        div()
-                                            .absolute()
-                                            .left(px(7.0 - step))
-                                            .top(px(HOST_GROUP_HEADER_HEIGHT_PX / 2.0))
-                                            .w(px(step - 10.0))
-                                            .h(px(1.0))
-                                            .bg(palette.border_hairline),
+                                        Icon::new(if collapsed {
+                                            IconName::Folder
+                                        } else {
+                                            IconName::FolderOpen
+                                        })
+                                        .size(px(16.0))
+                                        .text_color(
+                                            palette
+                                                .accent_ink(if compact {
+                                                    palette.canvas.blend(palette.card.opacity(
+                                                        if *depth == 0 { 0.25 } else { 0.65 },
+                                                    ))
+                                                } else {
+                                                    palette.canvas
+                                                })
+                                                .opacity(0.9),
+                                        ),
                                     )
-                                })
-                                .child(
-                                    Icon::new(if collapsed {
-                                        IconName::ChevronRight
-                                    } else {
-                                        IconName::ChevronDown
-                                    })
-                                    .size(px(14.0))
-                                    .text_color(palette.text_secondary),
-                                )
-                                .child(
-                                    Icon::new(if collapsed {
-                                        IconName::Folder
-                                    } else {
-                                        IconName::FolderOpen
-                                    })
-                                    .size(px(16.0))
-                                    .text_color(
-                                        palette
-                                            .accent_ink(if compact {
-                                                palette.canvas.blend(palette.card.opacity(
-                                                    if *depth == 0 { 0.25 } else { 0.65 },
-                                                ))
-                                            } else {
-                                                palette.canvas
-                                            })
-                                            .opacity(0.9),
-                                    ),
-                                )
-                                .child(label),
-                        )
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            cx.stop_propagation();
-                            this.toggle_home_content_group(id, window, cx);
-                        }));
+                                    .child(label),
+                            )
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.toggle_home_content_group(id, window, cx);
+                            }));
                     root = root.child(
                         h_flex()
                             .id(SharedString::from(format!("home-folder-heading-{id}")))
@@ -2487,10 +2476,9 @@ impl AppShell {
                                 30.0
                             }))
                             .when(compact, |row| {
-                                row.px(px(HOST_LIST_PADDING_PX))
-                                    .bg(palette.canvas.blend(
-                                        palette.card.opacity(if *depth == 0 { 0.25 } else { 0.65 }),
-                                    ))
+                                row.px(px(HOST_LIST_PADDING_PX)).bg(palette.canvas.blend(
+                                    palette.card.opacity(if *depth == 0 { 0.25 } else { 0.65 }),
+                                ))
                             })
                             .when(!compact, |row| row.mt(px(SPACE_3)).mb(px(SPACE_1)))
                             .child(div().w(px(HOST_LIST_CHECK_TRACK_PX)).flex_shrink_0().child(
@@ -2660,16 +2648,15 @@ impl AppShell {
                         .w_full()
                         .min_w_0()
                         .child(
-                            div()
-                                .w(px(HOST_LIST_CHECK_TRACK_PX))
-                                .flex_shrink_0()
-                                .child(self.render_home_select_all(
+                            div().w(px(HOST_LIST_CHECK_TRACK_PX)).flex_shrink_0().child(
+                                self.render_home_select_all(
                                     "home-header-select-all".into(),
                                     hosts,
                                     (!hosts.iter().any(|host| self.host_is_selected(host)))
                                         .then_some(HOME_LIST_HOVER_GROUP.into()),
                                     cx,
-                                )),
+                                ),
+                            ),
                         )
                         .child(
                             self.render_host_column_header(
@@ -3155,7 +3142,9 @@ impl AppShell {
             .min_w_0()
             .relative()
             .overflow_hidden()
-            .when(compact && last_in_list, |row| row.rounded_b(palette.radius_card()))
+            .when(compact && last_in_list, |row| {
+                row.rounded_b(palette.radius_card())
+            })
             .when(!compact, |card| card.border_1())
             .border_color(if selected {
                 palette.accent_line

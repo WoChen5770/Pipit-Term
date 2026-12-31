@@ -1,7 +1,6 @@
 use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::base::Placement;
 use gpui_kit::component::button::ButtonVariants;
-use pipit_ui_controls::Button;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::{Icon, IconName, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -10,6 +9,7 @@ use pipit_core::{
     AuthPromptKind, AuthPromptResponse, HostKeyChallenge, HostKeyDecision, SecretText, SessionId,
     VaultStatus,
 };
+use pipit_ui_controls::Button;
 use tokio::sync::oneshot;
 use uuid::Uuid;
 
@@ -19,8 +19,8 @@ use crate::design_tokens::{
     environment_colors,
 };
 use crate::i18n::tr;
-use crate::smooth_scroll::SmoothScrollExt;
 use crate::motion;
+use crate::smooth_scroll::SmoothScrollExt;
 use crate::ui_kit::clamp_popup_origin;
 use crate::ui_kit::{
     ConfirmAction, ConfirmTone, StatusChip, confirm_dialog_shell, inset_group_card,
@@ -29,10 +29,10 @@ use crate::ui_kit::{
 };
 use crate::ui_theme::UiSemanticPalette;
 
+use super::host_editor;
 use super::vault_password::VaultPasswordEntry;
 use super::vault_views::PaletteCommand;
 use super::{ActiveContextMenu, ActiveModal, AppShell};
-use super::host_editor;
 
 impl AppShell {
     pub(crate) fn open_encoding_menu(
@@ -95,12 +95,7 @@ impl AppShell {
         cx.notify();
     }
 
-    fn set_active_theme(
-        &mut self,
-        theme_id: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn set_active_theme(&mut self, theme_id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(is_dark) = self
             .themes
             .read()
@@ -505,11 +500,7 @@ impl AppShell {
         }
     }
 
-    fn close_without_future_confirmation(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn close_without_future_confirmation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !matches!(
             self.active_modal.as_ref(),
             Some(ActiveModal::ConfirmPrompt { action, .. })
@@ -634,10 +625,18 @@ impl AppShell {
                 self.session_tab_actions(session_id, cx).len()
             }
             Some(ActiveContextMenu::SnippetFolder { folder_id, .. }) => {
-                if folder_id.is_some() { 3 } else { 1 }
+                if folder_id.is_some() {
+                    3
+                } else {
+                    1
+                }
             }
             Some(ActiveContextMenu::NoteFolder { folder_id, .. }) => {
-                if folder_id.is_some() { 4 } else { 1 }
+                if folder_id.is_some() {
+                    4
+                } else {
+                    1
+                }
             }
             Some(ActiveContextMenu::SnippetItem { .. }) => 6,
             Some(ActiveContextMenu::NoteItem { .. }) => 6,
@@ -1355,14 +1354,16 @@ impl AppShell {
                 let options = status_font_size_options(current);
                 let mut items = Vec::new();
                 if show_anchored_header {
-                    items.push(self.grouped_menu_header_mark(
-                        Icon::new(LucideIcon::SlidersHorizontal)
-                            .xsmall()
-                            .text_color(palette.accent_ink(palette.popover))
-                            .into_any_element(),
-                        tr(lang, "Font Size", "字体大小").to_owned(),
-                        &palette,
-                    ));
+                    items.push(
+                        self.grouped_menu_header_mark(
+                            Icon::new(LucideIcon::SlidersHorizontal)
+                                .xsmall()
+                                .text_color(palette.accent_ink(palette.popover))
+                                .into_any_element(),
+                            tr(lang, "Font Size", "字体大小").to_owned(),
+                            &palette,
+                        ),
+                    );
                 }
                 for (index, size) in options.into_iter().enumerate() {
                     let label = format_font_size_label(size);
@@ -1844,8 +1845,8 @@ impl AppShell {
                     f32::from(bounds.origin.x)
                 };
                 let x = raw_x.clamp(8.0, (f32::from(viewport.width) - w - 8.0).max(8.0));
-                let bottom = f32::from(viewport.height - bounds.origin.y) + 6.0
-                    - 4.0 * (1.0 - progress);
+                let bottom =
+                    f32::from(viewport.height - bounds.origin.y) + 6.0 - 4.0 * (1.0 - progress);
                 (w, max_h, x, 0.0, Some(bottom))
             } else {
                 let w = if is_font_size_menu {
@@ -1903,9 +1904,7 @@ impl AppShell {
                     .overflow_x_hidden()
                     .when(compact_anchored, |el| el.p(px(3.0)))
                     .when(!is_grouped_menu && !compact_anchored, |el| {
-                        el.p(px(SPACE_1))
-                            .gap(px(2.0))
-                            .border_color(border)
+                        el.p(px(SPACE_1)).gap(px(2.0)).border_color(border)
                     })
                     // `clamped_x` / `clamped_y` / `anchored_bottom` keep the menu inside
                     // the viewport so it never overflows past the window edge.
@@ -2287,9 +2286,11 @@ impl AppShell {
                                     }
                                 }
                                 .label(action.confirm_label.clone())
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.resolve_confirmation(true, window, cx);
-                                })),
+                                .on_click(cx.listener(
+                                    |this, _, window, cx| {
+                                        this.resolve_confirmation(true, window, cx);
+                                    },
+                                )),
                             ),
                     )
                     .into_any_element();
@@ -2822,11 +2823,7 @@ impl AppShell {
                                 } else {
                                     palette.border_subtle
                                 })
-                                .bg(if selected {
-                                    active_bg
-                                } else {
-                                    palette.bg_2
-                                })
+                                .bg(if selected { active_bg } else { palette.bg_2 })
                                 .cursor_pointer()
                                 .hover(move |s| {
                                     if selected {
@@ -2837,8 +2834,7 @@ impl AppShell {
                                 })
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     let _ = this.registry.update_metadata(id, |meta| {
-                                        meta.tab_color =
-                                            color.map(pipit_core::RgbColor::from_hex)
+                                        meta.tab_color = color.map(pipit_core::RgbColor::from_hex)
                                     });
                                     this.dismiss_modal(window, cx);
                                 }))
@@ -3409,9 +3405,7 @@ impl AppShell {
                                     .rounded(palette.radius_badge())
                                     .bg(palette.accent_soft)
                                     .child(
-                                        Icon::new(IconName::Search)
-                                            .xsmall()
-                                            .text_color(accent_ink),
+                                        Icon::new(IconName::Search).xsmall().text_color(accent_ink),
                                     ),
                             )
                             .child(modal_header_title(
@@ -3466,13 +3460,11 @@ impl AppShell {
             );
         }
         if !commands.is_empty() {
-            body = body.child(
-                div().pt(px(SPACE_1)).pb(px(2.0)).child(section_header_rule(
-                    tr(lang, "Commands", "命令"),
-                    commands.len(),
-                    &palette,
-                )),
-            );
+            body = body.child(div().pt(px(SPACE_1)).pb(px(2.0)).child(section_header_rule(
+                tr(lang, "Commands", "命令"),
+                commands.len(),
+                &palette,
+            )));
             for (idx, (cmd, en, zh, shortcut)) in commands.into_iter().enumerate() {
                 let display_label = tr(lang, en, zh);
                 let is_focused = idx == 0;
@@ -3530,13 +3522,11 @@ impl AppShell {
         }
 
         if !snippets.is_empty() {
-            body = body.child(
-                div().pt(px(SPACE_2)).pb(px(2.0)).child(section_header_rule(
-                    tr(lang, "Snippets", "快捷片段"),
-                    snippets.len(),
-                    &palette,
-                )),
-            );
+            body = body.child(div().pt(px(SPACE_2)).pb(px(2.0)).child(section_header_rule(
+                tr(lang, "Snippets", "快捷片段"),
+                snippets.len(),
+                &palette,
+            )));
             for (idx, snippet) in snippets.into_iter().enumerate() {
                 let id = snippet.meta.id;
                 let trigger = snippet.trigger.clone().unwrap_or_default();
@@ -3723,11 +3713,7 @@ impl AppShell {
                         "RDP 服务器证书已发生变更",
                     )
                 } else {
-                    tr(
-                        lang,
-                        "Remote Host Key Changed",
-                        "远程主机密钥已发生变更",
-                    )
+                    tr(lang, "Remote Host Key Changed", "远程主机密钥已发生变更")
                 },
                 palette.danger_fg,
                 palette.danger_bg,
@@ -4400,12 +4386,8 @@ mod context_menu_tests {
             visual.update(|window, cx| {
                 let receiver = shell.update(cx, |shell, cx| {
                     shell.request_confirmation(
-                        ConfirmAction::new(
-                            "Delete fixture?",
-                            "Delete",
-                            ConfirmTone::Danger,
-                        )
-                        .message("This action cannot be undone."),
+                        ConfirmAction::new("Delete fixture?", "Delete", ConfirmTone::Danger)
+                            .message("This action cannot be undone."),
                         cx,
                     )
                 });
@@ -4416,7 +4398,11 @@ mod context_menu_tests {
 
         let answer = request(&mut visual);
         visual.update(|window, cx| {
-            assert!(window.try_find("confirm-prompt-close-without-asking").is_none());
+            assert!(
+                window
+                    .try_find("confirm-prompt-close-without-asking")
+                    .is_none()
+            );
             assert!(matches!(
                 shell.read(cx).active_modal,
                 Some(ActiveModal::ConfirmPrompt { .. })

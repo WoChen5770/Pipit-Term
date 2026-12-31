@@ -3,16 +3,18 @@ mod drag;
 pub(super) use drag::{LibraryTree, RowOrder, SortOrder, tree_scroll};
 
 use crate::actions::ui_mono_font;
-use crate::design_tokens::{HOST_GROUP_GUIDE_PX, HOST_GROUP_INDENT_PX, UiStyle, environment_colors};
+use crate::design_tokens::{
+    HOST_GROUP_GUIDE_PX, HOST_GROUP_INDENT_PX, UiStyle, environment_colors,
+};
 use crate::ui_theme::UiSemanticPalette;
 use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::component::button::{ButtonCustomVariant, ButtonVariants};
-use pipit_ui_controls::Button;
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use pipit_core::ResolvedLanguage;
+use pipit_ui_controls::Button;
 
 #[derive(Clone, Copy)]
 pub(super) struct LibraryPalette {
@@ -257,12 +259,7 @@ pub(super) fn button(
     if let Some(name) = name {
         content = content.child(icon(name, 14., fg));
     }
-    content = content.child(
-        div()
-            .min_w_0()
-            .whitespace_nowrap()
-            .child(label.clone()),
-    );
+    content = content.child(div().min_w_0().whitespace_nowrap().child(label.clone()));
     Button::new(id)
         .preserve_layout()
         .custom(
@@ -663,19 +660,15 @@ pub(super) fn folder_icon(label: &str, expanded: bool, selected: bool, p: Librar
     } else {
         environment_colors(label, p.dark).map_or(p.muted, |colors| colors.foreground)
     };
-    h_flex()
-        .w(px(16.))
-        .flex_shrink_0()
-        .justify_center()
-        .child(
-            Icon::new(if expanded {
-                LucideIcon::FolderOpen
-            } else {
-                LucideIcon::Folder
-            })
-            .size(px(14.))
-            .text_color(color),
-        )
+    h_flex().w(px(16.)).flex_shrink_0().justify_center().child(
+        Icon::new(if expanded {
+            LucideIcon::FolderOpen
+        } else {
+            LucideIcon::Folder
+        })
+        .size(px(14.))
+        .text_color(color),
+    )
 }
 
 pub(super) fn action_bar(p: LibraryPalette) -> Stateful<Div> {
@@ -1094,9 +1087,7 @@ pub(super) fn code_card(header: AnyElement, lines: AnyElement, p: LibraryPalette
         .w_full()
         .min_w_0()
         .rounded(p.style.radius_card())
-        .when(p.code == p.bg, |card| {
-            card.border_1().border_color(p.line)
-        })
+        .when(p.code == p.bg, |card| card.border_1().border_color(p.line))
         .bg(p.code)
         .overflow_hidden()
         .child(header)
@@ -1288,9 +1279,7 @@ pub(super) fn line_send_row(
         .py(p.style.inset_row_py())
         .mt(px(16.))
         .rounded(p.style.radius_control())
-        .when(p.panel == p.bg, |row| {
-            row.border_1().border_color(p.line)
-        })
+        .when(p.panel == p.bg, |row| row.border_1().border_color(p.line))
         .bg(p.panel)
         .child(
             v_flex()
@@ -1335,8 +1324,8 @@ pub(super) fn hint(label: &str, p: LibraryPalette) -> Div {
 }
 use super::AppShell;
 use crate::i18n::tr;
-use crate::smooth_scroll::SmoothScrollExt;
 use crate::motion;
+use crate::smooth_scroll::SmoothScrollExt;
 impl AppShell {
     pub(super) fn library_dialog(
         &self,

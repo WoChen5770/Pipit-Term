@@ -1192,9 +1192,7 @@ impl AppShell {
                         }),
                     ));
                 }
-                popover.content(move |_, _, _| {
-                    list.smooth_y_scroll("host-editor-adb-device-menu")
-                })
+                popover.content(move |_, _, _| list.smooth_y_scroll("host-editor-adb-device-menu"))
             });
             let device_field = editor_field(
                 tr(lang, "Device", "设备"),
@@ -1530,7 +1528,11 @@ impl AppShell {
                         "未填写时使用串口设备名",
                     )
                 } else if protocol == EditorProtocolKind::Adb {
-                    tr(lang, "Defaults to the device or address", "默认为设备或地址")
+                    tr(
+                        lang,
+                        "Defaults to the device or address",
+                        "默认为设备或地址",
+                    )
                 } else {
                     tr(lang, "Defaults to hostname or IP", "默认为主机名或 IP")
                 },
@@ -1815,7 +1817,9 @@ impl AppShell {
                 self.reconcile_home_inventory_selection();
                 if target_changed {
                     self.settings.detected_host_os.remove(&profile.meta.id);
-                    self.settings.detected_host_os_versions.remove(&profile.meta.id);
+                    self.settings
+                        .detected_host_os_versions
+                        .remove(&profile.meta.id);
                     let _ = self.settings_store.update(|settings| {
                         settings.detected_host_os.remove(&profile.meta.id);
                         settings.detected_host_os_versions.remove(&profile.meta.id);
@@ -1868,7 +1872,11 @@ impl AppShell {
                     "未填写时使用串口设备名",
                 )
             } else if protocol == EditorProtocolKind::Adb {
-                tr(lang, "Defaults to the device or address", "默认为设备或地址")
+                tr(
+                    lang,
+                    "Defaults to the device or address",
+                    "默认为设备或地址",
+                )
             } else {
                 tr(lang, "Defaults to hostname or IP", "默认为主机名或 IP")
             };
@@ -3036,28 +3044,27 @@ impl AppShell {
         {
             auth_kinds.push(EditorAuthKind::CredentialRef);
         }
-        let choices =
-            segmented_shell(palette)
-                .min_w_0()
-                .flex_shrink_1()
-                .flex_wrap()
-                .children(auth_kinds.into_iter().enumerate().map(|(i, kind)| {
-                    segmented_option(
-                        ("host-editor-auth-kind", i),
-                        kind.label(lang),
-                        editor.auth == kind,
-                        palette,
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if let Some(ActiveModal::HostEditor(editor)) = this.active_modal.as_mut() {
-                            editor.auth = kind;
-                            editor.clear_test();
-                            editor.error = None;
-                            cx.notify();
-                        }
-                    }))
-                    .test_support()
-                }));
+        let choices = segmented_shell(palette)
+            .min_w_0()
+            .flex_shrink_1()
+            .flex_wrap()
+            .children(auth_kinds.into_iter().enumerate().map(|(i, kind)| {
+                segmented_option(
+                    ("host-editor-auth-kind", i),
+                    kind.label(lang),
+                    editor.auth == kind,
+                    palette,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if let Some(ActiveModal::HostEditor(editor)) = this.active_modal.as_mut() {
+                        editor.auth = kind;
+                        editor.clear_test();
+                        editor.error = None;
+                        cx.notify();
+                    }
+                }))
+                .test_support()
+            }));
         fields
             .child(
                 editor_row()
@@ -3196,11 +3203,12 @@ impl AppShell {
                         active,
                         palette,
                         cx.listener(move |this, _, _, cx| {
-                            if let Some(ActiveModal::HostEditor(editor)) = this.active_modal.as_mut()
+                            if let Some(ActiveModal::HostEditor(editor)) =
+                                this.active_modal.as_mut()
                             {
                                 editor.rdp_clipboard_mode = choice;
-                                let next_effective =
-                                    choice.unwrap_or(this.settings.rdp_defaults.default_clipboard_mode);
+                                let next_effective = choice
+                                    .unwrap_or(this.settings.rdp_defaults.default_clipboard_mode);
                                 if let Some(file_override) = editor.rdp_clipboard_file_transfer {
                                     let clamped = file_override.clamped_for_mode(next_effective);
                                     if clamped != file_override {
@@ -3243,7 +3251,11 @@ impl AppShell {
         let file_control: AnyElement = if file_disabled {
             dropdown_trigger(
                 "host-editor-rdp-file-trigger",
-                tr(lang, "Disabled (clipboard sync off)", "已禁用（剪贴板未启用）"),
+                tr(
+                    lang,
+                    "Disabled (clipboard sync off)",
+                    "已禁用（剪贴板未启用）",
+                ),
                 false,
                 palette,
                 |_, _, _| {},
@@ -3362,7 +3374,11 @@ impl AppShell {
             let mut list = v_flex().id("host-editor-rdp-cmd-menu").gap(px(2.0));
             for (choice, label, key) in [
                 (None, follow_cmd_text.clone(), "follow"),
-                (Some(true), tr(lang, "Enabled", "启用").to_string(), "enabled"),
+                (
+                    Some(true),
+                    tr(lang, "Enabled", "启用").to_string(),
+                    "enabled",
+                ),
                 (
                     Some(false),
                     tr(lang, "Disabled", "禁用").to_string(),
@@ -3378,7 +3394,8 @@ impl AppShell {
                         active,
                         palette,
                         cx.listener(move |this, _, _, cx| {
-                            if let Some(ActiveModal::HostEditor(editor)) = this.active_modal.as_mut()
+                            if let Some(ActiveModal::HostEditor(editor)) =
+                                this.active_modal.as_mut()
                             {
                                 editor.rdp_map_cmd_clipboard_shortcuts = choice;
                                 editor.open_dropdown = None;
@@ -3729,78 +3746,75 @@ impl AppShell {
             .test_support()
             .into_any_element()
         };
-        let keepalive_picker = div()
-            .w(px(96.0))
-            .flex_shrink_0()
-            .child(
-                editor_dropdown(
-                    "host-editor-keepalive-popover",
-                    keepalive_trigger,
-                    keepalive_open,
-                    EditorDropdown::Keepalive,
-                    cx,
-                )
-                .when(keepalive_open, |el| {
-                    let menu = v_flex()
-                        .w(px(128.0))
-                        .p(px(4.0))
-                        .gap(px(2.0))
-                        .rounded(palette.radius_control())
-                        .bg(palette.popover)
-                        .border_1()
-                        .border_color(palette.border_strong)
-                        .shadow_sm()
-                        .children([0, 10, 30, 60].map(|seconds| {
-                            let label = if seconds == 0 {
-                                tr(lang, "Off", "关闭").to_owned()
-                            } else {
-                                format!("{seconds} {}", tr(lang, "sec", "秒"))
-                            };
-                            dropdown_option_row(
-                                SharedString::from(format!("host-editor-keepalive-{seconds}")),
-                                label,
-                                None,
-                                editor.keepalive == EditorKeepalive::Interval(seconds),
-                                palette,
-                                cx.listener(move |this, _, _, cx| {
-                                    if let Some(ActiveModal::HostEditor(editor)) =
-                                        this.active_modal.as_mut()
-                                    {
-                                        editor.keepalive = EditorKeepalive::Interval(seconds);
-                                        editor.open_dropdown = None;
-                                        editor.clear_test();
-                                        editor.error = None;
-                                        cx.notify();
-                                    }
-                                }),
-                            )
-                            .test_support()
-                        }))
-                        .child(
-                            dropdown_option_row(
-                                "host-editor-keepalive-custom",
-                                tr(lang, "Custom", "自行输入"),
-                                None,
-                                editor.keepalive == EditorKeepalive::Custom,
-                                palette,
-                                cx.listener(|this, _, window, cx| {
-                                    if let Some(ActiveModal::HostEditor(editor)) =
-                                        this.active_modal.as_mut()
-                                    {
-                                        editor.keepalive = EditorKeepalive::Custom;
-                                        editor.open_dropdown = None;
-                                        editor.clear_test();
-                                        editor.error = None;
-                                        window.focus(&editor.custom_keepalive.focus_handle(cx), cx);
-                                        cx.notify();
-                                    }
-                                }),
-                            )
-                            .test_support(),
-                        );
-                    el.content(move |_, _, _| menu)
-                }),
-            );
+        let keepalive_picker = div().w(px(96.0)).flex_shrink_0().child(
+            editor_dropdown(
+                "host-editor-keepalive-popover",
+                keepalive_trigger,
+                keepalive_open,
+                EditorDropdown::Keepalive,
+                cx,
+            )
+            .when(keepalive_open, |el| {
+                let menu = v_flex()
+                    .w(px(128.0))
+                    .p(px(4.0))
+                    .gap(px(2.0))
+                    .rounded(palette.radius_control())
+                    .bg(palette.popover)
+                    .border_1()
+                    .border_color(palette.border_strong)
+                    .shadow_sm()
+                    .children([0, 10, 30, 60].map(|seconds| {
+                        let label = if seconds == 0 {
+                            tr(lang, "Off", "关闭").to_owned()
+                        } else {
+                            format!("{seconds} {}", tr(lang, "sec", "秒"))
+                        };
+                        dropdown_option_row(
+                            SharedString::from(format!("host-editor-keepalive-{seconds}")),
+                            label,
+                            None,
+                            editor.keepalive == EditorKeepalive::Interval(seconds),
+                            palette,
+                            cx.listener(move |this, _, _, cx| {
+                                if let Some(ActiveModal::HostEditor(editor)) =
+                                    this.active_modal.as_mut()
+                                {
+                                    editor.keepalive = EditorKeepalive::Interval(seconds);
+                                    editor.open_dropdown = None;
+                                    editor.clear_test();
+                                    editor.error = None;
+                                    cx.notify();
+                                }
+                            }),
+                        )
+                        .test_support()
+                    }))
+                    .child(
+                        dropdown_option_row(
+                            "host-editor-keepalive-custom",
+                            tr(lang, "Custom", "自行输入"),
+                            None,
+                            editor.keepalive == EditorKeepalive::Custom,
+                            palette,
+                            cx.listener(|this, _, window, cx| {
+                                if let Some(ActiveModal::HostEditor(editor)) =
+                                    this.active_modal.as_mut()
+                                {
+                                    editor.keepalive = EditorKeepalive::Custom;
+                                    editor.open_dropdown = None;
+                                    editor.clear_test();
+                                    editor.error = None;
+                                    window.focus(&editor.custom_keepalive.focus_handle(cx), cx);
+                                    cx.notify();
+                                }
+                            }),
+                        )
+                        .test_support(),
+                    );
+                el.content(move |_, _, _| menu)
+            }),
+        );
 
         inset_group_card(palette)
             .p(px(SPACE_3))
@@ -4096,17 +4110,15 @@ fn editable_dropdown_trigger(
     open: bool,
     palette: &UiSemanticPalette,
 ) -> Input {
-    let trigger = editor_input(input, palette)
-        .id(id)
-        .suffix(
-            Icon::new(if open {
-                IconName::ChevronUp
-            } else {
-                IconName::ChevronDown
-            })
-            .xsmall()
-            .text_color(palette.text_muted),
-        );
+    let trigger = editor_input(input, palette).id(id).suffix(
+        Icon::new(if open {
+            IconName::ChevronUp
+        } else {
+            IconName::ChevronDown
+        })
+        .xsmall()
+        .text_color(palette.text_muted),
+    );
     if open {
         trigger.border_color(palette.accent)
     } else {
@@ -4427,12 +4439,7 @@ fn editor_field_with_max_width(
                 .text_color(palette.text_primary)
                 .child(label),
         )
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .child(control),
-        )
+        .child(div().flex_1().min_w_0().child(control))
 }
 
 fn editor_input(state: &Entity<InputState>, palette: &UiSemanticPalette) -> Input {
@@ -4766,9 +4773,13 @@ mod tests {
             let profile = vault.list_hosts().unwrap().pop().unwrap();
             assert_eq!(profile.connection_address(), "[2001:db8::7]:37123");
             assert_eq!(profile.protocol.protocol_label(), "ADB");
-            shell.update(cx, |shell, cx| shell.open_host_editor(Some(&profile), window, cx));
             shell.update(cx, |shell, cx| {
-                let Some(ActiveModal::HostEditor(editor)) = shell.active_modal.as_mut() else { panic!("host editor"); };
+                shell.open_host_editor(Some(&profile), window, cx)
+            });
+            shell.update(cx, |shell, cx| {
+                let Some(ActiveModal::HostEditor(editor)) = shell.active_modal.as_mut() else {
+                    panic!("host editor");
+                };
                 assert!(editor.adb_wireless);
                 let cancel = CancellationToken::new();
                 editor.adb_operation = Some((Uuid::new_v4(), cancel.clone()));
@@ -4777,7 +4788,8 @@ mod tests {
                 shell.dismiss_modal(window, cx);
             });
             window.remove_window();
-        }).unwrap();
+        })
+        .unwrap();
     }
 
     #[gpui_kit::test]
@@ -4883,9 +4895,17 @@ mod tests {
             reveal_editor_control("host-editor-group-trigger", window, cx);
             let username_top = window.find("host-editor-username-field").bounds().top();
             let method_top = window.find("host-editor-method-field").bounds().top();
-            let username_width = window.find("host-editor-username-field").bounds().size.width;
+            let username_width = window
+                .find("host-editor-username-field")
+                .bounds()
+                .size
+                .width;
             let method_width = window.find("host-editor-method-field").bounds().size.width;
-            let username_height = window.find("host-editor-username-field").bounds().size.height;
+            let username_height = window
+                .find("host-editor-username-field")
+                .bounds()
+                .size
+                .height;
             let method_height = window.find("host-editor-method-field").bounds().size.height;
             assert!(username_top < method_top);
             assert!(method_width > username_width);
@@ -5160,15 +5180,24 @@ mod tests {
                 };
                 editor.auth = EditorAuthKind::Agent;
                 editor.icon = Some(HostOs::FnOs);
-                editor.host.update(cx, |input, cx| input.set_value("192.0.2.2", window, cx));
+                editor
+                    .host
+                    .update(cx, |input, cx| input.set_value("192.0.2.2", window, cx));
                 shell.submit_host_editor(false, window, cx);
             });
-            let saved = vault.list_hosts().unwrap().into_iter()
-                .find(|host| host.name == "192.0.2.2").unwrap();
+            let saved = vault
+                .list_hosts()
+                .unwrap()
+                .into_iter()
+                .find(|host| host.name == "192.0.2.2")
+                .unwrap();
             assert_eq!(saved.appearance.icon, Some(HostOs::FnOs));
             assert_eq!(saved.appearance.color, HostColor::None);
             shell.update(cx, |shell, cx| {
-                shell.settings.detected_host_os.insert(saved.meta.id, HostOs::Debian);
+                shell
+                    .settings
+                    .detected_host_os
+                    .insert(saved.meta.id, HostOs::Debian);
                 assert_eq!(shell.host_os(&saved), Some(HostOs::FnOs));
                 shell.open_host_editor(Some(&saved), window, cx);
                 let Some(ActiveModal::HostEditor(editor)) = shell.active_modal.as_mut() else {
@@ -5296,7 +5325,11 @@ mod tests {
             assert_eq!(address_bounds.right(), name_bounds.right());
             assert_eq!(username_bounds.size.width, name_bounds.size.width);
             assert_eq!(
-                window.find("host-editor-group-trigger").bounds().size.height,
+                window
+                    .find("host-editor-group-trigger")
+                    .bounds()
+                    .size
+                    .height,
                 address_bounds.size.height
             );
             let dialog_size = window.find("host-editor-dialog").bounds().size;
@@ -5326,10 +5359,20 @@ mod tests {
                 let Some(ActiveModal::HostEditor(editor)) = shell.active_modal.as_ref() else {
                     panic!("expected host editor");
                 };
-                assert!(editor.serial_device.read(cx).value().contains("/dev/tty.custom"));
+                assert!(
+                    editor
+                        .serial_device
+                        .read(cx)
+                        .value()
+                        .contains("/dev/tty.custom")
+                );
             });
             window.click("host-editor-serial-baud-trigger", cx);
-            assert!(window.find("host-editor-serial-baud-popover-menu").visible());
+            assert!(
+                window
+                    .find("host-editor-serial-baud-popover-menu")
+                    .visible()
+            );
             assert_eq!(
                 window
                     .find("host-editor-serial-baud-popover-menu")
@@ -5790,7 +5833,8 @@ mod tests {
                 s.language = AppLanguage::En;
                 s.reduce_motion = true;
                 s.rdp_defaults.default_clipboard_mode = RdpClipboardMode::Bidirectional;
-                s.rdp_defaults.default_clipboard_file_transfer = RdpClipboardFileMode::Bidirectional;
+                s.rdp_defaults.default_clipboard_file_transfer =
+                    RdpClipboardFileMode::Bidirectional;
                 s.rdp_defaults.default_map_cmd_clipboard_shortcuts = false;
             })
             .unwrap();
@@ -5831,12 +5875,20 @@ mod tests {
                 let Some(ActiveModal::HostEditor(editor)) = shell.active_modal.as_ref() else {
                     panic!("expected host editor");
                 };
-                editor.name.update(cx, |inp, cx| inp.set_value("rdp-inherit", window, cx));
-                editor.host.update(cx, |inp, cx| inp.set_value("192.0.2.10", window, cx));
+                editor
+                    .name
+                    .update(cx, |inp, cx| inp.set_value("rdp-inherit", window, cx));
+                editor
+                    .host
+                    .update(cx, |inp, cx| inp.set_value("192.0.2.10", window, cx));
             });
             window.render_frame(cx);
             assert!(window.find("host-editor-rdp-clipboard-section").visible());
-            assert!(window.try_find("host-editor-rdp-file-disabled-hint").is_none());
+            assert!(
+                window
+                    .try_find("host-editor-rdp-file-disabled-hint")
+                    .is_none()
+            );
             shell.update(cx, |shell, cx| shell.submit_host_editor(false, window, cx));
             let inherited = vault
                 .list_hosts()
@@ -5852,7 +5904,9 @@ mod tests {
             assert_eq!(rdp.map_cmd_clipboard_shortcuts, None);
 
             // 2. Reopen and apply explicit overrides via dropdowns
-            shell.update(cx, |shell, cx| shell.open_host_editor(Some(&inherited), window, cx));
+            shell.update(cx, |shell, cx| {
+                shell.open_host_editor(Some(&inherited), window, cx)
+            });
             window.render_frame(cx);
             window.click("host-editor-rdp-clipboard-trigger", cx);
             window.render_frame(cx);
@@ -5862,7 +5916,11 @@ mod tests {
 
             window.click("host-editor-rdp-file-trigger", cx);
             window.render_frame(cx);
-            assert!(window.try_find("host-editor-rdp-file-opt-bidirectional").is_none());
+            assert!(
+                window
+                    .try_find("host-editor-rdp-file-opt-bidirectional")
+                    .is_none()
+            );
             window.click("host-editor-rdp-file-opt-local-to-remote", cx);
             window.render_frame(cx);
 
@@ -5882,7 +5940,10 @@ mod tests {
             let ProtocolConfig::Rdp(rdp) = &overridden.protocol else {
                 panic!("expected RDP host");
             };
-            assert_eq!(rdp.clipboard_mode, Some(RdpClipboardMode::LocalToRemoteOnly));
+            assert_eq!(
+                rdp.clipboard_mode,
+                Some(RdpClipboardMode::LocalToRemoteOnly)
+            );
             assert_eq!(
                 rdp.clipboard_file_transfer,
                 Some(RdpClipboardFileMode::LocalToRemoteOnly)
@@ -5890,7 +5951,9 @@ mod tests {
             assert_eq!(rdp.map_cmd_clipboard_shortcuts, Some(true));
 
             // 3. Disabling clipboard sync disables file copy control and avoids conflicting state
-            shell.update(cx, |shell, cx| shell.open_host_editor(Some(&overridden), window, cx));
+            shell.update(cx, |shell, cx| {
+                shell.open_host_editor(Some(&overridden), window, cx)
+            });
             window.render_frame(cx);
             window.click("host-editor-rdp-clipboard-trigger", cx);
             window.render_frame(cx);

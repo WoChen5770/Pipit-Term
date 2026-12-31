@@ -82,11 +82,14 @@ fn host_color_uses_protocol_badge_without_address_line(cx: &mut TestAppContext) 
             assert!(window.try_find(id(absent_tint, colored)).is_none());
             assert!(window.try_find(id(absent_tint, themed)).is_none());
             assert!(window.try_find(id(colored_tint, default)).is_none());
-            assert_eq!(host.size.height, px(if mode == HostsViewMode::CompactList {
-                LIST_HEIGHT
-            } else {
-                CARD_HEIGHT
-            }));
+            assert_eq!(
+                host.size.height,
+                px(if mode == HostsViewMode::CompactList {
+                    LIST_HEIGHT
+                } else {
+                    CARD_HEIGHT
+                })
+            );
             assert!(window.try_find(id("host-address-color", default)).is_none());
             assert!(window.find(id("host-os-icon", colored)).visible());
         });
@@ -493,10 +496,7 @@ fn nested_groups_and_compact_host_rows(cx: &mut TestAppContext) {
         let header = window.find("home-list-header").bounds();
         assert_eq!(actions.size.width, px(100.0));
         assert_eq!(row.right() - actions.right(), px(14.0));
-        assert_eq!(
-            header.right() - network.right(),
-            px(100.0 + 14.0 + 8.0)
-        );
+        assert_eq!(header.right() - network.right(), px(100.0 + 14.0 + 8.0));
         assert!((actions.left() - network.right() - px(8.0)).abs() <= px(1.0));
         let action = window.find(element("host-telemetry-action"));
         assert_eq!(action.label(), Some("获取指标"));
@@ -811,10 +811,7 @@ fn hosts_resource_navigation_layout_and_sessions_at_minimum_width(cx: &mut TestA
             window.find("hosts-hub-navigation").bounds().size.width,
             px(212.0)
         );
-        assert_eq!(
-            window.find("tab-pinned-home").label(),
-            Some("Hosts")
-        );
+        assert_eq!(window.find("tab-pinned-home").label(), Some("Hosts"));
         assert!(window.find("rail-vault").visible());
         assert!(window.find("rail-settings").visible());
         for removed in [
@@ -1017,20 +1014,25 @@ fn default_window_fits_four_compact_host_cards(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     let mut fixture = InventoryFixture::empty(true);
     for index in 0..8 {
-        let host = fixture.vault.save_host(HostProfile {
-            meta: VaultRecordMeta::new(Uuid::nil()),
-            name: format!("Host {index}"),
-            group_id: None,
-            tags: Vec::new(),
-            protocol: ProtocolConfig::Ssh(SshHostConfig::new("192.0.2.1", 22, "root")),
-            notes: None,
-            appearance: Default::default(),
-        }).unwrap();
+        let host = fixture
+            .vault
+            .save_host(HostProfile {
+                meta: VaultRecordMeta::new(Uuid::nil()),
+                name: format!("Host {index}"),
+                group_id: None,
+                tags: Vec::new(),
+                protocol: ProtocolConfig::Ssh(SshHostConfig::new("192.0.2.1", 22, "root")),
+                notes: None,
+                appearance: Default::default(),
+            })
+            .unwrap();
         fixture.hosts.push(host);
     }
     let harness = InventoryHarness::open(cx, fixture, HostsViewMode::CardGrid, 1280.0, 800.0);
     harness.update(cx, |fixture, _, window, _| {
-        let first = window.find(host_id(HostsViewMode::CardGrid, fixture.host(0))).bounds();
+        let first = window
+            .find(host_id(HostsViewMode::CardGrid, fixture.host(0)))
+            .bounds();
         let row_count = (0..8)
             .take_while(|&index| {
                 window
@@ -1045,7 +1047,9 @@ fn default_window_fits_four_compact_host_cards(cx: &mut TestAppContext) {
             "default window should lay out 2..=4 equal-width cards per row: {row_count}"
         );
         for index in 0..8 {
-            let card = window.find(host_id(HostsViewMode::CardGrid, fixture.host(index))).bounds();
+            let card = window
+                .find(host_id(HostsViewMode::CardGrid, fixture.host(index)))
+                .bounds();
             assert_eq!(card.size, first.size);
             assert_eq!(card.size.height, px(CARD_HEIGHT));
             assert_eq!(
@@ -1057,8 +1061,12 @@ fn default_window_fits_four_compact_host_cards(cx: &mut TestAppContext) {
             } else {
                 assert!(card.top() > first.bottom());
             }
-            let footer = window.find(id("host-card-footer", fixture.host(index))).bounds();
-            let actions = window.find(id("host-actions", fixture.host(index))).bounds();
+            let footer = window
+                .find(id("host-card-footer", fixture.host(index)))
+                .bounds();
+            let actions = window
+                .find(id("host-actions", fixture.host(index)))
+                .bounds();
             assert!(actions.left() >= footer.left());
             assert!(actions.right() <= footer.right());
         }
@@ -1407,8 +1415,14 @@ fn selection_toolbar_sets_and_resets_host_colors(cx: &mut TestAppContext) {
         assert!(window.try_find("inventory-host-color-panel").is_none());
         assert!(window.find("inventory-host-color-indicator").visible());
         let expected = HostColor::Custom(pipit_core::RgbColor::new(214, 63, 75));
-        assert_eq!(fixture.vault.get_host(first).unwrap().appearance.color, expected);
-        assert_eq!(fixture.vault.get_host(second).unwrap().appearance.color, expected);
+        assert_eq!(
+            fixture.vault.get_host(first).unwrap().appearance.color,
+            expected
+        );
+        assert_eq!(
+            fixture.vault.get_host(second).unwrap().appearance.color,
+            expected
+        );
     });
     harness.click(cx, "inventory-host-color");
     harness.click(cx, "inventory-host-color-theme");

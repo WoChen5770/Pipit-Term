@@ -6,7 +6,6 @@ use std::sync::Arc;
 use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::base::Disableable;
 use gpui_kit::component::button::ButtonVariants;
-use pipit_ui_controls::Button;
 use gpui_kit::component::dock::{
     DockAreaState, DockPlacement, InsertTarget, PaneRef, PanelHandle, PanelId, PanelInfo,
     PanelState, register_panel,
@@ -18,6 +17,7 @@ use pipit_core::{
     CoreError, CoreResult, ProtocolConfig, SessionId, SessionState, TerminalSize,
     TerminalTransport, TransportOutput, VaultStatus,
 };
+use pipit_ui_controls::Button;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -26,12 +26,12 @@ use super::{ActiveModal, AppShell};
 use crate::actions::ui_mono_font;
 use crate::design_tokens::{SPACE_1, SPACE_2, SPACE_3, SPACE_4};
 use crate::i18n::tr;
-use pipit_core::ResolvedLanguage;
 use crate::ui_kit::{
     ConfirmAction, ConfirmTone, inset_group_card, inset_group_divider, modal_header_title,
     modal_shell, small_input,
 };
 use crate::ui_theme::UiSemanticPalette;
+use pipit_core::ResolvedLanguage;
 
 fn localize_workspace_error(lang: ResolvedLanguage, error: &str) -> String {
     match error {
@@ -41,12 +41,9 @@ fn localize_workspace_error(lang: ResolvedLanguage, error: &str) -> String {
             "工作区数据超出支持的大小限制",
         )
         .into(),
-        "unsupported workspace version" => tr(
-            lang,
-            "Unsupported workspace version",
-            "不支持的工作区版本",
-        )
-        .into(),
+        "unsupported workspace version" => {
+            tr(lang, "Unsupported workspace version", "不支持的工作区版本").into()
+        }
         "invalid saved workspace layout" => tr(
             lang,
             "Invalid saved workspace layout",
@@ -675,7 +672,12 @@ impl AppShell {
                         .text_size(palette.font_caption())
                         .text_color(palette.danger_fg)
                         .child(Icon::new(LucideIcon::CircleAlert).xsmall())
-                        .child(div().flex_1().min_w_0().child(localize_workspace_error(lang, error))),
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .child(localize_workspace_error(lang, error)),
+                        ),
                 )
                 .child(
                     Button::new("workspace-return-home")
@@ -701,11 +703,7 @@ impl AppShell {
                             .small()
                             .text_color(palette.text_faint),
                     )
-                    .child(tr(
-                        lang,
-                        "No saved workspaces.",
-                        "没有保存的工作区。",
-                    )),
+                    .child(tr(lang, "No saved workspaces.", "没有保存的工作区。")),
             );
         } else {
             let mut list_card = inset_group_card(&palette);
@@ -1340,7 +1338,10 @@ mod tests {
                 let sessions = registry.list();
                 assert_eq!(sessions.len(), 1);
                 assert_eq!(sessions[0].protocol_label, "ADB");
-            assert_eq!(sessions[0].destination_identity.as_deref(), Some("USB:fixture-device"));
+                assert_eq!(
+                    sessions[0].destination_identity.as_deref(),
+                    Some("USB:fixture-device")
+                );
                 assert_eq!(
                     sessions[0].destination.as_ref().unwrap().host_profile_id,
                     Some(host.meta.id)

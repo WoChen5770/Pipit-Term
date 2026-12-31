@@ -47,8 +47,8 @@ use uuid::Uuid;
 use super::drawers::RightRailTool;
 use super::{AppShell, McpRuntimeSnapshot, McpRuntimeStatus, WorkspaceServices};
 use crate::i18n::tr;
-use crate::smooth_scroll::SmoothScrollExt;
 use crate::settings_window::SettingsSection;
+use crate::smooth_scroll::SmoothScrollExt;
 use crate::ui_kit::{
     ProgressTone, StatusChip, inset_group_card, progress_bar, protocol_badge, segmented_shell,
     small_switch, status_chip,
@@ -1866,8 +1866,12 @@ impl AppShell {
                 });
                 if meta.kind == SessionKind::Files {
                     info["capabilities"] = json!([
-                        "sftp_list", "sftp_read", "sftp_write", "sftp_manage",
-                        "file_transfer_start", "file_transfer_control"
+                        "sftp_list",
+                        "sftp_read",
+                        "sftp_write",
+                        "sftp_manage",
+                        "file_transfer_start",
+                        "file_transfer_control"
                     ]);
                 }
                 info
@@ -2003,9 +2007,8 @@ impl AppShell {
                     }
                 };
                 let target_address = target.connection_address();
-                let target_ips: Vec<String> = extract_host_endpoint(&target_address)
-                    .into_iter()
-                    .collect();
+                let target_ips: Vec<String> =
+                    extract_host_endpoint(&target_address).into_iter().collect();
                 let target_label = format!("{} ({target_address})", target.name);
                 // Reuse existing live session for this host if already open
                 if let Some(existing) = self.registry.list().into_iter().find(|m| {
@@ -4785,10 +4788,12 @@ impl AppShell {
             pipit_core::ai_settings::McpTransportMode::StdioOnly => "Stdio",
         };
         let saved_hosts = if self.vault.status() == VaultStatus::Unlocked {
-            self.vault
-                .list_hosts()
-                .ok()
-                .map(|hosts| hosts.into_iter().filter(|h| !h.meta.is_deleted()).collect::<Vec<_>>())
+            self.vault.list_hosts().ok().map(|hosts| {
+                hosts
+                    .into_iter()
+                    .filter(|h| !h.meta.is_deleted())
+                    .collect::<Vec<_>>()
+            })
         } else {
             None
         };
@@ -4855,9 +4860,13 @@ impl AppShell {
                 McpRuntimeStatus::Listening {
                     http_port: None, ..
                 } => (tr(lang, "Stdio", "Stdio"), StatusChip::Ok),
-                McpRuntimeStatus::PortInUse(_) => (tr(lang, "Port Busy", "端口冲突"), StatusChip::Error),
+                McpRuntimeStatus::PortInUse(_) => {
+                    (tr(lang, "Port Busy", "端口冲突"), StatusChip::Error)
+                }
                 McpRuntimeStatus::Error(_) => (tr(lang, "Error", "异常"), StatusChip::Error),
-                McpRuntimeStatus::WaitingForVault => (tr(lang, "Paused", "已暂停"), StatusChip::Warn),
+                McpRuntimeStatus::WaitingForVault => {
+                    (tr(lang, "Paused", "已暂停"), StatusChip::Warn)
+                }
                 McpRuntimeStatus::Stopped => (tr(lang, "Off", "已停用"), StatusChip::Neutral),
             }
         };
@@ -5077,8 +5086,7 @@ impl AppShell {
             .command_control
             .active_tab(host_group_count > 0, history_count > 0);
         let has_active_or_pending = pending_count > 0 || self.command_control.has_running_jobs();
-        let can_copy_endpoint =
-            mcp.enabled && mcp.transport_mode.http_enabled() && !locked;
+        let can_copy_endpoint = mcp.enabled && mcp.transport_mode.http_enabled() && !locked;
         let code_bg = if palette.is_dark {
             palette.term_bg
         } else {
@@ -5156,7 +5164,9 @@ impl AppShell {
             } else {
                 palette.card
             };
-            let hover_bg = palette.hover.opacity(if palette.is_dark { 0.65 } else { 0.75 });
+            let hover_bg = palette
+                .hover
+                .opacity(if palette.is_dark { 0.65 } else { 0.75 });
             h_flex()
                 .id(id)
                 .test_support()
@@ -8872,7 +8882,10 @@ mod mcp_control_center_ui_tests {
             window.click("mcp-panel-policy-allowall", cx);
             window.render_frame(cx);
             assert_eq!(store.snapshot().mcp.access_level, McpAccessLevel::AllowAll);
-            assert_eq!(shell.read(cx).settings.mcp.access_level, McpAccessLevel::AllowAll);
+            assert_eq!(
+                shell.read(cx).settings.mcp.access_level,
+                McpAccessLevel::AllowAll
+            );
 
             window.click("mcp-panel-policy-readonly", cx);
             window.render_frame(cx);
@@ -8891,45 +8904,51 @@ mod mcp_control_center_ui_tests {
 
             // History filter, accordion expand, and clear (retaining running entry)
             shell.update(cx, |this, cx| {
-                this.command_control.mcp_history.push_front(McpHistoryEntry {
-                    id: completed_id,
-                    timestamp_ms: pipit_core::now_ms(),
-                    client_name: Some("Codex".into()),
-                    tool_name: "terminal_exec".into(),
-                    target_labels: vec!["web-1".into()],
-                    target_ips: vec!["10.24.0.10".into()],
-                    summary: "uptime".into(),
-                    risk: CommandRisk::Low,
-                    state: "completed",
-                    decision: Some("allowed-once"),
-                    exit_code: Some(0),
-                });
-                this.command_control.mcp_history.push_front(McpHistoryEntry {
-                    id: denied_id,
-                    timestamp_ms: pipit_core::now_ms(),
-                    client_name: Some("Claude Code".into()),
-                    tool_name: "terminal_exec".into(),
-                    target_labels: vec!["web-1".into()],
-                    target_ips: vec!["10.24.0.11".into()],
-                    summary: "rm -rf /tmp/foo".into(),
-                    risk: CommandRisk::High,
-                    state: "denied",
-                    decision: Some("read-only-denied"),
-                    exit_code: None,
-                });
-                this.command_control.mcp_history.push_front(McpHistoryEntry {
-                    id: running_id,
-                    timestamp_ms: pipit_core::now_ms(),
-                    client_name: Some("Codex".into()),
-                    tool_name: "terminal_start".into(),
-                    target_labels: vec!["web-1".into()],
-                    target_ips: vec!["10.24.0.12".into()],
-                    summary: "tail -f /var/log/syslog".into(),
-                    risk: CommandRisk::Low,
-                    state: "running",
-                    decision: Some("allowed-once"),
-                    exit_code: None,
-                });
+                this.command_control
+                    .mcp_history
+                    .push_front(McpHistoryEntry {
+                        id: completed_id,
+                        timestamp_ms: pipit_core::now_ms(),
+                        client_name: Some("Codex".into()),
+                        tool_name: "terminal_exec".into(),
+                        target_labels: vec!["web-1".into()],
+                        target_ips: vec!["10.24.0.10".into()],
+                        summary: "uptime".into(),
+                        risk: CommandRisk::Low,
+                        state: "completed",
+                        decision: Some("allowed-once"),
+                        exit_code: Some(0),
+                    });
+                this.command_control
+                    .mcp_history
+                    .push_front(McpHistoryEntry {
+                        id: denied_id,
+                        timestamp_ms: pipit_core::now_ms(),
+                        client_name: Some("Claude Code".into()),
+                        tool_name: "terminal_exec".into(),
+                        target_labels: vec!["web-1".into()],
+                        target_ips: vec!["10.24.0.11".into()],
+                        summary: "rm -rf /tmp/foo".into(),
+                        risk: CommandRisk::High,
+                        state: "denied",
+                        decision: Some("read-only-denied"),
+                        exit_code: None,
+                    });
+                this.command_control
+                    .mcp_history
+                    .push_front(McpHistoryEntry {
+                        id: running_id,
+                        timestamp_ms: pipit_core::now_ms(),
+                        client_name: Some("Codex".into()),
+                        tool_name: "terminal_start".into(),
+                        target_labels: vec!["web-1".into()],
+                        target_ips: vec!["10.24.0.12".into()],
+                        summary: "tail -f /var/log/syslog".into(),
+                        risk: CommandRisk::Low,
+                        state: "running",
+                        decision: Some("allowed-once"),
+                        exit_code: None,
+                    });
                 this.command_control.selected_tab = Some(McpPanelTab::History);
                 cx.notify();
             });

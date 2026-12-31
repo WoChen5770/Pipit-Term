@@ -397,9 +397,7 @@ async fn handle_socks5_client(
                         .await
                         .map_err(|e| CoreError::Transport(e.to_string()))?;
                     if len == 0 {
-                        return Err(CoreError::Transport(
-                            "empty SOCKS5 domain name".to_string(),
-                        ));
+                        return Err(CoreError::Transport("empty SOCKS5 domain name".to_string()));
                     }
                     let mut dom = vec![0_u8; usize::from(len)];
                     stream
@@ -435,7 +433,9 @@ async fn handle_socks5_client(
                 .await
                 .map_err(|e| CoreError::Transport(e.to_string()))?;
             if target_port == 0 {
-                return Err(CoreError::Transport("invalid SOCKS5 target port 0".to_string()));
+                return Err(CoreError::Transport(
+                    "invalid SOCKS5 target port 0".to_string(),
+                ));
             }
             Ok::<_, CoreError>((target_host, target_port))
         })
@@ -452,8 +452,11 @@ async fn handle_socks5_client(
         ),
     )
     .await
-    .unwrap_or_else(|_| Err(CoreError::Transport("SOCKS5 target open timed out".to_string())))
-    {
+    .unwrap_or_else(|_| {
+        Err(CoreError::Transport(
+            "SOCKS5 target open timed out".to_string(),
+        ))
+    }) {
         Ok(ch) => ch,
         Err(err) => {
             // RFC 1928 failure reply: REP = 0x05 (Connection refused)
@@ -519,7 +522,10 @@ async fn dial_tcp_with_proxy_inner(
                 .await
                 .map_err(|e| CoreError::Transport(format!("HTTP proxy connect: {e}")))?;
             let authority = pipit_core::connection_address("", target_host, target_port);
-            if authority.chars().any(|c| c.is_control() || c.is_whitespace()) {
+            if authority
+                .chars()
+                .any(|c| c.is_control() || c.is_whitespace())
+            {
                 return Err(CoreError::Transport(
                     "Invalid HTTP proxy destination".to_owned(),
                 ));

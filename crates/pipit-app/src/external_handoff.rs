@@ -6,8 +6,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use pipit_core::external_tools::{
-    ExternalToolRequest, ExternalToolValidationError, MAX_REQUEST_BYTES, TOOL_COMMUNICATION_VERSION,
-    ToolId, ToolResult, ToolResultCode,
+    ExternalToolRequest, ExternalToolValidationError, MAX_REQUEST_BYTES,
+    TOOL_COMMUNICATION_VERSION, ToolId, ToolResult, ToolResultCode,
 };
 pub use pipit_plugin_ipc::WorkbenchControl;
 use pipit_plugin_ipc::{
@@ -20,8 +20,7 @@ use uuid::Uuid;
 
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 
-pub type PluginChecker =
-    dyn Fn(ToolId) -> Result<Box<dyn Send>, ToolResultCode> + Send + Sync;
+pub type PluginChecker = dyn Fn(ToolId) -> Result<Box<dyn Send>, ToolResultCode> + Send + Sync;
 
 #[derive(Clone)]
 pub struct ServiceConfig {
@@ -106,10 +105,9 @@ async fn serve_connection<S>(
 where
     S: AsyncRead + AsyncWrite + Unpin + Send,
 {
-    let hello: PeerHello =
-        tokio::time::timeout(HANDSHAKE_TIMEOUT, read_frame(&mut stream, 1024))
-            .await
-            .map_err(|_| HandoffError::Timeout)??;
+    let hello: PeerHello = tokio::time::timeout(HANDSHAKE_TIMEOUT, read_frame(&mut stream, 1024))
+        .await
+        .map_err(|_| HandoffError::Timeout)??;
     if let Err(error) = hello.validate() {
         let _ = write_frame(
             &mut stream,
@@ -134,10 +132,12 @@ where
     )
     .await?;
     if hello.role == PeerRole::Workbench {
-        let control: WorkbenchControl =
-            tokio::time::timeout(HANDSHAKE_TIMEOUT, read_frame(&mut stream, MAX_CONTROL_BYTES))
-                .await
-                .map_err(|_| HandoffError::Timeout)??;
+        let control: WorkbenchControl = tokio::time::timeout(
+            HANDSHAKE_TIMEOUT,
+            read_frame(&mut stream, MAX_CONTROL_BYTES),
+        )
+        .await
+        .map_err(|_| HandoffError::Timeout)??;
         control.validate()?;
         let code = match config.control_tx.try_send(control) {
             Ok(()) => ToolResultCode::Completed,
@@ -196,11 +196,7 @@ where
         {
             Ok(lease) => lease,
             Err(code) => {
-                return write_frame(
-                    &mut stream,
-                    &ToolResult::new(request.request_id, code),
-                )
-                .await;
+                return write_frame(&mut stream, &ToolResult::new(request.request_id, code)).await;
             }
         }
     };
@@ -208,11 +204,7 @@ where
         match deduplicator.reserve(request.request_id, request.expires_at_ms, now_ms()) {
             Ok(reservation) => reservation,
             Err(code) => {
-                return write_frame(
-                    &mut stream,
-                    &ToolResult::new(request.request_id, code),
-                )
-                .await;
+                return write_frame(&mut stream, &ToolResult::new(request.request_id, code)).await;
             }
         };
     let reply = ToolReply::new(request.request_id, request.expires_at_ms);
@@ -236,12 +228,9 @@ where
     loop {
         let state = reply.snapshot();
         if let Some(result) = state.result {
-            return tokio::time::timeout(
-                HANDSHAKE_TIMEOUT,
-                write_frame(&mut stream, &result),
-            )
-            .await
-            .map_err(|_| HandoffError::Timeout)?;
+            return tokio::time::timeout(HANDSHAKE_TIMEOUT, write_frame(&mut stream, &result))
+                .await
+                .map_err(|_| HandoffError::Timeout)?;
         }
         let until_expiry =
             Duration::from_millis(reply.expires_at_ms().saturating_sub(now_ms()).max(0) as u64);
@@ -272,18 +261,16 @@ where
         },
     )
     .await?;
-    let hello: ServerHello =
-        tokio::time::timeout(HANDSHAKE_TIMEOUT, read_frame(&mut stream, 1024))
-            .await
-            .map_err(|_| HandoffError::Timeout)??;
+    let hello: ServerHello = tokio::time::timeout(HANDSHAKE_TIMEOUT, read_frame(&mut stream, 1024))
+        .await
+        .map_err(|_| HandoffError::Timeout)??;
     if !hello.accepted || hello.communication_version != TOOL_COMMUNICATION_VERSION {
         return Err(HandoffError::ProtocolMismatch);
     }
     write_frame(&mut stream, &control).await?;
-    let result: ToolResult =
-        tokio::time::timeout(HANDSHAKE_TIMEOUT, read_frame(&mut stream, 1024))
-            .await
-            .map_err(|_| HandoffError::Timeout)??;
+    let result: ToolResult = tokio::time::timeout(HANDSHAKE_TIMEOUT, read_frame(&mut stream, 1024))
+        .await
+        .map_err(|_| HandoffError::Timeout)??;
     result
         .validate()
         .map_err(|_| HandoffError::InvalidRequest)?;

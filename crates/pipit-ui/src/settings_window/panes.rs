@@ -4,7 +4,6 @@ use std::time::Duration;
 
 use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::component::button::{ButtonCustomVariant, ButtonVariants};
-use pipit_ui_controls::Button;
 use gpui_kit::component::color_picker::{ColorPicker, ColorPickerState};
 use gpui_kit::component::select::Select;
 use gpui_kit::component::{Disableable, Icon, Sizable, h_flex, v_flex};
@@ -16,6 +15,7 @@ use pipit_core::{
     SidebarMode, SshDefaultsSettings, TerminalCursorStyle, UiDensity, VaultStatus,
 };
 use pipit_terminal::readable_highlight_fg;
+use pipit_ui_controls::Button;
 
 use super::icons::SettingsIcon;
 use super::search::SettingItem;
@@ -30,8 +30,8 @@ use crate::design_tokens::{
 };
 use crate::i18n::{
     app_language_label, appearance_mode_label, bell_mode_label, corner_style_label,
-    cursor_style_label, density_label, middle_click_label, option_as_meta_label,
-    right_click_label, sidebar_mode_label, tr,
+    cursor_style_label, density_label, middle_click_label, option_as_meta_label, right_click_label,
+    sidebar_mode_label, tr,
 };
 use crate::icon_assets::app_logo_image;
 use crate::ui_kit::{
@@ -96,7 +96,8 @@ fn accent_color_picker_button(
         })
         .focus_visible(move |st| st.border_color(palette.accent))
         .on_click(cx.listener(move |this, _, window, cx| {
-            this.accent_picker.update(cx, |picker, cx| picker.toggle_open(cx));
+            this.accent_picker
+                .update(cx, |picker, cx| picker.toggle_open(cx));
             if this.accent_picker.read(cx).is_open() {
                 window.focus(&focus_handle, cx);
             }
@@ -118,25 +119,25 @@ fn accent_color_picker_button(
         .child(
             div()
                 .text_size(palette.font_caption())
-                .font_weight(if is_custom { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
+                .font_weight(if is_custom {
+                    FontWeight::SEMIBOLD
+                } else {
+                    FontWeight::MEDIUM
+                })
                 .text_color(palette.text_primary)
                 .child(label),
         )
         .test_support();
-    div()
-        .relative()
-        .flex_shrink_0()
-        .child(button)
-        .child(
-            div()
-                .absolute()
-                .top(px(0.0))
-                .left(px(0.0))
-                .w(px(0.0))
-                .h(px(0.0))
-                .overflow_hidden()
-                .child(ColorPicker::new(picker).anchor(Anchor::TopLeft)),
-        )
+    div().relative().flex_shrink_0().child(button).child(
+        div()
+            .absolute()
+            .top(px(0.0))
+            .left(px(0.0))
+            .w(px(0.0))
+            .h(px(0.0))
+            .overflow_hidden()
+            .child(ColorPicker::new(picker).anchor(Anchor::TopLeft)),
+    )
 }
 
 fn password_strength_score(pw: &str) -> u8 {
@@ -253,11 +254,7 @@ impl SettingsWindow {
         }
     }
 
-    pub(super) fn clear_vault_setup_inputs(
-        &self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub(super) fn clear_vault_setup_inputs(&self, window: &mut Window, cx: &mut Context<Self>) {
         let lang = self.lang();
         super::reset_secret_input(
             &self.vault_setup_password_input,
@@ -311,11 +308,7 @@ impl SettingsWindow {
         cx.notify();
     }
 
-    pub(super) fn submit_local_vault_setup(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub(super) fn submit_local_vault_setup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.vault_setup_open
             || self.vault_setup_attempt.is_some()
             || self.vault.status() != VaultStatus::Uninitialized
@@ -327,8 +320,7 @@ impl SettingsWindow {
         let lang = self.lang();
         let password =
             SecretText::new(self.vault_setup_password_input.read(cx).value().to_string());
-        let confirm =
-            SecretText::new(self.vault_setup_confirm_input.read(cx).value().to_string());
+        let confirm = SecretText::new(self.vault_setup_confirm_input.read(cx).value().to_string());
         if password.is_empty() {
             self.vault_setup_error =
                 Some(tr(lang, "Enter your master password.", "请输入主密码。").to_owned());
@@ -551,11 +543,7 @@ impl SettingsWindow {
                 if this.mutate_settings(cx, |cfg| {
                     cfg.ssh_defaults.external_editor_command = clean;
                 }) {
-                    this.show_toast(
-                        BannerTone::Success,
-                        tr(l, "Updated", "已更新"),
-                        cx,
-                    );
+                    this.show_toast(BannerTone::Success, tr(l, "Updated", "已更新"), cx);
                 }
             });
         })
@@ -572,11 +560,7 @@ impl SettingsWindow {
         if password.is_empty() {
             self.show_toast(
                 BannerTone::Warning,
-                tr(
-                    self.lang(),
-                    "Enter password",
-                    "请输入主密码",
-                ),
+                tr(self.lang(), "Enter password", "请输入主密码"),
                 cx,
             );
             window.focus(&self.biometric_pw_input.focus_handle(cx), cx);
@@ -603,15 +587,7 @@ impl SettingsWindow {
                 let lang = this.lang();
                 match result {
                     Ok(()) => {
-                        this.show_toast(
-                            BannerTone::Success,
-                            tr(
-                                lang,
-                                "Enabled",
-                                "已启用",
-                            ),
-                            cx,
-                        );
+                        this.show_toast(BannerTone::Success, tr(lang, "Enabled", "已启用"), cx);
                     }
                     Err(err) => {
                         this.set_banner(BannerTone::Danger, localize_vault_error(&err, lang));
@@ -650,11 +626,7 @@ impl SettingsWindow {
         if cur.is_empty() {
             self.show_toast(
                 BannerTone::Warning,
-                tr(
-                    lang,
-                    "Enter password",
-                    "请输入主密码",
-                ),
+                tr(lang, "Enter password", "请输入主密码"),
                 cx,
             );
             window.focus(&self.current_pw_input.focus_handle(cx), cx);
@@ -664,11 +636,7 @@ impl SettingsWindow {
         if n1.expose().chars().count() < pipit_vault::MIN_MASTER_PASSWORD_CHARS {
             self.show_toast(
                 BannerTone::Warning,
-                tr(
-                    lang,
-                    "Min 6 characters",
-                    "至少 6 位",
-                ),
+                tr(lang, "Min 6 characters", "至少 6 位"),
                 cx,
             );
             window.focus(&self.new_pw_input.focus_handle(cx), cx);
@@ -678,11 +646,7 @@ impl SettingsWindow {
         if n1 != n2 {
             self.show_toast(
                 BannerTone::Warning,
-                tr(
-                    lang,
-                    "Passwords differ",
-                    "密码不一致",
-                ),
+                tr(lang, "Passwords differ", "密码不一致"),
                 cx,
             );
             window.focus(&self.confirm_pw_input.focus_handle(cx), cx);
@@ -714,28 +678,16 @@ impl SettingsWindow {
                         if disable_failed {
                             this.show_toast(
                                 BannerTone::Warning,
-                                tr(
-                                    l,
-                                    "Check unlock setup",
-                                    "请检查解锁项",
-                                ),
+                                tr(l, "Check unlock setup", "请检查解锁项"),
                                 cx,
                             );
                         } else {
                             this.show_toast(
                                 BannerTone::Success,
                                 if disable_unlock {
-                                    tr(
-                                        l,
-                                        "Updated, disabled",
-                                        "已更新并停用",
-                                    )
+                                    tr(l, "Updated, disabled", "已更新并停用")
                                 } else {
-                                    tr(
-                                        l,
-                                        "Password updated",
-                                        "主密码已更新",
-                                    )
+                                    tr(l, "Password updated", "主密码已更新")
                                 },
                                 cx,
                             );
@@ -1762,7 +1714,11 @@ impl SettingsWindow {
         let mut rules_card = inset_group_card(&palette).child(
             self.searchable_inset_row(
                 SettingItem::EnableKeywordHighlighting,
-                tr(lang, "Highlight logs, IPs, and keywords.", "高亮日志、IP 与关键词。"),
+                tr(
+                    lang,
+                    "Highlight logs, IPs, and keywords.",
+                    "高亮日志、IP 与关键词。",
+                ),
                 &palette,
                 false,
                 small_switch("hl-master-toggle")
@@ -1872,15 +1828,13 @@ impl SettingsWindow {
                                         .xsmall()
                                         .icon(LucideIcon::Pencil)
                                         .accessibility_label(tr(lang, "Edit rule", "编辑规则"))
-                                        .on_click(cx.listener(
-                                            move |this, _, window, cx| {
-                                                this.open_highlight_rule_editor(
-                                                    Some(rule_to_edit.clone()),
-                                                    window,
-                                                    cx,
-                                                );
-                                            },
-                                        )),
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.open_highlight_rule_editor(
+                                                Some(rule_to_edit.clone()),
+                                                window,
+                                                cx,
+                                            );
+                                        })),
                                 )
                                 .child(
                                     Button::new(SharedString::from(format!("hl-del-{rid}")))
@@ -2179,17 +2133,13 @@ impl SettingsWindow {
                             .min_w_0()
                             .gap(px(SPACE_1))
                             .child(
-                                h_flex()
-                                    .w_full()
-                                    .min_h(px(22.0))
-                                    .items_center()
-                                    .child(
-                                        div()
-                                            .text_size(palette.font_caption())
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(palette.text_secondary)
-                                            .child(tr(lang, "Rule Name", "规则名称")),
-                                    ),
+                                h_flex().w_full().min_h(px(22.0)).items_center().child(
+                                    div()
+                                        .text_size(palette.font_caption())
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(palette.text_secondary)
+                                        .child(tr(lang, "Rule Name", "规则名称")),
+                                ),
                             )
                             .child(settings_input(&self.hl_name_input, &palette)),
                     )
@@ -2266,12 +2216,10 @@ impl SettingsWindow {
                             )
                             .when(self.hl_bg_enabled, |row| {
                                 row.child(
-                                    div()
-                                        .w(px(92.0))
-                                        .child(
-                                            settings_input(&self.hl_bg_input, &palette)
-                                                .font_family(ui_mono_font()),
-                                        ),
+                                    div().w(px(92.0)).child(
+                                        settings_input(&self.hl_bg_input, &palette)
+                                            .font_family(ui_mono_font()),
+                                    ),
                                 )
                             }),
                     )
@@ -2378,13 +2326,10 @@ impl SettingsWindow {
                                         },
                                     ))
                                     .child(
-                                        div()
-                                            .w(px(92.0))
-                                            .ml(px(4.0))
-                                            .child(
-                                                settings_input(&self.hl_fg_input, &palette)
-                                                    .font_family(ui_mono_font()),
-                                            ),
+                                        div().w(px(92.0)).ml(px(4.0)).child(
+                                            settings_input(&self.hl_fg_input, &palette)
+                                                .font_family(ui_mono_font()),
+                                        ),
                                     ),
                             )
                             .child(
@@ -2741,19 +2686,21 @@ impl SettingsWindow {
                                             ]
                                             .into_iter()
                                             .enumerate()
-                                            .map(|(idx, opt)| {
-                                                segmented_option(
-                                                    ("int-opt-meta", idx),
-                                                    option_as_meta_label(lang, opt),
-                                                    option_as_meta == opt,
-                                                    &palette,
-                                                )
-                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                    this.mutate_settings(cx, |cfg| {
-                                                        cfg.option_as_meta = opt;
-                                                    });
-                                                }))
-                                            }),
+                                            .map(
+                                                |(idx, opt)| {
+                                                    segmented_option(
+                                                        ("int-opt-meta", idx),
+                                                        option_as_meta_label(lang, opt),
+                                                        option_as_meta == opt,
+                                                        &palette,
+                                                    )
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        this.mutate_settings(cx, |cfg| {
+                                                            cfg.option_as_meta = opt;
+                                                        });
+                                                    }))
+                                                },
+                                            ),
                                         ),
                                     ),
                                 )
@@ -2835,7 +2782,11 @@ impl SettingsWindow {
                             .child(
                                 self.searchable_inset_row(
                                     SettingItem::AllowOsc52ClipboardWrites,
-                                    tr(lang, "Allow remote clipboard writes.", "允许远端写入剪贴板。"),
+                                    tr(
+                                        lang,
+                                        "Allow remote clipboard writes.",
+                                        "允许远端写入剪贴板。",
+                                    ),
                                     &palette,
                                     false,
                                     small_switch("int-osc52")
@@ -2905,7 +2856,11 @@ impl SettingsWindow {
                             .child(
                                 self.searchable_inset_row(
                                     SettingItem::ShellCommandBlocks,
-                                    tr(lang, "Use OSC 133 command markers.", "使用 OSC 133 命令标记。"),
+                                    tr(
+                                        lang,
+                                        "Use OSC 133 command markers.",
+                                        "使用 OSC 133 命令标记。",
+                                    ),
                                     &palette,
                                     false,
                                     small_switch("term-command-blocks")
@@ -2924,11 +2879,7 @@ impl SettingsWindow {
     // -----------------------------------------------------------------------
     // 5. SSH & SFTP
     // -----------------------------------------------------------------------
-    fn render_ssh_network(
-        &mut self,
-        is_narrow: bool,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    fn render_ssh_network(&mut self, is_narrow: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = UiSemanticPalette::current(cx);
         let ssh = self.settings.ssh_defaults.clone();
         let auto_sftp = self.settings.auto_open_sftp_on_ssh;
@@ -4645,10 +4596,7 @@ impl SettingsWindow {
             ),
         ];
 
-        let mut cards = v_flex()
-            .w_full()
-            .min_w_0()
-            .gap(palette.style.section_gap());
+        let mut cards = v_flex().w_full().min_w_0().gap(palette.style.section_gap());
         for (group_title, bindings) in groups {
             let mut kb_card = inset_group_card(&palette);
             for (idx, (shortcut, desc)) in bindings.into_iter().enumerate() {
@@ -4677,7 +4625,11 @@ impl SettingsWindow {
                         .items_center()
                         .px(palette.style.inset_row_px())
                         .py(px(8.0))
-                        .child(truncate_text(desc).text_size(palette.font_item()).text_color(fg))
+                        .child(
+                            truncate_text(desc)
+                                .text_size(palette.font_item())
+                                .text_color(fg),
+                        )
                         .child(keycaps),
                 );
             }
@@ -4703,21 +4655,13 @@ impl SettingsWindow {
                 ),
                 &palette,
             ))
-            .child(self.searchable_block(
-                SettingItem::KeyboardShortcuts,
-                &palette,
-                cards,
-            ))
+            .child(self.searchable_block(SettingItem::KeyboardShortcuts, &palette, cards))
     }
 
     // -----------------------------------------------------------------------
     // 9. About
     // -----------------------------------------------------------------------
-    fn render_about(
-        &mut self,
-        is_narrow: bool,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    fn render_about(&mut self, is_narrow: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = UiSemanticPalette::current(cx);
         let fg = palette.text_primary;
         let muted = palette.text_muted;

@@ -767,45 +767,77 @@ fn files_mcp_reuses_bastion_sftp_without_a_terminal(cx: &mut TestAppContext) {
                 window,
                 cx,
             );
-            shell.settings_store.update(|settings| {
-                settings.mcp.enabled = true;
-                settings.mcp.transport_mode = McpTransportMode::StdioOnly;
-                settings.mcp.access_level = McpAccessLevel::AllowAll;
-                settings.mcp.set_authorization_scope(McpAuthorizationScope::SelectedHosts);
-                settings.mcp.allowed_sessions.insert(session.0);
-            }).unwrap();
+            shell
+                .settings_store
+                .update(|settings| {
+                    settings.mcp.enabled = true;
+                    settings.mcp.transport_mode = McpTransportMode::StdioOnly;
+                    settings.mcp.access_level = McpAccessLevel::AllowAll;
+                    settings
+                        .mcp
+                        .set_authorization_scope(McpAuthorizationScope::SelectedHosts);
+                    settings.mcp.allowed_sessions.insert(session.0);
+                })
+                .unwrap();
         });
-    }).unwrap();
+    })
+    .unwrap();
 
     let listed = file_mcp_request(&fixture, cx, "list_sessions", json!({"kind": "files"})).unwrap();
     let listed = file_mcp_payload(listed);
     assert_eq!(listed.as_array().unwrap().len(), 1);
     assert_eq!(listed[0]["session_id"], json!(session));
     assert_eq!(listed[0]["kind"], "files");
-    assert!(listed[0]["capabilities"].as_array().unwrap().contains(&json!("sftp_list")));
-    assert!(!listed[0]["capabilities"].as_array().unwrap().contains(&json!("terminal_exec")));
+    assert!(
+        listed[0]["capabilities"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("sftp_list"))
+    );
+    assert!(
+        !listed[0]["capabilities"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("terminal_exec"))
+    );
 
     for _ in 0..2 {
         let listing = file_mcp_request(
-            &fixture, cx, "sftp_list", json!({"session_id": session, "path": "/"}),
-        ).unwrap();
+            &fixture,
+            cx,
+            "sftp_list",
+            json!({"session_id": session, "path": "/"}),
+        )
+        .unwrap();
         assert_eq!(file_mcp_payload(listing)["count"], 0);
     }
     for tool in ["terminal_exec", "terminal_start", "remote_metrics"] {
         let result = file_mcp_request(
-            &fixture, cx, tool, json!({"session_id": session, "command": "printf must-not-run"}),
+            &fixture,
+            cx,
+            tool,
+            json!({"session_id": session, "command": "printf must-not-run"}),
         );
         if tool == "terminal_start" {
             let job = file_mcp_payload(result.unwrap());
             let deadline = Instant::now() + Duration::from_secs(5);
             loop {
                 let status = file_mcp_request(
-                    &fixture, cx, "terminal_poll", json!({"job_id": job["job_id"]}),
-                ).unwrap();
+                    &fixture,
+                    cx,
+                    "terminal_poll",
+                    json!({"job_id": job["job_id"]}),
+                )
+                .unwrap();
                 let status = file_mcp_payload(status);
                 if status["state"] != "running" {
                     assert_eq!(status["state"], "failed");
-                    assert!(status["output"].as_str().unwrap().contains("SFTP-only sessions"));
+                    assert!(
+                        status["output"]
+                            .as_str()
+                            .unwrap()
+                            .contains("SFTP-only sessions")
+                    );
                     break;
                 }
                 assert!(Instant::now() < deadline);
@@ -820,24 +852,49 @@ fn files_mcp_reuses_bastion_sftp_without_a_terminal(cx: &mut TestAppContext) {
     }
 
     cx.update(|cx| {
-        fixture.shell.read(cx).settings_store.update(|settings| {
-            settings.mcp.allowed_sessions.clear();
-        }).unwrap();
+        fixture
+            .shell
+            .read(cx)
+            .settings_store
+            .update(|settings| {
+                settings.mcp.allowed_sessions.clear();
+            })
+            .unwrap();
     });
     let hidden = file_mcp_request(&fixture, cx, "list_sessions", json!({})).unwrap();
     assert!(file_mcp_payload(hidden).as_array().unwrap().is_empty());
-    assert!(file_mcp_request(
-        &fixture, cx, "sftp_list", json!({"session_id": session, "path": "/"}),
-    ).is_err());
+    assert!(
+        file_mcp_request(
+            &fixture,
+            cx,
+            "sftp_list",
+            json!({"session_id": session, "path": "/"}),
+        )
+        .is_err()
+    );
     cx.update(|cx| {
-        fixture.shell.read(cx).settings_store.update(|settings| {
-            settings.mcp.allowed_sessions.insert(session.0);
-        }).unwrap();
+        fixture
+            .shell
+            .read(cx)
+            .settings_store
+            .update(|settings| {
+                settings.mcp.allowed_sessions.insert(session.0);
+            })
+            .unwrap();
     });
-    fixture.registry.set_state(session, SessionState::Disconnected { reason: None }).unwrap();
-    assert!(file_mcp_request(
-        &fixture, cx, "sftp_list", json!({"session_id": session, "path": "/"}),
-    ).is_err());
+    fixture
+        .registry
+        .set_state(session, SessionState::Disconnected { reason: None })
+        .unwrap();
+    assert!(
+        file_mcp_request(
+            &fixture,
+            cx,
+            "sftp_list",
+            json!({"session_id": session, "path": "/"}),
+        )
+        .is_err()
+    );
     fixture.close(cx);
 }
 
@@ -1574,7 +1631,8 @@ fn file_mcp_request(
                 cx,
             );
         });
-    }).unwrap();
+    })
+    .unwrap();
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         match response.try_recv() {
@@ -1582,7 +1640,10 @@ fn file_mcp_request(
             Err(tokio::sync::oneshot::error::TryRecvError::Empty) => {}
             Err(error) => panic!("MCP response closed: {error}"),
         }
-        assert!(Instant::now() < deadline, "SFTP-only MCP request timed out: {tool}");
+        assert!(
+            Instant::now() < deadline,
+            "SFTP-only MCP request timed out: {tool}"
+        );
         fixture.runtime.block_on(async {
             tokio::time::sleep(Duration::from_millis(1)).await;
         });

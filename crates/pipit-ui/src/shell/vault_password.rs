@@ -810,7 +810,10 @@ mod tests {
             window.render_frame(cx);
             assert_eq!(settings.snapshot().dark_theme_id, "abyss");
             assert_eq!(themes.read().active().id, "abyss");
-            assert_eq!(shell.read(cx).sidebar_mode, pipit_core::SidebarMode::IconRail);
+            assert_eq!(
+                shell.read(cx).sidebar_mode,
+                pipit_core::SidebarMode::IconRail
+            );
             assert!(window.find("rail-expand-sidebar").visible());
             assert!(window.try_find("rail-collapse-sidebar").is_none());
             window.remove_window();
@@ -819,9 +822,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn embedded_cloud_sync_and_workspace_security_share_vault_setup_modal(
-        cx: &mut TestAppContext,
-    ) {
+    fn embedded_cloud_sync_and_workspace_security_share_vault_setup_modal(cx: &mut TestAppContext) {
         cx.background_executor.allow_parking();
         cx.update(gpui_kit::init);
         let directory = tempfile::tempdir().unwrap();
@@ -831,8 +832,9 @@ mod tests {
             .update(|s| {
                 s.reduce_motion = true;
                 s.mcp.enabled = false;
-                let mut dest =
-                    pipit_core::cloud::CloudDestination::for_provider(pipit_core::cloud::CloudProvider::WebDav);
+                let mut dest = pipit_core::cloud::CloudDestination::for_provider(
+                    pipit_core::cloud::CloudProvider::WebDav,
+                );
                 dest.endpoint = "https://dav.example.com/pipit".into();
                 s.cloud_destinations.push(dest);
             })

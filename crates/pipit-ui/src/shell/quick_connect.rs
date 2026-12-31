@@ -1,6 +1,5 @@
 use std::collections::HashMap;
 
-use pipit_ui_controls::Button;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::{Icon, IconName, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -9,6 +8,7 @@ use pipit_core::{
     AuthMethod, HostGroup, HostProfile, ProtocolConfig, QuickConnectTarget, SessionId,
     VaultRecordMeta, connection_address, fuzzy_score, parse_temporary_ssh,
 };
+use pipit_ui_controls::Button;
 use uuid::Uuid;
 
 use crate::actions::ui_mono_font;

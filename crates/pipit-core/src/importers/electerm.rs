@@ -103,10 +103,14 @@ fn parse_electerm_into(raw_bytes: &[u8], report: &mut ImportReport) {
     let mut group_by_bookmark: HashMap<&str, &str> = HashMap::new();
     for g in &file.bookmark_groups {
         for child_gid in &g.bookmark_group_ids {
-            parent_by_group.entry(child_gid.as_str()).or_insert(g.id.as_str());
+            parent_by_group
+                .entry(child_gid.as_str())
+                .or_insert(g.id.as_str());
         }
         for bid in &g.bookmark_ids {
-            group_by_bookmark.entry(bid.as_str()).or_insert(g.id.as_str());
+            group_by_bookmark
+                .entry(bid.as_str())
+                .or_insert(g.id.as_str());
         }
     }
 
@@ -159,7 +163,8 @@ fn parse_electerm_into(raw_bytes: &[u8], report: &mut ImportReport) {
                 } else {
                     bm.host.as_str()
                 };
-                let baud = super::common::json_lenient_u32(bm.baud_rate.as_ref()).unwrap_or(115_200);
+                let baud =
+                    super::common::json_lenient_u32(bm.baud_rate.as_ref()).unwrap_or(115_200);
                 build_serial_protocol(
                     device,
                     baud,

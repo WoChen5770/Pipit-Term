@@ -17,9 +17,7 @@ use super::{
 use crate::actions::ui_mono_font;
 use crate::design_tokens::{SPACE_1, SPACE_2};
 use crate::i18n::tr;
-use crate::ui_kit::{
-    inset_group_card, inset_group_divider, setting_group_title, small_switch,
-};
+use crate::ui_kit::{inset_group_card, inset_group_divider, setting_group_title, small_switch};
 use crate::ui_theme::UiSemanticPalette;
 
 pub(crate) fn rdp_clipboard_mode_label(
@@ -384,7 +382,8 @@ impl RemoteDesktopControls {
                 state.set_selected_value(&mode, window, cx);
             });
             self.language = lang;
-        } else if mode_changed || self.clipboard_mode_picker.read(cx).selected_value() != Some(&mode)
+        } else if mode_changed
+            || self.clipboard_mode_picker.read(cx).selected_value() != Some(&mode)
         {
             self.clipboard_mode_picker
                 .update(cx, |state, cx| state.set_selected_value(&mode, window, cx));
@@ -474,11 +473,7 @@ impl SettingsWindow {
         }
     }
 
-    fn reset_remote_desktop_defaults(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn reset_remote_desktop_defaults(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.mutate_settings(cx, |cfg| {
             cfg.rdp_defaults = RdpDefaultsSettings::default();
         }) {
@@ -608,16 +603,13 @@ impl SettingsWindow {
                 .items_center()
                 .gap(px(SPACE_2))
                 .child(
-                    div()
-                        .w(px(116.0))
-                        .min_w_0()
-                        .child(
-                            settings_input(input_state, &palette)
-                                .id(field.element_id())
-                                .small()
-                                .font_family(ui_mono_font())
-                                .aria_label(field.item().label(lang)),
-                        ),
+                    div().w(px(116.0)).min_w_0().child(
+                        settings_input(input_state, &palette)
+                            .id(field.element_id())
+                            .small()
+                            .font_family(ui_mono_font())
+                            .aria_label(field.item().label(lang)),
+                    ),
                 )
                 .child(
                     div()
@@ -664,29 +656,29 @@ impl SettingsWindow {
                     .w_full()
                     .min_w_0()
                     .child(setting_group_title(
-                        tr(lang, "Clipboard & Input Safety Limits", "剪贴板与输入安全上限"),
+                        tr(
+                            lang,
+                            "Clipboard & Input Safety Limits",
+                            "剪贴板与输入安全上限",
+                        ),
                         &palette,
                     ))
                     .child(limits_card),
             )
             .child(
-                h_flex()
-                    .w_full()
-                    .justify_end()
-                    .pt(px(SPACE_1))
-                    .child(
-                        Button::new("rdp-reset-defaults")
-                            .outline()
-                            .small()
-                            .label(tr(
-                                lang,
-                                "Reset Remote Desktop Defaults",
-                                "恢复远程桌面默认设置",
-                            ))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.reset_remote_desktop_defaults(window, cx);
-                            })),
-                    ),
+                h_flex().w_full().justify_end().pt(px(SPACE_1)).child(
+                    Button::new("rdp-reset-defaults")
+                        .outline()
+                        .small()
+                        .label(tr(
+                            lang,
+                            "Reset Remote Desktop Defaults",
+                            "恢复远程桌面默认设置",
+                        ))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.reset_remote_desktop_defaults(window, cx);
+                        })),
+                ),
             )
     }
 }
@@ -741,8 +733,16 @@ mod tests {
 
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
-            assert!(window.find(SettingItem::RdpDefaultClipboardMode.id()).visible());
-            assert!(window.find(SettingItem::RdpDefaultFileTransfer.id()).visible());
+            assert!(
+                window
+                    .find(SettingItem::RdpDefaultClipboardMode.id())
+                    .visible()
+            );
+            assert!(
+                window
+                    .find(SettingItem::RdpDefaultFileTransfer.id())
+                    .visible()
+            );
             assert!(window.find(SettingItem::RdpMaxFileTotalMib.id()).visible());
 
             // Toggle macOS Cmd+C/X/V mapping switch
@@ -760,21 +760,21 @@ mod tests {
                 win.remote_desktop
                     .file_mode_picker
                     .update(cx, |picker, cx| {
-                        picker.set_selected_value(
-                            &RdpClipboardFileMode::Bidirectional,
-                            window,
-                            cx,
-                        );
+                        picker.set_selected_value(&RdpClipboardFileMode::Bidirectional, window, cx);
                     });
                 win.mutate_settings(cx, |cfg| {
                     cfg.rdp_defaults.default_clipboard_file_transfer =
                         RdpClipboardFileMode::Bidirectional;
                 });
-                win.remote_desktop.sync_from_settings(&win.settings, window, cx);
+                win.remote_desktop
+                    .sync_from_settings(&win.settings, window, cx);
             });
             window.render_frame(cx);
             assert_eq!(
-                store.snapshot().rdp_defaults.default_clipboard_file_transfer,
+                store
+                    .snapshot()
+                    .rdp_defaults
+                    .default_clipboard_file_transfer,
                 RdpClipboardFileMode::Bidirectional
             );
 
@@ -782,21 +782,27 @@ mod tests {
             settings.update(cx, |win, cx| {
                 win.mutate_settings(cx, |cfg| {
                     cfg.rdp_defaults.default_clipboard_mode = RdpClipboardMode::LocalToRemoteOnly;
-                    cfg.rdp_defaults.default_clipboard_file_transfer =
-                        cfg.rdp_defaults
-                            .default_clipboard_file_transfer
-                            .clamped_for_mode(RdpClipboardMode::LocalToRemoteOnly);
+                    cfg.rdp_defaults.default_clipboard_file_transfer = cfg
+                        .rdp_defaults
+                        .default_clipboard_file_transfer
+                        .clamped_for_mode(RdpClipboardMode::LocalToRemoteOnly);
                 });
-                win.remote_desktop.sync_from_settings(&win.settings, window, cx);
+                win.remote_desktop
+                    .sync_from_settings(&win.settings, window, cx);
             });
             window.render_frame(cx);
             assert_eq!(
-                store.snapshot().rdp_defaults.default_clipboard_file_transfer,
+                store
+                    .snapshot()
+                    .rdp_defaults
+                    .default_clipboard_file_transfer,
                 RdpClipboardFileMode::LocalToRemoteOnly
             );
 
             // Out-of-range limit input is clamped on Enter and synced back into the InputState
-            let total_input = settings.read(cx).remote_desktop.limits[RdpLimitField::MaxFileTotalMib.index()].clone();
+            let total_input = settings.read(cx).remote_desktop.limits
+                [RdpLimitField::MaxFileTotalMib.index()]
+            .clone();
             total_input.update(cx, |inp, cx| inp.set_value("99999", window, cx));
             settings.update(cx, |win, cx| {
                 win.apply_rdp_limit(RdpLimitField::MaxFileTotalMib, window, cx);
@@ -818,7 +824,10 @@ mod tests {
             window.click("rdp-reset-defaults", cx);
             window.render_frame(cx);
             let reset = store.snapshot().rdp_defaults.clone();
-            assert_eq!(reset.default_clipboard_mode, RdpClipboardMode::Bidirectional);
+            assert_eq!(
+                reset.default_clipboard_mode,
+                RdpClipboardMode::Bidirectional
+            );
             assert_eq!(
                 reset.default_clipboard_file_transfer,
                 RdpClipboardFileMode::Disabled

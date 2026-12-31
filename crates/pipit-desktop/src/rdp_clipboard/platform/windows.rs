@@ -150,7 +150,9 @@ fn read_drop_files() -> Option<Vec<PathBuf>> {
         let mut buf = vec![0_u16; (len as usize) + 1];
         let copied = unsafe { DragQueryFileW(hdrop, idx, buf.as_mut_ptr(), buf.len() as u32) };
         if copied > 0 {
-            paths.push(PathBuf::from(String::from_utf16_lossy(&buf[..copied as usize])));
+            paths.push(PathBuf::from(String::from_utf16_lossy(
+                &buf[..copied as usize],
+            )));
         }
     }
     (!paths.is_empty()).then_some(paths)
@@ -166,7 +168,10 @@ fn encode_dropfiles_buffer(paths: &[PathBuf]) -> Vec<u8> {
     let mut buf = Vec::with_capacity(size_of::<DROPFILES>() + 128);
     // SAFETY: `DROPFILES` is a plain C-layout struct containing only integer fields.
     let header_bytes = unsafe {
-        std::slice::from_raw_parts(&header as *const DROPFILES as *const u8, size_of::<DROPFILES>())
+        std::slice::from_raw_parts(
+            &header as *const DROPFILES as *const u8,
+            size_of::<DROPFILES>(),
+        )
     };
     buf.extend_from_slice(header_bytes);
     for path in paths {

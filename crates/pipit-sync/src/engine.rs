@@ -480,9 +480,7 @@ impl SyncEngine {
         }
         let head = self.remote.head_meta().await?;
         if !head.exists {
-            return Err(SyncError::Config(
-                "No remote backup found to rotate".into(),
-            ));
+            return Err(SyncError::Config("No remote backup found to rotate".into()));
         }
         let (before, revision) = self.remote.get_blob().await?;
         // Only the GET revision is bound to the authenticated ciphertext being rotated.

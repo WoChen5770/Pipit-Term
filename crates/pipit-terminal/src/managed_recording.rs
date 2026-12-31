@@ -126,8 +126,7 @@ impl RecordingCoordinator {
             .spawn(move || {
                 const QUOTA_REFRESH_INTERVAL: std::time::Duration =
                     std::time::Duration::from_secs(2);
-                const FLUSH_INTERVAL: std::time::Duration =
-                    std::time::Duration::from_millis(250);
+                const FLUSH_INTERVAL: std::time::Duration = std::time::Duration::from_millis(250);
                 let mut current: Option<(Uuid, SessionRecorder)> = None;
                 let mut worker_index: Option<(SessionRecordingIndex, PathBuf)> = None;
                 let mut cached_other_bytes: u64 = 0;
@@ -437,7 +436,10 @@ impl RecordingCoordinator {
         {
             shared.active.take();
             if let Some(index) = shared.index.as_mut()
-                && index.segments.last().is_some_and(|segment| segment.id == id)
+                && index
+                    .segments
+                    .last()
+                    .is_some_and(|segment| segment.id == id)
             {
                 index.segments.pop();
             }

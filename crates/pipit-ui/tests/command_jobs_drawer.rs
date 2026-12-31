@@ -49,14 +49,8 @@ fn titlebar_command_jobs_button_opens_the_inspector(cx: &mut TestAppContext) {
 
     cx.update_window(window_handle, |_, window, cx| {
         window.render_frame(cx);
-        assert_eq!(
-            window.find("tab-pinned-home").label(),
-            Some("Hosts")
-        );
-        assert_eq!(
-            window.find("tab-pinned-home").description(),
-            Some("Hosts")
-        );
+        assert_eq!(window.find("tab-pinned-home").label(), Some("Hosts"));
+        assert_eq!(window.find("tab-pinned-home").description(), Some("Hosts"));
         assert_eq!(
             window.find("tab-pinned-home").bounds().size,
             size(px(30.0), px(30.0))

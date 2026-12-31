@@ -143,11 +143,7 @@ fn read_xterm_groups(
                 .and_then(Value::as_str)
                 .unwrap_or("")
                 .trim();
-            let name = val
-                .get("name")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .trim();
+            let name = val.get("name").and_then(Value::as_str).unwrap_or("").trim();
             let parent_id = val
                 .get("parentId")
                 .and_then(Value::as_str)

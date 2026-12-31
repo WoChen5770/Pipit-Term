@@ -652,7 +652,9 @@ fn scroll_clip(window: &Window, scroller: &'static str) -> Bounds<gpui_kit::Pixe
     if scroller == "home-gallery-scroll" {
         let top = window
             .try_find("home-list-header")
-            .map_or(clip.top(), |header| clip.top().max(header.bounds().bottom()));
+            .map_or(clip.top(), |header| {
+                clip.top().max(header.bounds().bottom())
+            });
         let bottom = window
             .try_find("inventory-batch-dock")
             .map_or(clip.bottom(), |dock| {

@@ -26,7 +26,9 @@ use ironrdp::cliprdr::pdu::{
 use ironrdp::core::{AsAny, encode_vec};
 use ironrdp::pdu::PduResult;
 use ironrdp::pdu::gcc::ChannelName;
-use ironrdp::svc::{CompressionCondition, SvcClientProcessor, SvcMessage, SvcProcessor, SvcProcessorMessages};
+use ironrdp::svc::{
+    CompressionCondition, SvcClientProcessor, SvcMessage, SvcProcessor, SvcProcessorMessages,
+};
 use parking_lot::Mutex;
 use pipit_core::{
     CoreResult, DesktopClipboardChannelState, DesktopClipboardDirection, DesktopClipboardEvent,
@@ -350,7 +352,11 @@ impl SharedInner {
         }
     }
 
-    fn ensure_active_upload(&mut self, snap: &LocalFileSnapshot, file_name: &str) -> &mut ActiveUpload {
+    fn ensure_active_upload(
+        &mut self,
+        snap: &LocalFileSnapshot,
+        file_name: &str,
+    ) -> &mut ActiveUpload {
         let needs_new = self
             .active_upload
             .as_ref()
@@ -367,17 +373,17 @@ impl SharedInner {
                 current_name: file_name.to_string(),
             });
         }
-        let up = self.active_upload.as_mut().expect("upload initialized above");
+        let up = self
+            .active_upload
+            .as_mut()
+            .expect("upload initialized above");
         up.current_name = file_name.to_string();
         up
     }
 
     /// Advance the sequential remote-to-local download state machine until it either emits the
     /// next `RequestFileContents` action, completes the batch, or aborts with an error.
-    fn advance_download(
-        &mut self,
-        events: &mut Vec<DesktopClipboardEvent>,
-    ) {
+    fn advance_download(&mut self, events: &mut Vec<DesktopClipboardEvent>) {
         loop {
             let Some(mut dl) = self.active_download.take() else {
                 return;
@@ -468,9 +474,9 @@ impl SharedInner {
                         return;
                     }
 
-                    let create_res = self
-                        .ensure_staging()
-                        .and_then(|staging| staging.create_safe_file(&dl.batch_root, &entry.relative_path));
+                    let create_res = self.ensure_staging().and_then(|staging| {
+                        staging.create_safe_file(&dl.batch_root, &entry.relative_path)
+                    });
                     let (_path, file) = match create_res {
                         Ok(pair) => pair,
                         Err(err) => {
@@ -692,7 +698,11 @@ impl ClipboardSharedState {
         self.inner.lock().temp_dir = temp_dir;
     }
 
-    pub fn emit_notice(&self, severity: DesktopClipboardNoticeSeverity, message: impl Into<String>) {
+    pub fn emit_notice(
+        &self,
+        severity: DesktopClipboardNoticeSeverity,
+        message: impl Into<String>,
+    ) {
         let _ = self.event_tx.try_send(DesktopClipboardEvent::Notice {
             severity,
             message: message.into(),
@@ -960,7 +970,9 @@ impl ClipboardSharedState {
                             }
                             inner.local_file_snapshot = None;
                             inner.local_snapshot = Some(snap);
-                            Some(vec![ClipboardFormat::new(ClipboardFormatId::CF_UNICODETEXT)])
+                            Some(vec![ClipboardFormat::new(
+                                ClipboardFormatId::CF_UNICODETEXT,
+                            )])
                         }
                     }
                     LocalClipboardPayload::ImagePng(png_bytes) => {
@@ -1116,7 +1128,8 @@ impl ClipboardSharedState {
                                 up.completed_files.insert(file_index);
                             }
                             let done = up.completed_files.len() >= up.total_files
-                                && up.bytes_by_file.values().copied().sum::<u64>() >= up.total_bytes;
+                                && up.bytes_by_file.values().copied().sum::<u64>()
+                                    >= up.total_bytes;
                             let phase = if done {
                                 DesktopClipboardTransferPhase::Completed
                             } else {
@@ -1139,10 +1152,9 @@ impl ClipboardSharedState {
                             severity: DesktopClipboardNoticeSeverity::Error,
                             message: msg.clone(),
                         });
-                        if let Some(state) = inner.abort_active_upload(
-                            DesktopClipboardTransferPhase::Failed,
-                            Some(msg),
-                        ) {
+                        if let Some(state) = inner
+                            .abort_active_upload(DesktopClipboardTransferPhase::Failed, Some(msg))
+                        {
                             events.push(DesktopClipboardEvent::TransferUpdated(state));
                         }
                         FileContentsResponse::new_error(stream_id)
@@ -1187,10 +1199,9 @@ impl ClipboardSharedState {
                             severity: DesktopClipboardNoticeSeverity::Error,
                             message: msg.clone(),
                         });
-                        if let Some(state) = inner.abort_active_download(
-                            DesktopClipboardTransferPhase::Failed,
-                            Some(msg),
-                        ) {
+                        if let Some(state) = inner
+                            .abort_active_download(DesktopClipboardTransferPhase::Failed, Some(msg))
+                        {
                             events.push(DesktopClipboardEvent::TransferUpdated(state));
                         }
                     }
@@ -1199,7 +1210,8 @@ impl ClipboardSharedState {
                         let target_size = dl.current_file_target_size.unwrap_or(0);
                         if dl.current_file_offset < target_size {
                             let Some(file) = maybe_file else {
-                                let msg = "Internal error: staged file handle lost mid-transfer".to_string();
+                                let msg = "Internal error: staged file handle lost mid-transfer"
+                                    .to_string();
                                 if let Some(state) = inner.abort_active_download(
                                     DesktopClipboardTransferPhase::Failed,
                                     Some(msg.clone()),
@@ -1215,7 +1227,8 @@ impl ClipboardSharedState {
                             };
                             dl.current_open_file = Some(file);
                             let remaining = target_size - dl.current_file_offset;
-                            let next_len = remaining.min(u64::from(FILE_CONTENTS_CHUNK_SIZE)) as u32;
+                            let next_len =
+                                remaining.min(u64::from(FILE_CONTENTS_CHUNK_SIZE)) as u32;
                             let entry_index = dl.entries[dl.current_entry_idx].index as i32;
                             let position = dl.current_file_offset;
                             let clip_data_id = dl.clip_data_id;
@@ -1363,7 +1376,8 @@ impl CliprdrBackend for PipitCliprdrBackend {
                 {
                     notice = Some((
                         DesktopClipboardNoticeSeverity::Warning,
-                        "Remote server advertised files without STREAM_FILECLIP_ENABLED".to_string(),
+                        "Remote server advertised files without STREAM_FILECLIP_ENABLED"
+                            .to_string(),
                     ));
                 } else {
                     trace!(format_id = ?file_fmt.id, "Requesting remote FileGroupDescriptorW");
@@ -1506,9 +1520,10 @@ impl CliprdrBackend for PipitCliprdrBackend {
                     }
                     match decode_cf_unicodetext(response.data(), max_text) {
                         Ok(text) => {
-                            inner
-                                .policy
-                                .record_remote_write_fingerprint(PayloadKind::Text, text.as_bytes());
+                            inner.policy.record_remote_write_fingerprint(
+                                PayloadKind::Text,
+                                text.as_bytes(),
+                            );
                             inner
                                 .pending_actions
                                 .push_back(BackendAction::WriteRemoteText(text));
@@ -1804,9 +1819,9 @@ impl CliprdrBackend for PipitCliprdrBackend {
                 }
                 dl.total_bytes = dl.total_bytes.saturating_add(size);
 
-                let create_res = inner
-                    .ensure_staging()
-                    .and_then(|staging| staging.create_safe_file(&dl.batch_root, &entry.relative_path));
+                let create_res = inner.ensure_staging().and_then(|staging| {
+                    staging.create_safe_file(&dl.batch_root, &entry.relative_path)
+                });
                 let (_path, file) = match create_res {
                     Ok(pair) => pair,
                     Err(err) => {
@@ -1948,19 +1963,28 @@ impl CliprdrBackend for PipitCliprdrBackend {
             );
             inner.locked_local_files.insert(data_id.0, snap);
         } else {
-            trace!(clip_data_id = data_id.0, "Received CLIPRDR lock without local file snapshot");
+            trace!(
+                clip_data_id = data_id.0,
+                "Received CLIPRDR lock without local file snapshot"
+            );
         }
     }
 
     fn on_unlock(&mut self, data_id: LockDataId) {
         let mut inner = self.shared.inner.lock();
         if inner.locked_local_files.remove(&data_id.0).is_some() {
-            debug!(clip_data_id = data_id.0, "Released locked local file snapshot");
+            debug!(
+                clip_data_id = data_id.0,
+                "Released locked local file snapshot"
+            );
         }
     }
 
     fn on_outgoing_locks_expired(&mut self, clip_data_ids: &[LockDataId]) {
-        trace!(?clip_data_ids, "Outgoing CLIPRDR locks entered expiration grace period");
+        trace!(
+            ?clip_data_ids,
+            "Outgoing CLIPRDR locks entered expiration grace period"
+        );
     }
 
     fn on_outgoing_locks_cleared(&mut self, clip_data_ids: &[LockDataId]) {
@@ -2081,9 +2105,9 @@ impl CliprdrBackend for PipitCliprdrBackend {
             // Materialize all declared directories first so empty folders are preserved.
             for entry in &entries {
                 if entry.is_directory
-                    && let Err(err) = inner
-                        .ensure_staging()
-                        .and_then(|staging| staging.create_safe_dir(&batch_root, &entry.relative_path))
+                    && let Err(err) = inner.ensure_staging().and_then(|staging| {
+                        staging.create_safe_dir(&batch_root, &entry.relative_path)
+                    })
                 {
                     inner.purge_batch_by_id(batch_id);
                     let msg = format!("Failed creating staged directory: {err}");
@@ -2416,11 +2440,17 @@ mod tests {
                 ClipboardPdu::FormatList(v) => ClipboardPdu::FormatList(v.into_owned()),
                 ClipboardPdu::FormatListResponse(v) => ClipboardPdu::FormatListResponse(v),
                 ClipboardPdu::FormatDataRequest(v) => ClipboardPdu::FormatDataRequest(v),
-                ClipboardPdu::FormatDataResponse(v) => ClipboardPdu::FormatDataResponse(v.into_owned()),
-                ClipboardPdu::TemporaryDirectory(v) => ClipboardPdu::TemporaryDirectory(v.into_owned()),
+                ClipboardPdu::FormatDataResponse(v) => {
+                    ClipboardPdu::FormatDataResponse(v.into_owned())
+                }
+                ClipboardPdu::TemporaryDirectory(v) => {
+                    ClipboardPdu::TemporaryDirectory(v.into_owned())
+                }
                 ClipboardPdu::Capabilities(v) => ClipboardPdu::Capabilities(v),
                 ClipboardPdu::FileContentsRequest(v) => ClipboardPdu::FileContentsRequest(v),
-                ClipboardPdu::FileContentsResponse(v) => ClipboardPdu::FileContentsResponse(v.into_owned()),
+                ClipboardPdu::FileContentsResponse(v) => {
+                    ClipboardPdu::FileContentsResponse(v.into_owned())
+                }
                 ClipboardPdu::LockData(v) => ClipboardPdu::LockData(v),
                 ClipboardPdu::UnlockData(v) => ClipboardPdu::UnlockData(v),
             }
@@ -2436,8 +2466,7 @@ mod tests {
         mpsc::Receiver<DesktopClipboardEvent>,
     ) {
         setup_ready_client_with_policy(
-            ResolvedRdpClipboardPolicy::default()
-                .with_modes(mode, RdpClipboardFileMode::Disabled),
+            ResolvedRdpClipboardPolicy::default().with_modes(mode, RdpClipboardFileMode::Disabled),
             ClipboardGeneralCapabilityFlags::USE_LONG_FORMAT_NAMES,
         )
     }
@@ -2493,8 +2522,7 @@ mod tests {
     }
 
     fn full_file_caps() -> ClipboardGeneralCapabilityFlags {
-        ClipboardGeneralCapabilityFlags::USE_LONG_FORMAT_NAMES
-            | DEFAULT_FILE_CLIPRDR_CAPABILITIES
+        ClipboardGeneralCapabilityFlags::USE_LONG_FORMAT_NAMES | DEFAULT_FILE_CLIPRDR_CAPABILITIES
     }
 
     #[tokio::test]
@@ -2624,7 +2652,12 @@ mod tests {
             BackendAction::SubmitFormatData(resp) => {
                 assert!(!resp.is_error());
                 assert_eq!(
-                    u32::from_le_bytes([resp.data()[0], resp.data()[1], resp.data()[2], resp.data()[3]]),
+                    u32::from_le_bytes([
+                        resp.data()[0],
+                        resp.data()[1],
+                        resp.data()[2],
+                        resp.data()[3]
+                    ]),
                     40
                 );
             }
@@ -2740,8 +2773,10 @@ mod tests {
         fs::write(folder.join("big.bin"), &big_payload).unwrap();
         fs::write(sub.join("note.txt"), b"nested hello").unwrap();
 
-        let policy = ResolvedRdpClipboardPolicy::default()
-            .with_modes(RdpClipboardMode::Bidirectional, RdpClipboardFileMode::Bidirectional);
+        let policy = ResolvedRdpClipboardPolicy::default().with_modes(
+            RdpClipboardMode::Bidirectional,
+            RdpClipboardFileMode::Bidirectional,
+        );
         let (mut client, shared, bridge, mut event_rx) =
             setup_ready_client_with_policy(policy, full_file_caps());
 
@@ -2862,12 +2897,13 @@ mod tests {
 
     #[tokio::test]
     async fn remote_to_local_stages_nested_folder_suppresses_echo_and_cleans_up_on_purge() {
-        let staging_base =
-            std::env::temp_dir().join(format!("pipit-r2l-stage-{}", Uuid::new_v4()));
+        let staging_base = std::env::temp_dir().join(format!("pipit-r2l-stage-{}", Uuid::new_v4()));
         fs::create_dir_all(&staging_base).unwrap();
 
-        let policy = ResolvedRdpClipboardPolicy::default()
-            .with_modes(RdpClipboardMode::Bidirectional, RdpClipboardFileMode::Bidirectional);
+        let policy = ResolvedRdpClipboardPolicy::default().with_modes(
+            RdpClipboardMode::Bidirectional,
+            RdpClipboardFileMode::Bidirectional,
+        );
         let (mut client, shared, bridge, mut event_rx) =
             setup_ready_client_with_policy(policy, full_file_caps());
         shared.set_staging_base(staging_base.clone());
@@ -2878,9 +2914,14 @@ mod tests {
             true,
         )
         .unwrap();
-        let out = client.process(&encode_pdu(ClipboardPdu::FormatList(fl))).unwrap();
+        let out = client
+            .process(&encode_pdu(ClipboardPdu::FormatList(fl)))
+            .unwrap();
         let out_pdus = decode_svc_messages(out);
-        assert!(matches!(out_pdus[0], ClipboardPdu::FormatListResponse(FormatListResponse::Ok)));
+        assert!(matches!(
+            out_pdus[0],
+            ClipboardPdu::FormatListResponse(FormatListResponse::Ok)
+        ));
         assert!(matches!(out_pdus[1], ClipboardPdu::LockData(LockDataId(1))));
 
         // Drain InitiatePaste for FileGroupDescriptorW.
@@ -2899,7 +2940,8 @@ mod tests {
             files: vec![
                 FileDescriptor::new("proj").with_attributes(ClipboardFileAttributes::DIRECTORY),
                 FileDescriptor::new("proj\\big.dat").with_file_size(big_bytes.len() as u64),
-                FileDescriptor::new("proj\\sub").with_attributes(ClipboardFileAttributes::DIRECTORY),
+                FileDescriptor::new("proj\\sub")
+                    .with_attributes(ClipboardFileAttributes::DIRECTORY),
                 FileDescriptor::new("proj\\sub\\hi.txt").with_file_size(5),
                 FileDescriptor::new("solo.txt").with_file_size(4),
             ],
@@ -2968,7 +3010,10 @@ mod tests {
         assert_eq!(top_levels[0].file_name().unwrap(), "proj");
         assert_eq!(top_levels[1].file_name().unwrap(), "solo.txt");
         assert_eq!(fs::read(top_levels[0].join("big.dat")).unwrap(), big_bytes);
-        assert_eq!(fs::read(top_levels[0].join("sub/hi.txt")).unwrap(), b"hello");
+        assert_eq!(
+            fs::read(top_levels[0].join("sub/hi.txt")).unwrap(),
+            b"hello"
+        );
         assert_eq!(fs::read(&top_levels[1]).unwrap(), b"1234");
 
         // Echo suppression must ignore the staged files we just wrote to the local clipboard!
@@ -2999,8 +3044,10 @@ mod tests {
 
     #[tokio::test]
     async fn local_to_remote_only_blocks_remote_file_list() {
-        let policy = ResolvedRdpClipboardPolicy::default()
-            .with_modes(RdpClipboardMode::LocalToRemoteOnly, RdpClipboardFileMode::Bidirectional);
+        let policy = ResolvedRdpClipboardPolicy::default().with_modes(
+            RdpClipboardMode::LocalToRemoteOnly,
+            RdpClipboardFileMode::Bidirectional,
+        );
         let (mut client, shared, bridge, _rx) =
             setup_ready_client_with_policy(policy, full_file_caps());
 
@@ -3019,8 +3066,7 @@ mod tests {
 
     #[tokio::test]
     async fn malicious_raw_file_paths_and_oversize_batches_are_rejected_without_disk_writes() {
-        let staging_base =
-            std::env::temp_dir().join(format!("pipit-sec-stage-{}", Uuid::new_v4()));
+        let staging_base = std::env::temp_dir().join(format!("pipit-sec-stage-{}", Uuid::new_v4()));
         fs::create_dir_all(&staging_base).unwrap();
 
         for (bad_name, custom_policy) in [
@@ -3097,7 +3143,10 @@ mod tests {
                     _ => {}
                 }
             }
-            assert!(saw_error && saw_failed, "missing error/failed events for {bad_name}");
+            assert!(
+                saw_error && saw_failed,
+                "missing error/failed events for {bad_name}"
+            );
         }
 
         // Verify staging_base stayed completely empty.
@@ -3111,8 +3160,10 @@ mod tests {
             std::env::temp_dir().join(format!("pipit-cancel-stage-{}", Uuid::new_v4()));
         fs::create_dir_all(&staging_base).unwrap();
 
-        let policy = ResolvedRdpClipboardPolicy::default()
-            .with_modes(RdpClipboardMode::Bidirectional, RdpClipboardFileMode::Bidirectional);
+        let policy = ResolvedRdpClipboardPolicy::default().with_modes(
+            RdpClipboardMode::Bidirectional,
+            RdpClipboardFileMode::Bidirectional,
+        );
         let (mut client, shared, bridge, mut event_rx) =
             setup_ready_client_with_policy(policy, full_file_caps());
         shared.set_staging_base(staging_base.clone());

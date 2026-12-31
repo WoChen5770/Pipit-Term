@@ -74,10 +74,7 @@ impl DynamicConcurrencyLimiter {
         }
     }
 
-    pub async fn acquire(
-        self: &Arc<Self>,
-        cancel: &CancellationToken,
-    ) -> Option<DynamicPermit> {
+    pub async fn acquire(self: &Arc<Self>, cancel: &CancellationToken) -> Option<DynamicPermit> {
         loop {
             let notified = {
                 let mut state = self.state.lock();

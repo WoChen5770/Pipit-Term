@@ -60,7 +60,9 @@ mod tests {
     #[test]
     fn state_must_be_present_valid_and_explicitly_enabled() {
         let directory = tempfile::tempdir().unwrap();
-        let path = fs::canonicalize(directory.path()).unwrap().join("state.json");
+        let path = fs::canonicalize(directory.path())
+            .unwrap()
+            .join("state.json");
         assert!(read_plugin_state(&path).is_err());
         fs::write(&path, br#"{"schema_version":1,"enabled":false}"#).unwrap();
         assert!(!read_plugin_state(&path).unwrap().enabled);

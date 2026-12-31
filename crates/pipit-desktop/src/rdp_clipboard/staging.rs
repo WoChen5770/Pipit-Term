@@ -38,7 +38,10 @@ pub fn cleanup_orphaned_staging_dirs_once() {
     ORPHAN_CLEANUP_ONCE.call_once(|| {
         let removed = cleanup_orphaned_staging_dirs();
         if removed > 0 {
-            debug!(removed, "Cleaned up orphaned RDP clipboard staging directories");
+            debug!(
+                removed,
+                "Cleaned up orphaned RDP clipboard staging directories"
+            );
         }
     });
 }
@@ -136,7 +139,12 @@ impl StagingSessionDir {
     }
 
     pub fn in_base(base: &Path) -> io::Result<Self> {
-        let dir_name = format!("{}{}-{}", STAGING_DIR_PREFIX, std::process::id(), Uuid::new_v4());
+        let dir_name = format!(
+            "{}{}-{}",
+            STAGING_DIR_PREFIX,
+            std::process::id(),
+            Uuid::new_v4()
+        );
         let root = base.join(dir_name);
         create_private_dir(&root)?;
         Ok(Self {
@@ -166,7 +174,11 @@ impl StagingSessionDir {
         Ok(batch_path)
     }
 
-    pub fn create_safe_dir(&self, batch_root: &Path, rel: &SafeRelativePath) -> io::Result<PathBuf> {
+    pub fn create_safe_dir(
+        &self,
+        batch_root: &Path,
+        rel: &SafeRelativePath,
+    ) -> io::Result<PathBuf> {
         self.ensure_batch_within_root(batch_root)?;
         ensure_safe_dir_chain(batch_root, rel.as_components())
     }
@@ -386,7 +398,11 @@ mod tests {
         let base = std::env::temp_dir().join(format!("pipit-orphan-test-{}", Uuid::new_v4()));
         fs::create_dir_all(&base).unwrap();
 
-        let my_dir = base.join(format!("{STAGING_DIR_PREFIX}{}-{}", std::process::id(), Uuid::new_v4()));
+        let my_dir = base.join(format!(
+            "{STAGING_DIR_PREFIX}{}-{}",
+            std::process::id(),
+            Uuid::new_v4()
+        ));
         let dead_dir = base.join(format!("{STAGING_DIR_PREFIX}99999999-{}", Uuid::new_v4()));
         let unrelated_dir = base.join("keep-me");
         fs::create_dir_all(&my_dir).unwrap();

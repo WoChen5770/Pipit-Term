@@ -2,13 +2,13 @@
 
 use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::component::button::{ButtonVariant, ButtonVariants};
-use pipit_ui_controls::Button;
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{Disableable, Icon, IconName, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use pipit_core::ResolvedLanguage;
+use pipit_ui_controls::Button;
 
 use crate::actions::ui_mono_font;
 use crate::design_tokens::{
@@ -660,15 +660,12 @@ pub fn inset_group_card(palette: &UiSemanticPalette) -> Div {
 
 /// Hairline `1px` internal horizontal divider between rows inside an `inset_group_card`.
 pub fn inset_group_divider(palette: &UiSemanticPalette) -> Div {
-    div()
-        .w_full()
-        .px(palette.style.inset_row_px())
-        .child(
-            div()
-                .w_full()
-                .h(px(1.0))
-                .bg(palette.border_hairline.opacity(0.65)),
-        )
+    div().w_full().px(palette.style.inset_row_px()).child(
+        div()
+            .w_full()
+            .h(px(1.0))
+            .bg(palette.border_hairline.opacity(0.65)),
+    )
 }
 
 /// Compact segmented control container with a recessed well so the active option clearly elevates.
@@ -706,7 +703,9 @@ pub fn segmented_option_with_state(
     } else {
         palette.card
     };
-    let hover_bg = palette.hover.opacity(if palette.is_dark { 0.65 } else { 0.75 });
+    let hover_bg = palette
+        .hover
+        .opacity(if palette.is_dark { 0.65 } else { 0.75 });
     let mut opt = h_flex()
         .id(id)
         .role(Role::Button)
@@ -949,13 +948,7 @@ pub fn filter_pill(
         .font_weight(FontWeight::MEDIUM)
         .whitespace_nowrap()
         .cursor_pointer()
-        .hover(move |style| {
-            if active {
-                style
-            } else {
-                style.bg(hover_bg)
-            }
-        })
+        .hover(move |style| if active { style } else { style.bg(hover_bg) })
         .child(label)
 }
 

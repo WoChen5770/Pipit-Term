@@ -2,7 +2,6 @@ use std::sync::Arc;
 
 use gpui_kit::component::Disableable;
 use gpui_kit::component::button::ButtonVariants;
-use pipit_ui_controls::Button;
 use gpui_kit::component::{Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -10,17 +9,18 @@ use pipit_core::command_history::{CommandEvent, HistoryScope};
 use pipit_core::session_history::{HistorySessionSummary, destination_fingerprint};
 use pipit_core::{ProtocolConfig, SessionEvent, SessionId, SessionState, VaultStatus};
 use pipit_terminal::{CapturedCommand, SessionRecordingIndex, TerminalSession};
+use pipit_ui_controls::Button;
 use pipit_vault::HistoryDelete;
 
 use super::{ActiveModal, AppShell};
 use crate::actions::ui_mono_font;
 use crate::design_tokens::{SPACE_1, SPACE_2, SPACE_3};
 use crate::i18n::tr;
-use pipit_core::ResolvedLanguage;
 use crate::ui_kit::{
     modal_header_title, modal_shell, segmented_option, segmented_shell, small_switch,
 };
 use crate::ui_theme::UiSemanticPalette;
+use pipit_core::ResolvedLanguage;
 
 pub(super) fn localize_history_error(lang: ResolvedLanguage, error: &str) -> String {
     match error {
@@ -334,10 +334,19 @@ impl AppShell {
     }
 
     pub(super) fn request_recording(&mut self, session: SessionId, cx: &mut Context<Self>) {
-        if self.registry.get(session).is_some_and(|handle| handle.metadata().ephemeral) {
-            self.toast_message = Some(tr(self.lang(),
-                "External tool sessions cannot be recorded or saved.",
-                "外部工具的临时会话不能录制或保存。").into());
+        if self
+            .registry
+            .get(session)
+            .is_some_and(|handle| handle.metadata().ephemeral)
+        {
+            self.toast_message = Some(
+                tr(
+                    self.lang(),
+                    "External tool sessions cannot be recorded or saved.",
+                    "外部工具的临时会话不能录制或保存。",
+                )
+                .into(),
+            );
             cx.notify();
             return;
         }
@@ -466,11 +475,7 @@ impl AppShell {
         for (key, label, value) in [
             (
                 0,
-                tr(
-                    lang,
-                    "Save command history locally",
-                    "在本机保存命令历史",
-                ),
+                tr(lang, "Save command history locally", "在本机保存命令历史"),
                 settings.save_commands,
             ),
             (
@@ -511,11 +516,13 @@ impl AppShell {
                                     cx.notify();
                                     return;
                                 }
-                                if let Err(error) = shell.settings_store.update(|settings| match key {
-                                    0 => settings.session_history.save_commands = *checked,
-                                    1 => settings.session_history.show_suggestions = *checked,
-                                    _ => settings.session_history.auto_record = *checked,
-                                }) {
+                                if let Err(error) =
+                                    shell.settings_store.update(|settings| match key {
+                                        0 => settings.session_history.save_commands = *checked,
+                                        1 => settings.session_history.show_suggestions = *checked,
+                                        _ => settings.session_history.auto_record = *checked,
+                                    })
+                                {
                                     shell.toast_message = Some(error.to_string());
                                 }
                                 shell.settings = (*shell.settings_store.snapshot()).clone();
@@ -1073,12 +1080,11 @@ impl AppShell {
                     if let Some(id) = session {
                         if let Err(error) = shell.activity.remove_attempt(id) {
                             let lang = shell.lang();
-                            shell.toast_message = Some(
-                                super::session_activity::localize_activity_error(
+                            shell.toast_message =
+                                Some(super::session_activity::localize_activity_error(
                                     lang,
                                     &error.to_string(),
-                                ),
-                            );
+                                ));
                             cx.notify();
                             return;
                         } else {

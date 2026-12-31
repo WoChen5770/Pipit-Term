@@ -2,10 +2,10 @@
 
 use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::component::button::ButtonVariants;
-use pipit_ui_controls::Button;
 use gpui_kit::component::{Icon, Sizable, TitleBar, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use pipit_ui_controls::Button;
 
 use crate::design_tokens::TOP_TAB_BAR_HEIGHT_PX;
 use crate::i18n::tr;
@@ -182,7 +182,9 @@ impl AppShell {
                 dot: p.warning_dot,
                 fg: p.warning_fg,
                 bg: p.warning_bg,
-                border: p.warning_dot.opacity(if command_jobs_active { 0.65 } else { 0.35 }),
+                border: p
+                    .warning_dot
+                    .opacity(if command_jobs_active { 0.65 } else { 0.35 }),
                 label,
                 pulse: true,
             }
@@ -198,7 +200,9 @@ impl AppShell {
                 dot: p.danger_dot,
                 fg: p.danger_fg,
                 bg: p.danger_bg,
-                border: p.danger_dot.opacity(if command_jobs_active { 0.65 } else { 0.35 }),
+                border: p
+                    .danger_dot
+                    .opacity(if command_jobs_active { 0.65 } else { 0.35 }),
                 label,
             }
         } else if has_active_ops || has_bg_hosts {
@@ -247,7 +251,8 @@ impl AppShell {
                     .on_click(cx.listener(|this, _, window, cx| {
                         let closing = this.is_right_tool_selected(RightRailTool::CommandJobs);
                         if !closing && this.command_control.has_pending_approvals() {
-                            this.command_control.select_tab(Some(McpPanelTab::Approvals));
+                            this.command_control
+                                .select_tab(Some(McpPanelTab::Approvals));
                         }
                         this.toggle_right_tool(Some(RightRailTool::CommandJobs), cx);
                         if closing {
@@ -469,13 +474,9 @@ impl AppShell {
         let chrome_state = WindowChromeState::current(window, p.is_dark);
         #[cfg(target_os = "macos")]
         let mac_controls = Some(
-            mac_window_controls::render(
-                lang,
-                chrome_state,
-                window,
-                cx,
-                |_, window, _| window.remove_window(),
-            )
+            mac_window_controls::render(lang, chrome_state, window, cx, |_, window, _| {
+                window.remove_window()
+            })
             .into_any_element(),
         );
         #[cfg(not(target_os = "macos"))]

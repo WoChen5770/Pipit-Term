@@ -210,7 +210,8 @@ impl russh_sftp::server::Handler for UploadServer {
             return Err(StatusCode::OpUnsupported);
         }
         if fixture.acknowledge_without_publishing
-            || (request == "hardlink@openssh.com" && fixture.acknowledge_hardlink_without_publishing)
+            || (request == "hardlink@openssh.com"
+                && fixture.acknowledge_hardlink_without_publishing)
         {
             return Ok(Packet::Status(Self::status(id)));
         }

@@ -5,7 +5,6 @@ use chrono::{DateTime, Local};
 use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::base::Disableable;
 use gpui_kit::component::button::ButtonVariants;
-use pipit_ui_controls::Button;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::component::{Icon, IconName, Sizable, h_flex, v_flex};
@@ -13,6 +12,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use pipit_core::{ResolvedLanguage, SessionId};
 use pipit_transport::{ConflictPolicy, SftpEntry, TransferOperation, TransferState};
+use pipit_ui_controls::Button;
 
 use super::drawers::{
     format_bytes, format_transfer_route, format_transfer_size_stats, format_transfer_time,
@@ -194,10 +194,12 @@ impl FileWorkspace {
     }
 
     pub(super) fn is_interacting(&self, window: &Window, cx: &App) -> bool {
-        [&self.path, &self.query, &self.create_name].iter().any(|input| {
-            let input = input.read(cx);
-            input.is_composing() || input.focus_handle(cx).is_focused(window)
-        })
+        [&self.path, &self.query, &self.create_name]
+            .iter()
+            .any(|input| {
+                let input = input.read(cx);
+                input.is_composing() || input.focus_handle(cx).is_focused(window)
+            })
     }
 
     pub(super) fn close(&mut self) {
@@ -221,9 +223,7 @@ impl FileWorkspace {
         let state = handle.0.borrow();
         let offset = state.base_handle.offset();
         if offset.y > px(0.0) {
-            state
-                .base_handle
-                .set_offset(point(offset.x, px(0.0)));
+            state.base_handle.set_offset(point(offset.x, px(0.0)));
         }
     }
 
@@ -347,7 +347,12 @@ impl AppShell {
         let name = self.files.create_name.read(cx).value().to_string();
         if safe_download_name(&name).is_none() {
             self.files.create_error = Some(
-                tr(self.lang(), "Enter a valid file or folder name", "请输入有效的文件或文件夹名称").into(),
+                tr(
+                    self.lang(),
+                    "Enter a valid file or folder name",
+                    "请输入有效的文件或文件夹名称",
+                )
+                .into(),
             );
             cx.notify();
             return;
@@ -610,7 +615,10 @@ impl AppShell {
             }
             let current = index == last;
             let mut element = h_flex()
-                .id(SharedString::from(format!("files-local-crumb-{}", crumb.path)))
+                .id(SharedString::from(format!(
+                    "files-local-crumb-{}",
+                    crumb.path
+                )))
                 .min_w_0()
                 .px(px(4.0))
                 .h(px(22.0))
@@ -774,8 +782,7 @@ impl AppShell {
             return;
         }
         let session = self.visible_transfer_session();
-        if session.is_none()
-            && !matches!(self.active_modal, Some(ActiveModal::FileConflict { .. }))
+        if session.is_none() && !matches!(self.active_modal, Some(ActiveModal::FileConflict { .. }))
         {
             self.files.deferred_conflict = None;
             return;
@@ -829,12 +836,13 @@ impl AppShell {
         }
         if policy == ConflictPolicy::Skip {
             self.transfer_manager.skip_conflict(job_id, *all);
-        } else if !self.transfer_connection_for_target(&job.target).is_some_and(
-            |(target, connection)| {
+        } else if !self
+            .transfer_connection_for_target(&job.target)
+            .is_some_and(|(target, connection)| {
                 self.transfer_manager
                     .restart(job_id, &target, connection, Some(policy), *all)
-            },
-        ) {
+            })
+        {
             self.toast_message = Some(
                 tr(
                     self.lang(),
@@ -1192,108 +1200,109 @@ impl AppShell {
                 .is_some();
 
         let local_parent = self.files.cwd.parent().map(Path::to_path_buf);
-        let local_scroll_view: AnyElement = if self.files.loading || visible_indices.is_empty() {
-            let mut local_list = v_flex().w_full().min_w_0().gap(px(2.0));
-            if let Some(parent) = local_parent {
-                local_list = local_list.child(
-                    h_flex()
-                        .id("local-parent")
-                        .w_full()
-                        .h(row_h)
-                        .overflow_hidden()
-                        .px(px(8.0))
-                        .gap(px(6.0))
-                        .rounded(p.radius_control())
-                        .items_center()
-                        .justify_between()
-                        .cursor_pointer()
-                        .hover(move |style| style.bg(p.hover))
-                        .on_click(cx.listener(move |shell, event: &ClickEvent, _, cx| {
-                            if event.click_count() >= 2 {
-                                shell.load_local_directory(parent.clone(), cx);
-                            }
-                        }))
-                        .child(
-                            h_flex()
-                                .flex_1()
-                                .min_w_0()
-                                .gap(px(6.0))
-                                .items_center()
-                                .child(div().w(px(16.0)).flex_shrink_0())
-                                .child(
-                                    Icon::new(IconName::FolderOpen)
-                                        .xsmall()
-                                        .text_color(p.accent_ink(p.card)),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(p.font_item())
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(p.text_primary)
-                                        .child(".."),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .flex_shrink_0()
-                                .text_size(p.font_caption())
-                                .text_color(p.text_muted)
-                                .child(tr(lang, "Parent", "上级目录")),
-                        )
-                        .test_support(),
-                );
-            }
-            if self.files.loading {
-                local_list = local_list.child(
-                    div()
-                        .p(px(8.0))
-                        .text_size(p.font_caption())
-                        .text_color(p.text_muted)
-                        .child(tr(lang, "Loading local directory…", "正在加载本地目录…")),
-                );
-            } else {
-                let label = if self.files.entries.is_empty() {
-                    tr(lang, "(Empty directory)", "（空目录）")
+        let local_scroll_view: AnyElement =
+            if self.files.loading || visible_indices.is_empty() {
+                let mut local_list = v_flex().w_full().min_w_0().gap(px(2.0));
+                if let Some(parent) = local_parent {
+                    local_list = local_list.child(
+                        h_flex()
+                            .id("local-parent")
+                            .w_full()
+                            .h(row_h)
+                            .overflow_hidden()
+                            .px(px(8.0))
+                            .gap(px(6.0))
+                            .rounded(p.radius_control())
+                            .items_center()
+                            .justify_between()
+                            .cursor_pointer()
+                            .hover(move |style| style.bg(p.hover))
+                            .on_click(cx.listener(move |shell, event: &ClickEvent, _, cx| {
+                                if event.click_count() >= 2 {
+                                    shell.load_local_directory(parent.clone(), cx);
+                                }
+                            }))
+                            .child(
+                                h_flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .gap(px(6.0))
+                                    .items_center()
+                                    .child(div().w(px(16.0)).flex_shrink_0())
+                                    .child(
+                                        Icon::new(IconName::FolderOpen)
+                                            .xsmall()
+                                            .text_color(p.accent_ink(p.card)),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(p.font_item())
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(p.text_primary)
+                                            .child(".."),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .text_size(p.font_caption())
+                                    .text_color(p.text_muted)
+                                    .child(tr(lang, "Parent", "上级目录")),
+                            )
+                            .test_support(),
+                    );
+                }
+                if self.files.loading {
+                    local_list = local_list.child(
+                        div()
+                            .p(px(8.0))
+                            .text_size(p.font_caption())
+                            .text_color(p.text_muted)
+                            .child(tr(lang, "Loading local directory…", "正在加载本地目录…")),
+                    );
                 } else {
-                    tr(lang, "No matching files", "没有匹配的文件")
-                };
-                local_list = local_list.child(
-                    div()
-                        .p(px(8.0))
-                        .text_size(p.font_caption())
-                        .text_color(p.text_muted)
-                        .child(label),
-                );
-            }
-            div()
-                .id("files-local-scroll")
-                .flex_1()
-                .min_h_0()
-                .w_full()
-                .p(px(8.0))
-                .overflow_y_scroll()
-                .child(local_list)
-                .smooth_y_scroll("files-local-scroll")
-                .into_any_element()
-        } else {
-            let has_parent = local_parent.is_some();
-            let local_item_count = usize::from(has_parent) + visible_indices.len();
-            smooth_scroll_area(
-                "files-local-scroll",
-                &self.files.local_scroll,
-                uniform_list(
+                    let label = if self.files.entries.is_empty() {
+                        tr(lang, "(Empty directory)", "（空目录）")
+                    } else {
+                        tr(lang, "No matching files", "没有匹配的文件")
+                    };
+                    local_list = local_list.child(
+                        div()
+                            .p(px(8.0))
+                            .text_size(p.font_caption())
+                            .text_color(p.text_muted)
+                            .child(label),
+                    );
+                }
+                div()
+                    .id("files-local-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .p(px(8.0))
+                    .overflow_y_scroll()
+                    .child(local_list)
+                    .smooth_y_scroll("files-local-scroll")
+                    .into_any_element()
+            } else {
+                let has_parent = local_parent.is_some();
+                let local_item_count = usize::from(has_parent) + visible_indices.len();
+                smooth_scroll_area(
                     "files-local-scroll",
-                    local_item_count,
-                    cx.processor(move |this, range: std::ops::Range<usize>, _window, cx| {
-                    let p = UiSemanticPalette::current(cx);
-                    let lang = this.lang();
-                    let row_h = p.style.row_height(32.0, 28.0);
-                    let drag_shell = cx.weak_entity();
-                    let mut items = Vec::with_capacity(range.len());
-                    for ix in range {
-                        if has_parent && ix == 0 {
-                            if let Some(parent) = local_parent.clone() {
-                                items.push(
+                    &self.files.local_scroll,
+                    uniform_list(
+                        "files-local-scroll",
+                        local_item_count,
+                        cx.processor(move |this, range: std::ops::Range<usize>, _window, cx| {
+                            let p = UiSemanticPalette::current(cx);
+                            let lang = this.lang();
+                            let row_h = p.style.row_height(32.0, 28.0);
+                            let drag_shell = cx.weak_entity();
+                            let mut items = Vec::with_capacity(range.len());
+                            for ix in range {
+                                if has_parent && ix == 0 {
+                                    if let Some(parent) = local_parent.clone() {
+                                        items.push(
                                     div()
                                         .w_full()
                                         .pb(px(2.0))
@@ -1351,42 +1360,43 @@ impl AppShell {
                                         )
                                         .into_any_element(),
                                 );
-                            }
-                            continue;
-                        }
-                        let Some(&entry_idx) = visible_indices.get(ix - usize::from(has_parent))
-                        else {
-                            continue;
-                        };
-                        let Some(entry) = this.files.entries.get(entry_idx) else {
-                            continue;
-                        };
-                        let path = entry.path.clone();
-                        let is_dir = entry.is_dir;
-                        let (entry_icon, entry_icon_color) =
-                            file_entry_lucide_icon(&entry.name, is_dir, &p);
-                        let selected = this.files.selected.contains(&path);
-                        let menu_entry = entry.clone();
-                        let check_path = path.clone();
-                        let modified = entry
-                            .modified
-                            .map(|time| {
-                                DateTime::<Local>::from(time)
-                                    .format("%m-%d %H:%M")
-                                    .to_string()
-                            })
-                            .unwrap_or_else(|| "—".into());
-                        let size = if is_dir {
-                            "—".into()
-                        } else {
-                            format_bytes(entry.size)
-                        };
-                        let kind = if is_dir {
-                            tr(lang, "Folder", "目录")
-                        } else {
-                            tr(lang, "File", "文件")
-                        };
-                        items.push(
+                                    }
+                                    continue;
+                                }
+                                let Some(&entry_idx) =
+                                    visible_indices.get(ix - usize::from(has_parent))
+                                else {
+                                    continue;
+                                };
+                                let Some(entry) = this.files.entries.get(entry_idx) else {
+                                    continue;
+                                };
+                                let path = entry.path.clone();
+                                let is_dir = entry.is_dir;
+                                let (entry_icon, entry_icon_color) =
+                                    file_entry_lucide_icon(&entry.name, is_dir, &p);
+                                let selected = this.files.selected.contains(&path);
+                                let menu_entry = entry.clone();
+                                let check_path = path.clone();
+                                let modified = entry
+                                    .modified
+                                    .map(|time| {
+                                        DateTime::<Local>::from(time)
+                                            .format("%m-%d %H:%M")
+                                            .to_string()
+                                    })
+                                    .unwrap_or_else(|| "—".into());
+                                let size = if is_dir {
+                                    "—".into()
+                                } else {
+                                    format_bytes(entry.size)
+                                };
+                                let kind = if is_dir {
+                                    tr(lang, "Folder", "目录")
+                                } else {
+                                    tr(lang, "File", "文件")
+                                };
+                                items.push(
                             div()
                                 .w_full()
                                 .pb(px(2.0))
@@ -1557,24 +1567,26 @@ impl AppShell {
                                 )
                                 .into_any_element(),
                         );
-                    }
-                    items
-                }),
+                            }
+                            items
+                        }),
+                    )
+                    .track_scroll(&self.files.local_scroll)
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .p(px(8.0)),
                 )
-                .track_scroll(&self.files.local_scroll)
-                .flex_1()
-                .min_h_0()
-                .w_full()
-                .p(px(8.0)),
-            )
-            .into_any_element()
-        };
+                .into_any_element()
+            };
         let local_error = self.files.error.clone();
         let local_cwd = self.files.cwd.clone();
-        let count_label = |count| if lang.is_zh() {
-            format!("{count} 项")
-        } else {
-            format!("{count} items")
+        let count_label = |count| {
+            if lang.is_zh() {
+                format!("{count} 项")
+            } else {
+                format!("{count} items")
+            }
         };
         let create_shell = cx.weak_entity();
         let hidden_label = if self.files.hidden {
@@ -1641,12 +1653,17 @@ impl AppShell {
                                     .tooltip(if self.files.path_editing {
                                         tr(lang, "Cancel Path Editing", "取消编辑路径")
                                     } else {
-                                        tr(lang, "Edit path · Type a directory to jump", "编辑路径 · 手动输入目录跳转")
+                                        tr(
+                                            lang,
+                                            "Edit path · Type a directory to jump",
+                                            "编辑路径 · 手动输入目录跳转",
+                                        )
                                     })
                                     .on_click(cx.listener(|shell, _, window, cx| {
                                         shell.files.path_editing = !shell.files.path_editing;
                                         if shell.files.path_editing {
-                                            let value = shell.files.cwd.to_string_lossy().into_owned();
+                                            let value =
+                                                shell.files.cwd.to_string_lossy().into_owned();
                                             shell.files.path.update(cx, |input, cx| {
                                                 input.set_value(value, window, cx);
                                                 input.focus(window, cx);
@@ -1662,7 +1679,10 @@ impl AppShell {
                                     .w(px((panel_width * 0.26).clamp(72.0, 140.0)))
                                     .flex_shrink_0()
                                     .min_w_0()
-                                    .child(small_input(&self.files.query).id("files-local-filter-input")),
+                                    .child(
+                                        small_input(&self.files.query)
+                                            .id("files-local-filter-input"),
+                                    ),
                             )
                             .child(
                                 Button::new("files-local-refresh")
@@ -1691,19 +1711,42 @@ impl AppShell {
                                     .font_features(tabular_features())
                                     .text_size(p.font_micro())
                                     .text_color(p.text_muted)
-                                    .child(div().id("files-local-total-count")
-                                        .aria_label(count_label(local_count))
-                                        .whitespace_nowrap().child(count_label(local_count)).test_support())
-                                    .child(h_flex().gap(px(3.0)).items_center()
-                                        .child(Icon::new(IconName::File).xsmall())
-                                        .child(div().id("files-local-file-count")
-                                            .aria_label(count_label(file_count))
-                                            .whitespace_nowrap().child(count_label(file_count)).test_support()))
-                                    .child(h_flex().gap(px(3.0)).items_center()
-                                        .child(Icon::new(IconName::Folder).xsmall())
-                                        .child(div().id("files-local-folder-count")
-                                            .aria_label(count_label(folder_count))
-                                            .whitespace_nowrap().child(count_label(folder_count)).test_support()))
+                                    .child(
+                                        div()
+                                            .id("files-local-total-count")
+                                            .aria_label(count_label(local_count))
+                                            .whitespace_nowrap()
+                                            .child(count_label(local_count))
+                                            .test_support(),
+                                    )
+                                    .child(
+                                        h_flex()
+                                            .gap(px(3.0))
+                                            .items_center()
+                                            .child(Icon::new(IconName::File).xsmall())
+                                            .child(
+                                                div()
+                                                    .id("files-local-file-count")
+                                                    .aria_label(count_label(file_count))
+                                                    .whitespace_nowrap()
+                                                    .child(count_label(file_count))
+                                                    .test_support(),
+                                            ),
+                                    )
+                                    .child(
+                                        h_flex()
+                                            .gap(px(3.0))
+                                            .items_center()
+                                            .child(Icon::new(IconName::Folder).xsmall())
+                                            .child(
+                                                div()
+                                                    .id("files-local-folder-count")
+                                                    .aria_label(count_label(folder_count))
+                                                    .whitespace_nowrap()
+                                                    .child(count_label(folder_count))
+                                                    .test_support(),
+                                            ),
+                                    )
                                     .test_support(),
                             )
                             .child(div().flex_1().min_w_0())
@@ -1717,16 +1760,31 @@ impl AppShell {
                                     .label(tr(lang, "New", "新建"))
                                     .dropdown_menu(move |menu, _, _| {
                                         [
-                                            (LocalCreateKind::File, tr(lang, "New File", "新建文件")),
-                                            (LocalCreateKind::Directory, tr(lang, "New Folder", "新建文件夹")),
-                                        ].into_iter().fold(menu, |menu, (kind, label)| {
-                                            let shell = create_shell.clone();
-                                            menu.item(PopupMenuItem::new(label).on_click(move |_, window, cx| {
-                                                let _ = shell.update(cx, |shell, cx| {
-                                                    shell.begin_local_create(kind, window, cx);
-                                                });
-                                            }))
-                                        })
+                                            (
+                                                LocalCreateKind::File,
+                                                tr(lang, "New File", "新建文件"),
+                                            ),
+                                            (
+                                                LocalCreateKind::Directory,
+                                                tr(lang, "New Folder", "新建文件夹"),
+                                            ),
+                                        ]
+                                        .into_iter()
+                                        .fold(
+                                            menu,
+                                            |menu, (kind, label)| {
+                                                let shell = create_shell.clone();
+                                                menu.item(PopupMenuItem::new(label).on_click(
+                                                    move |_, window, cx| {
+                                                        let _ = shell.update(cx, |shell, cx| {
+                                                            shell.begin_local_create(
+                                                                kind, window, cx,
+                                                            );
+                                                        });
+                                                    },
+                                                ))
+                                            },
+                                        )
                                     }),
                             )
                             .child(
@@ -1744,7 +1802,9 @@ impl AppShell {
                                             IconName::EyeOff
                                         })
                                         .xsmall()
-                                        .when(self.files.hidden, |icon| icon.text_color(toggle_active_ink)),
+                                        .when(self.files.hidden, |icon| {
+                                            icon.text_color(toggle_active_ink)
+                                        }),
                                     )
                                     .accessibility_label(hidden_label)
                                     .tooltip(hidden_label)
@@ -1757,28 +1817,52 @@ impl AppShell {
                     )
                     .when_some(self.files.creating, |toolbar, kind| {
                         toolbar.child(
-                            h_flex().w_full().min_w_0().gap(px(SPACE_1)).items_center()
-                                .child(div().flex_1().min_w_0()
-                                    .child(small_input(&self.files.create_name).id("files-local-new-name")))
-                                .child(Button::new("files-local-create")
-                                    .primary().xsmall().icon(IconName::Check)
-                                    .label(match kind {
-                                        LocalCreateKind::File => tr(lang, "Create File", "创建文件"),
-                                        LocalCreateKind::Directory => tr(lang, "Create Folder", "创建文件夹"),
-                                    })
-                                    .on_click(cx.listener(|shell, _, _, cx| shell.submit_local_create(cx))))
-                                .child(Button::new("files-local-create-cancel")
-                                    .ghost().xsmall().icon(IconName::Close)
-                                    .tooltip(tr(lang, "Cancel", "取消"))
-                                    .on_click(cx.listener(|shell, _, _, cx| {
-                                        shell.files.creating = None;
-                                        shell.files.create_error = None;
-                                        cx.notify();
-                                    }))),
+                            h_flex()
+                                .w_full()
+                                .min_w_0()
+                                .gap(px(SPACE_1))
+                                .items_center()
+                                .child(div().flex_1().min_w_0().child(
+                                    small_input(&self.files.create_name).id("files-local-new-name"),
+                                ))
+                                .child(
+                                    Button::new("files-local-create")
+                                        .primary()
+                                        .xsmall()
+                                        .icon(IconName::Check)
+                                        .label(match kind {
+                                            LocalCreateKind::File => {
+                                                tr(lang, "Create File", "创建文件")
+                                            }
+                                            LocalCreateKind::Directory => {
+                                                tr(lang, "Create Folder", "创建文件夹")
+                                            }
+                                        })
+                                        .on_click(cx.listener(|shell, _, _, cx| {
+                                            shell.submit_local_create(cx)
+                                        })),
+                                )
+                                .child(
+                                    Button::new("files-local-create-cancel")
+                                        .ghost()
+                                        .xsmall()
+                                        .icon(IconName::Close)
+                                        .tooltip(tr(lang, "Cancel", "取消"))
+                                        .on_click(cx.listener(|shell, _, _, cx| {
+                                            shell.files.creating = None;
+                                            shell.files.create_error = None;
+                                            cx.notify();
+                                        })),
+                                ),
                         )
                     })
                     .when_some(self.files.create_error.clone(), |toolbar, error| {
-                        toolbar.child(div().text_size(p.font_caption()).text_color(p.danger_fg).child(error))
+                        toolbar.child(
+                            div()
+                                .text_size(p.font_caption())
+                                .text_color(p.danger_fg)
+                                .child(error),
+                        )
                     }),
             )
             .child(local_header(panel_width, lang, p))
@@ -2650,13 +2734,11 @@ fn local_header(
             )
         })
         .when(width >= 460.0, |row| {
-            row.child(
-                div()
-                    .w(px(92.0))
-                    .flex_shrink_0()
-                    .text_right()
-                    .child(tr(lang, "Modified", "修改时间")),
-            )
+            row.child(div().w(px(92.0)).flex_shrink_0().text_right().child(tr(
+                lang,
+                "Modified",
+                "修改时间",
+            )))
         })
 }
 
@@ -2686,7 +2768,10 @@ impl AppShell {
             .into_iter()
             .filter(|job| target_matches_host_scope(&job.target, filter_scope.as_ref()))
             .collect();
-        let active_count = scoped_jobs.iter().filter(|job| job.state.is_active()).count();
+        let active_count = scoped_jobs
+            .iter()
+            .filter(|job| job.state.is_active())
+            .count();
         let attention_count = scoped_jobs
             .iter()
             .filter(|job| TransferFilter::Attention.matches(&job.state))
@@ -2823,11 +2908,13 @@ impl AppShell {
                                     )
                                     .px(px(6.0))
                                     .test_support()
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.files.transfers_filter = filter;
-                                        this.files.transfers_visible_limit = 100;
-                                        cx.notify();
-                                    }))
+                                    .on_click(cx.listener(
+                                        move |this, _, _, cx| {
+                                            this.files.transfers_filter = filter;
+                                            this.files.transfers_visible_limit = 100;
+                                            cx.notify();
+                                        },
+                                    ))
                                 }),
                             ),
                         )
@@ -2873,17 +2960,36 @@ impl AppShell {
             .bg(palette.bg_1)
             .text_size(palette.font_micro())
             .text_color(palette.text_muted)
-            .child(div().w(px(180.0)).flex_shrink_0().child(tr(lang, "File", "文件")))
-            .child(div().flex_1().min_w_0().child(tr(lang, "Path", "路径")))
-            .child(div().w(px(150.0)).flex_shrink_0().child(tr(lang, "Host", "主机")))
             .child(
                 div()
-                    .w(px(148.0))
+                    .w(px(180.0))
                     .flex_shrink_0()
-                    .child(tr(lang, "Size / Progress", "大小 / 进度")),
+                    .child(tr(lang, "File", "文件")),
             )
-            .child(div().w(px(86.0)).flex_shrink_0().child(tr(lang, "Time", "时间")))
-            .child(div().w(px(72.0)).flex_shrink_0().child(tr(lang, "Status", "状态")))
+            .child(div().flex_1().min_w_0().child(tr(lang, "Path", "路径")))
+            .child(
+                div()
+                    .w(px(150.0))
+                    .flex_shrink_0()
+                    .child(tr(lang, "Host", "主机")),
+            )
+            .child(div().w(px(148.0)).flex_shrink_0().child(tr(
+                lang,
+                "Size / Progress",
+                "大小 / 进度",
+            )))
+            .child(
+                div()
+                    .w(px(86.0))
+                    .flex_shrink_0()
+                    .child(tr(lang, "Time", "时间")),
+            )
+            .child(
+                div()
+                    .w(px(72.0))
+                    .flex_shrink_0()
+                    .child(tr(lang, "Status", "状态")),
+            )
             .child(
                 div()
                     .w(px(164.0))
@@ -2910,11 +3016,7 @@ impl AppShell {
                                 "当前主机暂无传输记录。",
                             )
                         } else {
-                            tr(
-                                lang,
-                                "No transfer records yet.",
-                                "暂无传输记录。",
-                            )
+                            tr(lang, "No transfer records yet.", "暂无传输记录。")
                         }
                     } else {
                         tr(lang, "No matching transfers.", "没有匹配的传输记录。")
@@ -2933,9 +3035,8 @@ impl AppShell {
                     && !job.operation.is_stream()
                     && !job.operation.is_file_operation();
                 let can_resume = job.can_resume();
-                let can_pause_job = is_active
-                    && !job.operation.is_stream()
-                    && !job.operation.is_file_operation();
+                let can_pause_job =
+                    is_active && !job.operation.is_stream() && !job.operation.is_file_operation();
                 let can_cancel_saved = !is_active
                     && !job.state.is_complete()
                     && (can_resume && !job.operation.is_stream()
@@ -2986,7 +3087,9 @@ impl AppShell {
                 let (state_label, state_tone) = match &job.state {
                     TransferState::Queued => (tr(lang, "Queued", "排队中"), StatusChip::Neutral),
                     TransferState::Running => (tr(lang, "In progress", "进行中"), StatusChip::Warn),
-                    TransferState::Conflict => (tr(lang, "Conflict", "文件冲突"), StatusChip::Error),
+                    TransferState::Conflict => {
+                        (tr(lang, "Conflict", "文件冲突"), StatusChip::Error)
+                    }
                     TransferState::Completed { warning, .. } => (
                         tr(lang, "Completed", "已完成"),
                         if warning.is_some() {
@@ -3488,8 +3591,13 @@ mod tests {
         assert!(directory.path().join("folder").is_dir());
         std::fs::write(directory.path().join("draft.txt"), "keep").unwrap();
         assert!(create_local_entry(directory.path(), "draft.txt", LocalCreateKind::File).is_err());
-        assert_eq!(std::fs::read_to_string(directory.path().join("draft.txt")).unwrap(), "keep");
-        assert!(create_local_entry(directory.path(), "folder", LocalCreateKind::Directory).is_err());
+        assert_eq!(
+            std::fs::read_to_string(directory.path().join("draft.txt")).unwrap(),
+            "keep"
+        );
+        assert!(
+            create_local_entry(directory.path(), "folder", LocalCreateKind::Directory).is_err()
+        );
         for name in ["", ".", "..", "../outside", "folder/file", "folder\\file"] {
             assert!(create_local_entry(directory.path(), name, LocalCreateKind::File).is_err());
         }
@@ -3713,9 +3821,18 @@ mod tests {
                 dir.path().join("two.txt").display()
             ));
             assert!(window.find(matching_row).visible());
-            assert_eq!(window.find("files-local-total-count").label(), Some("1 items"));
-            assert_eq!(window.find("files-local-file-count").label(), Some("1 items"));
-            assert_eq!(window.find("files-local-folder-count").label(), Some("0 items"));
+            assert_eq!(
+                window.find("files-local-total-count").label(),
+                Some("1 items")
+            );
+            assert_eq!(
+                window.find("files-local-file-count").label(),
+                Some("1 items")
+            );
+            assert_eq!(
+                window.find("files-local-folder-count").label(),
+                Some("0 items")
+            );
             assert!(shell.read(cx).selected_local_entries(cx).is_empty());
             assert_eq!(window.find("files-local-path").value(), Some("draft"));
             shell.update(cx, |shell, cx| {
@@ -3766,42 +3883,62 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let settings = Arc::new(SettingsStore::open(directory.path().join("settings.json")));
         let vault = Arc::new(VaultService::open(&directory.path().join("vault.db")).unwrap());
-        let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap();
         let (handle, shell) = cx.update(|cx| {
             gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-                cx.new(|cx| AppShell::new(
-                    Arc::new(SessionRegistry::new()), vault, settings,
-                    Arc::new(RwLock::new(ThemeRegistry::new())),
-                    runtime.handle().clone(), window, cx,
-                ))
-            }).unwrap()
+                cx.new(|cx| {
+                    AppShell::new(
+                        Arc::new(SessionRegistry::new()),
+                        vault,
+                        settings,
+                        Arc::new(RwLock::new(ThemeRegistry::new())),
+                        runtime.handle().clone(),
+                        window,
+                        cx,
+                    )
+                })
+            })
+            .unwrap()
         });
         cx.update_window(handle, |_, window, cx| {
-            shell.update(cx, |shell, _| shell.files.cwd = directory.path().to_path_buf());
+            shell.update(cx, |shell, _| {
+                shell.files.cwd = directory.path().to_path_buf()
+            });
             window.render_frame(cx);
             window.click("rail-files", cx);
-        }).unwrap();
+        })
+        .unwrap();
         cx.run_until_parked();
         for (item, name) in [(0, "created.txt"), (1, "created-folder")] {
             cx.update_window(handle, |_, window, cx| {
                 window.render_frame(cx);
                 window.click("files-local-new", cx);
                 assert!(window.find("popup-menu").visible());
-                for _ in 0..=item { window.press("down", cx); }
+                for _ in 0..=item {
+                    window.press("down", cx);
+                }
                 window.press("enter", cx);
-            }).unwrap();
+            })
+            .unwrap();
             cx.run_until_parked();
             cx.update_window(handle, |_, window, cx| {
                 window.render_frame(cx);
                 assert!(window.find("files-local-new-name").visible());
                 shell.update(cx, |shell, cx| {
-                    shell.files.create_name.update(cx, |input, cx| input.set_value(name, window, cx));
+                    shell
+                        .files
+                        .create_name
+                        .update(cx, |input, cx| input.set_value(name, window, cx));
                 });
                 window.render_frame(cx);
                 window.click("files-local-create", cx);
                 assert!(directory.path().join(name).exists());
                 assert!(shell.read(cx).files.creating.is_none());
-            }).unwrap();
+            })
+            .unwrap();
             cx.run_until_parked();
         }
     }
@@ -3907,7 +4044,9 @@ mod tests {
             .build()
             .unwrap();
         let vault = Arc::new(VaultService::open(&dir.path().join("vault.db")).unwrap());
-        vault.initialize("workspace transfer summary fixture").unwrap();
+        vault
+            .initialize("workspace transfer summary fixture")
+            .unwrap();
         let settings = Arc::new(SettingsStore::open(dir.path().join("settings.json")));
         settings
             .update(|settings| {
@@ -4108,9 +4247,14 @@ mod tests {
             window.click(cancel_id, cx);
             window.render_frame(cx);
             assert_eq!(
-                shell.read(cx).transfer_manager.list().into_iter()
+                shell
+                    .read(cx)
+                    .transfer_manager
+                    .list()
+                    .into_iter()
                     .find(|job| job.id == job_a)
-                    .unwrap().state,
+                    .unwrap()
+                    .state,
                 TransferState::Cancelled
             );
             window.click("files-transfers-clear-completed", cx);

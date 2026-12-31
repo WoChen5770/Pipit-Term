@@ -2,7 +2,6 @@ use std::sync::Arc;
 
 use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::component::button::ButtonVariants;
-use pipit_ui_controls::Button;
 use gpui_kit::component::dock::{BasePanel, Panel, PanelEvent, PanelInfo, PanelState, TabGroup};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{Icon, IconName, Sizable, h_flex, v_flex};
@@ -11,6 +10,7 @@ use gpui_kit::*;
 use pipit_core::{AppSettings, SessionId, SessionKind, SessionRegistry, SessionState};
 use pipit_desktop_gpui::DesktopView;
 use pipit_terminal_gpui::{BroadcastTargets, LinkTarget, TerminalView, TerminalViewEvent};
+use pipit_ui_controls::Button;
 
 use crate::actions::ui_mono_font;
 use crate::design_tokens::{SPACE_1, SPACE_2};
@@ -947,12 +947,7 @@ impl SessionPanel {
                 } else {
                     m.protocol_label.clone()
                 };
-                (
-                    dot,
-                    protocol,
-                    m.display_title().to_owned(),
-                    env,
-                )
+                (dot, protocol, m.display_title().to_owned(), env)
             },
         );
 

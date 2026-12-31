@@ -226,7 +226,8 @@ impl RemoteViews {
             self.selected = None;
             self.pending = None;
         }
-        self.cache.retain(|(_, cached_session, _), _| *cached_session != session);
+        self.cache
+            .retain(|(_, cached_session, _), _| *cached_session != session);
         self.user_cache.remove(&session);
     }
 
@@ -3419,7 +3420,9 @@ fn is_running_container_state(state: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{AppShell, Data, Instant, OpsKind, RemoteUser, RightRailTool, is_running_container_state};
+    use super::{
+        AppShell, Data, Instant, OpsKind, RemoteUser, RightRailTool, is_running_container_state,
+    };
     use gpui_kit::test::TestWindowExt;
     use gpui_kit::{AppContext, TestAppContext, WindowOptions};
     use parking_lot::RwLock;

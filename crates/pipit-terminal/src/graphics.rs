@@ -471,10 +471,9 @@ impl Graphics {
                     continue;
                 };
                 // An anchor above the viewport may still have visible pixels.
-                let height = i32::from(
-                    item.rows
-                        .unwrap_or_else(|| cached.frame.height.div_ceil(8).min(u16::MAX as u32) as u16),
-                );
+                let height = i32::from(item.rows.unwrap_or_else(|| {
+                    cached.frame.height.div_ceil(8).min(u16::MAX as u32) as u16
+                }));
                 if at.line >= visible.end || at.line.saturating_add(height) <= visible.start {
                     continue;
                 }

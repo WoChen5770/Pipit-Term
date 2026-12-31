@@ -292,9 +292,7 @@ pub fn validate_remote_file_descriptors(
             .attributes
             .is_some_and(|attrs| attrs.contains(ClipboardFileAttributes::DIRECTORY));
 
-        if !is_directory
-            && let Some(size) = desc.file_size
-        {
+        if !is_directory && let Some(size) = desc.file_size {
             total_declared_bytes = total_declared_bytes
                 .checked_add(size)
                 .ok_or(FileSafetyError::SizeOverflow)?;
@@ -310,7 +308,11 @@ pub fn validate_remote_file_descriptors(
             index,
             relative_path,
             is_directory,
-            declared_size: if is_directory { Some(0) } else { desc.file_size },
+            declared_size: if is_directory {
+                Some(0)
+            } else {
+                desc.file_size
+            },
             last_write_time: desc.last_write_time,
         });
     }
@@ -352,13 +354,12 @@ pub fn collect_local_file_descriptors(
             }
         })?;
 
-        let root_name = root
-            .file_name()
-            .and_then(|n| n.to_str())
-            .ok_or_else(|| FileSafetyError::InvalidComponent {
+        let root_name = root.file_name().and_then(|n| n.to_str()).ok_or_else(|| {
+            FileSafetyError::InvalidComponent {
                 path: root.display().to_string(),
                 component: root.display().to_string(),
-            })?;
+            }
+        })?;
         validate_single_component(root_name, &root.display().to_string())?;
 
         // Canonicalize the selected root once to establish the confinement boundary for any
@@ -369,11 +370,9 @@ pub fn collect_local_file_descriptors(
                 reason: err.to_string(),
             })?;
         let effective_meta = if link_meta.file_type().is_symlink() {
-            fs::metadata(&canonical_root).map_err(|err| {
-                FileSafetyError::BrokenOrCyclicSymlink {
-                    path: root.display().to_string(),
-                    reason: err.to_string(),
-                }
+            fs::metadata(&canonical_root).map_err(|err| FileSafetyError::BrokenOrCyclicSymlink {
+                path: root.display().to_string(),
+                reason: err.to_string(),
             })?
         } else {
             link_meta
@@ -487,13 +486,14 @@ impl LocalTreeWalker {
             children.sort();
 
             for child_path in children {
-                let child_name = child_path
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .ok_or_else(|| FileSafetyError::InvalidComponent {
-                        path: child_path.display().to_string(),
-                        component: child_path.display().to_string(),
-                    })?;
+                let child_name =
+                    child_path
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .ok_or_else(|| FileSafetyError::InvalidComponent {
+                            path: child_path.display().to_string(),
+                            component: child_path.display().to_string(),
+                        })?;
                 validate_single_component(child_name, &child_path.display().to_string())?;
 
                 let child_link_meta =
@@ -689,7 +689,11 @@ fn is_control_or_nul(ch: char) -> bool {
 }
 
 fn is_reserved_windows_device_name(segment: &str) -> bool {
-    let stem = segment.split('.').next().unwrap_or("").trim_end_matches(' ');
+    let stem = segment
+        .split('.')
+        .next()
+        .unwrap_or("")
+        .trim_end_matches(' ');
     WINDOWS_RESERVED_DEVICE_NAMES
         .iter()
         .any(|reserved| stem.eq_ignore_ascii_case(reserved))
@@ -759,7 +763,10 @@ mod tests {
         ];
         for name in bad_names {
             let res = validate_remote_file_descriptors(&[desc_with_name(name, Some(1))], &limits);
-            assert!(res.is_err(), "expected {name:?} to be rejected, got {res:?}");
+            assert!(
+                res.is_err(),
+                "expected {name:?} to be rejected, got {res:?}"
+            );
         }
 
         // Also inspect relative_path field explicitly.
@@ -787,7 +794,10 @@ mod tests {
         let parsed = validate_remote_file_descriptors(&valid, &limits).unwrap();
         assert_eq!(parsed.len(), 5);
         assert!(parsed[0].is_directory);
-        assert_eq!(parsed[2].relative_path.to_windows_path(), "folder\\sub\\notes.txt");
+        assert_eq!(
+            parsed[2].relative_path.to_windows_path(),
+            "folder\\sub\\notes.txt"
+        );
         assert_eq!(parsed[2].relative_path.top_level_component(), "folder");
 
         // Case-insensitive duplicate collision must fail.
@@ -834,16 +844,22 @@ mod tests {
             desc_with_name("b.txt", Some(1)),
         ];
         assert!(matches!(
-            validate_remote_file_descriptors(&overflow, &FileTransferLimits {
-                max_file_count: 10,
-                max_file_total_bytes: u64::MAX,
-            }),
+            validate_remote_file_descriptors(
+                &overflow,
+                &FileTransferLimits {
+                    max_file_count: 10,
+                    max_file_total_bytes: u64::MAX,
+                }
+            ),
             Err(FileSafetyError::SizeOverflow)
         ));
 
         let long_name = format!("{}.txt", "a".repeat(260));
         assert!(matches!(
-            validate_remote_file_descriptors(&[desc_with_name(&long_name, Some(1))], &default_limits()),
+            validate_remote_file_descriptors(
+                &[desc_with_name(&long_name, Some(1))],
+                &default_limits()
+            ),
             Err(FileSafetyError::PathTooLong { .. })
         ));
     }
@@ -897,7 +913,10 @@ mod tests {
         assert_eq!(entries[1].relative_path.to_windows_path(), "project\\a.txt");
         assert_eq!(entries[1].file_size, 5);
         assert!(entries[1].descriptor.last_write_time.is_some());
-        assert_eq!(entries[3].relative_path.to_windows_path(), "project\\sub\\b.bin");
+        assert_eq!(
+            entries[3].relative_path.to_windows_path(),
+            "project\\sub\\b.bin"
+        );
         assert_eq!(entries[3].file_size, 7);
 
         // Size cap short-circuits cleanly.
@@ -930,7 +949,8 @@ mod tests {
     fn collect_local_rejects_outbound_and_broken_symlinks() {
         use std::os::unix::fs::symlink;
 
-        let base = std::env::temp_dir().join(format!("pipit-symlink-test-{}", uuid::Uuid::new_v4()));
+        let base =
+            std::env::temp_dir().join(format!("pipit-symlink-test-{}", uuid::Uuid::new_v4()));
         let root = base.join("root");
         let outside = base.join("outside.txt");
         fs::create_dir_all(&root).unwrap();
@@ -949,7 +969,8 @@ mod tests {
         fs::remove_file(root.join("broken.txt")).unwrap();
         fs::write(root.join("real.txt"), b"ok").unwrap();
         symlink(root.join("real.txt"), root.join("alias.txt")).unwrap();
-        let ok_entries = collect_local_file_descriptors(&[root.clone()], &default_limits()).unwrap();
+        let ok_entries =
+            collect_local_file_descriptors(&[root.clone()], &default_limits()).unwrap();
         assert_eq!(ok_entries.len(), 3);
 
         let _ = fs::remove_dir_all(&base);

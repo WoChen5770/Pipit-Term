@@ -3,13 +3,13 @@ use std::sync::Arc;
 
 use gpui_kit::base::Placement;
 use gpui_kit::component::button::ButtonVariants;
-use pipit_ui_controls::Button;
 use gpui_kit::component::dock::{DockPlacement, InsertTarget, PanelId};
 use gpui_kit::component::{Icon, IconName, Sizable, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use pipit_core::{SessionId, SessionState};
 use pipit_transport::tmux::{Layout, TmuxController, TmuxSnapshot};
+use pipit_ui_controls::Button;
 
 use crate::actions::ui_mono_font;
 use crate::design_tokens::{SPACE_1, SPACE_2};

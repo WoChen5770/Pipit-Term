@@ -5,7 +5,6 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui_kit::component::button::ButtonVariants;
-use pipit_ui_controls::Button;
 use gpui_kit::component::{ActiveTheme, Icon, IconName, Sizable, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -19,6 +18,7 @@ use pipit_terminal::{
     MouseButton as TermMouseButton, RenderSnapshot, SelectionKind, TerminalEvent, TerminalSession,
     encode_key, encode_mouse, encode_paste,
 };
+use pipit_ui_controls::Button;
 
 use crate::element::{SCROLLBAR_LANE_PX, TerminalElement, TerminalLayoutMetrics};
 use crate::grid::{
@@ -666,8 +666,8 @@ impl TerminalView {
             return;
         };
         let target = bar.offset_for_pointer(position.y, grab_offset);
-        let delta = (target as i64 - display_offset as i64)
-            .clamp(i32::MIN as i64, i32::MAX as i64) as i32;
+        let delta =
+            (target as i64 - display_offset as i64).clamp(i32::MIN as i64, i32::MAX as i64) as i32;
         engine.scroll_display(delta);
         self.invalidate_hovered_link();
     }
@@ -1728,10 +1728,8 @@ impl TerminalView {
         let Some((range, record, index_version)) = matched else {
             return false;
         };
-        let plan = pipit_core::terminal_expansion_plan(
-            &record,
-            session.engine().modes().bracketed_paste,
-        );
+        let plan =
+            pipit_core::terminal_expansion_plan(&record, session.engine().modes().bracketed_paste);
         match plan {
             pipit_core::TerminalExpansionPlan::Inline { text, cursor_left } => {
                 if session
@@ -2062,9 +2060,9 @@ impl TerminalView {
         let now = cx.background_executor().now();
         if let Some(engine) = &self.offline_engine {
             let line_h = f32::from(self.layout_metrics.line_height).max(16.0);
-            let delta = self
-                .scroll_accumulator
-                .consume(event.delta, event.touch_phase, line_h, now);
+            let delta =
+                self.scroll_accumulator
+                    .consume(event.delta, event.touch_phase, line_h, now);
             if delta != 0 {
                 engine.scroll_display(delta);
                 cx.notify();
@@ -2078,9 +2076,9 @@ impl TerminalView {
         };
 
         let line_h = f32::from(self.layout_metrics.line_height).max(16.0);
-        let delta_lines = self
-            .scroll_accumulator
-            .consume(event.delta, event.touch_phase, line_h, now);
+        let delta_lines =
+            self.scroll_accumulator
+                .consume(event.delta, event.touch_phase, line_h, now);
         if delta_lines == 0 {
             cx.stop_propagation();
             return;
@@ -2575,7 +2573,11 @@ impl Render for TerminalView {
                                 } else {
                                     "Interrupt Ctrl+C"
                                 })
-                                .tooltip(if chinese { "中断输出（Ctrl+C）" } else { "Interrupt output (Ctrl+C)" })
+                                .tooltip(if chinese {
+                                    "中断输出（Ctrl+C）"
+                                } else {
+                                    "Interrupt output (Ctrl+C)"
+                                })
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     if let Some(session) = this.session() {
                                         let _ = session.interrupt_output();

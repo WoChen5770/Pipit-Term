@@ -6,7 +6,6 @@ use std::time::{Duration, Instant};
 use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::base::Popover;
 use gpui_kit::component::button::ButtonVariants;
-use pipit_ui_controls::Button;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{ActiveTheme, Disableable, Icon, IconName, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -20,6 +19,7 @@ use pipit_core::{
     SessionRegistry, SessionState, detect_system_language,
 };
 use pipit_desktop::DesktopFrameBuffer;
+use pipit_ui_controls::Button;
 
 /// Native GPUI Remote Desktop view bound to a `SessionId` resolved from `SessionRegistry`.
 ///
@@ -481,10 +481,8 @@ impl DesktopView {
             return;
         };
         if let Err(err) = handle.type_clipboard_text(text) {
-            self.clipboard_notice = Some((
-                DesktopClipboardNoticeSeverity::Warning,
-                err.to_string(),
-            ));
+            self.clipboard_notice =
+                Some((DesktopClipboardNoticeSeverity::Warning, err.to_string()));
             cx.notify();
         }
     }
@@ -520,10 +518,8 @@ impl DesktopView {
                 }
             }
             Err(err) => {
-                self.clipboard_notice = Some((
-                    DesktopClipboardNoticeSeverity::Warning,
-                    err.to_string(),
-                ));
+                self.clipboard_notice =
+                    Some((DesktopClipboardNoticeSeverity::Warning, err.to_string()));
             }
         }
         cx.notify();
@@ -536,10 +532,8 @@ impl DesktopView {
                     self.active_transfer = None;
                 }
                 Err(err) => {
-                    self.clipboard_notice = Some((
-                        DesktopClipboardNoticeSeverity::Warning,
-                        err.to_string(),
-                    ));
+                    self.clipboard_notice =
+                        Some((DesktopClipboardNoticeSeverity::Warning, err.to_string()));
                 }
             }
         } else {
@@ -1171,12 +1165,7 @@ impl Render for DesktopView {
                                     .overflow_hidden()
                                     .rounded(px(2.0))
                                     .bg(theme.border)
-                                    .child(
-                                        div()
-                                            .h_full()
-                                            .w(relative(ratio))
-                                            .bg(theme.accent),
-                                    ),
+                                    .child(div().h_full().w(relative(ratio)).bg(theme.accent)),
                             ),
                     )
                     .child(
@@ -1194,12 +1183,9 @@ impl Render for DesktopView {
 
         let remote_policy_fallback_notice = if self.clipboard_notice.is_none()
             && !self.remote_policy_notice_dismissed
-            && self
-                .clipboard_status
-                .as_ref()
-                .is_some_and(|s| {
-                    s.channel_state == DesktopClipboardChannelState::UnavailableByRemotePolicy
-                }) {
+            && self.clipboard_status.as_ref().is_some_and(|s| {
+                s.channel_state == DesktopClipboardChannelState::UnavailableByRemotePolicy
+            }) {
             Some((
                 DesktopClipboardNoticeSeverity::Warning,
                 if is_zh {
@@ -1362,9 +1348,11 @@ impl Render for DesktopView {
                                         } else {
                                             "Send Ctrl+Alt+Del"
                                         })
-                                        .on_click(cx.listener(|this, _, _, _| {
-                                            this.send_macro_ctrl_alt_del();
-                                        })),
+                                        .on_click(
+                                            cx.listener(|this, _, _, _| {
+                                                this.send_macro_ctrl_alt_del();
+                                            }),
+                                        ),
                                     )
                                     .child(
                                         Button::new((
@@ -1380,9 +1368,11 @@ impl Render for DesktopView {
                                         } else {
                                             "Send Windows key"
                                         })
-                                        .on_click(cx.listener(|this, _, _, _| {
-                                            this.send_macro_win_key();
-                                        })),
+                                        .on_click(
+                                            cx.listener(|this, _, _, _| {
+                                                this.send_macro_win_key();
+                                            }),
+                                        ),
                                     )
                             })
                             .children(controls.iter().copied().enumerate().map(
@@ -1426,9 +1416,12 @@ impl Render for DesktopView {
                                     }
                                 },
                             ))
-                            .when_some(clipboard_controls, |toolbar, (policy_switcher, type_btn)| {
-                                toolbar.child(policy_switcher).child(type_btn)
-                            })
+                            .when_some(
+                                clipboard_controls,
+                                |toolbar, (policy_switcher, type_btn)| {
+                                    toolbar.child(policy_switcher).child(type_btn)
+                                },
+                            )
                             .child(
                                 div()
                                     .id("rdp-scale-toggle")
@@ -1763,7 +1756,11 @@ mod tests {
                 )]
             );
             assert_eq!(
-                view.read(cx).clipboard_status.as_ref().unwrap().clipboard_mode,
+                view.read(cx)
+                    .clipboard_status
+                    .as_ref()
+                    .unwrap()
+                    .clipboard_mode,
                 RdpClipboardMode::LocalToRemoteOnly
             );
 
@@ -1781,9 +1778,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn rdp_desktop_view_transfer_progress_cancel_and_remote_policy_notice(
-        cx: &mut TestAppContext,
-    ) {
+    fn rdp_desktop_view_transfer_progress_cancel_and_remote_policy_notice(cx: &mut TestAppContext) {
         let initial = DesktopClipboardStatus {
             channel_state: DesktopClipboardChannelState::Ready,
             clipboard_mode: RdpClipboardMode::Bidirectional,
@@ -1821,14 +1816,16 @@ mod tests {
         .unwrap();
 
         clip_tx
-            .try_send(DesktopClipboardEvent::StatusChanged(DesktopClipboardStatus {
-                channel_state: DesktopClipboardChannelState::UnavailableByRemotePolicy,
-                clipboard_mode: RdpClipboardMode::Bidirectional,
-                clipboard_file_transfer: RdpClipboardFileMode::Disabled,
-                map_cmd_clipboard_shortcuts: false,
-                max_type_clipboard_chars: 4096,
-                active_transfer: None,
-            }))
+            .try_send(DesktopClipboardEvent::StatusChanged(
+                DesktopClipboardStatus {
+                    channel_state: DesktopClipboardChannelState::UnavailableByRemotePolicy,
+                    clipboard_mode: RdpClipboardMode::Bidirectional,
+                    clipboard_file_transfer: RdpClipboardFileMode::Disabled,
+                    map_cmd_clipboard_shortcuts: false,
+                    max_type_clipboard_chars: 4096,
+                    active_transfer: None,
+                },
+            ))
             .unwrap();
         cx.run_until_parked();
 
@@ -1876,14 +1873,16 @@ mod tests {
         .unwrap();
 
         clip_tx
-            .try_send(DesktopClipboardEvent::StatusChanged(DesktopClipboardStatus {
-                channel_state: DesktopClipboardChannelState::Ready,
-                clipboard_mode: RdpClipboardMode::Bidirectional,
-                clipboard_file_transfer: RdpClipboardFileMode::Disabled,
-                map_cmd_clipboard_shortcuts: true,
-                max_type_clipboard_chars: 4096,
-                active_transfer: None,
-            }))
+            .try_send(DesktopClipboardEvent::StatusChanged(
+                DesktopClipboardStatus {
+                    channel_state: DesktopClipboardChannelState::Ready,
+                    clipboard_mode: RdpClipboardMode::Bidirectional,
+                    clipboard_file_transfer: RdpClipboardFileMode::Disabled,
+                    map_cmd_clipboard_shortcuts: true,
+                    max_type_clipboard_chars: 4096,
+                    active_transfer: None,
+                },
+            ))
             .unwrap();
         cx.run_until_parked();
 

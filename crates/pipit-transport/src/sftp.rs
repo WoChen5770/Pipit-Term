@@ -425,7 +425,9 @@ impl SftpBackend {
         })
         .await
         .unwrap_or_else(|_| {
-            Err(CoreError::Transport("SFTP subsystem initialization timed out".into()))
+            Err(CoreError::Transport(
+                "SFTP subsystem initialization timed out".into(),
+            ))
         });
         let session = match subsystem {
             Ok(session) => session,
@@ -434,15 +436,21 @@ impl SftpBackend {
                     let channel = conn.open_sftp_exec_channel().await?;
                     SftpSession::new(channel.into_stream())
                         .await
-                        .map_err(|error| CoreError::Transport(format!("SFTP server init failed: {error}")))
+                        .map_err(|error| {
+                            CoreError::Transport(format!("SFTP server init failed: {error}"))
+                        })
                 })
                 .await
                 .unwrap_or_else(|_| {
-                    Err(CoreError::Transport("SFTP server initialization timed out".into()))
+                    Err(CoreError::Transport(
+                        "SFTP server initialization timed out".into(),
+                    ))
                 });
-                fallback.map_err(|error| CoreError::Transport(format!(
-                    "SFTP unavailable: subsystem: {subsystem_error}; server exec: {error}"
-                )))?
+                fallback.map_err(|error| {
+                    CoreError::Transport(format!(
+                        "SFTP unavailable: subsystem: {subsystem_error}; server exec: {error}"
+                    ))
+                })?
             }
         };
         Ok(Self {
@@ -652,7 +660,9 @@ impl SftpBackend {
         let mut offset = 0u64;
         let mut remote = if existing_part.is_some() {
             match self.session.symlink_metadata(&part).await {
-                Ok(attrs) if attrs.is_regular() && attrs.size.unwrap_or(u64::MAX) <= fingerprint.size => {
+                Ok(attrs)
+                    if attrs.is_regular() && attrs.size.unwrap_or(u64::MAX) <= fingerprint.size =>
+                {
                     offset = attrs.size.unwrap_or(0);
                     let mut file = self
                         .session
@@ -928,7 +938,9 @@ impl SftpBackend {
             (staging_path, cp)
         };
 
-        options.progress.store(cp.completed_bytes, Ordering::Relaxed);
+        options
+            .progress
+            .store(cp.completed_bytes, Ordering::Relaxed);
 
         // Create directory skeleton first so empty folders are preserved.
         for dir_rel in &dirs {
@@ -1149,9 +1161,9 @@ impl SftpBackend {
 
         if let Err(err) = result {
             if matches!(err, TransferError::Cancelled) && options.is_pause_requested() {
-                return Err(TransferError::Paused(TransferCheckpoint::DownloadDirectory(
-                    cp,
-                )));
+                return Err(TransferError::Paused(
+                    TransferCheckpoint::DownloadDirectory(cp),
+                ));
             }
             if matches!(err, TransferError::Failed(_)) && options.resume.is_some() {
                 options.emit_checkpoint(TransferCheckpoint::DownloadDirectory(cp));
@@ -1401,7 +1413,9 @@ impl SftpBackend {
             (staging, cp)
         };
 
-        options.progress.store(cp.completed_bytes, Ordering::Relaxed);
+        options
+            .progress
+            .store(cp.completed_bytes, Ordering::Relaxed);
 
         let use_archive_stream = plan.use_archive && caps.can_upload_archive();
         if plan.use_archive && !caps.can_upload_archive() {
@@ -1420,7 +1434,12 @@ impl SftpBackend {
                 let remote_dir = format!("{staging}/{rel_dir}");
                 match self.session.create_dir(&remote_dir).await {
                     Ok(()) => {}
-                    Err(_) if self.session.symlink_metadata(&remote_dir).await.is_ok_and(|m| m.is_dir()) => {}
+                    Err(_)
+                        if self
+                            .session
+                            .symlink_metadata(&remote_dir)
+                            .await
+                            .is_ok_and(|m| m.is_dir()) => {}
                     Err(error) => {
                         return Err(TransferError::failed(
                             &format!("create remote folder {rel_dir}"),
@@ -1487,7 +1506,9 @@ impl SftpBackend {
                     }
                     cp.completed_small_batches = (batch_idx + 1) as u32;
                     cp.completed_bytes = cp.completed_bytes.saturating_add(batch.total_bytes);
-                    options.progress.store(cp.completed_bytes, Ordering::Relaxed);
+                    options
+                        .progress
+                        .store(cp.completed_bytes, Ordering::Relaxed);
                     options.emit_checkpoint(TransferCheckpoint::UploadDirectory(cp.clone()));
                 }
             } else {
@@ -1576,7 +1597,9 @@ impl SftpBackend {
                         cp.large_files[idx].completed = true;
                         cp.large_files[idx].upload_part = Some(remote_file);
                         cp.completed_bytes = cp.completed_bytes.saturating_add(fp.size);
-                        options.progress.store(cp.completed_bytes, Ordering::Relaxed);
+                        options
+                            .progress
+                            .store(cp.completed_bytes, Ordering::Relaxed);
                         options.emit_checkpoint(TransferCheckpoint::UploadDirectory(cp.clone()));
                     }
                     Err(TransferError::Cancelled) if options.is_pause_requested() => {
@@ -1599,7 +1622,9 @@ impl SftpBackend {
             return result;
         }
         if matches!(result, Err(TransferError::Cancelled)) && options.is_pause_requested() {
-            return Err(TransferError::Paused(TransferCheckpoint::UploadDirectory(cp)));
+            return Err(TransferError::Paused(TransferCheckpoint::UploadDirectory(
+                cp,
+            )));
         }
         if matches!(result, Err(TransferError::Failed(_))) && options.resume.is_some() {
             options.emit_checkpoint(TransferCheckpoint::UploadDirectory(cp));
@@ -2142,7 +2167,9 @@ impl SftpBackend {
                 Ok(()) => {
                     self.verify_remote_file(&target, size)
                         .await
-                        .map_err(|error| TransferError::failed("verify SFTP rename result", error))?;
+                        .map_err(|error| {
+                            TransferError::failed("verify SFTP rename result", error)
+                        })?;
                     self.verify_remote_moved(part).await?;
                     return Ok(committed(target));
                 }
@@ -2926,7 +2953,10 @@ mod tests {
         download_to_local(&mut payload.as_slice(), &destination, &options, None)
             .await
             .unwrap();
-        assert_eq!(options.progress.load(Ordering::Relaxed), payload.len() as u64);
+        assert_eq!(
+            options.progress.load(Ordering::Relaxed),
+            payload.len() as u64
+        );
         assert_eq!(
             parent_progress.load(Ordering::Relaxed),
             100 + payload.len() as u64

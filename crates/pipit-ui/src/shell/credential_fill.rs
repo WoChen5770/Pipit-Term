@@ -1,11 +1,11 @@
 use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::component::button::ButtonVariants;
-use pipit_ui_controls::Button;
 use gpui_kit::component::{Disableable, Icon, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use pipit_core::{AuthMethod, CoreError, SecretText, SessionId, SessionKind};
 use pipit_terminal::TerminalSession;
+use pipit_ui_controls::Button;
 use uuid::Uuid;
 
 use crate::actions::ui_mono_font;

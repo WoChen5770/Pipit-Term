@@ -230,7 +230,9 @@ impl OnlinePluginCatalog {
         if entry.target_for(platform).is_none() {
             return OnlineUpdateStatus::UnsupportedPlatform;
         }
-        let local_status = local.map(|info| info.status).unwrap_or(PluginStatus::NotInstalled);
+        let local_status = local
+            .map(|info| info.status)
+            .unwrap_or(PluginStatus::NotInstalled);
         match local_status {
             PluginStatus::NotInstalled => OnlineUpdateStatus::NotInstalled,
             PluginStatus::Missing => OnlineUpdateStatus::MissingNeedsReinstall {
@@ -434,20 +436,23 @@ pub fn resolve_registry_url_with_base(
 ) -> Result<Url, OnlinePluginError> {
     match parse_mirror_config_with_options(mirror, allow_http_loopback)? {
         ResolvedMirror::Official => {
-            let url = Url::parse(official_url)
-                .map_err(|_| OnlinePluginError::InvalidMirror("invalid base registry URL".into()))?;
+            let url = Url::parse(official_url).map_err(|_| {
+                OnlinePluginError::InvalidMirror("invalid base registry URL".into())
+            })?;
             validate_url(&url, allow_http_loopback)
                 .map_err(|reason| OnlinePluginError::InvalidMirror(reason.into()))?;
             Ok(url)
         }
         ResolvedMirror::Prefix(prefix) => {
-            let base = Url::parse(official_url)
-                .map_err(|_| OnlinePluginError::InvalidMirror("invalid base registry URL".into()))?;
+            let base = Url::parse(official_url).map_err(|_| {
+                OnlinePluginError::InvalidMirror("invalid base registry URL".into())
+            })?;
             validate_url(&base, allow_http_loopback)
                 .map_err(|reason| OnlinePluginError::InvalidMirror(reason.into()))?;
             let rewritten = format!("{}{}", prefix.as_str(), base.as_str());
-            let url = Url::parse(&rewritten)
-                .map_err(|_| OnlinePluginError::InvalidMirror("failed to rewrite registry URL".into()))?;
+            let url = Url::parse(&rewritten).map_err(|_| {
+                OnlinePluginError::InvalidMirror("failed to rewrite registry URL".into())
+            })?;
             validate_url(&url, allow_http_loopback)
                 .map_err(|reason| OnlinePluginError::InvalidMirror(reason.into()))?;
             Ok(url)
@@ -465,7 +470,9 @@ pub fn resolve_package_url_with_base(
 ) -> Result<Url, OnlinePluginError> {
     let trimmed = target_url.trim();
     if trimmed.is_empty() {
-        return Err(OnlinePluginError::InvalidRegistry("empty package URL".into()));
+        return Err(OnlinePluginError::InvalidRegistry(
+            "empty package URL".into(),
+        ));
     }
     let resolved_mirror = parse_mirror_config_with_options(mirror, allow_http_loopback)?;
     let _ = official_url;
@@ -513,7 +520,9 @@ pub fn resolve_package_url_with_base(
 
 fn is_github_download_host(url: &Url) -> bool {
     matches!(
-        url.host_str().map(|host| host.to_ascii_lowercase()).as_deref(),
+        url.host_str()
+            .map(|host| host.to_ascii_lowercase())
+            .as_deref(),
         Some("github.com" | "objects.githubusercontent.com")
     )
 }
@@ -570,7 +579,11 @@ mod tests {
             tool,
             version: version.map(str::to_owned),
             status,
-            executable: PathBuf::from(format!("/plugins/{}/{}", tool.as_str(), tool.executable_name())),
+            executable: PathBuf::from(format!(
+                "/plugins/{}/{}",
+                tool.as_str(),
+                tool.executable_name()
+            )),
         }
     }
 
@@ -654,7 +667,8 @@ mod tests {
     fn parse_registry_rejects_bad_schema_or_oversized_payload() {
         let mut value = sample_registry_json();
         value["schema_version"] = 2.into();
-        let err = OnlinePluginCatalog::parse_json(&serde_json::to_vec(&value).unwrap()).unwrap_err();
+        let err =
+            OnlinePluginCatalog::parse_json(&serde_json::to_vec(&value).unwrap()).unwrap_err();
         assert!(matches!(err, OnlinePluginError::InvalidRegistry(_)));
 
         let huge = vec![b' '; MAX_REGISTRY_BYTES + 1];
@@ -722,7 +736,11 @@ mod tests {
         assert_eq!(
             catalog.status_for(
                 ToolId::Putty,
-                Some(&local_info(ToolId::Putty, PluginStatus::Enabled, Some("1.0.0"))),
+                Some(&local_info(
+                    ToolId::Putty,
+                    PluginStatus::Enabled,
+                    Some("1.0.0")
+                )),
                 "macos-aarch64"
             ),
             OnlineUpdateStatus::UpdateAvailable {
@@ -732,7 +750,11 @@ mod tests {
         assert_eq!(
             catalog.status_for(
                 ToolId::Putty,
-                Some(&local_info(ToolId::Putty, PluginStatus::Disabled, Some("1.2.0"))),
+                Some(&local_info(
+                    ToolId::Putty,
+                    PluginStatus::Disabled,
+                    Some("1.2.0")
+                )),
                 "macos-aarch64"
             ),
             OnlineUpdateStatus::UpToDate
@@ -740,7 +762,11 @@ mod tests {
         assert_eq!(
             catalog.status_for(
                 ToolId::Putty,
-                Some(&local_info(ToolId::Putty, PluginStatus::Enabled, Some("2.0.0"))),
+                Some(&local_info(
+                    ToolId::Putty,
+                    PluginStatus::Enabled,
+                    Some("2.0.0")
+                )),
                 "macos-aarch64"
             ),
             OnlineUpdateStatus::UpToDate
@@ -748,7 +774,11 @@ mod tests {
         assert_eq!(
             catalog.status_for(
                 ToolId::Putty,
-                Some(&local_info(ToolId::Putty, PluginStatus::Missing, Some("1.0.0"))),
+                Some(&local_info(
+                    ToolId::Putty,
+                    PluginStatus::Missing,
+                    Some("1.0.0")
+                )),
                 "macos-aarch64"
             ),
             OnlineUpdateStatus::MissingNeedsReinstall {
@@ -773,7 +803,10 @@ mod tests {
     fn mirror_url_validation_and_rewriting_cover_all_modes() {
         // Empty / whitespace => Official
         assert_eq!(parse_mirror_config(None).unwrap(), ResolvedMirror::Official);
-        assert_eq!(parse_mirror_config(Some("   ")).unwrap(), ResolvedMirror::Official);
+        assert_eq!(
+            parse_mirror_config(Some("   ")).unwrap(),
+            ResolvedMirror::Official
+        );
         assert_eq!(normalize_mirror_input("  ").unwrap(), None);
         assert_eq!(
             resolve_registry_url(None).unwrap().as_str(),
@@ -786,11 +819,15 @@ mod tests {
 
         // Prefix mode normalizes trailing slash and rewrites GitHub hosts only.
         assert_eq!(
-            normalize_mirror_input("https://gh-proxy.com").unwrap().as_deref(),
+            normalize_mirror_input("https://gh-proxy.com")
+                .unwrap()
+                .as_deref(),
             Some("https://gh-proxy.com/")
         );
         assert_eq!(
-            resolve_registry_url(Some("https://gh-proxy.com")).unwrap().as_str(),
+            resolve_registry_url(Some("https://gh-proxy.com"))
+                .unwrap()
+                .as_str(),
             format!("https://gh-proxy.com/{OFFICIAL_PLUGIN_REGISTRY_URL}")
         );
         assert_eq!(

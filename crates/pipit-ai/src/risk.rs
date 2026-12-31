@@ -488,7 +488,15 @@ fn has_pipe_to_shell(command: &str) -> bool {
         let base = first.rsplit(['/', '\\']).next().unwrap_or(first);
         if matches!(
             base,
-            "sh" | "bash" | "zsh" | "dash" | "fish" | "ash" | "ksh" | "powershell" | "pwsh" | "cmd"
+            "sh" | "bash"
+                | "zsh"
+                | "dash"
+                | "fish"
+                | "ash"
+                | "ksh"
+                | "powershell"
+                | "pwsh"
+                | "cmd"
                 | "cmd.exe"
         ) {
             return true;
@@ -506,7 +514,10 @@ fn assess_complex_command(command: &str) -> Assessment {
         || lower.contains("/etc/shadow")
         || lower.contains("/etc/sudoers")
     {
-        return assessment(Critical, "Targets sensitive access control or credential file");
+        return assessment(
+            Critical,
+            "Targets sensitive access control or credential file",
+        );
     }
 
     // Dangerous loader environment overrides
@@ -549,11 +560,9 @@ fn assess_complex_command(command: &str) -> Assessment {
 
     // `find ... -exec/-delete`
     if contains_token(&lower, "find")
-        && [
-            "-exec", "-execdir", "-ok", "-okdir", "-delete",
-        ]
-        .iter()
-        .any(|flag| contains_token(&lower, flag))
+        && ["-exec", "-execdir", "-ok", "-okdir", "-delete"]
+            .iter()
+            .any(|flag| contains_token(&lower, flag))
     {
         return assessment(Critical, "Find command executes or deletes files");
     }
@@ -603,10 +612,7 @@ fn assess_complex_command(command: &str) -> Assessment {
 fn is_safe_awk(args: &[String]) -> bool {
     let joined = args.join(" ");
     let low = joined.to_ascii_lowercase();
-    if low.contains("system(")
-        || low.contains("getline")
-        || low.contains(">>")
-        || low.contains("|")
+    if low.contains("system(") || low.contains("getline") || low.contains(">>") || low.contains("|")
     {
         return false;
     }
@@ -651,7 +657,10 @@ fn is_readonly_systemctl(args: &[String]) -> bool {
     let mut i = 0;
     while i < args.len() {
         let arg = args[i].as_str();
-        if matches!(arg, "-n" | "--lines" | "-t" | "--type" | "--state" | "-o" | "--output") {
+        if matches!(
+            arg,
+            "-n" | "--lines" | "-t" | "--type" | "--state" | "-o" | "--output"
+        ) {
             i += 2;
             continue;
         }
@@ -679,7 +688,10 @@ fn is_readonly_container_cli(args: &[String]) -> bool {
     let mut i = 0;
     while i < args.len() {
         let arg = args[i].as_str();
-        if matches!(arg, "-H" | "--host" | "--context" | "-c" | "-l" | "--log-level") {
+        if matches!(
+            arg,
+            "-H" | "--host" | "--context" | "-c" | "-l" | "--log-level"
+        ) {
             i += 2;
             continue;
         }
@@ -697,7 +709,10 @@ fn is_readonly_container_cli(args: &[String]) -> bool {
                 let mut j = i + 1;
                 while j < args.len() {
                     let sub = args[j].as_str();
-                    if matches!(sub, "-f" | "--file" | "-p" | "--project-name" | "--env-file") {
+                    if matches!(
+                        sub,
+                        "-f" | "--file" | "-p" | "--project-name" | "--env-file"
+                    ) {
                         j += 2;
                         continue;
                     }
@@ -786,7 +801,10 @@ fn is_readonly_git(args: &[String]) -> bool {
             }
             "remote" => {
                 rest.is_empty()
-                    || matches!(rest.first().map(String::as_str), Some("-v" | "--verbose" | "show" | "get-url"))
+                    || matches!(
+                        rest.first().map(String::as_str),
+                        Some("-v" | "--verbose" | "show" | "get-url")
+                    )
             }
             _ => false,
         };
@@ -866,9 +884,10 @@ fn assess_words(words: &[String]) -> Assessment {
         }) {
             return assessment(Critical, "Find command executes or deletes files");
         }
-        if args.iter().any(|arg| {
-            arg.starts_with("-fprint") || arg == "-fls"
-        }) {
+        if args
+            .iter()
+            .any(|arg| arg.starts_with("-fprint") || arg == "-fls")
+        {
             return assessment(High, "Find command writes files");
         }
         return assessment(Low, "Read-only find query");
@@ -941,7 +960,10 @@ fn assess_words(words: &[String]) -> Assessment {
         return assessment(Low, "Read-only network inspection");
     }
     if base_name == "top"
-        && (args.is_empty() || args.iter().any(|a| a == "-b" || a.starts_with("-b") || a == "-n"))
+        && (args.is_empty()
+            || args
+                .iter()
+                .any(|a| a == "-b" || a.starts_with("-b") || a == "-n"))
     {
         return assessment(Low, "Read-only process snapshot");
     }
@@ -975,8 +997,7 @@ fn assess_words(words: &[String]) -> Assessment {
     }
     if base_name == "journalctl"
         && args.iter().any(|a| {
-            a.starts_with("--vacuum")
-                || matches!(a.as_str(), "--rotate" | "--flush" | "--sync")
+            a.starts_with("--vacuum") || matches!(a.as_str(), "--rotate" | "--flush" | "--sync")
         })
     {
         return assessment(Medium, "journalctl modifies log storage");
@@ -1064,13 +1085,18 @@ fn unwrap_wrapper_args<'a>(wrapper: &str, args: &'a [String]) -> Option<&'a [Str
         if arg.starts_with('-') {
             let takes_value = matches!(
                 (wrapper, arg),
-                ("env", "-u" | "-C" | "-S" | "--unset" | "--chdir" | "--split-string")
-                    | ("nice", "-n" | "--adjustment")
+                (
+                    "env",
+                    "-u" | "-C" | "-S" | "--unset" | "--chdir" | "--split-string"
+                ) | ("nice", "-n" | "--adjustment")
                     | ("timeout", "-k" | "-s" | "--kill-after" | "--signal")
                     | ("stdbuf", "-i" | "-o" | "-e")
                     | ("ionice", "-c" | "-n" | "-p" | "-P" | "-u")
                     | ("watch", "-n" | "--interval")
-                    | ("xargs", "-I" | "-L" | "-n" | "-P" | "-s" | "-d" | "-E" | "-a")
+                    | (
+                        "xargs",
+                        "-I" | "-L" | "-n" | "-P" | "-s" | "-d" | "-E" | "-a"
+                    )
             );
             i += if takes_value { 2 } else { 1 };
             continue;

@@ -1,7 +1,7 @@
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::color_picker::{ColorPicker, ColorPickerState};
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::h_flex;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use pipit_core::{HostColor, ResolvedLanguage, RgbColor};
@@ -183,7 +183,13 @@ pub(super) fn host_color_dot(
                 }
             }))
             .when(target.is_theme(), |chip| {
-                chip.child(div().size(px(8.0)).rounded_full().bg(accent).flex_shrink_0())
+                chip.child(
+                    div()
+                        .size(px(8.0))
+                        .rounded_full()
+                        .bg(accent)
+                        .flex_shrink_0(),
+                )
             })
             .child(
                 div()

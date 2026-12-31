@@ -1297,7 +1297,11 @@ fn sanitize_settings(settings: &mut AppSettings) -> bool {
         if settings.cloud_destinations.is_empty() {
             legacy.auto_sync = settings.cloud_auto_sync.clone();
             settings.cloud_destinations.push(legacy);
-        } else if !settings.cloud_destinations.iter().any(|d| d.id == legacy.id) {
+        } else if !settings
+            .cloud_destinations
+            .iter()
+            .any(|d| d.id == legacy.id)
+        {
             legacy.auto_sync = settings.cloud_auto_sync.clone();
             settings.cloud_destinations.push(legacy);
         }
@@ -1510,10 +1514,9 @@ mod tests {
     fn update_preferences_default_to_automatic_and_preserve_explicit_choices() {
         let migrated: AppSettings = serde_json::from_str("{}").unwrap();
         assert!(migrated.update_auto_check && migrated.update_auto_download);
-        let opted_out: AppSettings = serde_json::from_str(
-            r#"{"update_auto_check":false,"update_auto_download":false}"#,
-        )
-        .unwrap();
+        let opted_out: AppSettings =
+            serde_json::from_str(r#"{"update_auto_check":false,"update_auto_download":false}"#)
+                .unwrap();
         assert!(!opted_out.update_auto_check && !opted_out.update_auto_download);
 
         let dir = tempdir().unwrap();
@@ -2081,7 +2084,10 @@ mod tests {
             CURRENT_HIGHLIGHT_RULES_VERSION
         );
         let migrated = store.snapshot().highlighting.rules.clone();
-        assert_eq!(SettingsStore::open(&path).snapshot().highlighting.rules, migrated);
+        assert_eq!(
+            SettingsStore::open(&path).snapshot().highlighting.rules,
+            migrated
+        );
 
         // Every editable field (and list order) counts as a customization.
         for field in 0..9 {
@@ -2108,7 +2114,10 @@ mod tests {
                 customized.snapshot().highlighting.rules_version,
                 CURRENT_HIGHLIGHT_RULES_VERSION
             );
-            assert_eq!(SettingsStore::open(&path).snapshot().highlighting.rules, custom_rules);
+            assert_eq!(
+                SettingsStore::open(&path).snapshot().highlighting.rules,
+                custom_rules
+            );
         }
     }
 
@@ -2418,7 +2427,10 @@ mod tests {
             .update(|s| s.plugin_github_mirror = Some("  https://gh-proxy.com/  ".into()))
             .unwrap();
         assert_eq!(
-            SettingsStore::open(&path).snapshot().plugin_github_mirror.as_deref(),
+            SettingsStore::open(&path)
+                .snapshot()
+                .plugin_github_mirror
+                .as_deref(),
             Some("https://gh-proxy.com/")
         );
 
@@ -2426,14 +2438,22 @@ mod tests {
         store
             .update(|s| s.plugin_github_mirror = Some("   ".into()))
             .unwrap();
-        assert_eq!(SettingsStore::open(&path).snapshot().plugin_github_mirror, None);
+        assert_eq!(
+            SettingsStore::open(&path).snapshot().plugin_github_mirror,
+            None
+        );
 
         // Reset restores None.
         store
-            .update(|s| s.plugin_github_mirror = Some("https://mirror.example/registry.json".into()))
+            .update(|s| {
+                s.plugin_github_mirror = Some("https://mirror.example/registry.json".into())
+            })
             .unwrap();
         store.reset_defaults().unwrap();
-        assert_eq!(SettingsStore::open(&path).snapshot().plugin_github_mirror, None);
+        assert_eq!(
+            SettingsStore::open(&path).snapshot().plugin_github_mirror,
+            None
+        );
     }
 
     #[test]

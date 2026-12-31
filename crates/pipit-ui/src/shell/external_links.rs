@@ -1,11 +1,11 @@
 use gpui_kit::component::button::ButtonVariants;
-use pipit_ui_controls::Button;
 use gpui_kit::component::{Icon, IconName, Sizable, h_flex, v_flex};
 use gpui_kit::*;
 use pipit_core::{
     ExternalConnection, HostProfile, LinkProtocol, ProtocolConfig, TelnetConfig, VaultRecordMeta,
     parse_external_connection,
 };
+use pipit_ui_controls::Button;
 
 use crate::actions::ui_mono_font;
 use crate::design_tokens::{MODAL_WIDTH_MD_PX, SPACE_2, SPACE_3};
@@ -121,7 +121,11 @@ impl AppShell {
                     .text_color(palette.text_secondary),
             )
             .child(modal_header_title(
-                tr(lang, "Connect from an external link?", "从外部链接发起连接？"),
+                tr(
+                    lang,
+                    "Connect from an external link?",
+                    "从外部链接发起连接？",
+                ),
                 &palette,
             ));
         let body = v_flex()

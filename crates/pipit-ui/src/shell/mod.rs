@@ -1,5 +1,5 @@
-mod ai_panel;
 mod adb_sessions;
+mod ai_panel;
 mod android;
 mod command_control;
 mod credential_fill;
@@ -51,7 +51,6 @@ use std::time::Duration;
 use gpui_kit::base::Placement;
 use gpui_kit::base::dock::{DockAreaRenderer, DockContext, TabGroupContext, TabGroupRenderer};
 use gpui_kit::component::button::ButtonVariants;
-use pipit_ui_controls::Button;
 use gpui_kit::component::dock::{
     DockArea, DockPlacement, DockSkin, InsertTarget, PaneNode, PaneRef, PanelHandle, PanelId,
 };
@@ -76,6 +75,7 @@ use pipit_transport::{
     SerialTransport, SftpEntry, SftpService, SshConnectOptions, SshConnectionHandle, SshFailure,
     SshProgress, SshRoute, StoredHostKey, TelnetTransport, TransferManager, inline_jump,
 };
+use pipit_ui_controls::Button;
 use pipit_vault::{PreparedVaultUnlock, VaultResult, VaultService, VaultUnlockAttempt};
 use tokio::runtime::Handle as TokioHandle;
 use tokio::sync::oneshot;
@@ -128,7 +128,11 @@ pub fn build_app_menus(
             OpenSyncSettings,
         ),
         MenuItem::action(
-            tr(lang, "Toggle Light / Dark Appearance", "切换浅色 / 深色外观"),
+            tr(
+                lang,
+                "Toggle Light / Dark Appearance",
+                "切换浅色 / 深色外观",
+            ),
             ToggleAppearance,
         ),
         MenuItem::action(tr(lang, "Cycle Theme", "切换下一个主题"), CycleTheme),
@@ -183,14 +187,8 @@ pub fn build_app_menus(
                     tr(lang, "Toggle Left Panel", "显示 / 隐藏左侧面板"),
                     ToggleSidebar,
                 ),
-                MenuItem::action(
-                    tr(lang, "Sync Input Group", "同步输入组"),
-                    ToggleBroadcast,
-                ),
-                MenuItem::action(
-                    tr(lang, "Find in Terminal", "终端内查找"),
-                    ToggleSearch,
-                ),
+                MenuItem::action(tr(lang, "Sync Input Group", "同步输入组"), ToggleBroadcast),
+                MenuItem::action(tr(lang, "Find in Terminal", "终端内查找"), ToggleSearch),
                 MenuItem::separator(),
                 MenuItem::action(tr(lang, "Zoom In", "放大字号"), ZoomIn),
                 MenuItem::action(tr(lang, "Zoom Out", "缩小字号"), ZoomOut),
@@ -222,7 +220,8 @@ impl DragPreview {
 impl Render for DragPreview {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = UiSemanticPalette::current(cx);
-        let shadow_color = Hsla::from(rgb(0x000000)).opacity(if palette.is_dark { 0.45 } else { 0.16 });
+        let shadow_color =
+            Hsla::from(rgb(0x000000)).opacity(if palette.is_dark { 0.45 } else { 0.16 });
         h_flex()
             .id("drag-preview")
             .aria_label(self.label.clone())
@@ -1398,8 +1397,7 @@ impl AppShell {
                                     if matches!(
                                         shell.active_modal,
                                         Some(
-                                            ActiveModal::HostEditor(_)
-                                                | ActiveModal::HostImport(_)
+                                            ActiveModal::HostEditor(_) | ActiveModal::HostImport(_)
                                         )
                                     ) {
                                         shell.active_modal = None;
@@ -1712,12 +1710,13 @@ impl AppShell {
                         let active_transfers = this.transfer_manager.has_active();
                         let refresh_transfers = active_transfers || had_active_transfers;
                         had_active_transfers = active_transfers;
-                        let file_conflict = this.visible_transfer_session().is_some_and(|session| {
-                            this.transfer_manager.list().iter().any(|job| {
-                                job.target.session == session
-                                    && job.state == pipit_transport::TransferState::Conflict
-                            })
-                        });
+                        let file_conflict =
+                            this.visible_transfer_session().is_some_and(|session| {
+                                this.transfer_manager.list().iter().any(|job| {
+                                    job.target.session == session
+                                        && job.state == pipit_transport::TransferState::Conflict
+                                })
+                            });
                         let refresh_file_conflict = file_conflict != had_file_conflict;
                         had_file_conflict = file_conflict;
                         if (monitor || inline || refresh_transfers || refresh_file_conflict)
@@ -2304,10 +2303,8 @@ impl AppShell {
             && self.active_context_menu.is_none()
             && self.vault.status() == VaultStatus::Unlocked
         {
-            let plain = !modifiers.shift
-                && !modifiers.alt
-                && !modifiers.control
-                && !modifiers.platform;
+            let plain =
+                !modifiers.shift && !modifiers.alt && !modifiers.control && !modifiers.platform;
             if plain && ev.keystroke.key == "escape" {
                 let handled = (self.snippets.library && self.handle_snippet_escape(window, cx))
                     || (self.notes.library && self.handle_note_escape(window, cx));
@@ -2777,8 +2774,9 @@ impl AppShell {
         if prev.ssh_defaults.sftp_max_concurrent_uploads
             != next.ssh_defaults.sftp_max_concurrent_uploads
         {
-            self.transfer_manager
-                .set_max_concurrent_uploads(next.ssh_defaults.clamped_max_concurrent_uploads() as usize);
+            self.transfer_manager.set_max_concurrent_uploads(
+                next.ssh_defaults.clamped_max_concurrent_uploads() as usize,
+            );
         }
         if prev.ssh_defaults.sftp_directory_archive_mode
             != next.ssh_defaults.sftp_directory_archive_mode
@@ -3074,7 +3072,8 @@ impl AppShell {
                     let _ = reply.send(HostKeyDecision::Reject);
                     return;
                 };
-                let resume_editor = self.replace_pending_connection_modal(resume_editor, window, cx);
+                let resume_editor =
+                    self.replace_pending_connection_modal(resume_editor, window, cx);
                 self.active_modal = Some(ActiveModal::HostKeyChallenge {
                     source,
                     challenge,
@@ -3100,7 +3099,8 @@ impl AppShell {
                     let _ = reply.send(None);
                     return;
                 };
-                let resume_editor = self.replace_pending_connection_modal(resume_editor, window, cx);
+                let resume_editor =
+                    self.replace_pending_connection_modal(resume_editor, window, cx);
                 let lang = self.lang();
                 let placeholder = match request.kind {
                     AuthPromptKind::Password => tr(lang, "Enter SSH password…", "输入 SSH 密码…"),
@@ -3151,10 +3151,9 @@ impl AppShell {
                 {
                     let _ = self.settings_store.update(|settings| {
                         settings.detected_host_os.insert(profile_id, system);
-                        settings.detected_host_os_versions.insert(
-                            profile_id,
-                            host_os_icon::HOST_OS_PROBE_VERSION,
-                        );
+                        settings
+                            .detected_host_os_versions
+                            .insert(profile_id, host_os_icon::HOST_OS_PROBE_VERSION);
                     });
                 }
             }
@@ -3215,7 +3214,10 @@ impl AppShell {
             } => {
                 self.complete_local_directory(request_id, path, result, window, cx);
             }
-            ShellAsyncMessage::LegacyRecordingsLoaded { generation, entries } => {
+            ShellAsyncMessage::LegacyRecordingsLoaded {
+                generation,
+                entries,
+            } => {
                 if generation != self.legacy_recordings_generation {
                     return;
                 }
@@ -3236,8 +3238,7 @@ impl AppShell {
                 let mut path_editing_ended = false;
                 let mut remote_directory_changed = false;
                 let mut resolved_protocol = None;
-                if let Some(st) = self.session_drawers.get_mut(&session_id)
-                {
+                if let Some(st) = self.session_drawers.get_mut(&session_id) {
                     let previous_cwd = st.sftp_navigation.cwd.clone();
                     if st.sftp_navigation.complete(request_id, resolved_path) {
                         let protocol = sftp.protocol();
@@ -3307,9 +3308,7 @@ impl AppShell {
                 request_id,
                 directory,
                 result,
-            } => {
-                self.complete_silent_sftp_refresh(session_id, request_id, directory, result, cx)
-            }
+            } => self.complete_silent_sftp_refresh(session_id, request_id, directory, result, cx),
             ShellAsyncMessage::TmuxLayout(session, snapshot) => {
                 self.apply_tmux(session, snapshot, window, cx)
             }
@@ -3322,7 +3321,9 @@ impl AppShell {
                 cx.notify();
             }
             #[cfg(any(windows, target_os = "macos"))]
-            ShellAsyncMessage::ExternalTool(event) => self.handle_external_tool_event(event, window, cx),
+            ShellAsyncMessage::ExternalTool(event) => {
+                self.handle_external_tool_event(event, window, cx)
+            }
         }
     }
 
@@ -3365,8 +3366,18 @@ impl AppShell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<SessionId> {
-        self.mount_terminal_with_lifetime(title, group, destination, transport, state, false,
-            initial_size, split, window, cx)
+        self.mount_terminal_with_lifetime(
+            title,
+            group,
+            destination,
+            transport,
+            state,
+            false,
+            initial_size,
+            split,
+            window,
+            cx,
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -4147,7 +4158,8 @@ impl AppShell {
                 });
             }
             ProtocolConfig::Rdp(rdp) => {
-                let policy = rdp.resolve_clipboard_policy(&self.settings_store.snapshot().rdp_defaults);
+                let policy =
+                    rdp.resolve_clipboard_policy(&self.settings_store.snapshot().rdp_defaults);
                 let sess = RdpSession::new_with_policy(rdp.clone(), 1280, 720, policy);
                 if let Some(sid) = self.mount_desktop_session(
                     host.name.clone(),
@@ -4157,8 +4169,7 @@ impl AppShell {
                     window,
                     cx,
                 ) {
-                    let host_key_store =
-                        Arc::new(VaultHostKeyStore::new(Arc::clone(&self.vault)));
+                    let host_key_store = Arc::new(VaultHostKeyStore::new(Arc::clone(&self.vault)));
                     let tx_hk = self.async_tx.clone();
                     let verifier: RdpCertVerifier = Arc::new(move |cert: RdpServerCert| {
                         let store = Arc::clone(&host_key_store);
@@ -4199,7 +4210,7 @@ impl AppShell {
                                 .is_err()
                             {
                                 return Err(
-                                    "RDP certificate verification prompt cancelled".to_string(),
+                                    "RDP certificate verification prompt cancelled".to_string()
                                 );
                             }
                             match reply_rx.await.unwrap_or(HostKeyDecision::Reject) {
@@ -4343,17 +4354,29 @@ impl AppShell {
         let tx = self.async_tx.clone();
         self.tokio_handle.spawn(async move {
             let system = tokio::time::timeout(Duration::from_secs(6), async {
-                let output = connection.exec_stdout_capped(
-                    host_os_icon::HOST_OS_PROBE,
-                    8192,
-                ).await.unwrap_or_default();
+                let output = connection
+                    .exec_stdout_capped(host_os_icon::HOST_OS_PROBE, 8192)
+                    .await
+                    .unwrap_or_default();
                 if let Some(system) = HostOs::from_ssh_probe(&output) {
                     return Some(system);
                 }
-                let output = connection.exec_stdout_capped("cmd.exe /c ver", 512).await.ok()?;
+                let output = connection
+                    .exec_stdout_capped("cmd.exe /c ver", 512)
+                    .await
+                    .ok()?;
                 HostOs::from_ssh_probe(&output)
-            }).await.ok().flatten();
-            let _ = tx.send(ShellAsyncMessage::HostOsDetected { profile_id, address, system }).await;
+            })
+            .await
+            .ok()
+            .flatten();
+            let _ = tx
+                .send(ShellAsyncMessage::HostOsDetected {
+                    profile_id,
+                    address,
+                    system,
+                })
+                .await;
         });
     }
 
@@ -4379,13 +4402,9 @@ impl AppShell {
                 "关闭此标签将终止当前正在运行的终端或 SSH 会话。",
             );
             let answer = self.request_confirmation(
-                ConfirmAction::new(
-                    title,
-                    tr(lang, "Close", "关闭"),
-                    ConfirmTone::Danger,
-                )
-                .message(detail)
-                .allow_disable_close_confirmation(),
+                ConfirmAction::new(title, tr(lang, "Close", "关闭"), ConfirmTone::Danger)
+                    .message(detail)
+                    .allow_disable_close_confirmation(),
                 cx,
             );
             cx.spawn_in(window, async move |this, cx| {
@@ -4449,13 +4468,9 @@ impl AppShell {
                     "关闭此标签页将终止其中所有正在运行的终端或 SSH 会话。",
                 );
                 let answer = self.request_confirmation(
-                    ConfirmAction::new(
-                        title,
-                        tr(lang, "Close", "关闭"),
-                        ConfirmTone::Danger,
-                    )
-                    .message(detail)
-                    .allow_disable_close_confirmation(),
+                    ConfirmAction::new(title, tr(lang, "Close", "关闭"), ConfirmTone::Danger)
+                        .message(detail)
+                        .allow_disable_close_confirmation(),
                     cx,
                 );
                 cx.spawn_in(window, async move |this, cx| {
@@ -4612,13 +4627,9 @@ impl AppShell {
                     "关闭这些标签页将终止其中所有正在运行的终端或 SSH 会话。",
                 );
                 let answer = self.request_confirmation(
-                    ConfirmAction::new(
-                        title,
-                        tr(lang, "Close", "关闭"),
-                        ConfirmTone::Danger,
-                    )
-                    .message(detail)
-                    .allow_disable_close_confirmation(),
+                    ConfirmAction::new(title, tr(lang, "Close", "关闭"), ConfirmTone::Danger)
+                        .message(detail)
+                        .allow_disable_close_confirmation(),
                     cx,
                 );
                 cx.spawn_in(window, async move |this, cx| {
@@ -5173,8 +5184,8 @@ impl Render for AppShell {
             window,
             cx,
         );
-        let reserve_right_inspector = show_session_rail
-            || ((home_inventory_visible || files_page) && right.should_render());
+        let reserve_right_inspector =
+            show_session_rail || ((home_inventory_visible || files_page) && right.should_render());
         let sftp_width = px(self.settings.clamped_sftp_width());
         let inspector_width = px(self.clamped_right_inspector_width());
         if self.sftp_resizing.is_some() && sftp_open {

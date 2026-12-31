@@ -73,12 +73,9 @@ impl HostProbeCoordinator {
         match key.target {
             TcpRttTarget::Indirect => Some(RttProbeResult::Indirect),
             TcpRttTarget::Unsupported => Some(RttProbeResult::Unsupported),
-            TcpRttTarget::Direct { .. } => self
-                .cache
-                .lock()
-                .rtt
-                .get(key)
-                .map(|(result, _)| *result),
+            TcpRttTarget::Direct { .. } => {
+                self.cache.lock().rtt.get(key).map(|(result, _)| *result)
+            }
         }
     }
 
@@ -342,9 +339,13 @@ mod tests {
         );
         assert_eq!(probes.rtt(&key), Some(previous));
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-        probes.reconcile_rtt(HashSet::from([key.clone()]), &Handle::current(), move |batch| {
-            let _ = tx.send(batch);
-        });
+        probes.reconcile_rtt(
+            HashSet::from([key.clone()]),
+            &Handle::current(),
+            move |batch| {
+                let _ = tx.send(batch);
+            },
+        );
         assert_eq!(probes.rtt(&key), Some(previous));
         let batch = tokio::time::timeout(Duration::from_secs(2), rx.recv())
             .await

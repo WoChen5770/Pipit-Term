@@ -103,9 +103,9 @@ pub fn register_terminal_fonts(cx: &mut App) {
     if cx.has_global::<RegisteredFonts>() {
         return;
     }
-    let files: &[&'static [u8]] = &[
-        include_bytes!("../../../assets/fonts/nerd-symbols/JetBrainsMonoNerdFontMono-Regular.ttf"),
-    ];
+    let files: &[&'static [u8]] = &[include_bytes!(
+        "../../../assets/fonts/nerd-symbols/JetBrainsMonoNerdFontMono-Regular.ttf"
+    )];
     match cx
         .text_system()
         .add_fonts(files.iter().map(|bytes| Cow::Borrowed(*bytes)).collect())

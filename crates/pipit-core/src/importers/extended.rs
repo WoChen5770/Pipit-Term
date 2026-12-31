@@ -12,12 +12,12 @@ use crate::{
     AuthMethod, ProtocolConfig, RdpConfig, SecretText, SshHostConfig, TelnetConfig, VncConfig,
 };
 
+use super::ConfigImporter;
 use super::common::{
     ImportReport, MAX_IMPORT_BYTES, MAX_IMPORT_HOSTS, clean_import_label, decode_text_with_bom,
     has_control, percent_decode_bytes,
 };
 use super::crypto::{RDM_RDP_PASSWORD_KEY, RDM_SSH_PASSWORD_KEY, deobfuscate_rdm_password};
-use super::ConfigImporter;
 
 pub struct TabbyImporter<'a> {
     pub vault_password: Option<&'a SecretText>,
@@ -239,7 +239,9 @@ impl ConfigImporter for WinScpImporter {
             winscp_session(&mut report, session, &fields);
         }
         if !report.hosts.is_empty() {
-            report.push_note("WinSCP saved passwords are not imported; configure credentials on connect.");
+            report.push_note(
+                "WinSCP saved passwords are not imported; configure credentials on connect.",
+            );
         }
         report
     }
@@ -456,7 +458,10 @@ fn rdm_entry(report: &mut ImportReport, record: &Value) {
         };
         let dec = deobfuscate_rdm_password(sp, key_guid);
         if dec.is_none() {
-            report.push_warning(name, "RDM SafePassword could not be decoded and was skipped.");
+            report.push_warning(
+                name,
+                "RDM SafePassword could not be decoded and was skipped.",
+            );
         }
         dec
     } else {
@@ -483,10 +488,7 @@ fn rdm_entry(report: &mut ImportReport, record: &Value) {
         );
     } else {
         report.skipped_count += 1;
-        report.push_warning(
-            name,
-            "Unsupported RDM connection type or invalid endpoint.",
-        );
+        report.push_warning(name, "Unsupported RDM connection type or invalid endpoint.");
     }
 }
 
@@ -511,9 +513,7 @@ fn add(
             .filter(|part| !part.is_empty())
             .collect::<Vec<_>>()
     });
-    let group_opt = group_segments
-        .as_deref()
-        .filter(|segs| !segs.is_empty());
+    let group_opt = group_segments.as_deref().filter(|segs| !segs.is_empty());
     report.push_host(name, group_opt, protocol, vec![tag.to_owned()], None);
 }
 

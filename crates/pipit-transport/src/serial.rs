@@ -152,7 +152,9 @@ impl SerialTransport {
                         Err(e)
                             if matches!(
                                 e.kind(),
-                                ErrorKind::TimedOut | ErrorKind::WouldBlock | ErrorKind::Interrupted
+                                ErrorKind::TimedOut
+                                    | ErrorKind::WouldBlock
+                                    | ErrorKind::Interrupted
                             ) =>
                         {
                             continue;

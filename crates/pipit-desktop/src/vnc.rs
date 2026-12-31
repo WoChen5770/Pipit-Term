@@ -440,7 +440,11 @@ async fn run_vnc_client(
                         }
                     }
                     // Request full refresh after DesktopSize resize (framebuffer was zeroed), otherwise incremental.
-                    if req_tx.send((!need_full_refresh, cur_w, cur_h)).await.is_err() {
+                    if req_tx
+                        .send((!need_full_refresh, cur_w, cur_h))
+                        .await
+                        .is_err()
+                    {
                         break 'reader Err("VNC writer task closed".to_string());
                     }
                 }

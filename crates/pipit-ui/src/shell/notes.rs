@@ -442,11 +442,7 @@ impl AppShell {
         true
     }
 
-    pub(super) fn toggle_note_edit_mode(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub(super) fn toggle_note_edit_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.notes.library || self.notes.draft.is_none() || self.notes.metadata_modal {
             return;
         }
@@ -533,7 +529,11 @@ impl AppShell {
         let lang = self.lang();
         let title = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder(tr(lang, "Enter a clear note title", "给笔记起一个清晰的标题"))
+                .placeholder(tr(
+                    lang,
+                    "Enter a clear note title",
+                    "给笔记起一个清晰的标题",
+                ))
                 .default_value(title)
         });
         let tags = cx.new(|cx| {
@@ -695,12 +695,9 @@ impl AppShell {
             cx.notify();
             return;
         }
-        if self
-            .notes
-            .error
-            .as_deref()
-            .is_some_and(|msg| msg == "Enter a note title before saving." || msg == "请输入笔记标题。")
-        {
+        if self.notes.error.as_deref().is_some_and(|msg| {
+            msg == "Enter a note title before saving." || msg == "请输入笔记标题。"
+        }) {
             self.notes.error = None;
         }
         self.notes.autosave_generation = self.notes.autosave_generation.wrapping_add(1);
@@ -1214,9 +1211,11 @@ impl AppShell {
                             } else {
                                 tr(lang, "New note", "新建笔记")
                             })
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.open_new_note_for_host(current_host, window, cx)
-                            })),
+                            .on_click(cx.listener(
+                                move |this, _, window, cx| {
+                                    this.open_new_note_for_host(current_host, window, cx)
+                                },
+                            )),
                         )
                         .when(host_scoped && !all_notes.is_empty(), |row| {
                             row.child(
@@ -1269,11 +1268,7 @@ impl AppShell {
                     })
                     .cursor_pointer()
                     .bg(if selected { p.accent_soft } else { p.card })
-                    .text_color(if selected {
-                        p.accent
-                    } else {
-                        p.text_primary
-                    })
+                    .text_color(if selected { p.accent } else { p.text_primary })
                     .when(selected, |row| row.font_weight(FontWeight::SEMIBOLD))
                     .hover(move |style| if selected { style } else { style.bg(p.hover) })
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -2156,9 +2151,9 @@ impl AppShell {
                             )
                             .size(px(22.))
                             .tooltip(tr(lang, "Export notebook", "导出当前笔记本"))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.export_note_folder(fid, cx)
-                            })),
+                            .on_click(
+                                cx.listener(move |this, _, _, cx| this.export_note_folder(fid, cx)),
+                            ),
                         )
                     })
                     .child(
@@ -2309,18 +2304,20 @@ impl AppShell {
                                     palette,
                                     cx,
                                 )
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.notes
-                                        .search
-                                        .update(cx, |input, cx| input.set_value("", window, cx));
-                                    this.notes.folder = None;
-                                    this.notes.active_folder = None;
-                                    this.notes.pinned_only = false;
-                                    this.notes.association = AssociationScope::All;
-                                    this.notes.tag = None;
-                                    this.notes.tag_menu_open = false;
-                                    cx.notify();
-                                })),
+                                .on_click(cx.listener(
+                                    |this, _, window, cx| {
+                                        this.notes.search.update(cx, |input, cx| {
+                                            input.set_value("", window, cx)
+                                        });
+                                        this.notes.folder = None;
+                                        this.notes.active_folder = None;
+                                        this.notes.pinned_only = false;
+                                        this.notes.association = AssociationScope::All;
+                                        this.notes.tag = None;
+                                        this.notes.tag_menu_open = false;
+                                        cx.notify();
+                                    },
+                                )),
                             )
                         }),
                 );
@@ -2362,7 +2359,13 @@ impl AppShell {
             .flex()
             .top(crate::motion::surface_offset(detail_progress))
             .opacity(detail_progress)
-            .child(self.render_note_document(&folders, metrics, viewport_width, all.is_empty(), cx));
+            .child(self.render_note_document(
+                &folders,
+                metrics,
+                viewport_width,
+                all.is_empty(),
+                cx,
+            ));
         h_flex()
             .relative()
             .flex_1()
@@ -2490,8 +2493,7 @@ impl AppShell {
             .map(|f| f.name.clone())
             .unwrap_or_else(|| tr(lang, "All notes", "全部笔记").into());
         let detail_width = viewport_width - metrics.list;
-        let split =
-            self.notes.split_preview && !self.notes.metadata_modal && detail_width >= 620.;
+        let split = self.notes.split_preview && !self.notes.metadata_modal && detail_width >= 620.;
         let preview =
             (self.notes.show_preview && !self.notes.split_preview) || self.notes.metadata_modal;
         let mut toolbar = h_flex()
@@ -2790,12 +2792,7 @@ impl AppShell {
                     )
                     .into_any_element()
             } else {
-                self.render_note_markdown(
-                    "note-preview",
-                    draft.record.map(|(id, _)| id),
-                    &body,
-                    cx,
-                )
+                self.render_note_markdown("note-preview", draft.record.map(|(id, _)| id), &body, cx)
             };
             scroll = scroll
                 .when(has_tags, |scroll| scroll.child(tags))
@@ -2818,12 +2815,14 @@ impl AppShell {
                                 p,
                                 cx,
                             )
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.notes.show_preview = false;
-                                this.notes.split_preview = false;
-                                this.focus_note_editor(window, cx);
-                                cx.notify();
-                            })),
+                            .on_click(cx.listener(
+                                |this, _, window, cx| {
+                                    this.notes.show_preview = false;
+                                    this.notes.split_preview = false;
+                                    this.focus_note_editor(window, cx);
+                                    cx.notify();
+                                },
+                            )),
                         ),
                 );
         } else {
@@ -2842,8 +2841,11 @@ impl AppShell {
                 .map(str::trim)
                 .filter(|t| !t.is_empty() && !is_pin_tag(t))
             {
-                inline_meta = inline_meta
-                    .child(library::badge(format!("#{tag}"), "", p).px(px(6.)).py(px(1.)));
+                inline_meta = inline_meta.child(
+                    library::badge(format!("#{tag}"), "", p)
+                        .px(px(6.))
+                        .py(px(1.)),
+                );
             }
             inline_meta = inline_meta.child(div().flex_1()).child(
                 library::button(
@@ -3115,18 +3117,13 @@ impl AppShell {
         }
         if self.notes.menu_open {
             detail = detail
-                .child(
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(|this, _, _, cx| {
-                                this.notes.menu_open = false;
-                                cx.notify();
-                            }),
-                        ),
-                )
+                .child(div().absolute().inset_0().on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, cx| {
+                        this.notes.menu_open = false;
+                        cx.notify();
+                    }),
+                ))
                 .child(
                     v_flex()
                         .absolute()
@@ -3173,9 +3170,9 @@ impl AppShell {
                             )
                             .w_full()
                             .justify_start()
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.duplicate_current_note(window, cx)
-                            })),
+                            .on_click(cx.listener(
+                                |this, _, window, cx| this.duplicate_current_note(window, cx),
+                            )),
                         )
                         .child(
                             library::button(
@@ -3905,9 +3902,7 @@ impl AppShell {
                                 )
                             }),
                     )
-                    .when_some(group, |r, g| {
-                        r.child(env_badge(&g.name, &p.semantic(cx)))
-                    })
+                    .when_some(group, |r, g| r.child(env_badge(&g.name, &p.semantic(cx))))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if let Some(ids) = &mut this.notes.host_selection
                             && !ids.remove(&id)
@@ -4045,44 +4040,39 @@ impl AppShell {
                 )
                 .on_click(cx.listener(|this, _, _, cx| this.save_host_selection(cx))),
             );
-        div()
-            .absolute()
-            .inset_0()
-            .occlude()
-            .bg(p.scrim)
-            .child(
-                v_flex()
-                    .absolute()
-                    .right_0()
-                    .top_0()
-                    .h_full()
-                    .w(px(340.))
-                    .max_w_full()
-                    .bg(p.popover)
-                    .border_l_1()
-                    .border_color(p.line2)
-                    .shadow_lg()
-                    .child(header)
-                    .child(
-                        div()
-                            .id("host-drawer-scroll")
-                            .min_h_0()
-                            .flex_1()
-                            .overflow_y_scroll()
-                            .child(self.host_options(false, cx).p(px(20.)))
-                            .when_some(self.notes.error.clone(), |r, e| {
-                                r.child(
-                                    div()
-                                        .px(px(20.))
-                                        .text_size(p.style.font_caption())
-                                        .text_color(p.red)
-                                        .child(e),
-                                )
-                            })
-                            .smooth_y_scroll("host-drawer-scroll"),
-                    )
-                    .child(footer),
-            )
+        div().absolute().inset_0().occlude().bg(p.scrim).child(
+            v_flex()
+                .absolute()
+                .right_0()
+                .top_0()
+                .h_full()
+                .w(px(340.))
+                .max_w_full()
+                .bg(p.popover)
+                .border_l_1()
+                .border_color(p.line2)
+                .shadow_lg()
+                .child(header)
+                .child(
+                    div()
+                        .id("host-drawer-scroll")
+                        .min_h_0()
+                        .flex_1()
+                        .overflow_y_scroll()
+                        .child(self.host_options(false, cx).p(px(20.)))
+                        .when_some(self.notes.error.clone(), |r, e| {
+                            r.child(
+                                div()
+                                    .px(px(20.))
+                                    .text_size(p.style.font_caption())
+                                    .text_color(p.red)
+                                    .child(e),
+                            )
+                        })
+                        .smooth_y_scroll("host-drawer-scroll"),
+                )
+                .child(footer),
+        )
     }
     fn render_note_markdown(
         &self,
@@ -4153,7 +4143,8 @@ impl AppShell {
                     let fill = body.clone();
                     let save = body.clone();
                     let save_language = language.clone();
-                    let snippet_title = snippet_title_from_code(&note_title, &language, index, lang);
+                    let snippet_title =
+                        snippet_title_from_code(&note_title, &language, index, lang);
                     let actions = h_flex()
                         .items_center()
                         .gap(px(4.))
@@ -4526,11 +4517,7 @@ fn note_time(time: i64) -> String {
         .unwrap_or_default()
 }
 
-fn expand_folder_ancestors(
-    folders: &[NoteFolder],
-    folder_id: Uuid,
-    collapsed: &mut HashSet<Uuid>,
-) {
+fn expand_folder_ancestors(folders: &[NoteFolder], folder_id: Uuid, collapsed: &mut HashSet<Uuid>) {
     let mut next = Some(folder_id);
     let mut seen = HashSet::new();
     while let Some(id) = next {
@@ -5596,10 +5583,16 @@ mod tests {
             assert!(child_row.top() < note_row.top());
             assert_eq!(child_slot.left() - parent_slot.left(), px(16.));
             let parent_icon = window
-                .find(SharedString::from(format!("note-folder-icon-{}", parent.meta.id)))
+                .find(SharedString::from(format!(
+                    "note-folder-icon-{}",
+                    parent.meta.id
+                )))
                 .bounds();
             let child_icon = window
-                .find(SharedString::from(format!("note-folder-icon-{}", child.meta.id)))
+                .find(SharedString::from(format!(
+                    "note-folder-icon-{}",
+                    child.meta.id
+                )))
                 .bounds();
             assert_eq!(parent_icon.size.width, px(16.));
             assert_eq!(child_icon.left() - parent_icon.left(), px(16.));
@@ -5970,10 +5963,7 @@ mod tests {
             super::sanitize_export_filename("Prod / Deploy: v2*?", None),
             "Prod Deploy v2.md"
         );
-        assert_eq!(
-            super::sanitize_export_filename("  ...  ", None),
-            "note.md"
-        );
+        assert_eq!(super::sanitize_export_filename("  ...  ", None), "note.md");
         let fallback = Uuid::new_v4();
         assert_eq!(
             super::sanitize_export_filename("///", Some(fallback)),

@@ -1,7 +1,6 @@
 use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::base::Disableable;
 use gpui_kit::component::button::ButtonVariants;
-use pipit_ui_controls::Button;
 use gpui_kit::component::input::InputState;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{Icon, Sizable, h_flex, v_flex};
@@ -9,6 +8,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use pipit_android::{Adb, AdbDevice, AdbFile, AdbMirror};
 use pipit_core::{AdbConfig, AdbTarget, CoreResult, SessionDestination};
+use pipit_ui_controls::Button;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 use zeroize::Zeroizing;
@@ -16,12 +16,12 @@ use zeroize::Zeroizing;
 use crate::actions::ui_mono_font;
 use crate::design_tokens::{SPACE_1, SPACE_2, SPACE_3, SPACE_4};
 use crate::i18n::tr;
-use pipit_core::ResolvedLanguage;
 use crate::ui_kit::{
     StatusChip, inset_group_card, inset_group_divider, modal_header_title, modal_shell,
     small_input, status_chip, truncate_text,
 };
 use crate::ui_theme::UiSemanticPalette;
+use pipit_core::ResolvedLanguage;
 
 use super::{ActiveModal, AppShell};
 
@@ -40,7 +40,9 @@ pub(super) struct AndroidWorkspace {
 }
 
 impl Drop for AndroidWorkspace {
-    fn drop(&mut self) { self.cancel.cancel(); }
+    fn drop(&mut self) {
+        self.cancel.cancel();
+    }
 }
 
 enum AndroidResult {
@@ -63,8 +65,18 @@ impl AppShell {
             adb: Adb::new(&self.settings.adb).with_cancellation(cancel.clone()),
             cancel,
             pair_open: false,
-            pair_address: cx.new(|cx| InputState::new(window, cx).placeholder(tr(lang, "Pairing host:port", "配对主机和端口"))),
-            pair_code: cx.new(|cx| InputState::new(window, cx).placeholder(tr(lang, "Six-digit code", "六位配对码")).masked(true)),
+            pair_address: cx.new(|cx| {
+                InputState::new(window, cx).placeholder(tr(
+                    lang,
+                    "Pairing host:port",
+                    "配对主机和端口",
+                ))
+            }),
+            pair_code: cx.new(|cx| {
+                InputState::new(window, cx)
+                    .placeholder(tr(lang, "Six-digit code", "六位配对码"))
+                    .masked(true)
+            }),
             epoch: Uuid::new_v4(),
             address: cx.new(|cx| {
                 InputState::new(window, cx).placeholder(tr(
@@ -816,7 +828,11 @@ impl AppShell {
             })
             .when_some(state.message.clone(), |body, (message, is_error)| {
                 let (bg, fg, icon) = if is_error {
-                    (palette.danger_bg, palette.danger_fg, LucideIcon::CircleAlert)
+                    (
+                        palette.danger_bg,
+                        palette.danger_fg,
+                        LucideIcon::CircleAlert,
+                    )
                 } else {
                     (
                         palette.success_bg,

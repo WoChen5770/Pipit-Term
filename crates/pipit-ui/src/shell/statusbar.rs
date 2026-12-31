@@ -1,13 +1,13 @@
 use std::sync::Arc;
 
 use gpui_kit::component::button::ButtonVariants;
-use pipit_ui_controls::Button;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, IconName, Sizable, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use pipit_core::{SessionMetadata, SyncStatus};
 use pipit_transport::{TransferOperation, TransferState};
+use pipit_ui_controls::Button;
 
 use crate::actions::ui_mono_font;
 use crate::design_tokens::TERMINAL_STATUS_BAR_HEIGHT_PX;
@@ -105,22 +105,25 @@ impl AppShell {
             .when_some(encoding, |row, encoding| {
                 let enc_slot = self.status_bar_anchors.encoding.clone();
                 row.child(
-                    div().relative().flex_shrink_0().child(
-                        Button::new("status-character-encoding")
-                            .preserve_layout()
-                            .ghost()
-                            .xsmall()
-                            .h(item_h)
-                            .px(px(6.0))
-                            .rounded(p.radius_badge())
-                            .font_family(ui_mono_font())
-                            .label(encoding.label())
-                            .tooltip(encoding_tooltip)
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.open_encoding_menu(id, window, cx)
-                            })),
-                    )
-                    .child(track_bounds(enc_slot)),
+                    div()
+                        .relative()
+                        .flex_shrink_0()
+                        .child(
+                            Button::new("status-character-encoding")
+                                .preserve_layout()
+                                .ghost()
+                                .xsmall()
+                                .h(item_h)
+                                .px(px(6.0))
+                                .rounded(p.radius_badge())
+                                .font_family(ui_mono_font())
+                                .label(encoding.label())
+                                .tooltip(encoding_tooltip)
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.open_encoding_menu(id, window, cx)
+                                })),
+                        )
+                        .child(track_bounds(enc_slot)),
                 )
             })
             .when_some(term_type, |row, label| {

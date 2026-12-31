@@ -36,6 +36,5 @@ pub use platform::{format_uri_list, parse_uri_list};
 pub use policy::{ClipboardPolicyFilter, ECHO_SUPPRESSION_TTL};
 pub use staging::{
     STAGING_DIR_PREFIX, StagingSessionDir, cleanup_orphaned_staging_dirs,
-    cleanup_orphaned_staging_dirs_in, cleanup_orphaned_staging_dirs_once,
-    default_staging_base_dir,
+    cleanup_orphaned_staging_dirs_in, cleanup_orphaned_staging_dirs_once, default_staging_base_dir,
 };

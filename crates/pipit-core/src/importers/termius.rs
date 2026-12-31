@@ -128,7 +128,11 @@ fn parse_termius_into(raw_bytes: &[u8], report: &mut ImportReport) {
         if report.hosts.len() >= MAX_IMPORT_HOSTS {
             return;
         }
-        let get = |idx: Option<usize>| idx.and_then(|i| cols.get(i)).map(String::as_str).unwrap_or("");
+        let get = |idx: Option<usize>| {
+            idx.and_then(|i| cols.get(i))
+                .map(String::as_str)
+                .unwrap_or("")
+        };
         let addr = get(idx_addr).trim();
         if addr.is_empty() {
             return;

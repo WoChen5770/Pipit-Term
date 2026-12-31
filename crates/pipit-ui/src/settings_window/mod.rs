@@ -1,5 +1,6 @@
 mod ai;
 mod cloud;
+pub(crate) mod external_plugins;
 mod highlighting;
 mod icons;
 mod panes;
@@ -8,7 +9,6 @@ mod remote_monitoring;
 mod search;
 mod typography;
 mod updates;
-pub(crate) mod external_plugins;
 
 pub(crate) use updates::{UpdateNotice, UpdatePanel};
 
@@ -17,7 +17,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui_kit::component::button::ButtonVariants;
-use pipit_ui_controls::Button;
 use gpui_kit::component::color_picker::{ColorPickerEvent, ColorPickerState};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::select::{
@@ -28,9 +27,10 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use parking_lot::RwLock;
 use pipit_core::{
-    AppLanguage, AppSettings, AppearanceMode, ResolvedLanguage, SettingsEvent,
-    SettingsStore, RgbColor, VaultEvent,
+    AppLanguage, AppSettings, AppearanceMode, ResolvedLanguage, RgbColor, SettingsEvent,
+    SettingsStore, VaultEvent,
 };
+use pipit_ui_controls::Button;
 use pipit_vault::{VaultService, VaultUnlockAttempt};
 use tokio::runtime::Handle as TokioHandle;
 use tokio::sync::oneshot;
@@ -81,15 +81,11 @@ fn accent_from_hsla(color: Hsla) -> RgbColor {
 
 /// Semantic-palette single-line input matching the Hosts and Library controls.
 pub(super) fn settings_input(state: &Entity<InputState>, palette: &UiSemanticPalette) -> Input {
-    crate::ui_kit::form_input(state, palette)
-        .max_w(px(SETTINGS_INPUT_MAX_WIDTH_PX))
+    crate::ui_kit::form_input(state, palette).max_w(px(SETTINGS_INPUT_MAX_WIDTH_PX))
 }
 
 /// Semantic-palette dropdown trigger matching the compact controls in the main UI.
-pub(super) fn settings_select<D>(
-    select: Select<D>,
-    palette: &UiSemanticPalette,
-) -> Select<D>
+pub(super) fn settings_select<D>(select: Select<D>, palette: &UiSemanticPalette) -> Select<D>
 where
     D: SelectDelegate + 'static,
     D::Item: SelectItem,
@@ -284,7 +280,9 @@ impl SettingsSection {
             Self::RemoteMonitoring => {
                 "remote monitor monitoring telemetry docker podman cpu memory disk network processes ports gpu npu poll interval 远程监控 监控 采样 轮询 频率 容器 进程 端口 显卡 加速器"
             }
-            Self::ExternalTools => "plugin management plugins xshell putty securecrt winscp filezilla xftp bastion offline import upgrade enable disable remove path github 插件 管理 外部工具 导入 升级 启用 停用 删除 路径",
+            Self::ExternalTools => {
+                "plugin management plugins xshell putty securecrt winscp filezilla xftp bastion offline import upgrade enable disable remove path github 插件 管理 外部工具 导入 升级 启用 停用 删除 路径"
+            }
             Self::VaultSecurity => {
                 "vault security workspace lock auto lock timeout sleep wake biometric touch id windows hello master password known hosts fingerprint revoke 保险库 安全与保险库 工作台与安全 工作台锁定 自动锁定 休眠 生物识别 主密码 指纹 主机密钥"
             }
@@ -542,7 +540,11 @@ impl SettingsWindowManager {
         cx: &mut App,
     ) {
         updates::UpdatePanel::init(settings_store.clone(), tokio_handle.clone(), cx);
-        external_plugins::ExternalPluginsPanel::init(settings_store.clone(), tokio_handle.clone(), cx);
+        external_plugins::ExternalPluginsPanel::init(
+            settings_store.clone(),
+            tokio_handle.clone(),
+            cx,
+        );
         cx.set_global(Self {
             handle: None,
             view: None,
@@ -797,11 +799,7 @@ impl SettingsWindow {
         }
 
         let search_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder(tr(
-                lang,
-                "Search settings…",
-                "搜索偏好设置…",
-            ))
+            InputState::new(window, cx).placeholder(tr(lang, "Search settings…", "搜索偏好设置…"))
         });
         let detected_shells = Self::detect_available_shells();
         let shell_picker = cx.new(|cx| {
@@ -940,17 +938,9 @@ impl SettingsWindow {
                             this.show_toast(
                                 BannerTone::Success,
                                 if next_shell.is_empty() {
-                                    tr(
-                                        l,
-                                        "Default restored",
-                                        "已恢复默认",
-                                    )
+                                    tr(l, "Default restored", "已恢复默认")
                                 } else {
-                                    tr(
-                                        l,
-                                        "Shell updated",
-                                        "终端已更新",
-                                    )
+                                    tr(l, "Shell updated", "终端已更新")
                                 },
                                 cx,
                             );
@@ -964,11 +954,7 @@ impl SettingsWindow {
                 |this: &mut Self, _, event: &SelectEvent<UiFontChoices>, window, cx| {
                     if let SelectEvent::Confirm(Some(value)) = event {
                         let next_font = value.clone();
-                        this.apply_ui_appearance(
-                            move |s| s.ui_font_family = next_font,
-                            window,
-                            cx,
-                        );
+                        this.apply_ui_appearance(move |s| s.ui_font_family = next_font, window, cx);
                     }
                 },
             ),
@@ -1017,7 +1003,12 @@ impl SettingsWindow {
                 }
             }));
         }
-        for inp in [&hl_name_input, &hl_pattern_input, &hl_fg_input, &hl_bg_input] {
+        for inp in [
+            &hl_name_input,
+            &hl_pattern_input,
+            &hl_fg_input,
+            &hl_bg_input,
+        ] {
             subscriptions.push(
                 cx.subscribe(inp, |this: &mut Self, _, ev: &InputEvent, cx| {
                     if matches!(ev, InputEvent::Change) {
@@ -1196,8 +1187,7 @@ impl SettingsWindow {
         if !embedded {
             #[cfg(target_os = "macos")]
             {
-                subscriptions
-                    .push(cx.observe_window_activation(window, |_, _, cx| cx.notify()));
+                subscriptions.push(cx.observe_window_activation(window, |_, _, cx| cx.notify()));
                 subscriptions.push(cx.observe_window_bounds(window, |_, _, cx| cx.notify()));
             }
             window.on_window_should_close(cx, |_, cx| {
@@ -1691,11 +1681,7 @@ impl SettingsWindow {
     pub(crate) fn refresh_input_placeholders(&self, window: &mut Window, cx: &mut Context<Self>) {
         let lang = self.lang();
         self.search_input.update(cx, |s, cx| {
-            s.set_placeholder(
-                tr(lang, "Search settings…", "搜索偏好设置…"),
-                window,
-                cx,
-            );
+            s.set_placeholder(tr(lang, "Search settings…", "搜索偏好设置…"), window, cx);
         });
         self.mcp_host_filter_input.update(cx, |s, cx| {
             s.set_placeholder(
@@ -1766,11 +1752,7 @@ impl SettingsWindow {
             );
         });
         self.known_host_filter_input.update(cx, |s, cx| {
-            s.set_placeholder(
-                tr(lang, "Filter known hosts…", "筛选已知主机…"),
-                window,
-                cx,
-            );
+            s.set_placeholder(tr(lang, "Filter known hosts…", "筛选已知主机…"), window, cx);
         });
         self.biometric_pw_input.update(cx, |input, cx| {
             input.set_placeholder(
@@ -1860,11 +1842,7 @@ impl SettingsWindow {
         self.pending_auto_record_consent = false;
         self.refresh_input_placeholders(window, cx);
         if !self.embedded {
-            window.set_window_title(tr(
-                self.lang(),
-                "Settings",
-                "PipitTerm 偏好设置",
-            ));
+            window.set_window_title(tr(self.lang(), "Settings", "PipitTerm 偏好设置"));
         }
     }
 
@@ -2132,7 +2110,9 @@ impl SettingsWindow {
         viewport: Size<Pixels>,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let dialog: AnyElement = if let Some(dialog) = self.render_confirm_action_modal(viewport, cx) {
+        let dialog: AnyElement = if let Some(dialog) =
+            self.render_confirm_action_modal(viewport, cx)
+        {
             dialog
         } else if self.hl_editor_open {
             self.render_highlight_rule_modal(viewport, cx)
@@ -2506,13 +2486,11 @@ impl Render for SettingsWindow {
                         .pt(px(top_padding))
                         .pb(px(SPACE_3))
                         .child(
-                            h_flex().w_full().min_w_0().justify_center().child(
-                                div()
-                                    .w_full()
-                                    .min_w_0()
-                                    .max_w(px(760.0))
-                                    .child(banner),
-                            ),
+                            h_flex()
+                                .w_full()
+                                .min_w_0()
+                                .justify_center()
+                                .child(div().w_full().min_w_0().max_w(px(760.0)).child(banner)),
                         ),
                 )
             })
@@ -2548,7 +2526,9 @@ impl Render for SettingsWindow {
                     .text_color(fg)
                     .track_focus(&self.focus_handle)
                     .capture_key_down(cx.listener(Self::on_key_down))
-                    .capture_any_mouse_down(cx.listener(|this, _, _, _| this.vault.touch_activity()))
+                    .capture_any_mouse_down(
+                        cx.listener(|this, _, _, _| this.vault.touch_activity()),
+                    )
                     .on_scroll(cx.listener(|this, _, _, _| this.vault.touch_activity()))
                     .child(
                         v_flex()
@@ -2593,7 +2573,9 @@ impl Render for SettingsWindow {
                     .on_action(cx.listener(Self::on_close_tab))
                     .on_action(cx.listener(Self::on_quit))
                     .capture_key_down(cx.listener(Self::on_key_down))
-                    .capture_any_mouse_down(cx.listener(|this, _, _, _| this.vault.touch_activity()))
+                    .capture_any_mouse_down(
+                        cx.listener(|this, _, _, _| this.vault.touch_activity()),
+                    )
                     .on_scroll(cx.listener(|this, _, _, _| this.vault.touch_activity()))
                     .child(
                         v_flex()
@@ -2655,7 +2637,9 @@ impl Render for SettingsWindow {
                     .on_action(cx.listener(Self::on_close_tab))
                     .on_action(cx.listener(Self::on_quit))
                     .capture_key_down(cx.listener(Self::on_key_down))
-                    .capture_any_mouse_down(cx.listener(|this, _, _, _| this.vault.touch_activity()))
+                    .capture_any_mouse_down(
+                        cx.listener(|this, _, _, _| this.vault.touch_activity()),
+                    )
                     .on_scroll(cx.listener(|this, _, _, _| this.vault.touch_activity()))
                     .child(
                         TitleBar::new().bg(sidebar_bg).child(
