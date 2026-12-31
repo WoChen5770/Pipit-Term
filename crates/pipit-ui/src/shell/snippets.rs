@@ -7,11 +7,14 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use pipit_core::{
     ResolvedLanguage, SessionKind, SessionState, SnippetFolder, SnippetRecord, SnippetTriggerIndex,
-    VaultStatus, is_multiline, normalize_snippet_trigger,
+    VaultRecordKind, VaultRecordMeta, VaultStatus, is_multiline, normalize_snippet_trigger,
 };
+use pipit_vault::service::LibraryEntry;
 use uuid::Uuid;
 
-use super::library_ui::{self as library, ButtonKind, LibraryMetrics, LibraryPalette};
+use super::library_ui::{
+    self as library, ButtonKind, LibraryMetrics, LibraryPalette, LibraryTree, RowOrder, SortOrder,
+};
 use super::{ActiveContextMenu, AppShell};
 
 use crate::actions::shortcut_label;
@@ -47,31 +50,6 @@ enum Scope {
 enum FolderDialog {
     Create(Option<Uuid>),
     Rename(Uuid),
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum SortOrder {
-    Updated,
-    Title,
-    MostUsed,
-}
-
-impl SortOrder {
-    fn next(self) -> Self {
-        match self {
-            Self::Updated => Self::Title,
-            Self::Title => Self::MostUsed,
-            Self::MostUsed => Self::Updated,
-        }
-    }
-
-    fn label(self, lang: ResolvedLanguage) -> &'static str {
-        match self {
-            Self::Updated => tr(lang, "Recently updated", "最近更新"),
-            Self::Title => tr(lang, "Name", "名称"),
-            Self::MostUsed => tr(lang, "Recently used", "最近使用"),
-        }
-    }
 }
 
 enum TriggerStatus {
@@ -164,10 +142,9 @@ pub(super) struct Snippets {
     pub(super) search: Entity<InputState>,
     pub(super) folder_name: Entity<InputState>,
     scope: Scope,
+    active_folder: Option<Uuid>,
     collapsed: HashSet<Uuid>,
-    root_collapsed: bool,
-    tags_expanded: bool,
-    scope_menu_open: bool,
+    tag_menu_open: bool,
     folder_dialog: Option<FolderDialog>,
     selected: Option<Uuid>,
     selected_revision: Option<u64>,
@@ -189,10 +166,13 @@ impl Snippets {
         self.draft.is_some()
     }
     pub(super) fn draft_id(&self) -> Option<Uuid> {
+        self.draft_record().map(|(id, _)| id)
+    }
+    pub(super) fn draft_record(&self) -> Option<(Uuid, u64)> {
         self.draft
             .as_ref()
             .and_then(|d| d.original.as_ref())
-            .map(|s| s.meta.id)
+            .map(|s| (s.meta.id, s.meta.revision))
     }
     pub fn new(lang: ResolvedLanguage, window: &mut Window, cx: &mut Context<AppShell>) -> Self {
         let search = cx.new(|cx| {
@@ -225,17 +205,16 @@ impl Snippets {
             search,
             folder_name,
             scope: Scope::All,
+            active_folder: None,
             collapsed: HashSet::new(),
-            root_collapsed: false,
-            tags_expanded: false,
-            scope_menu_open: false,
+            tag_menu_open: false,
             folder_dialog: None,
             selected: None,
             selected_revision: None,
             variables: Vec::new(),
             _variable_events: Vec::new(),
             detail_line_by_line: false,
-            sort_order: SortOrder::Updated,
+            sort_order: SortOrder::Manual,
             help_open: false,
             menu_open: false,
             draft: None,
@@ -501,9 +480,9 @@ impl AppShell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.snippets.menu_open || self.snippets.scope_menu_open {
+        if self.snippets.menu_open || self.snippets.tag_menu_open {
             self.snippets.menu_open = false;
-            self.snippets.scope_menu_open = false;
+            self.snippets.tag_menu_open = false;
             cx.notify();
             return true;
         }
@@ -582,7 +561,7 @@ impl AppShell {
         let folder = record.as_ref().map_or_else(
             || match self.snippets.scope {
                 Scope::Folder(id) => Some(id),
-                _ => None,
+                _ => self.snippets.active_folder,
             },
             |s| s.folder_id,
         );
@@ -673,7 +652,7 @@ impl AppShell {
             _events: events,
         });
         self.snippets.menu_open = false;
-        self.snippets.scope_menu_open = false;
+        self.snippets.tag_menu_open = false;
         let focus = {
             let draft = self.snippets.draft.as_ref().unwrap();
             if focus_trigger {
@@ -741,19 +720,20 @@ impl AppShell {
                 self.refresh_snippet_index();
                 self.snippets.draft = None;
                 self.snippets.error = None;
+                let folders = self.vault.list_snippet_folders().unwrap_or_default();
                 let visible = match &self.snippets.scope {
                     Scope::All => true,
                     Scope::Favorites => saved.favorite,
                     Scope::Shortcuts => saved.trigger.is_some(),
-                    Scope::Folder(id) => in_folder(
-                        saved.folder_id,
-                        *id,
-                        &self.vault.list_snippet_folders().unwrap_or_default(),
-                    ),
+                    Scope::Folder(id) => in_folder(saved.folder_id, *id, &folders),
                     Scope::Tag(tag) => saved.tags.contains(tag),
                 };
                 if !visible {
                     self.snippets.scope = Scope::All;
+                }
+                if let Some(folder_id) = saved.folder_id {
+                    expand_folder_ancestors(&folders, folder_id, &mut self.snippets.collapsed);
+                    self.snippets.active_folder = Some(folder_id);
                 }
                 self.select_snippet(saved.meta.id, window, cx);
                 window.focus(&self.focus_handle, cx);
@@ -1074,7 +1054,7 @@ impl AppShell {
                 if let Some(id) = folder {
                     self.snippets.collapsed.remove(&id);
                 }
-                self.snippets.root_collapsed = false;
+                self.snippets.tag_menu_open = false;
                 self.snippets
                     .folder_name
                     .update(cx, |input, cx| input.set_value("", window, cx));
@@ -1100,11 +1080,22 @@ impl AppShell {
             }
             2 => {
                 if let Some(id) = folder {
+                    let parent = self
+                        .vault
+                        .list_snippet_folders()
+                        .unwrap_or_default()
+                        .into_iter()
+                        .find(|f| f.meta.id == id)
+                        .and_then(|f| f.parent_id);
                     match self.vault.delete_snippet_folder(id) {
                         Ok(()) => {
                             if self.snippets.scope == Scope::Folder(id) {
                                 self.snippets.scope = Scope::All;
                             }
+                            if self.snippets.active_folder == Some(id) {
+                                self.snippets.active_folder = parent;
+                            }
+                            self.snippets.collapsed.remove(&id);
                             if let Some(draft) = &mut self.snippets.draft
                                 && draft.folder == Some(id)
                             {
@@ -1153,7 +1144,14 @@ impl AppShell {
         match result {
             Ok(folder) => {
                 if matches!(dialog, FolderDialog::Create(_)) {
-                    self.snippets.scope = Scope::Folder(folder.meta.id);
+                    let folders = self.vault.list_snippet_folders().unwrap_or_default();
+                    if let Some(parent_id) = folder.parent_id {
+                        expand_folder_ancestors(&folders, parent_id, &mut self.snippets.collapsed);
+                    }
+                    self.snippets.active_folder = Some(folder.meta.id);
+                    if !matches!(self.snippets.scope, Scope::All) {
+                        self.snippets.scope = Scope::All;
+                    }
                 }
                 self.snippets.folder_dialog = None;
                 self.snippets
@@ -1169,139 +1167,145 @@ impl AppShell {
         cx.notify();
     }
 
-    fn snippet_nav_row(
+    pub(super) fn finish_snippet_drop(
+        &mut self,
+        source: LibraryEntry,
+        parent: Option<Uuid>,
+        saved: Option<VaultRecordMeta>,
+    ) {
+        if source.kind == VaultRecordKind::Snippet {
+            self.snippets.sort_order = SortOrder::Manual;
+            if let Some(folder) = parent {
+                self.snippets.collapsed.remove(&folder);
+            }
+        }
+        if let Some(meta) = saved {
+            if let Some(draft) = &mut self.snippets.draft
+                && let Some(original) = &mut draft.original
+                && original.meta.id == source.id
+                && original.meta.revision == source.revision
+            {
+                original.meta = meta;
+                original.folder_id = parent;
+                original.group = None;
+                draft.folder = parent;
+            }
+            self.refresh_snippet_index();
+        }
+    }
+
+    fn snippet_folder_row(
         &self,
         folders: &[SnippetFolder],
-        id: SharedString,
-        label: String,
+        folder: &SnippetFolder,
         count: usize,
-        _depth: usize,
-        selected: bool,
-        icon: &'static str,
-        scope: Scope,
-        folder: Option<Option<Uuid>>,
+        expandable: bool,
+        tree: &LibraryTree,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let p = LibraryPalette::current(cx);
-        let folder_id = folder.flatten();
-        let parent = folder_id.is_some_and(|id| folders.iter().any(|f| f.parent_id == Some(id)));
-        let mut row = h_flex()
-            .id(id)
+        let target = folder.meta.id;
+        let selected = self.snippets.active_folder == Some(target);
+        let collapsed = self.snippets.collapsed.contains(&target);
+        let label = folder.name.clone();
+        h_flex()
+            .id(SharedString::from(format!("snippet-folder-{target}")))
             .relative()
             .w_full()
             .min_w_0()
+            .flex_shrink_0()
             .h(p.style.sidebar_row_h())
-            .pl(px(if folder_id.is_some() { 0. } else { 8. }))
+            .pl(px(0.))
             .pr(px(8.))
             .gap(px(8.))
             .items_center()
             .rounded(p.style.radius_control())
             .text_size(p.style.font_item())
-            .when(selected, |r| r.font_weight(FontWeight::SEMIBOLD))
+            .font_weight(if selected {
+                FontWeight::SEMIBOLD
+            } else {
+                FontWeight::MEDIUM
+            })
             .text_color(if selected { p.accent } else { p.text2 })
             .bg(if selected {
-                p.soft
+                p.soft.opacity(0.65)
             } else {
                 transparent_black()
             })
-            .hover(move |s| if selected { s } else { s.bg(p.raised) })
+            .hover(move |s| {
+                if selected {
+                    s.bg(p.soft)
+                } else {
+                    s.bg(p.raised)
+                }
+            })
             .cursor_pointer()
-            .on_click(cx.listener(move |this, _, window, cx| {
-                if !this.can_leave_snippet_draft(window, cx) {
-                    return;
-                }
-                let changed = this.snippets.scope != scope;
-                this.snippets.scope = scope.clone();
-                if changed {
-                    this.snippets.selected = None;
-                    this.snippets.variables.clear();
-                    this.snippets.error = None;
-                }
-                cx.notify();
-            }));
-        if let Some(target) = folder {
-            row = row.on_mouse_down(
+            .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |this, event: &MouseDownEvent, _, cx| {
                     this.active_context_menu = Some(ActiveContextMenu::SnippetFolder {
-                        folder_id: target,
+                        folder_id: Some(target),
                         position: event.position,
                     });
                     this.context_menu_selected = 0;
                     cx.stop_propagation();
                     cx.notify();
                 }),
-            );
-        }
-        if let Some(target) = folder_id {
-            let collapsed = self.snippets.collapsed.contains(&target);
-            row = row.child(library::folder_guides(
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.snippets.active_folder = Some(target);
+                if expandable && !this.snippets.collapsed.remove(&target) {
+                    this.snippets.collapsed.insert(target);
+                }
+                cx.notify();
+            }))
+            .child(library::folder_guides(
                 target,
-                folders
-                    .iter()
-                    .map(|folder| (folder.meta.id, folder.parent_id)),
+                folders.iter().map(|f| (f.meta.id, f.parent_id)),
                 p,
-            ));
-            row = row.child(
+            ))
+            .child(
                 div()
                     .id(SharedString::from(format!("snippet-folder-slot-{target}")))
-                    .size(px(24.))
+                    .size(px(22.))
                     .flex_shrink_0()
                     .flex()
                     .items_center()
                     .justify_center()
                     .rounded(p.style.radius_control())
-                    .when(parent, |slot| {
+                    .when(expandable, |slot| {
                         slot.cursor_pointer()
                             .hover(move |slot| slot.bg(p.hover))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 cx.stop_propagation();
+                                this.snippets.active_folder = Some(target);
                                 if !this.snippets.collapsed.remove(&target) {
                                     this.snippets.collapsed.insert(target);
                                 }
                                 cx.notify();
                             }))
-                    })
-                    .when(parent, |slot| {
-                        slot.child(
-                            Icon::new(if collapsed {
-                                IconName::ChevronRight
-                            } else {
-                                IconName::ChevronDown
-                            })
-                            .xsmall(),
-                        )
+                            .child(
+                                Icon::new(if collapsed {
+                                    IconName::ChevronRight
+                                } else {
+                                    IconName::ChevronDown
+                                })
+                                .xsmall(),
+                            )
                     })
                     .test_support(),
-            );
-            row = row.child(
-                library::folder_icon(&label, parent && !collapsed, selected, p)
+            )
+            .child(
+                library::folder_icon(&label, expandable && !collapsed, selected, p)
                     .id(SharedString::from(format!("snippet-folder-icon-{target}")))
                     .test_support(),
-            );
-        } else if icon == "tag" {
-            row = row.child(
-                div()
-                    .w(px(14.))
-                    .text_center()
-                    .font_family(library::mono())
-                    .text_size(p.style.font_body())
-                    .text_color(p.dim)
-                    .child("#"),
-            );
-        } else {
-            let name = icon;
-            row = row.child(library::icon(
-                name,
-                14.,
-                if selected { p.accent } else { p.muted },
-            ));
-        }
-        row.child(div().flex_1().min_w_0().truncate().child(label))
+            )
+            .child(div().flex_1().min_w_0().truncate().child(label))
             .child(
                 div()
+                    .flex_shrink_0()
                     .font_family(library::mono())
-                    .text_size(p.style.font_caption())
+                    .text_size(p.style.font_micro())
                     .text_color(if selected {
                         p.accent.opacity(0.85)
                     } else {
@@ -1309,8 +1313,317 @@ impl AppShell {
                     })
                     .child(count.to_string()),
             )
+            .map(|row| {
+                tree.folders
+                    .bind(row, &folder.meta, folder.parent_id, folder.name.clone(), cx)
+            })
             .test_support()
             .into_any_element()
+    }
+
+    fn snippet_item_row(
+        &self,
+        snippet: &SnippetRecord,
+        folders: &[SnippetFolder],
+        ambiguous_triggers: &HashSet<String>,
+        tree_depth: usize,
+        tree: Option<&LibraryTree>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let lang = self.lang();
+        let palette = LibraryPalette::current(cx);
+        let id = snippet.meta.id;
+        let favorite = snippet.favorite;
+        let line_by_line = is_multiline(&snippet.body) && snippet.send_line_by_line;
+        let selected = if self.snippets.draft.is_some() {
+            self.snippets
+                .draft
+                .as_ref()
+                .and_then(|draft| draft.original.as_ref())
+                .is_some_and(|current| current.meta.id == id)
+        } else {
+            self.snippets.selected == Some(id)
+        };
+        let star = library::item_toggle(
+            SharedString::from(format!("snippet-star-{id}")),
+            "star",
+            tr(
+                lang,
+                if favorite { "Unfavorite" } else { "Favorite" },
+                if favorite { "取消收藏" } else { "收藏" },
+            ),
+            favorite,
+            selected,
+            palette,
+            cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                if this
+                    .snippets
+                    .draft
+                    .as_ref()
+                    .and_then(|draft| draft.original.as_ref())
+                    .is_some_and(|snippet| snippet.meta.id == id)
+                {
+                    return;
+                }
+                if let Some(mut record) = this
+                    .vault
+                    .list_snippets()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .find(|s| s.meta.id == id)
+                {
+                    record.favorite = !record.favorite;
+                    let revision = record.meta.revision;
+                    match this.vault.save_snippet_if_current(record, Some(revision)) {
+                        Ok(_) => this.refresh_snippet_index(),
+                        Err(e) => this.snippets.error = Some(e.to_string()),
+                    };
+                }
+                cx.notify();
+            }),
+        );
+        let param_count = snippet.parameters().len();
+        let folder_badge = if tree.is_none() {
+            snippet
+                .folder_id
+                .and_then(|fid| folders.iter().find(|f| f.meta.id == fid))
+                .map(|f| f.name.clone())
+        } else {
+            None
+        };
+        let content = v_flex()
+            .flex_1()
+            .min_w_0()
+            .py(px(7.))
+            .pr(px(10.))
+            .pl(px(if tree_depth > 0 { 4. } else { 10. }))
+            .gap(px(4.))
+            .child(
+                h_flex()
+                    .gap(px(6.))
+                    .items_center()
+                    .min_w_0()
+                    .child(library::icon(
+                        "code",
+                        13.,
+                        if selected {
+                            palette.accent
+                        } else {
+                            palette.muted
+                        },
+                    ))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(palette.style.font_item())
+                            .line_height(palette.style.line_height(17.))
+                            .font_weight(if selected {
+                                FontWeight::SEMIBOLD
+                            } else {
+                                FontWeight::MEDIUM
+                            })
+                            .text_color(palette.text)
+                            .child(snippet.name.clone()),
+                    )
+                    .when_some(snippet.trigger.as_ref(), |row, trigger| {
+                        let conflicting = ambiguous_triggers.contains(trigger);
+                        row.child(
+                            div()
+                                .flex_shrink_0()
+                                .max_w(px(72.))
+                                .truncate()
+                                .font_family(library::mono())
+                                .text_size(palette.style.font_micro())
+                                .px(px(4.))
+                                .py(px(0.))
+                                .rounded(palette.style.radius_badge())
+                                .bg(if conflicting {
+                                    palette.red.opacity(0.12)
+                                } else {
+                                    palette.soft
+                                })
+                                .text_color(if conflicting {
+                                    palette.red
+                                } else {
+                                    palette.accent
+                                })
+                                .child(trigger.clone()),
+                        )
+                    })
+                    .child(star),
+            )
+            .child(
+                h_flex()
+                    .gap(px(6.))
+                    .items_center()
+                    .min_w_0()
+                    .pl(px(19.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .font_family(library::mono())
+                            .text_size(palette.style.font_micro())
+                            .line_height(palette.style.line_height(15.))
+                            .text_color(palette.muted)
+                            .opacity(0.85)
+                            .child(first_non_empty_line(&snippet.body).to_owned()),
+                    )
+                    .when_some(folder_badge, |row, label| {
+                        row.child(
+                            library::badge(label, "", palette)
+                                .flex_shrink_0()
+                                .max_w(px(80.))
+                                .truncate()
+                                .px(px(5.))
+                                .py(px(0.)),
+                        )
+                    })
+                    .when(param_count > 0, |row| {
+                        row.child(
+                            h_flex()
+                                .flex_shrink_0()
+                                .gap(px(2.))
+                                .items_center()
+                                .font_family(library::mono())
+                                .text_size(palette.style.font_micro())
+                                .text_color(palette.dim)
+                                .child(library::icon("braces", 11., palette.dim))
+                                .child(param_count.to_string()),
+                        )
+                    }),
+            );
+        h_flex()
+            .id(SharedString::from(format!("snippet-row-{id}")))
+            .group("library-item")
+            .relative()
+            .flex_shrink_0()
+            .w_full()
+            .min_w_0()
+            .my(px(1.))
+            .items_stretch()
+            .rounded(palette.style.radius_control())
+            .border_1()
+            .border_color(if selected {
+                palette.accent_line
+            } else {
+                transparent_black()
+            })
+            .bg(if selected {
+                palette.soft
+            } else {
+                transparent_black()
+            })
+            .cursor_pointer()
+            .hover(move |s| if selected { s } else { s.bg(palette.hover) })
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                    this.active_context_menu = Some(ActiveContextMenu::SnippetItem {
+                        snippet_id: id,
+                        favorite,
+                        line_by_line,
+                        position: event.position,
+                    });
+                    this.context_menu_selected = 0;
+                    cx.stop_propagation();
+                    cx.notify();
+                }),
+            )
+            .on_click(cx.listener(move |this, _, window, cx| this.select_snippet(id, window, cx)))
+            .when(tree_depth > 0, |row| {
+                row.child(library::item_guides(tree_depth, palette))
+            })
+            .child(content)
+            .when_some(tree, |row, tree| {
+                tree.items.bind(
+                    row,
+                    &snippet.meta,
+                    snippet.folder_id,
+                    snippet.name.clone(),
+                    cx,
+                )
+            })
+            .test_support()
+            .into_any_element()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_snippet_tree_branch(
+        &self,
+        parent: Option<Uuid>,
+        depth: usize,
+        folders: &[SnippetFolder],
+        all: &[SnippetRecord],
+        sorted: &[SnippetRecord],
+        ambiguous_triggers: &HashSet<String>,
+        tree: &LibraryTree,
+        seen: &mut HashSet<Uuid>,
+        out: &mut Vec<AnyElement>,
+        cx: &mut Context<Self>,
+    ) {
+        for folder in folders.iter().filter(|f| f.parent_id == parent) {
+            if !seen.insert(folder.meta.id) {
+                continue;
+            }
+            let fid = folder.meta.id;
+            let count = all
+                .iter()
+                .filter(|s| in_folder(s.folder_id, fid, folders))
+                .count();
+            let has_children = folders.iter().any(|f| f.parent_id == Some(fid));
+            let direct_items: Vec<&SnippetRecord> = sorted
+                .iter()
+                .filter(|s| s.folder_id == Some(fid))
+                .collect();
+            let expandable = has_children || !direct_items.is_empty();
+            out.push(self.snippet_folder_row(folders, folder, count, expandable, tree, cx));
+            if expandable && !self.snippets.collapsed.contains(&fid) {
+                self.render_snippet_tree_branch(
+                    Some(fid),
+                    depth + 1,
+                    folders,
+                    all,
+                    sorted,
+                    ambiguous_triggers,
+                    tree,
+                    seen,
+                    out,
+                    cx,
+                );
+                for snippet in direct_items {
+                    out.push(self.snippet_item_row(
+                        snippet,
+                        folders,
+                        ambiguous_triggers,
+                        depth + 1,
+                        Some(tree),
+                        cx,
+                    ));
+                }
+            }
+        }
+    }
+
+    fn switch_snippet_scope(&mut self, target: Scope, window: &mut Window, cx: &mut Context<Self>) {
+        self.snippets.tag_menu_open = false;
+        if !self.can_leave_snippet_draft(window, cx) {
+            return;
+        }
+        if matches!(target, Scope::All) {
+            self.snippets.active_folder = None;
+        }
+        if self.snippets.scope != target {
+            self.snippets.scope = target;
+            self.snippets.selected = None;
+            self.snippets.variables.clear();
+            self.snippets.error = None;
+        }
+        cx.notify();
     }
 
     pub(super) fn render_snippets_library(
@@ -1383,8 +1696,13 @@ impl AppShell {
             })
             .cloned()
             .collect();
-        match self.snippets.sort_order {
-            SortOrder::Updated => {}
+        let item_order = self
+            .vault
+            .library_order(VaultRecordKind::Snippet)
+            .unwrap_or_default();
+        let sort = self.snippets.sort_order.effective(&item_order);
+        match sort {
+            SortOrder::Updated | SortOrder::Manual => {}
             SortOrder::Title => filtered.sort_by(|a, b| {
                 a.name
                     .to_lowercase()
@@ -1413,6 +1731,30 @@ impl AppShell {
                 });
             }
         }
+        let has_manual = !item_order.ids.is_empty();
+        let folder_order = self
+            .vault
+            .library_order(VaultRecordKind::SnippetFolder)
+            .unwrap_or_default();
+        let tree = LibraryTree {
+            folders: RowOrder::new(
+                &self.vault,
+                VaultRecordKind::SnippetFolder,
+                &mut folders,
+                |folder| folder.meta.id,
+                &folder_order,
+                true,
+            ),
+            items: RowOrder::new(
+                &self.vault,
+                VaultRecordKind::Snippet,
+                &mut filtered,
+                |item| item.meta.id,
+                &item_order,
+                sort == SortOrder::Manual,
+            ),
+        };
+
         let ambiguous_triggers: HashSet<String> = self
             .snippet_index
             .read()
@@ -1435,17 +1777,19 @@ impl AppShell {
         {
             self.select_snippet(first.meta.id, window, cx);
         }
-        let create = |id, cx: &mut Context<Self>| {
+        let create = |id, small, cx: &mut Context<Self>| {
             library::button(
                 id,
                 tr(lang, "New snippet", "新建片段"),
                 Some("plus"),
                 ButtonKind::Primary,
-                false,
+                small,
                 palette,
                 cx,
             )
+            .when(small, |btn| btn.px(px(8.)))
             .on_click(cx.listener(|this, _, window, cx| {
+                this.snippets.tag_menu_open = false;
                 this.edit_snippet(None, window, cx);
             }))
         };
@@ -1459,324 +1803,233 @@ impl AppShell {
                 .then_with(|| a.0.to_lowercase().cmp(&b.0.to_lowercase()))
                 .then_with(|| a.0.cmp(&b.0))
         });
-        let mut nav = v_flex()
-            .id("snippet-navigation")
-            .w(px(metrics.sidebar.max(1.)))
-            .h_full()
-            .min_h_0()
-            .flex_shrink_0()
-            .overflow_y_scroll()
-            .pt(px(16.))
-            .px(px(12.))
-            .pb(px(12.))
-            .bg(palette.side)
-            .child(
-                h_flex()
-                    .w_full()
-                    .items_center()
-                    .justify_between()
-                    .px(px(8.))
-                    .mb(px(16.))
-                    .child(crate::ui_kit::workspace_page_title(
-                        tr(lang, "Snippets", "快捷片段"),
-                        &palette.semantic(cx),
-                    ))
-                    .child(
-                        library::icon_button(
-                            "snippet-add-folder",
-                            "folder-plus",
-                            tr(lang, "New folder", "新建文件夹"),
-                            false,
-                            palette,
-                            cx,
-                        )
-                        .tooltip(tr(lang, "New folder", "新建文件夹"))
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.snippet_folder_action(None, 0, window, cx);
-                        })),
-                    ),
-            );
-        let mut general = v_flex().mb(px(22.));
-        general = general.child(self.snippet_nav_row(
-            &folders,
-            "snippet-root".into(),
-            tr(lang, "All snippets", "全部片段").into(),
-            all.len(),
-            0,
-            self.snippets.scope == Scope::All,
-            "all",
-            Scope::All,
-            Some(None),
-            cx,
-        ));
-        for (id, depth) in folder_tree(&folders, &self.snippets.collapsed) {
-            if let Some(folder) = folders.iter().find(|f| f.meta.id == id) {
-                general = general.child(
-                    self.snippet_nav_row(
-                        &folders,
-                        SharedString::from(format!("snippet-folder-{id}")),
-                        folder.name.clone(),
-                        all.iter()
-                            .filter(|s| in_folder(s.folder_id, id, &folders))
-                            .count(),
-                        depth + 1,
-                        self.snippets.scope == Scope::Folder(id),
-                        "folder",
-                        Scope::Folder(id),
-                        Some(Some(id)),
-                        cx,
-                    ),
-                );
-            }
-        }
-        general = general.child(self.snippet_nav_row(
-            &folders,
-            "snippet-favorites".into(),
-            tr(lang, "My favorites", "我的收藏").into(),
-            all.iter().filter(|s| s.favorite).count(),
-            0,
-            self.snippets.scope == Scope::Favorites,
-            "star",
-            Scope::Favorites,
-            None,
-            cx,
-        ));
-        general = general.child(self.snippet_nav_row(
-            &folders,
-            "snippet-shortcuts".into(),
-            tr(lang, "With Trigger", "快捷缩写").into(),
-            all.iter().filter(|s| s.trigger.is_some()).count(),
-            0,
-            self.snippets.scope == Scope::Shortcuts,
-            "zap",
-            Scope::Shortcuts,
-            None,
-            cx,
-        ));
-        nav = nav.child(general);
-        if !sorted_tags.is_empty() {
-            let mut tags = v_flex().mb(px(22.)).child(library::nav_label(
-                tr(lang, "Tags", "标签"),
-                div().into_any_element(),
-                palette,
-            ));
-            let visible_count = if self.snippets.tags_expanded {
-                sorted_tags.len()
-            } else {
-                6.min(sorted_tags.len())
-            };
-            for (index, (tag, count)) in sorted_tags.iter().take(visible_count).enumerate() {
-                tags = tags.child(self.snippet_nav_row(
-                    &folders,
-                    SharedString::from(format!("snippet-tag-{index}")),
-                    tag.clone(),
-                    *count,
-                    0,
-                    self.snippets.scope == Scope::Tag(tag.clone()),
-                    "tag",
-                    Scope::Tag(tag.clone()),
-                    None,
-                    cx,
-                ));
-            }
-            if sorted_tags.len() > 6 {
-                let remaining = sorted_tags.len() - 6;
-                let expanded = self.snippets.tags_expanded;
-                tags = tags.child(
-                    h_flex().mt(px(4.)).px(px(4.)).child(
-                        library::button(
-                            "snippet-tags-toggle",
-                            if expanded {
-                                tr(lang, "Collapse", "收起")
-                            } else {
-                                tr(lang, "Show all", "展开全部")
-                            },
-                            Some(if expanded { "chevron" } else { "down" }),
-                            ButtonKind::Ghost,
-                            true,
-                            palette,
-                            cx,
-                        )
-                        .when(!expanded, |btn| {
-                            btn.child(
-                                div()
-                                    .font_family(library::mono())
-                                    .text_size(palette.style.font_micro())
-                                    .text_color(palette.dim)
-                                    .child(format!("+{remaining}")),
-                            )
-                        })
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.snippets.tags_expanded = !this.snippets.tags_expanded;
-                            cx.notify();
-                        })),
-                    ),
-                );
-            }
-            nav = nav.child(tags);
-        }
-        let scope_label = match &self.snippets.scope {
-            Scope::All => tr(lang, "All content", "全部内容").to_owned(),
-            Scope::Favorites => tr(lang, "My favorites", "我的收藏").to_owned(),
-            Scope::Shortcuts => tr(lang, "With Trigger", "快捷缩写").to_owned(),
-            Scope::Folder(id) => folders
-                .iter()
-                .find(|f| f.meta.id == *id)
-                .map(|f| f.name.clone())
-                .unwrap_or_default(),
-            Scope::Tag(tag) => format!("#{tag}"),
+        let active_tag = match &self.snippets.scope {
+            Scope::Tag(tag) => Some(tag.clone()),
+            _ => None,
         };
-        let scope_control: AnyElement = if metrics.sidebar == 0. {
-            let mut switcher = h_flex().relative().min_w_0().child(
+        let is_tree_mode = query.is_empty() && matches!(self.snippets.scope, Scope::All);
+        let pane_actions = h_flex()
+            .flex_shrink_0()
+            .gap(px(2.))
+            .items_center()
+            .child(
+                library::icon_button(
+                    "snippet-add-folder",
+                    "folder-plus",
+                    tr(lang, "New folder", "新建文件夹"),
+                    false,
+                    palette,
+                    cx,
+                )
+                .tooltip(tr(lang, "New folder", "新建文件夹"))
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.snippet_folder_action(this.snippets.active_folder, 0, window, cx);
+                })),
+            )
+            .child(
+                library::icon_button(
+                    "snippet-help",
+                    "info",
+                    tr(lang, "Usage guide", "使用说明"),
+                    false,
+                    palette,
+                    cx,
+                )
+                .tooltip(tr(lang, "Usage guide", "使用说明"))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.snippets.tag_menu_open = false;
+                    this.snippets.help_open = true;
+                    cx.notify();
+                })),
+            )
+            .child(create("snippet-header-new", true, cx).ml(px(2.)));
+        let pane_header = library::pane_header(
+            "snippet-pane-header",
+            tr(lang, "Snippets", "快捷片段"),
+            all.len(),
+            pane_actions.into_any_element(),
+            palette,
+        );
+        let tag_button_label = active_tag
+            .as_deref()
+            .map_or_else(|| tr(lang, "Tags", "标签").to_owned(), |t| format!("#{t}"));
+        let mut tag_switcher = h_flex().relative().flex_shrink_0().child(
+            library::filter_chip(
+                "snippet-tag-filter",
+                tag_button_label,
+                Some("down"),
+                active_tag.is_some() || self.snippets.tag_menu_open,
+                palette,
+                cx,
+            )
+            .max_w(px(116.))
+            .tooltip(tr(lang, "Filter by tag", "按标签筛选"))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.snippets.tag_menu_open = !this.snippets.tag_menu_open;
+                cx.notify();
+            })),
+        );
+        if self.snippets.tag_menu_open {
+            let mut menu = v_flex()
+                .id("snippet-tag-menu")
+                .w(px(196.))
+                .max_h(px(260.))
+                .overflow_y_scroll()
+                .gap(px(2.));
+            menu = menu.child(
                 library::button(
-                    "snippet-scope-select",
-                    scope_label.clone(),
-                    Some("down"),
-                    ButtonKind::Ghost,
+                    "snippet-tag-all",
+                    tr(lang, "All tags", "全部标签"),
+                    None,
+                    if active_tag.is_none() {
+                        ButtonKind::Selected
+                    } else {
+                        ButtonKind::Ghost
+                    },
                     true,
                     palette,
                     cx,
                 )
-                .px(px(4.))
-                .text_size(palette.style.font_micro())
-                .text_color(palette.text2)
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.snippets.scope_menu_open = !this.snippets.scope_menu_open;
-                    cx.notify();
+                .w_full()
+                .justify_between()
+                .child(
+                    div()
+                        .font_family(library::mono())
+                        .text_size(palette.style.font_micro())
+                        .text_color(palette.dim)
+                        .child(all.len().to_string()),
+                )
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.switch_snippet_scope(Scope::All, window, cx);
                 })),
             );
-            if self.snippets.scope_menu_open {
-                let mut menu = v_flex()
-                    .id("snippet-scope-choices")
-                    .w(px(210.))
-                    .max_h(px(300.))
-                    .overflow_y_scroll()
-                    .gap(px(2.));
-                let add_scope_btn = |id: SharedString,
-                                     label: String,
-                                     count: usize,
-                                     target: Scope,
-                                     active: bool,
-                                     cx: &mut Context<Self>| {
-                    library::button(
-                        id,
-                        label,
-                        None,
-                        if active {
-                            ButtonKind::Selected
-                        } else {
-                            ButtonKind::Ghost
-                        },
-                        true,
-                        palette,
-                        cx,
-                    )
-                    .w_full()
-                    .justify_between()
-                    .child(
-                        div()
-                            .font_family(library::mono())
-                            .text_size(palette.style.font_micro())
-                            .text_color(palette.dim)
-                            .child(count.to_string()),
-                    )
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.snippets.scope_menu_open = false;
-                        if !this.can_leave_snippet_draft(window, cx) {
-                            return;
-                        }
-                        if this.snippets.scope != target {
-                            this.snippets.scope = target.clone();
-                            this.snippets.selected = None;
-                            this.snippets.variables.clear();
-                            this.snippets.error = None;
-                        }
-                        cx.notify();
-                    }))
-                };
-                menu = menu
-                    .child(add_scope_btn(
-                        "snippet-scope-all".into(),
-                        tr(lang, "All snippets", "全部片段").into(),
-                        all.len(),
-                        Scope::All,
-                        self.snippets.scope == Scope::All,
-                        cx,
-                    ))
-                    .child(add_scope_btn(
-                        "snippet-scope-favorites".into(),
-                        tr(lang, "My favorites", "我的收藏").into(),
-                        all.iter().filter(|s| s.favorite).count(),
-                        Scope::Favorites,
-                        self.snippets.scope == Scope::Favorites,
-                        cx,
-                    ))
-                    .child(add_scope_btn(
-                        "snippet-scope-shortcuts".into(),
-                        tr(lang, "With Trigger", "快捷缩写").into(),
-                        all.iter().filter(|s| s.trigger.is_some()).count(),
-                        Scope::Shortcuts,
-                        self.snippets.scope == Scope::Shortcuts,
-                        cx,
-                    ));
-                let paths = folder_paths(&folders);
-                if !paths.is_empty() {
-                    menu = menu.child(div().my(px(2.)).w_full().h(px(1.)).bg(palette.line));
-                    for (id, path_name) in paths {
-                        let count = all
-                            .iter()
-                            .filter(|s| in_folder(s.folder_id, id, &folders))
-                            .count();
-                        menu = menu.child(add_scope_btn(
-                            SharedString::from(format!("snippet-scope-folder-{id}")),
-                            path_name,
-                            count,
-                            Scope::Folder(id),
-                            self.snippets.scope == Scope::Folder(id),
-                            cx,
-                        ));
-                    }
-                }
-                if !sorted_tags.is_empty() {
-                    menu = menu.child(div().my(px(2.)).w_full().h(px(1.)).bg(palette.line));
-                    for (index, (tag, count)) in sorted_tags.iter().enumerate() {
-                        menu = menu.child(add_scope_btn(
-                            SharedString::from(format!("snippet-scope-tag-{index}")),
+            if !sorted_tags.is_empty() {
+                menu = menu.child(div().my(px(2.)).w_full().h(px(1.)).bg(palette.line));
+                for (index, (tag, count)) in sorted_tags.iter().enumerate() {
+                    let tag_value = tag.clone();
+                    let active = active_tag.as_ref() == Some(tag);
+                    menu = menu.child(
+                        library::button(
+                            SharedString::from(format!("snippet-tag-choice-{index}")),
                             format!("#{tag}"),
-                            *count,
-                            Scope::Tag(tag.clone()),
-                            self.snippets.scope == Scope::Tag(tag.clone()),
+                            None,
+                            if active {
+                                ButtonKind::Selected
+                            } else {
+                                ButtonKind::Ghost
+                            },
+                            true,
+                            palette,
                             cx,
-                        ));
-                    }
+                        )
+                        .w_full()
+                        .justify_between()
+                        .child(
+                            div()
+                                .font_family(library::mono())
+                                .text_size(palette.style.font_micro())
+                                .text_color(palette.dim)
+                                .child(count.to_string()),
+                        )
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            let target = if matches!(&this.snippets.scope, Scope::Tag(cur) if cur == &tag_value)
+                            {
+                                Scope::All
+                            } else {
+                                Scope::Tag(tag_value.clone())
+                            };
+                            this.switch_snippet_scope(target, window, cx);
+                        })),
+                    );
                 }
-                switcher = switcher.child(deferred(
+            } else {
+                menu = menu.child(
                     div()
-                        .absolute()
-                        .left_0()
-                        .top(palette.style.control_h_sm() + px(4.))
-                        .p(px(5.))
-                        .rounded(palette.style.radius_control())
-                        .bg(palette.popover)
-                        .border_1()
-                        .border_color(palette.line2)
-                        .shadow_lg()
-                        .occlude()
-                        .child(menu.smooth_y_scroll("snippet-scope-choices")),
-                ));
+                        .px(px(8.))
+                        .py(px(10.))
+                        .text_size(palette.style.font_micro())
+                        .text_color(palette.dim)
+                        .child(tr(lang, "No tags yet", "暂无标签")),
+                );
             }
-            switcher.into_any_element()
-        } else {
-            div()
-                .min_w_0()
-                .truncate()
-                .child(scope_label)
-                .into_any_element()
-        };
+            tag_switcher = tag_switcher.child(deferred(
+                div()
+                    .absolute()
+                    .right_0()
+                    .top(px(28.))
+                    .p(px(4.))
+                    .rounded(palette.style.radius_control())
+                    .bg(palette.popover)
+                    .border_1()
+                    .border_color(palette.line2)
+                    .shadow_lg()
+                    .occlude()
+                    .child(menu.smooth_y_scroll("snippet-tag-menu")),
+            ));
+        }
+        let filter_row = h_flex()
+            .w_full()
+            .flex_wrap()
+            .items_center()
+            .gap(px(4.))
+            .mt(px(8.))
+            .child(
+                library::filter_chip(
+                    "snippet-root",
+                    tr(lang, "All", "全部"),
+                    None,
+                    self.snippets.scope == Scope::All,
+                    palette,
+                    cx,
+                )
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                        this.active_context_menu = Some(ActiveContextMenu::SnippetFolder {
+                            folder_id: None,
+                            position: event.position,
+                        });
+                        this.context_menu_selected = 0;
+                        cx.stop_propagation();
+                        cx.notify();
+                    }),
+                )
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.switch_snippet_scope(Scope::All, window, cx);
+                })),
+            )
+            .child(
+                library::filter_chip(
+                    "snippet-favorites",
+                    tr(lang, "Favorites", "收藏"),
+                    None,
+                    self.snippets.scope == Scope::Favorites,
+                    palette,
+                    cx,
+                )
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.switch_snippet_scope(Scope::Favorites, window, cx);
+                })),
+            )
+            .child(
+                library::filter_chip(
+                    "snippet-shortcuts",
+                    tr(lang, "Triggers", "缩写"),
+                    None,
+                    self.snippets.scope == Scope::Shortcuts,
+                    palette,
+                    cx,
+                )
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.switch_snippet_scope(Scope::Shortcuts, window, cx);
+                })),
+            )
+            .child(div().flex_1())
+            .child(tag_switcher);
         let list_head = v_flex()
-            .px(px(15.))
-            .pt(px(17.))
-            .pb(px(12.))
+            .flex_shrink_0()
+            .px(px(12.))
+            .pb(px(8.))
             .child(library::search_box(
                 "snippet-search-clear",
                 &self.snippets.search,
@@ -1791,31 +2044,44 @@ impl AppShell {
                     cx.notify();
                 }),
             ))
+            .child(filter_row)
             .child(
                 h_flex()
-                    .mt(px(12.))
+                    .mt(px(8.))
                     .gap(px(6.))
                     .items_center()
                     .text_size(palette.style.font_micro())
                     .line_height(palette.style.line_height(16.))
-                    .text_color(palette.muted)
-                    .child(scope_control)
-                    .child(format!("· {}", filtered.len()))
+                    .text_color(palette.dim)
+                    .child(if is_tree_mode {
+                        format!(
+                            "{} {}",
+                            all.len(),
+                            tr(lang, "items", "项")
+                        )
+                    } else if lang.is_zh() {
+                        format!("匹配 {} 项", filtered.len())
+                    } else {
+                        format!("{} matches", filtered.len())
+                    })
                     .child(div().flex_1())
                     .child(
                         library::button(
                             "snippet-sort",
-                            self.snippets.sort_order.label(lang),
+                            sort.label(lang),
                             Some("sort"),
                             ButtonKind::Ghost,
                             true,
                             palette,
                             cx,
                         )
+                        .h(px(22.))
+                        .min_h(px(22.))
+                        .max_h(px(22.))
                         .px(px(6.))
                         .text_size(palette.style.font_micro())
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.snippets.sort_order = this.snippets.sort_order.next();
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.snippets.sort_order = sort.next(true, has_manual);
                             cx.notify();
                         })),
                     ),
@@ -1827,305 +2093,156 @@ impl AppShell {
             .overflow_y_scroll()
             .px(px(8.))
             .pb(px(10.));
-        if !filtered.is_empty() {
-            rows = rows.child(
-                div()
-                    .pt(px(4.))
-                    .pb(px(8.))
-                    .px(px(8.))
-                    .text_size(palette.style.font_micro())
-                    .line_height(palette.style.line_height(15.))
-                    .text_color(palette.dim)
-                    .child(if query.is_empty() {
-                        tr(lang, "Commands and scripts", "命令与脚本")
-                    } else {
-                        tr(lang, "Search results", "搜索结果")
-                    }),
+        if is_tree_mode {
+            let mut tree_elements = Vec::new();
+            let mut seen_folders = HashSet::new();
+            self.render_snippet_tree_branch(
+                None,
+                0,
+                &folders,
+                &all,
+                &filtered,
+                &ambiguous_triggers,
+                &tree,
+                &mut seen_folders,
+                &mut tree_elements,
+                cx,
             );
-        }
-        for snippet in &filtered {
-            let id = snippet.meta.id;
-            let favorite = snippet.favorite;
-            let line_by_line = is_multiline(&snippet.body) && snippet.send_line_by_line;
-            let selected = if self.snippets.draft.is_some() {
-                self.snippets
-                    .draft
-                    .as_ref()
-                    .and_then(|draft| draft.original.as_ref())
-                    .is_some_and(|current| current.meta.id == id)
-            } else {
-                self.snippets.selected == Some(id)
-            };
-            let star = library::item_toggle(
-                SharedString::from(format!("snippet-star-{id}")),
-                "star",
-                tr(
-                    lang,
-                    if favorite { "Unfavorite" } else { "Favorite" },
-                    if favorite { "取消收藏" } else { "收藏" },
-                ),
-                favorite,
-                selected,
-                palette,
-                cx.listener(move |this, _, _, cx| {
-                    cx.stop_propagation();
-                    if this
-                        .snippets
-                        .draft
-                        .as_ref()
-                        .and_then(|draft| draft.original.as_ref())
-                        .is_some_and(|snippet| snippet.meta.id == id)
-                    {
-                        return;
-                    }
-                    if let Some(mut record) = this
-                        .vault
-                        .list_snippets()
-                        .unwrap_or_default()
-                        .into_iter()
-                        .find(|s| s.meta.id == id)
-                    {
-                        record.favorite = !record.favorite;
-                        let revision = record.meta.revision;
-                        match this.vault.save_snippet_if_current(record, Some(revision)) {
-                            Ok(_) => this.refresh_snippet_index(),
-                            Err(e) => this.snippets.error = Some(e.to_string()),
-                        };
-                    }
-                    cx.notify();
-                }),
+            for el in tree_elements {
+                rows = rows.child(el);
+            }
+            let reachable_folders = library::reachable_folder_ids(
+                folders
+                    .iter()
+                    .map(|folder| (folder.meta.id, folder.parent_id)),
             );
-            let mut foot = h_flex()
-                .mt(px(10.))
-                .gap(px(6.))
-                .items_center()
-                .flex_wrap()
-                .text_size(palette.style.font_micro())
-                .text_color(palette.dim);
-            if let Some(folder) = folders
+            let unfiled: Vec<&SnippetRecord> = filtered
                 .iter()
-                .find(|f| Some(f.meta.id) == snippet.folder_id)
-            {
-                foot = foot.child(
-                    library::badge(folder.name.clone(), "", palette)
-                        .px(px(6.))
-                        .py(px(1.)),
+                .filter(|snippet| {
+                    snippet
+                        .folder_id
+                        .is_none_or(|id| !reachable_folders.contains(&id))
+                })
+                .collect();
+            if !folders.is_empty() && (!unfiled.is_empty() || cx.has_active_drag()) {
+                let label = library::tree_section_label(
+                    tr(lang, "Unfiled", "未归类"),
+                    unfiled.len(),
+                    palette,
                 );
+                rows = rows.child(tree.items.unfiled(label, cx).test_support());
             }
-            if let Some(tag) = snippet.tags.first() {
-                foot = foot.child(
-                    library::badge(tag.clone(), "", palette)
-                        .px(px(6.))
-                        .py(px(1.)),
-                );
-                if snippet.tags.len() > 1 {
-                    foot = foot.child(
-                        library::badge(format!("+{}", snippet.tags.len() - 1), "", palette)
-                            .px(px(5.))
-                            .py(px(1.)),
-                    );
-                }
+            for snippet in unfiled {
+                rows = rows.child(self.snippet_item_row(
+                    snippet,
+                    &folders,
+                    &ambiguous_triggers,
+                    0,
+                    Some(&tree),
+                    cx,
+                ));
             }
-            if let Some(trigger) = &snippet.trigger {
-                let conflicting = ambiguous_triggers.contains(trigger);
-                foot = foot.child(
-                    h_flex()
-                        .gap(px(4.))
+            if all.is_empty() && folders.is_empty() {
+                rows = rows.child(
+                    v_flex()
+                        .py(px(56.))
+                        .px(px(16.))
+                        .gap(px(10.))
                         .items_center()
+                        .text_center()
+                        .text_size(palette.style.font_body())
+                        .text_color(palette.muted)
+                        .child(library::icon("code", 28., palette.dim))
+                        .child(tr(lang, "No snippets yet", "还没有快捷片段"))
                         .child(
                             div()
-                                .font_family(library::mono())
-                                .text_size(palette.style.font_micro())
-                                .px(px(5.))
-                                .py(px(1.))
-                                .rounded(palette.style.radius_badge())
-                                .bg(if conflicting {
-                                    palette.red.opacity(0.12)
-                                } else {
-                                    palette.soft
-                                })
-                                .text_color(if conflicting {
-                                    palette.red
-                                } else {
-                                    palette.accent
-                                })
-                                .child(trigger.clone()),
-                        )
-                        .when(!conflicting, |row| row.child(library::key("Tab", palette))),
+                                .text_size(palette.style.font_caption())
+                                .text_color(palette.dim)
+                                .child(tr(
+                                    lang,
+                                    "Click New snippet above to add your first command.",
+                                    "点击上方“新建片段”，添加第一条常用命令。",
+                                )),
+                        ),
                 );
             }
-            if is_multiline(&snippet.body) {
-                let lines = snippet
-                    .body
-                    .replace("\r\n", "\n")
-                    .replace('\r', "\n")
-                    .split('\n')
-                    .count();
-                foot = foot.child(
-                    library::badge(
-                        if lang.is_zh() {
-                            format!("{lines} 行")
-                        } else {
-                            format!("{lines}L")
-                        },
-                        "",
-                        palette,
-                    )
-                    .px(px(5.))
-                    .py(px(1.)),
-                );
+        } else {
+            for snippet in &filtered {
+                rows = rows.child(self.snippet_item_row(
+                    snippet,
+                    &folders,
+                    &ambiguous_triggers,
+                    0,
+                    None,
+                    cx,
+                ));
             }
-            let param_count = snippet.parameters().len();
-            foot = foot.child(div().flex_1());
-            if param_count > 0 {
-                foot = foot.child(
-                    h_flex()
-                        .gap(px(3.))
+            if filtered.is_empty() {
+                let library_empty = all.is_empty();
+                rows = rows.child(
+                    v_flex()
+                        .py(px(56.))
+                        .px(px(16.))
+                        .gap(px(10.))
                         .items_center()
-                        .font_family(library::mono())
-                        .child(library::icon("braces", 12., palette.dim))
-                        .child(param_count.to_string()),
+                        .text_center()
+                        .text_size(palette.style.font_body())
+                        .text_color(palette.muted)
+                        .child(library::icon(
+                            if library_empty { "code" } else { "search" },
+                            28.,
+                            palette.dim,
+                        ))
+                        .child(if library_empty {
+                            tr(lang, "No snippets yet", "还没有快捷片段")
+                        } else {
+                            tr(lang, "No snippets found", "没有找到片段")
+                        })
+                        .child(
+                            div()
+                                .text_size(palette.style.font_caption())
+                                .text_color(palette.dim)
+                                .child(if library_empty {
+                                    tr(
+                                        lang,
+                                        "Click New snippet above to add your first command.",
+                                        "点击上方“新建片段”，添加第一条常用命令。",
+                                    )
+                                } else {
+                                    tr(
+                                        lang,
+                                        "Try another keyword or filter",
+                                        "试试其他关键词或筛选条件",
+                                    )
+                                }),
+                        )
+                        .when(!library_empty, |empty| {
+                            empty.child(
+                                library::button(
+                                    "snippet-filter-reset",
+                                    tr(lang, "Clear filters", "清除筛选"),
+                                    Some("refresh"),
+                                    ButtonKind::Normal,
+                                    true,
+                                    palette,
+                                    cx,
+                                )
+                                .mt(px(4.))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.snippets
+                                        .search
+                                        .update(cx, |input, cx| input.set_value("", window, cx));
+                                    this.snippets.scope = Scope::All;
+                                    this.snippets.active_folder = None;
+                                    this.snippets.tag_menu_open = false;
+                                    this.snippets.selected = None;
+                                    this.snippets.variables.clear();
+                                    cx.notify();
+                                })),
+                            )
+                        }),
                 );
             }
-            rows = rows.child(
-                v_flex()
-                    .id(SharedString::from(format!("snippet-row-{id}")))
-                    .group("library-item")
-                    .relative()
-                    .flex_shrink_0()
-                    .w_full()
-                    .min_w_0()
-                    .mt(px(2.))
-                    .mb(px(4.))
-                    .py(palette.style.list_item_py())
-                    .px(px(12.))
-                    .rounded(palette.style.radius_control())
-                    .border_1()
-                    .border_color(if selected {
-                        palette.accent_line
-                    } else {
-                        transparent_black()
-                    })
-                    .bg(if selected {
-                        palette.soft
-                    } else {
-                        transparent_black()
-                    })
-                    .cursor_pointer()
-                    .hover(move |s| if selected { s } else { s.bg(palette.panel) })
-                    .on_mouse_down(
-                        MouseButton::Right,
-                        cx.listener(move |this, event: &MouseDownEvent, _, cx| {
-                            this.active_context_menu = Some(ActiveContextMenu::SnippetItem {
-                                snippet_id: id,
-                                favorite,
-                                line_by_line,
-                                position: event.position,
-                            });
-                            this.context_menu_selected = 0;
-                            cx.stop_propagation();
-                            cx.notify();
-                        }),
-                    )
-                    .on_click(
-                        cx.listener(move |this, _, window, cx| this.select_snippet(id, window, cx)),
-                    )
-                    .child(
-                        h_flex()
-                            .gap(px(7.))
-                            .items_center()
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_size(palette.style.font_item())
-                                    .line_height(palette.style.line_height(18.))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(palette.text)
-                                    .child(snippet.name.clone()),
-                            )
-                            .child(star),
-                    )
-                    .child(
-                        div()
-                            .mt(px(6.))
-                            .min_w_0()
-                            .truncate()
-                            .font_family(library::mono())
-                            .text_size(palette.style.font_caption())
-                            .line_height(palette.style.line_height(17.))
-                            .text_color(palette.muted)
-                            .opacity(0.85)
-                            .child(first_non_empty_line(&snippet.body).to_owned()),
-                    )
-                    .child(foot)
-                    .test_support(),
-            );
-        }
-        if filtered.is_empty() {
-            let library_empty = all.is_empty();
-            rows = rows.child(
-                v_flex()
-                    .py(px(64.))
-                    .px(px(20.))
-                    .gap(px(10.))
-                    .items_center()
-                    .text_center()
-                    .text_size(palette.style.font_body())
-                    .text_color(palette.muted)
-                    .child(library::icon(
-                        if library_empty { "code" } else { "search" },
-                        28.,
-                        palette.dim,
-                    ))
-                    .child(if library_empty {
-                        tr(lang, "No snippets yet", "还没有快捷片段")
-                    } else {
-                        tr(lang, "No snippets found", "没有找到片段")
-                    })
-                    .child(
-                        div()
-                            .text_size(palette.style.font_caption())
-                            .text_color(palette.dim)
-                            .child(if library_empty {
-                                tr(
-                                    lang,
-                                    "Use New snippet in the top-right corner to add your first command.",
-                                    "点击右上角“新建片段”，添加第一条常用命令。",
-                                )
-                            } else {
-                                tr(
-                                    lang,
-                                    "Try another keyword or category",
-                                    "试试其他关键词或分类",
-                                )
-                            }),
-                    )
-                    .when(!library_empty, |empty| {
-                        empty.child(
-                            library::button(
-                                "snippet-filter-reset",
-                                tr(lang, "Reset", "清除筛选"),
-                                Some("refresh"),
-                                ButtonKind::Normal,
-                                true,
-                                palette,
-                                cx,
-                            )
-                            .mt(px(4.))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.snippets
-                                    .search
-                                    .update(cx, |input, cx| input.set_value("", window, cx));
-                                this.snippets.scope = Scope::All;
-                                this.snippets.selected = None;
-                                this.snippets.variables.clear();
-                                cx.notify();
-                            })),
-                        )
-                    }),
-            );
         }
         let list = v_flex()
             .id("snippet-list")
@@ -2133,10 +2250,17 @@ impl AppShell {
             .h_full()
             .min_h_0()
             .flex_shrink_0()
+            .bg(palette.side)
             .border_r_1()
             .border_color(palette.line)
+            .child(pane_header)
             .child(list_head)
-            .child(rows.smooth_y_scroll("snippet-list-scroll"))
+            .child(library::tree_scroll(
+                rows,
+                "snippet-list-scroll",
+                window,
+                cx,
+            ))
             .test_support();
         let reduced = crate::motion::reduced_motion(self.settings.reduce_motion, cx);
         let detail_progress = crate::motion::enter_progress(
@@ -2203,7 +2327,7 @@ impl AppShell {
                                 "保存带 {{参数}} 的常用命令，绑定缩写后即可在任意终端输入缩写并按 Tab 快速展开。",
                             )),
                     )
-                    .child(create("snippet-empty-new", cx).mt(px(4.))),
+                    .child(create("snippet-empty-new", false, cx).mt(px(4.))),
             );
         } else {
             detail = detail.child(
@@ -2222,25 +2346,6 @@ impl AppShell {
                     )),
             );
         }
-        let actions = h_flex()
-            .gap(px(8.))
-            .items_center()
-            .child(
-                library::button(
-                    "snippet-help",
-                    tr(lang, "Usage guide", "使用说明"),
-                    Some("info"),
-                    ButtonKind::Ghost,
-                    false,
-                    palette,
-                    cx,
-                )
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.snippets.help_open = true;
-                    cx.notify();
-                })),
-            )
-            .child(create("snippet-header-new", cx));
         h_flex()
             .relative()
             .flex_1()
@@ -2251,48 +2356,17 @@ impl AppShell {
             .text_color(palette.text)
             .text_size(palette.style.font_body())
             .line_height(palette.style.line_height(20.))
-            .when(metrics.sidebar > 0., |row| {
-                row.child(nav.smooth_y_scroll("snippet-navigation"))
+            .child(list)
+            .child(detail.test_support())
+            .when(self.snippets.tag_menu_open, |root| {
+                root.child(div().absolute().inset_0().on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, cx| {
+                        this.snippets.tag_menu_open = false;
+                        cx.notify();
+                    }),
+                ))
             })
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .min_h_0()
-                    .h_full()
-                    .child(library::section_header(
-                        tr(lang, "Snippets", "快捷片段"),
-                        tr(
-                            lang,
-                            "Expand with a trigger + Tab, and keep useful snippets close.",
-                            "用缩写 + Tab 快速展开，让常用片段随手可得。",
-                        ),
-                        all.len(),
-                        actions.into_any_element(),
-                        palette,
-                        metrics,
-                    ))
-                    .child(
-                        h_flex()
-                            .flex_1()
-                            .min_h_0()
-                            .min_w_0()
-                            .child(list)
-                            .child(detail.test_support()),
-                    ),
-            )
-            .when(
-                self.snippets.scope_menu_open && metrics.sidebar == 0.,
-                |root| {
-                    root.child(div().absolute().inset_0().on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, _, _, cx| {
-                            this.snippets.scope_menu_open = false;
-                            cx.notify();
-                        }),
-                    ))
-                },
-            )
             .into_any_element()
     }
 
@@ -2446,8 +2520,8 @@ impl AppShell {
                         tr(lang, "1. Trigger + Tab expansion", "1. 终端缩写 + Tab 展开"),
                         tr(
                             lang,
-                            "Assign a unique ASCII trigger (1–32 chars, starting with a letter or _). In any terminal, type the trigger and press Tab to expand it.",
-                            "为片段设置唯一缩写（1–32 位字母/数字/_ . -，以字母或 _ 开头）。在终端输入缩写后按 Tab 即可展开。",
+                            "Assign a unique ASCII trigger (1–32 chars, starting with a letter or _). In a terminal, type the trigger and press Tab: a single placeholder on the last line expands inline and places the cursor there (or after its default value); multiple or earlier-line placeholders open a compact in-terminal popover.",
+                            "为片段设置唯一缩写（1–32 位字母/数字/_ . -，以字母或 _ 开头）。在终端输入缩写后按 Tab：最后一行只有 1 处占位符时直接原地展开并落光标（有默认值则落在默认值末尾）；多处或非末行占位符会在终端内弹出就地填参浮层。",
                         ),
                     ))
                     .child(guide_card(
@@ -2455,8 +2529,8 @@ impl AppShell {
                         tr(lang, "2. Parameter syntax", "2. 参数语法 {{name}}"),
                         tr(
                             lang,
-                            "Use {{name}} for required variables or {{name:default}} for optional values with a default. Fill them in the detail panel before copying or inserting.",
-                            "使用 {{name}} 定义必填参数，或用 {{name:default}} 提供默认值。复制或填入终端前可按需填写。",
+                            "Use {{name}} for required variables or {{name:default}} for optional values with a default. In the in-terminal popover, repeated names stay in sync as you type; press Tab to switch, Enter to insert, or Esc to cancel.",
+                            "使用 {{name}} 定义必填参数，或用 {{name:default}} 提供默认值。在终端浮层中同名参数会实时同步替换；按 Tab 切换、Enter 填入、Esc 取消。",
                         ),
                     ))
                     .child(guide_card(
@@ -2571,7 +2645,7 @@ impl AppShell {
                     .map(|(_, name)| name.clone())
             })
             .unwrap_or_else(|| tr(lang, "All snippets", "全部片段").into());
-        let detail_width = viewport_width - metrics.sidebar - metrics.list;
+        let detail_width = viewport_width - metrics.list;
         let split = detail_width >= 620.;
         let status_badge = if dirty {
             library::badge(tr(lang, "Unsaved", "未保存"), "", p)
@@ -2592,7 +2666,7 @@ impl AppShell {
             .id("snippet-editor-toolbar")
             .h(px(49.))
             .flex_shrink_0()
-            .px(px(if metrics.sidebar == 0. { 15. } else { 23. }))
+            .px(px(if metrics.compact { 15. } else { 23. }))
             .gap(px(8.))
             .items_center()
             .child(
@@ -3669,7 +3743,7 @@ impl AppShell {
             h_flex()
                 .w_full()
                 .items_start()
-                .gap(px(if metrics.title == 20. { 12. } else { 16. }))
+                .gap(px(if metrics.list <= 296. { 12. } else { 16. }))
                 .mb(px(8.))
                 .child(
                     div()
@@ -4090,50 +4164,50 @@ impl AppShell {
         let params_ready = !missing_required_params(snippet, &values);
         let preview = snippet.render(&values);
         let line_send_mode = is_multiline(&preview) && self.snippets.detail_line_by_line;
-        scroll = scroll.child(
-            v_flex()
-                .mt(px(20.))
-                .px(px(16.))
-                .py(px(12.))
-                .rounded(p.style.radius_card())
-                .bg(if params_ready { p.mint_soft } else { p.panel })
-                .when(!params_ready, |card| {
-                    card.border_1().border_color(p.amber.opacity(0.32))
-                })
-                .child(
-                    h_flex()
-                        .items_center()
-                        .gap(px(6.))
-                        .mb(px(8.))
-                        .text_size(p.style.font_caption())
-                        .text_color(if params_ready { p.mint } else { p.amber })
-                        .child(library::icon(
-                            if params_ready { "check" } else { "info" },
-                            12.,
-                            if params_ready { p.mint } else { p.amber },
-                        ))
-                        .child(tr(lang, "Expanded content", "展开后的内容"))
-                        .child(div().flex_1())
-                        .child(div().opacity(0.8).child(if !params_ready {
-                            tr(lang, "Missing required parameters", "缺少必填参数")
-                        } else if parameters.is_empty() {
-                            tr(lang, "Ready", "准备就绪")
-                        } else {
-                            tr(lang, "Live preview", "实时预览")
-                        })),
-                )
-                .child(
-                    div()
-                        .id("snippet-expanded-preview")
-                        .font_family(library::mono())
-                        .text_size(p.style.font_caption())
-                        .line_height(p.style.line_height(20.))
-                        .text_color(p.text2)
-                        .whitespace_normal()
-                        .child(preview.clone())
-                        .test_support(),
-                ),
-        );
+        if !parameters.is_empty() {
+            scroll = scroll.child(
+                v_flex()
+                    .mt(px(20.))
+                    .px(px(16.))
+                    .py(px(12.))
+                    .rounded(p.style.radius_card())
+                    .bg(if params_ready { p.mint_soft } else { p.panel })
+                    .when(!params_ready, |card| {
+                        card.border_1().border_color(p.amber.opacity(0.32))
+                    })
+                    .child(
+                        h_flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .mb(px(8.))
+                            .text_size(p.style.font_caption())
+                            .text_color(if params_ready { p.mint } else { p.amber })
+                            .child(library::icon(
+                                if params_ready { "check" } else { "info" },
+                                12.,
+                                if params_ready { p.mint } else { p.amber },
+                            ))
+                            .child(tr(lang, "Expanded content", "展开后的内容"))
+                            .child(div().flex_1())
+                            .child(div().opacity(0.8).child(if !params_ready {
+                                tr(lang, "Missing required parameters", "缺少必填参数")
+                            } else {
+                                tr(lang, "Live preview", "实时预览")
+                            })),
+                    )
+                    .child(
+                        div()
+                            .id("snippet-expanded-preview")
+                            .font_family(library::mono())
+                            .text_size(p.style.font_caption())
+                            .line_height(p.style.line_height(20.))
+                            .text_color(p.text2)
+                            .whitespace_normal()
+                            .child(preview.clone())
+                            .test_support(),
+                    ),
+            );
+        }
         if is_multiline(&preview) {
             scroll = scroll.child(library::line_send_row(
                 preview
@@ -4419,6 +4493,25 @@ fn in_folder(mut folder: Option<Uuid>, ancestor: Uuid, folders: &[SnippetFolder]
     false
 }
 
+fn expand_folder_ancestors(
+    folders: &[SnippetFolder],
+    folder_id: Uuid,
+    collapsed: &mut HashSet<Uuid>,
+) {
+    let mut next = Some(folder_id);
+    let mut seen = HashSet::new();
+    while let Some(id) = next {
+        if !seen.insert(id) {
+            break;
+        }
+        collapsed.remove(&id);
+        next = folders
+            .iter()
+            .find(|f| f.meta.id == id)
+            .and_then(|f| f.parent_id);
+    }
+}
+
 fn folder_tree(folders: &[SnippetFolder], collapsed: &HashSet<Uuid>) -> Vec<(Uuid, usize)> {
     fn visit(
         parent: Option<Uuid>,
@@ -4626,10 +4719,12 @@ mod tests {
             window.render_frame(cx);
             window.click("rail-snippets", cx);
             window.render_frame(cx);
-            let nav = window.find("snippet-navigation").bounds();
+            assert!(window.try_find("snippet-navigation").is_none());
+            assert!(window.try_find("library-section-header").is_none());
             let list = window.find("snippet-list").bounds();
             let detail = window.find("snippet-detail").bounds();
-            assert!(nav.left() < list.left() && list.left() < detail.left());
+            assert!(list.left() < detail.left());
+            assert_eq!(list.top(), detail.top());
             let footer = window.find("library-action-bar").bounds();
             let expected = crate::ui_theme::UiSemanticPalette::current(cx)
                 .style
@@ -4660,6 +4755,7 @@ mod tests {
         assert_eq!(folder.parent_id, None);
         visual.update(|window, cx| {
             window.render_frame(cx);
+            let list = window.find("snippet-list").bounds();
             let all = window.find("snippet-root").bounds();
             let folder_row = window
                 .find(SharedString::from(format!(
@@ -4673,10 +4769,9 @@ mod tests {
                     folder.meta.id
                 )))
                 .bounds();
-            let favorites = window.find("snippet-favorites").bounds();
             assert!(folder_row.top() >= all.bottom());
-            assert!(folder_row.bottom() <= favorites.top());
-            assert_eq!(folder_slot.left(), all.left());
+            assert!(folder_row.left() >= list.left());
+            assert!(folder_slot.left() >= list.left());
             assert!(window.try_find("snippet-folder-create").is_none());
             window.click("snippet-header-new", cx);
             window.render_frame(cx);
@@ -4899,7 +4994,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn snippet_folders_nest_under_all_and_follow_collapse(cx: &mut TestAppContext) {
+    fn snippet_tree_respects_collapse_and_keeps_synced_orphans_visible(cx: &mut TestAppContext) {
         cx.update(gpui_kit::init);
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -4918,7 +5013,7 @@ mod tests {
             .unwrap();
         let mut snippet = SnippetRecord::new("Deploy", "echo deploy");
         snippet.folder_id = Some(child.meta.id);
-        vault.save_snippet(snippet).unwrap();
+        let saved_snippet = vault.save_snippet(snippet).unwrap();
         let (handle, shell) = cx.update(|cx| {
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds::new(
@@ -4959,6 +5054,9 @@ mod tests {
                     child.meta.id
                 )))
                 .bounds();
+            let snippet_row_id =
+                SharedString::from(format!("snippet-row-{}", saved_snippet.meta.id));
+            let snippet_row = window.find(snippet_row_id.clone()).bounds();
             let parent_slot = window
                 .find(SharedString::from(format!(
                     "snippet-folder-slot-{}",
@@ -4971,11 +5069,9 @@ mod tests {
                     child.meta.id
                 )))
                 .bounds();
-            let favorites = window.find("snippet-favorites").bounds();
             assert!(all.top() < parent_row.top());
             assert!(parent_row.top() < child_row.top());
-            assert!(child_row.bottom() <= favorites.top());
-            assert_eq!(parent_slot.left(), all.left());
+            assert!(child_row.top() < snippet_row.top());
             assert_eq!(child_slot.left() - parent_slot.left(), px(16.));
             let parent_icon = window
                 .find(SharedString::from(format!(
@@ -4999,15 +5095,205 @@ mod tests {
             window.click(parent_toggle.clone(), cx);
             window.render_frame(cx);
             assert!(window.try_find(child_row_id.clone()).is_none());
+            assert!(window.try_find(snippet_row_id.clone()).is_none());
             window.click(parent_toggle, cx);
             window.render_frame(cx);
             assert!(window.try_find(child_row_id.clone()).is_some());
-            window.click(child_row_id, cx);
+            assert!(window.try_find(snippet_row_id.clone()).is_some());
+            window.click(child_row_id.clone(), cx);
             window.render_frame(cx);
             assert_eq!(
-                shell.read(cx).snippets.scope,
-                super::Scope::Folder(child.meta.id)
+                shell.read(cx).snippets.active_folder,
+                Some(child.meta.id)
             );
+            assert!(window.try_find(snippet_row_id.clone()).is_none());
+            window.click(child_row_id, cx);
+            window.render_frame(cx);
+            assert!(window.try_find(snippet_row_id.clone()).is_some());
+
+            let mut direct_snippet = SnippetRecord::new("Synced snippet", "echo synced");
+            direct_snippet.folder_id = Some(parent.meta.id);
+            let direct_snippet = vault.save_snippet(direct_snippet).unwrap();
+            let direct_row_id =
+                SharedString::from(format!("snippet-row-{}", direct_snippet.meta.id));
+            let mut snapshot = vault.export_sync_snapshot().unwrap();
+            snapshot
+                .snippet_folders
+                .get_mut(&parent.meta.id)
+                .unwrap()
+                .meta
+                .mark_deleted(Uuid::new_v4());
+            vault.apply_sync_snapshot(snapshot).unwrap();
+            cx.notify(shell.entity_id());
+            window.render_frame(cx);
+            assert!(window.try_find(snippet_row_id.clone()).is_some());
+            assert!(window.try_find(direct_row_id.clone()).is_some());
+
+            let mut snapshot = vault.export_sync_snapshot().unwrap();
+            snapshot
+                .snippets
+                .get_mut(&direct_snippet.meta.id)
+                .unwrap()
+                .folder_id = Some(Uuid::new_v4());
+            snapshot
+                .snippet_folders
+                .get_mut(&child.meta.id)
+                .unwrap()
+                .parent_id = Some(child.meta.id);
+            vault.apply_sync_snapshot(snapshot).unwrap();
+            cx.notify(shell.entity_id());
+            window.render_frame(cx);
+            assert!(window.try_find(snippet_row_id).is_some());
+            assert!(window.try_find(direct_row_id).is_some());
+        });
+    }
+
+    #[gpui_kit::test]
+    fn snippet_filters_flatten_tree_tag_popover_escape_and_no_param_preview(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(gpui_kit::init);
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let settings = Arc::new(SettingsStore::open(dir.path().join("settings.json")));
+        settings
+            .update(|settings| settings.reduce_motion = true)
+            .unwrap();
+        let vault = Arc::new(VaultService::open(&dir.path().join("vault.db")).unwrap());
+        vault.initialize("fixture password").unwrap();
+        let folder = vault.save_snippet_folder("Ops", None).unwrap();
+        let with_params = vault
+            .save_snippet(SnippetRecord {
+                meta: VaultRecordMeta::new(Uuid::nil()),
+                name: "Logs".into(),
+                group: None,
+                tags: vec!["ops".into()],
+                body: "docker logs {{service:web}}".into(),
+                mode: SnippetExecutionMode::Insert,
+                folder_id: Some(folder.meta.id),
+                favorite: true,
+                applicable_host_ids: Vec::new(),
+                trigger: Some("dlog".into()),
+                send_line_by_line: false,
+                description: None,
+                usage_notes: None,
+                language: None,
+            })
+            .unwrap();
+        let plain = vault
+            .save_snippet(SnippetRecord {
+                meta: VaultRecordMeta::new(Uuid::nil()),
+                name: "Status".into(),
+                group: None,
+                tags: vec!["db".into()],
+                body: "systemctl status postgresql".into(),
+                mode: SnippetExecutionMode::Insert,
+                folder_id: None,
+                favorite: false,
+                applicable_host_ids: Vec::new(),
+                trigger: None,
+                send_line_by_line: false,
+                description: None,
+                usage_notes: None,
+                language: None,
+            })
+            .unwrap();
+        let (handle, shell) = cx.update(|cx| {
+            let options = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                    point(px(0.), px(0.)),
+                    size(px(1200.), px(720.)),
+                ))),
+                ..Default::default()
+            };
+            gpui_kit::open_window(options, cx, |window, cx| {
+                cx.new(|cx| {
+                    AppShell::new(
+                        Arc::new(SessionRegistry::new()),
+                        vault.clone(),
+                        settings,
+                        Arc::new(RwLock::new(ThemeRegistry::new())),
+                        runtime.handle().clone(),
+                        window,
+                        cx,
+                    )
+                })
+            })
+            .unwrap()
+        });
+        let mut visual = VisualTestContext::from_window(handle, cx);
+        let folder_row = SharedString::from(format!("snippet-folder-{}", folder.meta.id));
+        let params_row = SharedString::from(format!("snippet-row-{}", with_params.meta.id));
+        let plain_row = SharedString::from(format!("snippet-row-{}", plain.meta.id));
+        visual.update(|window, cx| {
+            shell.update(cx, |shell, cx| shell.show_snippets_library(cx));
+            window.render_frame(cx);
+            assert!(window.try_find(folder_row.clone()).is_some());
+            assert!(window.try_find(params_row.clone()).is_some());
+            assert!(window.try_find(plain_row.clone()).is_some());
+
+            // No-parameter snippet omits duplicate expanded preview card.
+            window.click(plain_row.clone(), cx);
+            window.render_frame(cx);
+            assert!(window.try_find("snippet-expanded-preview").is_none());
+
+            // Parameterized snippet keeps live expanded preview card.
+            window.click(params_row.clone(), cx);
+            window.render_frame(cx);
+            assert!(window.try_find("snippet-expanded-preview").is_some());
+
+            // Favorites filter flattens tree and hides folders.
+            window.click("snippet-favorites", cx);
+            window.render_frame(cx);
+            assert!(window.try_find(folder_row.clone()).is_none());
+            assert!(window.try_find(params_row.clone()).is_some());
+            assert!(window.try_find(plain_row.clone()).is_none());
+
+            // Triggers filter flattens tree.
+            window.click("snippet-shortcuts", cx);
+            window.render_frame(cx);
+            assert!(window.try_find(folder_row.clone()).is_none());
+            assert!(window.try_find(params_row.clone()).is_some());
+            assert!(window.try_find(plain_row.clone()).is_none());
+
+            // Back to All restores tree.
+            window.click("snippet-root", cx);
+            window.render_frame(cx);
+            assert!(window.try_find(folder_row.clone()).is_some());
+
+            // Search flattens tree; clearing restores tree.
+            let search = shell.read(cx).snippets.search.clone();
+            search.update(cx, |input, cx| input.set_value("postgresql", window, cx));
+            window.render_frame(cx);
+            assert!(window.try_find(folder_row.clone()).is_none());
+            assert!(window.try_find(params_row.clone()).is_none());
+            assert!(window.try_find(plain_row.clone()).is_some());
+            window.click("snippet-search-clear", cx);
+            window.render_frame(cx);
+            assert!(window.try_find(folder_row.clone()).is_some());
+
+            // Tag popover opens, Escape closes it, selecting tag filters flat list.
+            window.click("snippet-tag-filter", cx);
+            window.render_frame(cx);
+            assert!(window.try_find("snippet-tag-menu").is_some());
+            shell.update(cx, |shell, cx| {
+                assert!(shell.handle_snippet_escape(window, cx));
+            });
+            window.render_frame(cx);
+            assert!(window.try_find("snippet-tag-menu").is_none());
+
+            window.click("snippet-tag-filter", cx);
+            window.render_frame(cx);
+            window.click("snippet-tag-choice-0", cx);
+            window.render_frame(cx);
+            assert!(window.try_find(folder_row.clone()).is_none());
+            window.click("snippet-root", cx);
+            window.render_frame(cx);
+            assert!(window.try_find(folder_row).is_some());
+            window.remove_window();
         });
     }
 

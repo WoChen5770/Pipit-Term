@@ -30,7 +30,15 @@ English · [简体中文](zh/shortcuts-and-desktop.md) · [Back to README](../RE
 
 Expanded sidebar menu labels, including Hosts, Recent, and Settings, use bold text at a 14 px base font size and follow the interface font size setting.
 
-In the Notes and Snippets libraries, right-click pin and favorite actions preserve unsaved edits. If the record has changed elsewhere, saving reports a conflict and keeps the draft for review. Markdown exports support mixed Chinese, Latin, and emoji note titles.
+In the Notes and Snippets libraries, the left pane uses a unified collapsible folder-and-item hybrid tree with a compact header and filter strip (automatically flattening to a result list while searching or filtering), and right-click pin and favorite actions preserve unsaved edits. If the record has changed elsewhere, saving reports a conflict and keeps the draft for review. Markdown exports support mixed Chinese, Latin, and emoji note titles.
+
+In **All**, clear the search box to drag rows in the tree. Drop a folder or notebook above or below a sibling to move its whole branch. Drop a snippet or note on a folder or notebook to append it, or on the upper or lower half of another item to place it before or after that item, including across groups. Drop on **Unfiled** to remove the item from its group. The target appears during a drag even when empty.
+
+Dragging an item switches the list to **Manual**. Click the sort button to cycle through automatic sorting and return to the saved order. Manual order is encrypted locally on each device. Folder membership follows normal vault sync.
+
+Records whose folders become unavailable after sync appear under **Unfiled** in **All**. You can drag them into an available folder.
+
+Note and snippet rows use the active theme's shared list hover color.
 
 When typing a snippet trigger and pressing <kbd>Tab</kbd> in a terminal, snippets with placeholders only on the last line (at most one occurrence, and safe for the shell's paste mode when multiline without line-by-line send) expand inline with the cursor placed directly at that placeholder (or at the end of its default value). Snippets with multiple occurrences or non-last-line placeholders open an in-terminal parameter popover (<kbd>Tab</kbd> to cycle fields, <kbd>Enter</kbd> to insert, <kbd>Esc</kbd> to cancel) without leaving the active session.
 

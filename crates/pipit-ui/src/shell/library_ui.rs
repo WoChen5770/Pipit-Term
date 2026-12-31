@@ -1,4 +1,7 @@
 //! Resources-library geometry with colors and global style tokens from the active application palette.
+mod drag;
+pub(super) use drag::{LibraryTree, RowOrder, SortOrder, tree_scroll};
+
 use crate::actions::ui_mono_font;
 use crate::design_tokens::{HOST_GROUP_GUIDE_PX, HOST_GROUP_INDENT_PX, UiStyle, environment_colors};
 use crate::ui_theme::UiSemanticPalette;
@@ -84,65 +87,50 @@ impl LibraryPalette {
 }
 #[derive(Clone, Copy)]
 pub(super) struct LibraryMetrics {
-    pub sidebar: f32,
     pub list: f32,
+    pub compact: bool,
     pub detail_x: f32,
     pub detail_y: f32,
     pub note_x: f32,
     pub note_y: f32,
-    pub title: f32,
-    pub header_pad: f32,
-    pub header_min: f32,
 }
 impl LibraryMetrics {
     pub fn new(width: f32) -> Self {
         if width >= 1550. {
             Self {
-                sidebar: 212.,
-                list: 304.,
+                list: 320.,
+                compact: false,
                 detail_x: 40.,
                 detail_y: 32.,
                 note_x: 48.,
                 note_y: 32.,
-                title: 24.,
-                header_pad: 24.,
-                header_min: 88.,
             }
         } else if width <= 980. {
             Self {
-                sidebar: 0.,
-                list: 260.,
+                list: 276.,
+                compact: true,
                 detail_x: 24.,
                 detail_y: 24.,
                 note_x: 24.,
                 note_y: 24.,
-                title: 20.,
-                header_pad: 20.,
-                header_min: 80.,
             }
         } else if width <= 1190. {
             Self {
-                sidebar: 192.,
-                list: 252.,
+                list: 296.,
+                compact: false,
                 detail_x: 24.,
                 detail_y: 24.,
                 note_x: 24.,
                 note_y: 24.,
-                title: 20.,
-                header_pad: 20.,
-                header_min: 88.,
             }
         } else {
             Self {
-                sidebar: 212.,
-                list: 288.,
+                list: 304.,
+                compact: false,
                 detail_x: 32.,
                 detail_y: 28.,
                 note_x: 36.,
                 note_y: 24.,
-                title: 24.,
-                header_pad: 24.,
-                header_min: 88.,
             }
         }
     }
@@ -459,109 +447,144 @@ pub(super) fn key(label: impl Into<SharedString>, p: LibraryPalette) -> Div {
         .whitespace_nowrap()
         .child(label.into())
 }
-pub(super) fn section_header(
+pub(super) fn pane_header(
+    id: impl Into<ElementId>,
     title: &str,
-    description: &str,
     count: usize,
     actions: AnyElement,
-    p: LibraryPalette,
-    m: LibraryMetrics,
-) -> impl IntoElement {
-    let heading = h_flex()
-        .items_center()
-        .gap(px(10.))
-        .child(
-            div()
-                .text_size(p.style.font_page_title())
-                .line_height(p.style.line_height(29.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(p.text)
-                .child(title.to_owned()),
-        )
-        .child(
-            div()
-                .px(px(7.))
-                .py(px(2.))
-                .rounded(p.style.radius_badge())
-                .bg(p.raised)
-                .font_family(mono())
-                .text_size(p.style.font_item())
-                .line_height(p.style.line_height(16.))
-                .text_color(p.muted)
-                .child(count.to_string()),
-        );
-    h_flex()
-        .id("library-section-header")
-        .w_full()
-        .min_h(px(m.header_min))
-        .flex_shrink_0()
-        .items_center()
-        .justify_between()
-        .gap(px(16.))
-        .px(px(m.header_pad))
-        .pt(px(20.))
-        .pb(px(20.))
-        .child(
-            v_flex().min_w_0().flex_1().child(heading).child(
-                div()
-                    .mt(px(6.))
-                    .text_size(p.style.font_item())
-                    .line_height(p.style.line_height(17.))
-                    .text_color(p.muted)
-                    .child(description.to_owned()),
-            ),
-        )
-        .child(actions)
-        .test_support()
-}
-pub(super) fn nav_row(
-    id: impl Into<ElementId>,
-    label: impl Into<SharedString>,
-    name: &str,
-    count: usize,
-    active: bool,
     p: LibraryPalette,
 ) -> Stateful<Div> {
     h_flex()
         .id(id)
-        .relative()
         .w_full()
-        .h(p.style.sidebar_row_h())
-        .my(px(1.))
-        .px(px(10.))
-        .gap(px(9.))
+        .flex_shrink_0()
         .items_center()
-        .rounded(p.style.radius_control())
-        .cursor_pointer()
-        .text_size(p.style.font_item())
-        .when(active, |row| row.font_weight(FontWeight::SEMIBOLD))
-        .text_color(if active { p.accent } else { p.text2 })
-        .bg(if active { p.soft } else { transparent_black() })
-        .hover(move |s| s.bg(if active { p.soft } else { p.raised }))
-        .child(if name == "hash" {
-            div()
-                .w(px(14.))
-                .text_center()
-                .text_size(p.style.font_body())
-                .text_color(p.dim)
-                .child("#")
-                .into_any_element()
+        .justify_between()
+        .gap(px(6.))
+        .px(px(12.))
+        .pt(px(14.))
+        .pb(px(10.))
+        .child(
+            h_flex()
+                .min_w_0()
+                .flex_1()
+                .items_center()
+                .gap(px(6.))
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(p.style.font_subtitle())
+                        .line_height(p.style.line_height(22.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(p.text)
+                        .child(title.to_owned()),
+                )
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .px(px(6.))
+                        .py(px(1.))
+                        .rounded(p.style.radius_badge())
+                        .bg(p.raised)
+                        .font_family(mono())
+                        .text_size(p.style.font_micro())
+                        .line_height(p.style.line_height(15.))
+                        .text_color(p.muted)
+                        .child(count.to_string()),
+                ),
+        )
+        .child(actions)
+}
+pub(super) fn filter_chip(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    name: Option<&str>,
+    active: bool,
+    p: LibraryPalette,
+    cx: &App,
+) -> Button {
+    button(
+        id,
+        label,
+        name,
+        if active {
+            ButtonKind::Selected
         } else {
-            icon(name, 14., if active { p.accent } else { p.muted }).into_any_element()
-        })
-        .child(div().flex_1().min_w_0().truncate().child(label.into()))
+            ButtonKind::Ghost
+        },
+        true,
+        p,
+        cx,
+    )
+    .h(px(24.))
+    .min_h(px(24.))
+    .max_h(px(24.))
+    .px(px(7.))
+    .text_size(p.style.font_micro())
+    .when(active, |b| b.text_color(p.accent))
+}
+pub(super) fn tree_section_label(label: &str, count: usize, p: LibraryPalette) -> Div {
+    h_flex()
+        .w_full()
+        .h(px(24.))
+        .px(px(8.))
+        .mt(px(6.))
+        .items_center()
+        .gap(px(6.))
+        .text_size(p.style.font_micro())
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(p.dim)
+        .child(div().truncate().child(label.to_owned()))
         .child(
             div()
                 .font_family(mono())
-                .text_size(p.style.font_caption())
-                .text_color(if active {
-                    p.accent.opacity(0.85)
-                } else {
-                    p.dim
-                })
+                .text_color(p.dim)
                 .child(count.to_string()),
         )
 }
+pub(super) fn item_guides(depth: usize, p: LibraryPalette) -> Div {
+    let levels = depth.min(6);
+    h_flex()
+        .flex_shrink_0()
+        .h_full()
+        .children((0..levels).map(|level| {
+            div()
+                .relative()
+                .w(px(HOST_GROUP_INDENT_PX))
+                .h_full()
+                .flex_shrink_0()
+                .when(level + 1 == levels, |guide| {
+                    guide.child(
+                        div()
+                            .absolute()
+                            .left(px(HOST_GROUP_INDENT_PX / 2.))
+                            .top_0()
+                            .bottom_0()
+                            .w(px(HOST_GROUP_GUIDE_PX))
+                            .bg(p.line),
+                    )
+                })
+        }))
+}
+
+pub(super) fn reachable_folder_ids(
+    parents: impl Iterator<Item = (uuid::Uuid, Option<uuid::Uuid>)>,
+) -> std::collections::HashSet<uuid::Uuid> {
+    let mut children = std::collections::HashMap::<_, Vec<_>>::new();
+    for (id, parent) in parents {
+        children.entry(parent).or_default().push(id);
+    }
+    let mut pending = children.remove(&None).unwrap_or_default();
+    let mut reachable = std::collections::HashSet::new();
+    while let Some(id) = pending.pop() {
+        if reachable.insert(id) {
+            pending.extend(children.remove(&Some(id)).unwrap_or_default());
+        }
+    }
+    reachable
+}
+
 pub(super) fn folder_guides(
     folder_id: uuid::Uuid,
     parents: impl Iterator<Item = (uuid::Uuid, Option<uuid::Uuid>)>,
@@ -655,19 +678,6 @@ pub(super) fn folder_icon(label: &str, expanded: bool, selected: bool, p: Librar
         )
 }
 
-pub(super) fn nav_label(label: &str, action: AnyElement, p: LibraryPalette) -> Div {
-    h_flex()
-        .w_full()
-        .h(px(25.))
-        .px(px(9.))
-        .items_center()
-        .justify_between()
-        .text_size(p.style.font_micro())
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(p.muted)
-        .child(label.to_owned())
-        .child(action)
-}
 pub(super) fn action_bar(p: LibraryPalette) -> Stateful<Div> {
     h_flex()
         .id("library-action-bar")
@@ -821,6 +831,39 @@ pub(super) fn code_lines(
 }
 
 #[cfg(test)]
+mod folder_tests {
+    use super::reachable_folder_ids;
+
+    #[test]
+    fn reachable_folders_exclude_missing_ancestors_and_cycles() {
+        let [
+            root,
+            child,
+            missing,
+            orphan,
+            orphan_child,
+            cycle_a,
+            cycle_b,
+            self_cycle,
+        ] = [1, 2, 3, 4, 5, 6, 7, 8].map(uuid::Uuid::from_u128);
+        let parents = [
+            (child, Some(root)),
+            (orphan_child, Some(orphan)),
+            (orphan, Some(missing)),
+            (cycle_a, Some(cycle_b)),
+            (cycle_b, Some(cycle_a)),
+            (self_cycle, Some(self_cycle)),
+            (root, None),
+        ];
+        assert_eq!(
+            reachable_folder_ids(parents.into_iter()),
+            [root, child].into_iter().collect(),
+        );
+        assert!(reachable_folder_ids(std::iter::empty()).is_empty());
+    }
+}
+
+#[cfg(test)]
 mod theme_tests {
     use super::{LibraryPalette, UiSemanticPalette};
     use crate::themes::{ThemeRegistry, contrast_ratio_rgb};
@@ -844,6 +887,7 @@ mod theme_tests {
             assert_eq!(p.bg, semantic.canvas);
             assert_eq!(p.side, semantic.sidebar);
             assert_eq!(p.panel, semantic.card);
+            assert_eq!(p.hover, semantic.hover);
             assert_eq!(p.primary, semantic.accent);
             assert_eq!(p.primary_hover, semantic.accent_hover);
             assert_eq!(p.primary_fg, semantic.accent_fg);
@@ -869,6 +913,144 @@ mod theme_tests {
                 );
             }
         }
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui_kit::test]
+    fn library_item_hover_paints_theme_color_in_tree_and_search(cx: &mut gpui_kit::TestAppContext) {
+        use std::sync::Arc;
+
+        use gpui_kit::component::ThemeMode;
+        use gpui_kit::test::TestWindowExt;
+        use gpui_kit::{
+            AppContext, Background, Bounds, SharedString, WindowBounds, WindowOptions, px, size,
+        };
+        use parking_lot::RwLock;
+        use pipit_core::{
+            NoteRecord, SecretText, SessionRegistry, SettingsStore, SnippetRecord, VaultRecordMeta,
+        };
+        use pipit_vault::VaultService;
+        use uuid::Uuid;
+
+        use crate::shell::AppShell;
+        use crate::ui_theme::apply_ui_theme_with_accent;
+
+        cx.update(gpui_kit::init);
+        let directory = tempfile::tempdir().unwrap();
+        let vault = Arc::new(VaultService::open(&directory.path().join("vault.db")).unwrap());
+        vault.initialize("fixture password").unwrap();
+        let note_folder = vault.save_note_folder("Notes", None).unwrap();
+        let note = vault
+            .save_note(
+                NoteRecord {
+                    meta: VaultRecordMeta::new(Uuid::nil()),
+                    title: "Fixture note".into(),
+                    folder_id: Some(note_folder.meta.id),
+                    tags: Vec::new(),
+                    linked_host_ids: Vec::new(),
+                    body_markdown: SecretText::new("Fixture content"),
+                },
+                None,
+            )
+            .unwrap();
+        let selected_note = vault
+            .save_note(
+                NoteRecord {
+                    meta: VaultRecordMeta::new(Uuid::nil()),
+                    title: "Fixture selected note".into(),
+                    ..note.clone()
+                },
+                None,
+            )
+            .unwrap();
+        let snippet_folder = vault.save_snippet_folder("Snippets", None).unwrap();
+        let mut snippet = SnippetRecord::new("Fixture snippet", "echo fixture");
+        snippet.folder_id = Some(snippet_folder.meta.id);
+        let snippet = vault.save_snippet(snippet).unwrap();
+        let mut selected_snippet = SnippetRecord::new("Fixture selected snippet", "echo selected");
+        selected_snippet.folder_id = Some(snippet_folder.meta.id);
+        let selected_snippet = vault.save_snippet(selected_snippet).unwrap();
+        let settings = Arc::new(SettingsStore::open(directory.path().join("settings.json")));
+        settings
+            .update(|settings| settings.reduce_motion = true)
+            .unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let themes = Arc::new(RwLock::new(ThemeRegistry::new()));
+        let (handle, shell) = cx.update(|cx| {
+            let options = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+                    None,
+                    size(px(1260.), px(900.)),
+                    cx,
+                ))),
+                ..Default::default()
+            };
+            gpui_kit::open_window(options, cx, |window, cx| {
+                cx.new(|cx| {
+                    AppShell::new(
+                        Arc::new(SessionRegistry::new()),
+                        vault.clone(),
+                        settings,
+                        themes.clone(),
+                        runtime.handle().clone(),
+                        window,
+                        cx,
+                    )
+                })
+            })
+            .unwrap()
+        });
+        for theme in ThemeRegistry::new().list() {
+            cx.update_window(handle, |_, window, cx| {
+                let mode = if theme.is_dark {
+                    ThemeMode::Dark
+                } else {
+                    ThemeMode::Light
+                };
+                apply_ui_theme_with_accent(mode, theme, None, cx);
+                let background: Background = UiSemanticPalette::current(cx).hover.into();
+                for notes in [false, true] {
+                    let row_id = SharedString::from(if notes {
+                        format!("edit-saved-note-{}", note.meta.id)
+                    } else {
+                        format!("snippet-row-{}", snippet.meta.id)
+                    });
+                    for query in ["", "Fixture"] {
+                        shell.update(cx, |shell, cx| {
+                            let search = if notes {
+                                shell.show_notes_library(cx);
+                                shell.open_note(Some(selected_note.clone()), window, cx);
+                                shell.notes.search.clone()
+                            } else {
+                                shell.show_snippets_library(cx);
+                                shell.select_snippet(selected_snippet.meta.id, window, cx);
+                                shell.snippets.search.clone()
+                            };
+                            search.update(cx, |search, cx| search.set_value(query, window, cx));
+                        });
+                        window.render_frame(cx);
+                        window.hover(row_id.clone(), cx);
+                        let bounds = window
+                            .find(row_id.clone())
+                            .bounds()
+                            .scale(window.scale_factor());
+                        assert!(
+                            window.painted_quads().iter().any(|quad| {
+                                quad.bounds == bounds && quad.background == background
+                            }),
+                            "{} {row_id:?} query={query:?}",
+                            theme.id
+                        );
+                    }
+                }
+            })
+            .unwrap();
+        }
+        cx.update_window(handle, |_, window, _| window.remove_window())
+            .unwrap();
     }
 
     #[gpui_kit::test]

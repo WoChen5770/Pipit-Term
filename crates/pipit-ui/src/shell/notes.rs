@@ -6,18 +6,22 @@ use std::time::Duration;
 use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::base::{StyledExt, text::TextView};
 use gpui_kit::component::button::ButtonVariants;
-use pipit_ui_controls::Button;
 use gpui_kit::component::input::{Editor, EditorState, InputEvent, InputState};
 use gpui_kit::component::{Icon, IconName, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use pipit_core::{
-    NoteFolder, NoteRecord, ResolvedLanguage, SecretText, VaultRecordMeta, VaultStatus,
+    NoteFolder, NoteRecord, ResolvedLanguage, SecretText, VaultRecordKind, VaultRecordMeta,
+    VaultStatus,
 };
+use pipit_ui_controls::Button;
+use pipit_vault::service::LibraryEntry;
 use uuid::Uuid;
 use zeroize::Zeroize;
 
-use super::library_ui::{self as library, ButtonKind, LibraryMetrics, LibraryPalette};
+use super::library_ui::{
+    self as library, ButtonKind, LibraryMetrics, LibraryPalette, LibraryTree, RowOrder, SortOrder,
+};
 use super::{ActiveContextMenu, AppShell};
 use crate::design_tokens::{SPACE_2, SPACE_3};
 use crate::i18n::tr;
@@ -95,20 +99,19 @@ pub(super) struct Notes {
     pub(super) search: Entity<InputState>,
     pub(super) folder_name: Entity<InputState>,
     folder: Option<Uuid>,
+    active_folder: Option<Uuid>,
     pinned_only: bool,
     association: AssociationScope,
     tag: Option<String>,
     pub(super) host_search: Entity<InputState>,
     host_selection: Option<HashSet<Uuid>>,
     collapsed: HashSet<Uuid>,
-    root_collapsed: bool,
     creating_folder: Option<FolderDialog>,
     preview: Option<Uuid>,
     show_preview: bool,
     split_preview: bool,
-    sort_by_title: bool,
-    tags_expanded: bool,
-    scope_menu_open: bool,
+    sort_order: SortOrder,
+    tag_menu_open: bool,
     drawer_show_all: bool,
     menu_open: bool,
     metadata_modal: bool,
@@ -130,7 +133,10 @@ pub(super) struct Notes {
 
 impl Notes {
     pub(super) fn draft_id(&self) -> Option<Uuid> {
-        self.draft.as_ref().and_then(|d| d.record).map(|(id, _)| id)
+        self.draft_record().map(|(id, _)| id)
+    }
+    pub(super) fn draft_record(&self) -> Option<(Uuid, u64)> {
+        self.draft.as_ref().and_then(|d| d.record)
     }
     pub fn new(lang: ResolvedLanguage, window: &mut Window, cx: &mut Context<AppShell>) -> Self {
         let search = cx.new(|cx| {
@@ -171,20 +177,19 @@ impl Notes {
             search,
             folder_name,
             folder: None,
+            active_folder: None,
             pinned_only: false,
             association: AssociationScope::All,
             tag: None,
             host_search,
             host_selection: None,
             collapsed: HashSet::new(),
-            root_collapsed: false,
             creating_folder: None,
             preview: None,
             show_preview: true,
             split_preview: false,
-            sort_by_title: false,
-            tags_expanded: false,
-            scope_menu_open: false,
+            sort_order: SortOrder::Manual,
+            tag_menu_open: false,
             drawer_show_all: false,
             menu_open: false,
             metadata_modal: false,
@@ -245,10 +250,11 @@ impl AppShell {
                     return;
                 }
                 self.notes.folder = None;
+                self.notes.active_folder = None;
                 self.notes.pinned_only = false;
                 self.notes.association = AssociationScope::All;
                 self.notes.tag = None;
-                self.notes.scope_menu_open = false;
+                self.notes.tag_menu_open = false;
                 self.notes.menu_open = false;
                 self.notes.search.update(cx, |input, cx| {
                     if !input.value().is_empty() {
@@ -476,9 +482,9 @@ impl AppShell {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.notes.menu_open || self.notes.scope_menu_open || self.notes.folder_open {
+        if self.notes.menu_open || self.notes.tag_menu_open || self.notes.folder_open {
             self.notes.menu_open = false;
-            self.notes.scope_menu_open = false;
+            self.notes.tag_menu_open = false;
             self.notes.folder_open = false;
             cx.notify();
             return true;
@@ -509,7 +515,9 @@ impl AppShell {
             .map_or_else(String::new, |note| note.body_markdown.expose().to_owned());
         let folder = note
             .as_ref()
-            .map_or(self.notes.folder, |note| note.folder_id);
+            .map_or(self.notes.active_folder.or(self.notes.folder), |note| {
+                note.folder_id
+            });
         let pinned = note.as_ref().is_some_and(is_pinned);
         let linked_host_ids: HashSet<_> = note.as_ref().map_or_else(HashSet::new, |n| {
             n.linked_host_ids.iter().copied().collect()
@@ -740,7 +748,17 @@ impl AppShell {
             FolderDialog::Rename(id) => self.vault.rename_note_folder(id, &name),
         };
         match result {
-            Ok(_) => {
+            Ok(saved_folder) => {
+                if matches!(dialog, FolderDialog::Create(_)) {
+                    let folders = self.vault.list_note_folders().unwrap_or_default();
+                    if let Some(parent_id) = saved_folder.parent_id {
+                        expand_folder_ancestors(&folders, parent_id, &mut self.notes.collapsed);
+                    }
+                    self.notes.active_folder = Some(saved_folder.meta.id);
+                    self.notes.pinned_only = false;
+                    self.notes.association = AssociationScope::All;
+                    self.notes.tag = None;
+                }
                 self.notes.creating_folder = None;
                 self.notes
                     .folder_name
@@ -809,17 +827,23 @@ impl AppShell {
         pinned_only: bool,
         cx: &mut Context<Self>,
     ) {
+        self.notes.tag_menu_open = false;
         if self.notes.folder == folder
             && self.notes.pinned_only == pinned_only
             && self.notes.association == AssociationScope::All
             && self.notes.tag.is_none()
         {
+            if folder.is_none() && !pinned_only {
+                self.notes.active_folder = None;
+            }
+            cx.notify();
             return;
         }
         if !self.can_leave_note(cx) {
             return;
         }
         self.notes.folder = folder;
+        self.notes.active_folder = folder;
         self.notes.pinned_only = pinned_only;
         self.notes.association = AssociationScope::All;
         self.notes.tag = None;
@@ -834,6 +858,7 @@ impl AppShell {
         tag: Option<String>,
         cx: &mut Context<Self>,
     ) {
+        self.notes.tag_menu_open = false;
         if !self.can_leave_note(cx) {
             return;
         }
@@ -881,7 +906,7 @@ impl AppShell {
     ) {
         match index {
             0 => {
-                self.notes.root_collapsed = false;
+                self.notes.tag_menu_open = false;
                 if let Some(id) = folder {
                     self.notes.collapsed.remove(&id);
                 }
@@ -937,6 +962,9 @@ impl AppShell {
                         Ok(()) => {
                             if self.notes.folder == Some(id) {
                                 self.notes.folder = parent;
+                            }
+                            if self.notes.active_folder == Some(id) {
+                                self.notes.active_folder = parent;
                             }
                             if self
                                 .notes
@@ -1322,127 +1350,145 @@ impl AppShell {
         .into_any_element()
     }
 
-    fn note_nav_row(
+    pub(super) fn finish_note_drop(
+        &mut self,
+        source: LibraryEntry,
+        parent: Option<Uuid>,
+        saved: Option<VaultRecordMeta>,
+    ) {
+        if source.kind == VaultRecordKind::Note {
+            self.notes.sort_order = SortOrder::Manual;
+            if let Some(folder) = parent {
+                self.notes.collapsed.remove(&folder);
+            }
+        }
+        if let Some(meta) = saved {
+            for draft in [&mut self.notes.draft, &mut self.notes.previous]
+                .into_iter()
+                .flatten()
+            {
+                if draft.record == Some((source.id, source.revision)) {
+                    draft.record = Some((meta.id, meta.revision));
+                    draft.updated_at_ms = Some(meta.updated_at_ms);
+                    draft.folder = parent;
+                    draft.saved.folder = parent;
+                }
+            }
+        }
+    }
+
+    fn note_folder_row(
         &self,
         folders: &[NoteFolder],
-        id: SharedString,
-        label: String,
+        folder: &NoteFolder,
         count: usize,
-        _depth: usize,
-        selected: bool,
-        icon: &'static str,
-        folder: Option<Option<Uuid>>,
-        pinned: bool,
+        expandable: bool,
+        tree: &LibraryTree,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let p = LibraryPalette::current(cx);
-        let folder_id = folder.flatten();
-        let parent = folder_id.is_some_and(|id| folders.iter().any(|f| f.parent_id == Some(id)));
-        let mut row = h_flex()
-            .id(id)
+        let target = folder.meta.id;
+        let selected = self.notes.active_folder == Some(target);
+        let collapsed = self.notes.collapsed.contains(&target);
+        let label = folder.name.clone();
+        h_flex()
+            .id(SharedString::from(format!("note-folder-{target}")))
             .relative()
             .w_full()
             .min_w_0()
+            .flex_shrink_0()
             .h(p.style.sidebar_row_h())
-            .pl(px(if folder_id.is_some() { 0. } else { 8. }))
+            .pl(px(0.))
             .pr(px(8.))
             .gap(px(8.))
             .items_center()
             .rounded(p.style.radius_control())
             .text_size(p.style.font_item())
-            .when(selected, |r| r.font_weight(FontWeight::SEMIBOLD))
+            .font_weight(if selected {
+                FontWeight::SEMIBOLD
+            } else {
+                FontWeight::MEDIUM
+            })
             .text_color(if selected { p.accent } else { p.text2 })
             .bg(if selected {
-                p.soft
+                p.soft.opacity(0.65)
             } else {
                 transparent_black()
             })
-            .hover(move |s| if selected { s } else { s.bg(p.raised) })
+            .hover(move |s| {
+                if selected {
+                    s.bg(p.soft)
+                } else {
+                    s.bg(p.raised)
+                }
+            })
             .cursor_pointer()
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.select_note_folder(folder.flatten(), pinned, cx);
-            }));
-        if let Some(target) = folder {
-            row = row.on_mouse_down(
+            .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |this, event: &MouseDownEvent, _, cx| {
                     this.active_context_menu = Some(ActiveContextMenu::NoteFolder {
-                        folder_id: target,
+                        folder_id: Some(target),
                         position: event.position,
                     });
                     this.context_menu_selected = 0;
                     cx.stop_propagation();
                     cx.notify();
                 }),
-            );
-        }
-        if let Some(target) = folder_id {
-            let collapsed = self.notes.collapsed.contains(&target);
-            row = row.child(library::folder_guides(
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.notes.active_folder = Some(target);
+                if expandable && !this.notes.collapsed.remove(&target) {
+                    this.notes.collapsed.insert(target);
+                }
+                cx.notify();
+            }))
+            .child(library::folder_guides(
                 target,
-                folders.iter().map(|folder| (folder.meta.id, folder.parent_id)),
+                folders.iter().map(|f| (f.meta.id, f.parent_id)),
                 p,
-            ));
-            row = row.child(
+            ))
+            .child(
                 div()
                     .id(SharedString::from(format!("note-folder-slot-{target}")))
-                    .size(px(24.))
+                    .size(px(22.))
                     .flex_shrink_0()
                     .flex()
                     .items_center()
                     .justify_center()
                     .rounded(p.style.radius_control())
-                    .when(parent, |slot| {
+                    .when(expandable, |slot| {
                         slot.cursor_pointer()
                             .hover(move |slot| slot.bg(p.hover))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 cx.stop_propagation();
+                                this.notes.active_folder = Some(target);
                                 if !this.notes.collapsed.remove(&target) {
                                     this.notes.collapsed.insert(target);
                                 }
                                 cx.notify();
                             }))
-                    })
-                    .when(parent, |slot| {
-                        slot.child(
-                            Icon::new(if collapsed {
-                                IconName::ChevronRight
-                            } else {
-                                IconName::ChevronDown
-                            })
-                            .xsmall(),
-                        )
+                            .child(
+                                Icon::new(if collapsed {
+                                    IconName::ChevronRight
+                                } else {
+                                    IconName::ChevronDown
+                                })
+                                .xsmall(),
+                            )
                     })
                     .test_support(),
-            );
-            row = row.child(
-                library::folder_icon(&label, parent && !collapsed, selected, p)
+            )
+            .child(
+                library::folder_icon(&label, expandable && !collapsed, selected, p)
                     .id(SharedString::from(format!("note-folder-icon-{target}")))
                     .test_support(),
-            );
-        } else if icon == "tag" {
-            row = row.child(
-                div()
-                    .w(px(14.))
-                    .text_center()
-                    .font_family(library::mono())
-                    .text_size(p.style.font_body())
-                    .text_color(p.dim)
-                    .child("#"),
-            );
-        } else {
-            let name = icon;
-            row = row.child(library::icon(
-                name,
-                14.,
-                if selected { p.accent } else { p.muted },
-            ));
-        }
-        row.child(div().flex_1().min_w_0().truncate().child(label))
+            )
+            .child(div().flex_1().min_w_0().truncate().child(label))
             .child(
                 div()
+                    .flex_shrink_0()
                     .font_family(library::mono())
-                    .text_size(p.style.font_caption())
+                    .text_size(p.style.font_micro())
                     .text_color(if selected {
                         p.accent.opacity(0.85)
                     } else {
@@ -1450,8 +1496,260 @@ impl AppShell {
                     })
                     .child(count.to_string()),
             )
+            .map(|row| {
+                tree.folders
+                    .bind(row, &folder.meta, folder.parent_id, folder.name.clone(), cx)
+            })
             .test_support()
             .into_any_element()
+    }
+
+    fn note_item_row(
+        &self,
+        note: &NoteRecord,
+        folder_names: &HashMap<Uuid, String>,
+        tree_depth: usize,
+        tree: Option<&LibraryTree>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let lang = self.lang();
+        let palette = LibraryPalette::current(cx);
+        let id = note.meta.id;
+        let selected = self
+            .notes
+            .draft
+            .as_ref()
+            .and_then(|d| d.record)
+            .is_some_and(|(current, _)| current == id);
+        let pinned = is_pinned(note);
+        let record = note.clone();
+        let star = library::item_toggle(
+            SharedString::from(format!("note-pin-{id}")),
+            "pin",
+            tr(
+                lang,
+                if pinned { "Unpin" } else { "Pin" },
+                if pinned { "取消置顶" } else { "置顶" },
+            ),
+            pinned,
+            selected,
+            palette,
+            cx.listener(move |this, _, _, cx| {
+                let mut record = record.clone();
+                let revision = record.meta.revision;
+                if pinned {
+                    record.tags.retain(|t| !is_pin_tag(t));
+                } else {
+                    record.tags.push("pin".into());
+                }
+                if let Err(error) = this.vault.save_note(record, Some(revision)) {
+                    this.notes.error = Some(format_note_vault_error(this.lang(), &error));
+                }
+                cx.stop_propagation();
+                cx.notify();
+            }),
+        );
+        let (summary, is_placeholder) = note_card_summary(note.body_markdown.expose(), lang);
+        let folder_badge = if tree.is_none() {
+            note.folder_id
+                .and_then(|fid| folder_names.get(&fid).cloned())
+        } else {
+            None
+        };
+        let host_count = note.linked_host_ids.len();
+        let open = note.clone();
+        let content = v_flex()
+            .flex_1()
+            .min_w_0()
+            .py(px(7.))
+            .pr(px(10.))
+            .pl(px(if tree_depth > 0 { 4. } else { 10. }))
+            .gap(px(4.))
+            .child(
+                h_flex()
+                    .gap(px(6.))
+                    .items_center()
+                    .min_w_0()
+                    .child(library::icon(
+                        "note",
+                        13.,
+                        if selected {
+                            palette.accent
+                        } else {
+                            palette.muted
+                        },
+                    ))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(palette.style.font_item())
+                            .line_height(palette.style.line_height(17.))
+                            .font_weight(if selected {
+                                FontWeight::SEMIBOLD
+                            } else {
+                                FontWeight::MEDIUM
+                            })
+                            .text_color(palette.text)
+                            .child(note.title.clone()),
+                    )
+                    .when(host_count > 0, |row| {
+                        row.child(
+                            library::badge(
+                                if lang.is_zh() {
+                                    format!("{host_count} 主机")
+                                } else {
+                                    format!("{host_count}")
+                                },
+                                "mint",
+                                palette,
+                            )
+                            .flex_shrink_0()
+                            .px(px(5.))
+                            .py(px(0.)),
+                        )
+                    })
+                    .child(star),
+            )
+            .child(
+                h_flex()
+                    .gap(px(6.))
+                    .items_center()
+                    .min_w_0()
+                    .pl(px(19.))
+                    .text_size(palette.style.font_micro())
+                    .line_height(palette.style.line_height(15.))
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .font_family(library::mono())
+                            .text_color(palette.dim)
+                            .child(library::timestamp(note.meta.updated_at_ms)),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(if is_placeholder {
+                                palette.dim
+                            } else {
+                                palette.muted
+                            })
+                            .child(summary),
+                    )
+                    .when_some(folder_badge, |row, label| {
+                        row.child(
+                            library::badge(label, "", palette)
+                                .flex_shrink_0()
+                                .max_w(px(76.))
+                                .truncate()
+                                .px(px(5.))
+                                .py(px(0.)),
+                        )
+                    }),
+            );
+        h_flex()
+            .id(SharedString::from(format!("edit-saved-note-{id}")))
+            .group("library-item")
+            .relative()
+            .flex_shrink_0()
+            .w_full()
+            .min_w_0()
+            .my(px(1.))
+            .items_stretch()
+            .rounded(palette.style.radius_control())
+            .border_1()
+            .border_color(if selected {
+                palette.accent_line
+            } else {
+                transparent_black()
+            })
+            .bg(if selected {
+                palette.soft
+            } else {
+                transparent_black()
+            })
+            .cursor_pointer()
+            .hover(move |s| if selected { s } else { s.bg(palette.hover) })
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                    this.active_context_menu = Some(ActiveContextMenu::NoteItem {
+                        note_id: id,
+                        pinned,
+                        position: event.position,
+                    });
+                    this.context_menu_selected = 0;
+                    cx.stop_propagation();
+                    cx.notify();
+                }),
+            )
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.notes.menu_open = false;
+                this.open_note(Some(open.clone()), window, cx);
+            }))
+            .when(tree_depth > 0, |row| {
+                row.child(library::item_guides(tree_depth, palette))
+            })
+            .child(content)
+            .when_some(tree, |row, tree| {
+                tree.items
+                    .bind(row, &note.meta, note.folder_id, note.title.clone(), cx)
+            })
+            .test_support()
+            .into_any_element()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_note_tree_branch(
+        &self,
+        parent: Option<Uuid>,
+        depth: usize,
+        folders: &[NoteFolder],
+        paths: &[(Uuid, Vec<(Uuid, String)>)],
+        folder_names: &HashMap<Uuid, String>,
+        all: &[NoteRecord],
+        sorted: &[NoteRecord],
+        tree: &LibraryTree,
+        seen: &mut HashSet<Uuid>,
+        out: &mut Vec<AnyElement>,
+        cx: &mut Context<Self>,
+    ) {
+        for folder in folders.iter().filter(|f| f.parent_id == parent) {
+            if !seen.insert(folder.meta.id) {
+                continue;
+            }
+            let fid = folder.meta.id;
+            let count = all
+                .iter()
+                .filter(|n| in_folder(n.folder_id, Some(fid), paths))
+                .count();
+            let has_children = folders.iter().any(|f| f.parent_id == Some(fid));
+            let direct_items: Vec<&NoteRecord> =
+                sorted.iter().filter(|n| n.folder_id == Some(fid)).collect();
+            let expandable = has_children || !direct_items.is_empty();
+            out.push(self.note_folder_row(folders, folder, count, expandable, tree, cx));
+            if expandable && !self.notes.collapsed.contains(&fid) {
+                self.render_note_tree_branch(
+                    Some(fid),
+                    depth + 1,
+                    folders,
+                    paths,
+                    folder_names,
+                    all,
+                    sorted,
+                    tree,
+                    seen,
+                    out,
+                    cx,
+                );
+                for note in direct_items {
+                    out.push(self.note_item_row(note, folder_names, depth + 1, Some(tree), cx));
+                }
+            }
+        }
     }
 
     pub(super) fn render_notes_library(
@@ -1462,7 +1760,13 @@ impl AppShell {
         let lang = self.lang();
         let palette = LibraryPalette::current(cx);
         let metrics = LibraryMetrics::new(f32::from(window.viewport_size().width));
-        let folders = self.vault.list_note_folders().unwrap_or_default();
+        let mut folders = self.vault.list_note_folders().unwrap_or_default();
+        folders.sort_by(|a, b| {
+            a.name
+                .to_lowercase()
+                .cmp(&b.name.to_lowercase())
+                .then_with(|| a.name.cmp(&b.name))
+        });
         let paths = folder_paths(&folders);
         let all = self.vault.list_notes().unwrap_or_default();
         let query = self.notes.search.read(cx).value().trim().to_lowercase();
@@ -1487,17 +1791,44 @@ impl AppShell {
             .cloned()
             .collect();
 
+        let item_order = self
+            .vault
+            .library_order(VaultRecordKind::Note)
+            .unwrap_or_default();
+        let sort = self.notes.sort_order.effective(&item_order);
         notes.sort_by(|a, b| {
-            is_pinned(b)
-                .cmp(&is_pinned(a))
-                .then_with(|| {
-                    if self.notes.sort_by_title {
-                        a.title.to_lowercase().cmp(&b.title.to_lowercase())
-                    } else {
-                        b.meta.updated_at_ms.cmp(&a.meta.updated_at_ms)
-                    }
-                })
+            is_pinned(b).cmp(&is_pinned(a)).then_with(|| {
+                if sort == SortOrder::Title {
+                    a.title.to_lowercase().cmp(&b.title.to_lowercase())
+                } else {
+                    b.meta.updated_at_ms.cmp(&a.meta.updated_at_ms)
+                }
+            })
         });
+
+        let has_manual = !item_order.ids.is_empty();
+        let folder_order = self
+            .vault
+            .library_order(VaultRecordKind::NoteFolder)
+            .unwrap_or_default();
+        let tree = LibraryTree {
+            folders: RowOrder::new(
+                &self.vault,
+                VaultRecordKind::NoteFolder,
+                &mut folders,
+                |folder| folder.meta.id,
+                &folder_order,
+                true,
+            ),
+            items: RowOrder::new(
+                &self.vault,
+                VaultRecordKind::Note,
+                &mut notes,
+                |item| item.meta.id,
+                &item_order,
+                sort == SortOrder::Manual,
+            ),
+        };
 
         if !self.notes.metadata_modal {
             let refresh = self
@@ -1529,449 +1860,255 @@ impl AppShell {
                 self.edit_note(Some(first.clone()), window, cx);
             }
         }
-        let create = |id, cx: &mut Context<Self>| {
+        let create = |id, small, cx: &mut Context<Self>| {
             library::button(
                 id,
                 tr(lang, "New note", "新建笔记"),
                 Some("plus"),
                 ButtonKind::Primary,
-                false,
+                small,
                 palette,
                 cx,
             )
-            .on_click(cx.listener(|this, _, window, cx| this.open_note(None, window, cx)))
+            .when(small, |btn| btn.px(px(8.)))
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.notes.tag_menu_open = false;
+                this.open_note(None, window, cx);
+            }))
         };
-        let mut nav = v_flex()
-            .id("note-library-navigation")
-            .w(px(metrics.sidebar.max(1.)))
-            .h_full()
-            .min_h_0()
-            .flex_shrink_0()
-            .overflow_y_scroll()
-            .pt(px(16.))
-            .px(px(12.))
-            .pb(px(12.))
-            .bg(palette.side)
-            .child(
-                h_flex()
-                    .w_full()
-                    .items_center()
-                    .justify_between()
-                    .px(px(8.))
-                    .mb(px(16.))
-                    .child(crate::ui_kit::workspace_page_title(
-                        tr(lang, "Notes library", "笔记库"),
-                        &palette.semantic(cx),
-                    ))
-                    .child(
-                        library::icon_button(
-                            "note-add-folder",
-                            "folder-plus",
-                            tr(lang, "New notebook", "新建笔记本"),
-                            false,
-                            palette,
-                            cx,
-                        )
-                        .tooltip(tr(lang, "New notebook", "新建笔记本"))
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.note_folder_action(this.notes.folder, 0, window, cx)
-                        })),
-                    ),
-            );
-        let mut scopes = v_flex().mb(px(22.)).child(self.note_nav_row(
-            &folders,
-            "note-notebook-root".into(),
-            tr(lang, "All notes", "全部笔记").into(),
-            all.len(),
-            0,
-            self.notes.folder.is_none()
-                && !self.notes.pinned_only
-                && self.notes.association == AssociationScope::All
-                && self.notes.tag.is_none(),
-            "all",
-            Some(None),
-            false,
-            cx,
-        ));
-        for (id, path) in &paths {
-            if path
-                .iter()
-                .take(path.len().saturating_sub(1))
-                .any(|(id, _)| self.notes.collapsed.contains(id))
-            {
-                continue;
-            }
-            let count = all
-                .iter()
-                .filter(|n| in_folder(n.folder_id, Some(*id), &paths))
-                .count();
-            let name = path
-                .last()
-                .map(|(_, name)| name.clone())
-                .unwrap_or_default();
-            scopes = scopes.child(self.note_nav_row(
-                &folders,
-                SharedString::from(format!("note-folder-{id}")),
-                name.into(),
-                count,
-                path.len(),
-                self.notes.folder == Some(*id) && !self.notes.pinned_only,
-                "folder",
-                Some(Some(*id)),
-                false,
-                cx,
-            ));
-        }
-        scopes = scopes.child(self.note_nav_row(
-            &folders,
-            "note-pinned".into(),
-            tr(lang, "Pinned notes", "置顶笔记").into(),
-            all.iter().filter(|n| is_pinned(n)).count(),
-            0,
-            self.notes.pinned_only,
-            "pin",
-            None,
-            true,
-            cx,
-        ));
-        for (id, label, scope, name, count) in [
-            (
-                "note-general",
-                tr(lang, "No host association", "未关联主机"),
-                AssociationScope::General,
-                "note",
-                all.iter().filter(|n| n.linked_host_ids.is_empty()).count(),
-            ),
-            (
-                "note-linked",
-                tr(lang, "Linked to hosts", "已关联主机"),
-                AssociationScope::Linked,
-                "link",
-                all.iter().filter(|n| !n.linked_host_ids.is_empty()).count(),
-            ),
-        ] {
-            scopes =
-                scopes.child(
-                    library::nav_row(
-                        id,
-                        label,
-                        name,
-                        count,
-                        self.notes.association == scope,
-                        palette,
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.select_note_association(scope, None, cx)
-                    }))
-                    .test_support(),
-                );
-        }
-        nav = nav.child(scopes);
         let sorted_tags = sorted_note_tags(&all);
-        if !sorted_tags.is_empty() {
-            let mut tags = v_flex().mb(px(22.)).child(library::nav_label(
-                tr(lang, "Tags", "标签"),
-                div().into_any_element(),
-                palette,
-            ));
-            let visible_limit = if self.notes.tags_expanded {
-                sorted_tags.len()
-            } else {
-                6
-            };
-            for (index, (tag, count)) in sorted_tags.iter().take(visible_limit).enumerate() {
-                let tag = tag.clone();
-                let active = self.notes.tag.as_ref() == Some(&tag);
-                tags = tags.child(
-                    library::nav_row(
-                        ("note-tag", index),
-                        tag.clone(),
-                        "hash",
-                        *count,
-                        active,
-                        palette,
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.select_note_association(AssociationScope::All, Some(tag.clone()), cx)
-                    }))
-                    .test_support(),
-                );
-            }
-            if sorted_tags.len() > 6 {
-                let extra = sorted_tags.len() - 6;
-                let en_expand = format!("Show all (+{extra})");
-                let toggle_label = if self.notes.tags_expanded {
-                    tr(lang, "Collapse", "收起").to_owned()
-                } else if lang.is_zh() {
-                    "展开全部".to_owned()
-                } else {
-                    en_expand
-                };
-                tags = tags.child(
-                    library::button(
-                        "note-tags-toggle",
-                        toggle_label,
-                        None,
-                        ButtonKind::Ghost,
-                        true,
-                        palette,
-                        cx,
-                    )
-                    .w_full()
-                    .justify_start()
-                    .text_size(palette.style.font_micro())
-                    .tooltip(if self.notes.tags_expanded {
-                        tr(lang, "Show fewer tags", "收起多余标签").to_owned()
-                    } else if lang.is_zh() {
-                        format!("展开剩余 {extra} 个标签")
-                    } else {
-                        format!("Show {extra} more tags")
-                    })
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.notes.tags_expanded = !this.notes.tags_expanded;
-                        cx.notify();
-                    })),
-                );
-            }
-            nav = nav.child(tags);
-        }
-        let scope = if let Some(tag) = &self.notes.tag {
-            tag.clone()
-        } else if self.notes.pinned_only {
-            tr(lang, "Pinned notes", "置顶笔记").into()
-        } else if self.notes.association == AssociationScope::General {
-            tr(lang, "No host association", "未关联主机").into()
-        } else if self.notes.association == AssociationScope::Linked {
-            tr(lang, "Linked to hosts", "已关联主机").into()
-        } else {
-            self.notes
-                .folder
-                .and_then(|id| {
-                    folders
-                        .iter()
-                        .find(|f| f.meta.id == id)
-                        .map(|f| f.name.clone())
-                })
-                .unwrap_or_else(|| tr(lang, "All content", "全部内容").into())
-        };
-        let has_query = !self.notes.search.read(cx).value().is_empty();
-        let has_filters = has_query
-            || self.notes.folder.is_some()
-            || self.notes.pinned_only
-            || self.notes.association != AssociationScope::All
-            || self.notes.tag.is_some();
+        let has_query = !query.is_empty();
         let is_all_view = self.notes.folder.is_none()
             && !self.notes.pinned_only
             && self.notes.association == AssociationScope::All
             && self.notes.tag.is_none();
+        let is_tree_mode = !has_query && is_all_view;
+        let has_filters = has_query || !is_all_view;
         let folder_names: HashMap<Uuid, String> = folders
             .iter()
             .map(|f| (f.meta.id, f.name.clone()))
             .collect();
-        let scope_control: AnyElement = if metrics.sidebar == 0. {
-            let mut switcher = div().relative().child(
+        let pane_actions = h_flex()
+            .flex_shrink_0()
+            .gap(px(2.))
+            .items_center()
+            .child(
+                library::icon_button(
+                    "note-add-folder",
+                    "folder-plus",
+                    tr(lang, "New notebook", "新建笔记本"),
+                    false,
+                    palette,
+                    cx,
+                )
+                .tooltip(tr(lang, "New notebook", "新建笔记本"))
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.note_folder_action(this.notes.active_folder, 0, window, cx)
+                })),
+            )
+            .child(create("new-note", true, cx).ml(px(2.)));
+        let pane_header = library::pane_header(
+            "note-pane-header",
+            tr(lang, "Notes library", "笔记库"),
+            all.len(),
+            pane_actions.into_any_element(),
+            palette,
+        );
+        let tag_button_label = self
+            .notes
+            .tag
+            .as_deref()
+            .map_or_else(|| tr(lang, "Tags", "标签").to_owned(), |t| format!("#{t}"));
+        let mut tag_switcher = h_flex().relative().flex_shrink_0().child(
+            library::filter_chip(
+                "note-tag-filter",
+                tag_button_label,
+                Some("down"),
+                self.notes.tag.is_some() || self.notes.tag_menu_open,
+                palette,
+                cx,
+            )
+            .max_w(px(116.))
+            .tooltip(tr(lang, "Filter by tag", "按标签筛选"))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.notes.tag_menu_open = !this.notes.tag_menu_open;
+                cx.notify();
+            })),
+        );
+        if self.notes.tag_menu_open {
+            let mut menu = v_flex()
+                .id("note-tag-menu")
+                .w(px(196.))
+                .max_h(px(260.))
+                .overflow_y_scroll()
+                .gap(px(2.));
+            menu = menu.child(
                 library::button(
-                    "note-scope-picker",
-                    format!("{scope} · {}", notes.len()),
-                    Some("down"),
-                    ButtonKind::Ghost,
+                    "note-tag-all",
+                    tr(lang, "All tags", "全部标签"),
+                    None,
+                    if self.notes.tag.is_none() {
+                        ButtonKind::Selected
+                    } else {
+                        ButtonKind::Ghost
+                    },
                     true,
                     palette,
                     cx,
                 )
-                .px(px(6.))
-                .text_size(palette.style.font_micro())
+                .w_full()
+                .justify_between()
+                .child(
+                    div()
+                        .font_family(library::mono())
+                        .text_size(palette.style.font_micro())
+                        .text_color(palette.dim)
+                        .child(all.len().to_string()),
+                )
                 .on_click(cx.listener(|this, _, _, cx| {
-                    this.notes.scope_menu_open = !this.notes.scope_menu_open;
-                    cx.notify();
+                    this.select_note_folder(None, false, cx);
                 })),
             );
-            if self.notes.scope_menu_open {
-                let mut menu = v_flex()
-                    .id("note-scope-menu")
-                    .w(px(220.))
-                    .max_h(px(320.))
-                    .overflow_y_scroll()
+            if !sorted_tags.is_empty() {
+                menu = menu.child(div().my(px(2.)).w_full().h(px(1.)).bg(palette.line));
+                for (index, (tag, count)) in sorted_tags.iter().enumerate() {
+                    let tag_value = tag.clone();
+                    let active = self.notes.tag.as_ref() == Some(tag);
+                    menu = menu.child(
+                        library::button(
+                            SharedString::from(format!("note-tag-choice-{index}")),
+                            format!("#{tag}"),
+                            None,
+                            if active {
+                                ButtonKind::Selected
+                            } else {
+                                ButtonKind::Ghost
+                            },
+                            true,
+                            palette,
+                            cx,
+                        )
+                        .w_full()
+                        .justify_between()
+                        .child(
+                            div()
+                                .font_family(library::mono())
+                                .text_size(palette.style.font_micro())
+                                .text_color(palette.dim)
+                                .child(count.to_string()),
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let next = if this.notes.tag.as_ref() == Some(&tag_value) {
+                                None
+                            } else {
+                                Some(tag_value.clone())
+                            };
+                            this.select_note_association(AssociationScope::All, next, cx);
+                        })),
+                    );
+                }
+            } else {
+                menu = menu.child(
+                    div()
+                        .px(px(8.))
+                        .py(px(10.))
+                        .text_size(palette.style.font_micro())
+                        .text_color(palette.dim)
+                        .child(tr(lang, "No tags yet", "暂无标签")),
+                );
+            }
+            tag_switcher = tag_switcher.child(deferred(
+                div()
+                    .absolute()
+                    .right_0()
+                    .top(px(28.))
                     .p(px(4.))
-                    .gap(px(2.))
                     .rounded(palette.style.radius_control())
                     .bg(palette.popover)
                     .border_1()
                     .border_color(palette.line2)
                     .shadow_lg()
                     .occlude()
-                    .child(
-                        library::button(
-                            "note-scope-all",
-                            tr(lang, "All notes", "全部笔记"),
-                            Some("all"),
-                            if is_all_view {
-                                ButtonKind::Selected
-                            } else {
-                                ButtonKind::Ghost
-                            },
-                            true,
-                            palette,
-                            cx,
-                        )
-                        .w_full()
-                        .justify_start()
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.notes.scope_menu_open = false;
-                            this.select_note_folder(None, false, cx);
-                        })),
-                    )
-                    .child(
-                        library::button(
-                            "note-scope-pinned",
-                            tr(lang, "Pinned notes", "置顶笔记"),
-                            Some("pin"),
-                            if self.notes.pinned_only {
-                                ButtonKind::Selected
-                            } else {
-                                ButtonKind::Ghost
-                            },
-                            true,
-                            palette,
-                            cx,
-                        )
-                        .w_full()
-                        .justify_start()
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.notes.scope_menu_open = false;
-                            this.select_note_folder(None, true, cx);
-                        })),
-                    )
-                    .child(
-                        library::button(
-                            "note-scope-general",
-                            tr(lang, "No host association", "未关联主机"),
-                            Some("note"),
-                            if self.notes.association == AssociationScope::General {
-                                ButtonKind::Selected
-                            } else {
-                                ButtonKind::Ghost
-                            },
-                            true,
-                            palette,
-                            cx,
-                        )
-                        .w_full()
-                        .justify_start()
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.notes.scope_menu_open = false;
-                            this.select_note_association(AssociationScope::General, None, cx);
-                        })),
-                    )
-                    .child(
-                        library::button(
-                            "note-scope-linked",
-                            tr(lang, "Linked to hosts", "已关联主机"),
-                            Some("link"),
-                            if self.notes.association == AssociationScope::Linked {
-                                ButtonKind::Selected
-                            } else {
-                                ButtonKind::Ghost
-                            },
-                            true,
-                            palette,
-                            cx,
-                        )
-                        .w_full()
-                        .justify_start()
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.notes.scope_menu_open = false;
-                            this.select_note_association(AssociationScope::Linked, None, cx);
-                        })),
-                    );
-                if !paths.is_empty() {
-                    menu = menu.child(div().my(px(2.)).w_full().h(px(1.)).bg(palette.line));
-                    for (idx, (fid, path)) in paths.iter().enumerate() {
-                        let fid = *fid;
-                        let label = path
-                            .iter()
-                            .map(|(_, name)| name.as_str())
-                            .collect::<Vec<_>>()
-                            .join(" / ");
-                        let selected = self.notes.folder == Some(fid) && !self.notes.pinned_only;
-                        menu = menu.child(
-                            library::button(
-                                ("note-scope-folder", idx),
-                                label,
-                                Some("folder"),
-                                if selected {
-                                    ButtonKind::Selected
-                                } else {
-                                    ButtonKind::Ghost
-                                },
-                                true,
-                                palette,
-                                cx,
-                            )
-                            .w_full()
-                            .justify_start()
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.notes.scope_menu_open = false;
-                                this.select_note_folder(Some(fid), false, cx);
-                            })),
-                        );
-                    }
-                }
-                if !sorted_tags.is_empty() {
-                    menu = menu.child(div().my(px(2.)).w_full().h(px(1.)).bg(palette.line));
-                    for (idx, (tag, _)) in sorted_tags.iter().enumerate() {
-                        let tag = tag.clone();
-                        let selected = self.notes.tag.as_ref() == Some(&tag);
-                        menu = menu.child(
-                            library::button(
-                                ("note-scope-tag", idx),
-                                format!("#{tag}"),
-                                None,
-                                if selected {
-                                    ButtonKind::Selected
-                                } else {
-                                    ButtonKind::Ghost
-                                },
-                                true,
-                                palette,
-                                cx,
-                            )
-                            .w_full()
-                            .justify_start()
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.notes.scope_menu_open = false;
-                                this.select_note_association(
-                                    AssociationScope::All,
-                                    Some(tag.clone()),
-                                    cx,
-                                );
-                            })),
-                        );
-                    }
-                }
-                switcher = switcher.child(deferred(
-                    div()
-                        .absolute()
-                        .left_0()
-                        .top(palette.style.control_h_sm() + px(4.))
-                        .child(menu.smooth_y_scroll("note-scope-menu")),
-                ));
-            }
-            switcher.into_any_element()
-        } else {
-            h_flex()
-                .gap(px(6.))
-                .items_center()
-                .min_w_0()
-                .child(div().truncate().child(scope))
-                .child(format!("· {}", notes.len()))
-                .into_any_element()
-        };
-        let active_folder_for_export = self.notes.folder.filter(|_| !self.notes.pinned_only);
+                    .child(menu.smooth_y_scroll("note-tag-menu")),
+            ));
+        }
+        let filter_row = h_flex()
+            .w_full()
+            .flex_wrap()
+            .items_center()
+            .gap(px(4.))
+            .mt(px(8.))
+            .child(
+                library::filter_chip(
+                    "note-notebook-root",
+                    tr(lang, "All", "全部"),
+                    None,
+                    is_all_view,
+                    palette,
+                    cx,
+                )
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                        this.active_context_menu = Some(ActiveContextMenu::NoteFolder {
+                            folder_id: None,
+                            position: event.position,
+                        });
+                        this.context_menu_selected = 0;
+                        cx.stop_propagation();
+                        cx.notify();
+                    }),
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.select_note_folder(None, false, cx);
+                })),
+            )
+            .child(
+                library::filter_chip(
+                    "note-pinned",
+                    tr(lang, "Pinned", "置顶"),
+                    None,
+                    self.notes.pinned_only,
+                    palette,
+                    cx,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.select_note_folder(None, true, cx);
+                })),
+            )
+            .child(
+                library::filter_chip(
+                    "note-linked",
+                    tr(lang, "Linked", "已关联"),
+                    None,
+                    self.notes.association == AssociationScope::Linked,
+                    palette,
+                    cx,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.select_note_association(AssociationScope::Linked, None, cx);
+                })),
+            )
+            .child(
+                library::filter_chip(
+                    "note-general",
+                    tr(lang, "Unlinked", "未关联"),
+                    None,
+                    self.notes.association == AssociationScope::General,
+                    palette,
+                    cx,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.select_note_association(AssociationScope::General, None, cx);
+                })),
+            )
+            .child(div().flex_1())
+            .child(tag_switcher);
+        let active_folder_for_export = self.notes.active_folder.filter(|_| !self.notes.pinned_only);
         let list_head = v_flex()
-            .px(px(15.))
-            .pt(px(17.))
-            .pb(px(12.))
+            .flex_shrink_0()
+            .px(px(12.))
+            .pb(px(8.))
             .child(library::search_box(
                 "note-search-clear",
                 &self.notes.search,
@@ -1990,15 +2127,22 @@ impl AppShell {
                     cx.notify();
                 }),
             ))
+            .child(filter_row)
             .child(
                 h_flex()
-                    .mt(px(12.))
+                    .mt(px(8.))
                     .gap(px(4.))
                     .items_center()
                     .text_size(palette.style.font_micro())
                     .line_height(palette.style.line_height(16.))
-                    .text_color(palette.muted)
-                    .child(scope_control)
+                    .text_color(palette.dim)
+                    .child(if is_tree_mode {
+                        format!("{} {}", all.len(), tr(lang, "items", "项"))
+                    } else if lang.is_zh() {
+                        format!("匹配 {} 项", notes.len())
+                    } else {
+                        format!("{} matches", notes.len())
+                    })
                     .child(div().flex_1())
                     .when_some(active_folder_for_export, |row, fid| {
                         row.child(
@@ -2010,6 +2154,7 @@ impl AppShell {
                                 palette,
                                 cx,
                             )
+                            .size(px(22.))
                             .tooltip(tr(lang, "Export notebook", "导出当前笔记本"))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.export_note_folder(fid, cx)
@@ -2019,21 +2164,20 @@ impl AppShell {
                     .child(
                         library::button(
                             "note-sort",
-                            if self.notes.sort_by_title {
-                                tr(lang, "Name", "名称")
-                            } else {
-                                tr(lang, "Recently updated", "最近更新")
-                            },
+                            sort.label(lang),
                             Some("sort"),
                             ButtonKind::Ghost,
                             true,
                             palette,
                             cx,
                         )
+                        .h(px(22.))
+                        .min_h(px(22.))
+                        .max_h(px(22.))
                         .px(px(6.))
                         .text_size(palette.style.font_micro())
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.notes.sort_by_title = !this.notes.sort_by_title;
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.notes.sort_order = sort.next(false, has_manual);
                             cx.notify();
                         })),
                     ),
@@ -2045,255 +2189,142 @@ impl AppShell {
             .overflow_y_scroll()
             .px(px(8.))
             .pb(px(10.));
-        if !notes.is_empty() {
-            rows = rows.child(
-                div()
-                    .pt(px(4.))
-                    .pb(px(8.))
-                    .px(px(8.))
-                    .text_size(palette.style.font_micro())
-                    .line_height(palette.style.line_height(15.))
-                    .text_color(palette.dim)
-                    .child(if query.is_empty() {
-                        tr(lang, "Documents and records", "文档与记录")
-                    } else {
-                        tr(lang, "Search results", "搜索结果")
-                    }),
+        if is_tree_mode {
+            let mut tree_elements = Vec::new();
+            let mut seen_folders = HashSet::new();
+            self.render_note_tree_branch(
+                None,
+                0,
+                &folders,
+                &paths,
+                &folder_names,
+                &all,
+                &notes,
+                &tree,
+                &mut seen_folders,
+                &mut tree_elements,
+                cx,
             );
-        }
-        for note in &notes {
-            let id = note.meta.id;
-            let selected = self
-                .notes
-                .draft
-                .as_ref()
-                .and_then(|d| d.record)
-                .is_some_and(|(current, _)| current == id);
-            let pinned = is_pinned(note);
-            let record = note.clone();
-            let star = library::item_toggle(
-                SharedString::from(format!("note-pin-{id}")),
-                "pin",
-                tr(
-                    lang,
-                    if pinned { "Unpin" } else { "Pin" },
-                    if pinned { "取消置顶" } else { "置顶" },
-                ),
-                pinned,
-                selected,
-                palette,
-                cx.listener(move |this, _, _, cx| {
-                    let mut record = record.clone();
-                    let revision = record.meta.revision;
-                    if pinned {
-                        record.tags.retain(|t| !is_pin_tag(t));
-                    } else {
-                        record.tags.push("pin".into());
-                    }
-                    if let Err(error) = this.vault.save_note(record, Some(revision)) {
-                        this.notes.error = Some(format_note_vault_error(this.lang(), &error));
-                    }
-                    cx.stop_propagation();
-                    cx.notify();
-                }),
+            for el in tree_elements {
+                rows = rows.child(el);
+            }
+            let reachable_folders = library::reachable_folder_ids(
+                folders
+                    .iter()
+                    .map(|folder| (folder.meta.id, folder.parent_id)),
             );
-            let (summary, is_placeholder) =
-                note_card_summary(note.body_markdown.expose(), lang);
-            let context_badge = if is_all_view {
-                note.folder_id
-                    .and_then(|fid| folder_names.get(&fid).cloned())
-                    .or_else(|| {
-                        note.tags
-                            .iter()
-                            .find(|t| !is_pin_tag(t))
-                            .map(|t| format!("#{t}"))
-                    })
-            } else {
-                None
-            };
-            let open = note.clone();
-            rows = rows.child(
-                v_flex()
-                    .id(SharedString::from(format!("edit-saved-note-{id}")))
-                    .group("library-item")
-                    .relative()
-                    .flex_shrink_0()
-                    .w_full()
-                    .min_w_0()
-                    .mt(px(2.))
-                    .mb(px(4.))
-                    .py(palette.style.list_item_py())
-                    .px(px(12.))
-                    .rounded(palette.style.radius_control())
-                    .border_1()
-                    .border_color(if selected {
-                        palette.accent_line
-                    } else {
-                        transparent_black()
-                    })
-                    .bg(if selected {
-                        palette.soft
-                    } else {
-                        transparent_black()
-                    })
-                    .cursor_pointer()
-                    .hover(move |s| if selected { s } else { s.bg(palette.panel) })
-                    .on_mouse_down(
-                        MouseButton::Right,
-                        cx.listener(move |this, event: &MouseDownEvent, _, cx| {
-                            this.active_context_menu = Some(ActiveContextMenu::NoteItem {
-                                note_id: id,
-                                pinned,
-                                position: event.position,
-                            });
-                            this.context_menu_selected = 0;
-                            cx.stop_propagation();
-                            cx.notify();
-                        }),
-                    )
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.notes.menu_open = false;
-                        this.open_note(Some(open.clone()), window, cx);
-                    }))
-                    .child(
-                        h_flex()
-                            .gap(px(8.))
-                            .items_center()
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_size(palette.style.font_item())
-                                    .line_height(palette.style.line_height(18.))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(palette.text)
-                                    .child(note.title.clone()),
-                            )
-                            .child(star),
-                    )
-                    .child(
-                        div()
-                            .mt(px(4.))
-                            .text_size(palette.style.font_caption())
-                            .line_height(palette.style.line_height(18.))
-                            .min_h(px(32.))
-                            .max_h(px(36.))
-                            .overflow_hidden()
-                            .text_color(if is_placeholder {
-                                palette.dim
-                            } else {
-                                palette.muted
-                            })
-                            .child(summary),
-                    )
-                    .child(
-                        h_flex()
-                            .mt(px(10.))
-                            .gap(px(6.))
-                            .items_center()
-                            .text_size(palette.style.font_micro())
-                            .text_color(palette.dim)
-                            .child(note_time(note.meta.updated_at_ms))
-                            .when_some(context_badge, |row, label| {
-                                row.child(
-                                    library::badge(label, "", palette)
-                                        .max_w(px(88.))
-                                        .truncate()
-                                        .px(px(5.))
-                                        .py(px(1.)),
-                                )
-                            })
-                            .child(div().flex_1())
-                            .child(
-                                library::badge(
-                                    if note.linked_host_ids.is_empty() {
-                                        tr(lang, "General note", "通用笔记").into()
-                                    } else {
-                                        format!(
-                                            "{} {}",
-                                            note.linked_host_ids.len(),
-                                            tr(lang, "hosts", "台主机")
-                                        )
-                                    },
-                                    if note.linked_host_ids.is_empty() {
-                                        ""
-                                    } else {
-                                        "mint"
-                                    },
-                                    palette,
-                                )
-                                .px(px(6.))
-                                .py(px(1.)),
-                            ),
-                    )
-                    .test_support(),
-            );
-        }
-        if notes.is_empty() {
-            let library_empty = all.is_empty();
-            rows = rows.child(
-                v_flex()
-                    .py(px(64.))
-                    .px(px(20.))
-                    .gap(px(10.))
-                    .items_center()
-                    .text_center()
-                    .text_size(palette.style.font_body())
-                    .text_color(palette.muted)
-                    .child(library::icon(
-                        if library_empty { "note" } else { "search" },
-                        28.,
-                        palette.dim,
-                    ))
-                    .child(if library_empty {
-                        tr(lang, "No notes yet", "还没有笔记")
-                    } else {
-                        tr(lang, "No notes found", "没有找到笔记")
-                    })
-                    .child(
-                        div()
-                            .text_size(palette.style.font_caption())
-                            .text_color(palette.dim)
-                            .child(if library_empty {
-                                tr(
+            let unfiled: Vec<&NoteRecord> = notes
+                .iter()
+                .filter(|note| {
+                    note.folder_id
+                        .is_none_or(|id| !reachable_folders.contains(&id))
+                })
+                .collect();
+            if !folders.is_empty() && (!unfiled.is_empty() || cx.has_active_drag()) {
+                let label = library::tree_section_label(
+                    tr(lang, "Unfiled", "未归类"),
+                    unfiled.len(),
+                    palette,
+                );
+                rows = rows.child(tree.items.unfiled(label, cx).test_support());
+            }
+            for note in unfiled {
+                rows = rows.child(self.note_item_row(note, &folder_names, 0, Some(&tree), cx));
+            }
+            if all.is_empty() && folders.is_empty() {
+                rows = rows.child(
+                    v_flex()
+                        .py(px(56.))
+                        .px(px(16.))
+                        .gap(px(10.))
+                        .items_center()
+                        .text_center()
+                        .text_size(palette.style.font_body())
+                        .text_color(palette.muted)
+                        .child(library::icon("note", 28., palette.dim))
+                        .child(tr(lang, "No notes yet", "还没有笔记"))
+                        .child(
+                            div()
+                                .text_size(palette.style.font_caption())
+                                .text_color(palette.dim)
+                                .child(tr(
                                     lang,
-                                    "Use New note in the top-right corner to start your first document.",
-                                    "点击右上角“新建笔记”，开始记录第一份文档。",
-                                )
-                            } else {
-                                tr(
-                                    lang,
-                                    "Try another keyword or category",
-                                    "试试其他关键词或分类",
-                                )
-                            }),
-                    )
-                    .when(!library_empty && has_filters, |empty| {
-                        empty.child(
-                            library::button(
-                                "note-clear-filters",
-                                tr(lang, "Clear filters", "清除筛选"),
-                                Some("x"),
-                                ButtonKind::Normal,
-                                true,
-                                palette,
-                                cx,
-                            )
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.notes
-                                    .search
-                                    .update(cx, |input, cx| input.set_value("", window, cx));
-                                this.notes.folder = None;
-                                this.notes.pinned_only = false;
-                                this.notes.association = AssociationScope::All;
-                                this.notes.tag = None;
-                                this.notes.scope_menu_open = false;
-                                cx.notify();
-                            })),
+                                    "Click New note above to start your first document.",
+                                    "点击上方“新建笔记”，开始记录第一份文档。",
+                                )),
+                        ),
+                );
+            }
+        } else {
+            for note in &notes {
+                rows = rows.child(self.note_item_row(note, &folder_names, 0, None, cx));
+            }
+            if notes.is_empty() {
+                let library_empty = all.is_empty();
+                rows = rows.child(
+                    v_flex()
+                        .py(px(56.))
+                        .px(px(16.))
+                        .gap(px(10.))
+                        .items_center()
+                        .text_center()
+                        .text_size(palette.style.font_body())
+                        .text_color(palette.muted)
+                        .child(library::icon(
+                            if library_empty { "note" } else { "search" },
+                            28.,
+                            palette.dim,
+                        ))
+                        .child(if library_empty {
+                            tr(lang, "No notes yet", "还没有笔记")
+                        } else {
+                            tr(lang, "No notes found", "没有找到笔记")
+                        })
+                        .child(
+                            div()
+                                .text_size(palette.style.font_caption())
+                                .text_color(palette.dim)
+                                .child(if library_empty {
+                                    tr(
+                                        lang,
+                                        "Click New note above to start your first document.",
+                                        "点击上方“新建笔记”，开始记录第一份文档。",
+                                    )
+                                } else {
+                                    tr(
+                                        lang,
+                                        "Try another keyword or filter",
+                                        "试试其他关键词或筛选条件",
+                                    )
+                                }),
                         )
-                    }),
-            );
+                        .when(!library_empty && has_filters, |empty| {
+                            empty.child(
+                                library::button(
+                                    "note-clear-filters",
+                                    tr(lang, "Clear filters", "清除筛选"),
+                                    Some("x"),
+                                    ButtonKind::Normal,
+                                    true,
+                                    palette,
+                                    cx,
+                                )
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.notes
+                                        .search
+                                        .update(cx, |input, cx| input.set_value("", window, cx));
+                                    this.notes.folder = None;
+                                    this.notes.active_folder = None;
+                                    this.notes.pinned_only = false;
+                                    this.notes.association = AssociationScope::All;
+                                    this.notes.tag = None;
+                                    this.notes.tag_menu_open = false;
+                                    cx.notify();
+                                })),
+                            )
+                        }),
+                );
+            }
         }
         let list = v_flex()
             .id("note-library-list")
@@ -2301,10 +2332,17 @@ impl AppShell {
             .h_full()
             .min_h_0()
             .flex_shrink_0()
+            .bg(palette.side)
             .border_r_1()
             .border_color(palette.line)
+            .child(pane_header)
             .child(list_head)
-            .child(rows.smooth_y_scroll("note-library-list-scroll"))
+            .child(library::tree_scroll(
+                rows,
+                "note-library-list-scroll",
+                window,
+                cx,
+            ))
             .test_support();
         let reduced = crate::motion::reduced_motion(self.settings.reduce_motion, cx);
         let detail_progress = crate::motion::enter_progress(
@@ -2325,11 +2363,8 @@ impl AppShell {
             .top(crate::motion::surface_offset(detail_progress))
             .opacity(detail_progress)
             .child(self.render_note_document(&folders, metrics, viewport_width, all.is_empty(), cx));
-        let actions = h_flex()
-            .gap(px(8.))
-            .items_center()
-            .child(create("new-note", cx));
         h_flex()
+            .relative()
             .flex_1()
             .min_w_0()
             .h_full()
@@ -2338,36 +2373,17 @@ impl AppShell {
             .text_color(palette.text)
             .text_size(palette.style.font_body())
             .line_height(palette.style.line_height(20.))
-            .when(metrics.sidebar > 0., |row| {
-                row.child(nav.smooth_y_scroll("note-library-navigation"))
+            .child(list)
+            .child(detail)
+            .when(self.notes.tag_menu_open, |root| {
+                root.child(div().absolute().inset_0().on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, cx| {
+                        this.notes.tag_menu_open = false;
+                        cx.notify();
+                    }),
+                ))
             })
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .min_h_0()
-                    .h_full()
-                    .child(library::section_header(
-                        tr(lang, "Notes library", "笔记库"),
-                        tr(
-                            lang,
-                            "Record operations and lessons, with optional host documents.",
-                            "记录操作、整理经验，也可以为主机留下文档。",
-                        ),
-                        all.len(),
-                        actions.into_any_element(),
-                        palette,
-                        metrics,
-                    ))
-                    .child(
-                        h_flex()
-                            .flex_1()
-                            .min_h_0()
-                            .min_w_0()
-                            .child(list)
-                            .child(detail),
-                    ),
-            )
             .into_any_element()
     }
 
@@ -2473,14 +2489,15 @@ impl AppShell {
             .find(|f| Some(f.meta.id) == draft.folder)
             .map(|f| f.name.clone())
             .unwrap_or_else(|| tr(lang, "All notes", "全部笔记").into());
+        let detail_width = viewport_width - metrics.list;
         let split =
-            self.notes.split_preview && !self.notes.metadata_modal && viewport_width >= 1080.;
+            self.notes.split_preview && !self.notes.metadata_modal && detail_width >= 620.;
         let preview =
             (self.notes.show_preview && !self.notes.split_preview) || self.notes.metadata_modal;
         let mut toolbar = h_flex()
             .h(px(49.))
             .flex_shrink_0()
-            .px(px(if metrics.sidebar == 0. { 15. } else { 23. }))
+            .px(px(if metrics.compact { 15. } else { 23. }))
             .gap(px(8.))
             .items_center()
             .child(
@@ -4509,6 +4526,25 @@ fn note_time(time: i64) -> String {
         .unwrap_or_default()
 }
 
+fn expand_folder_ancestors(
+    folders: &[NoteFolder],
+    folder_id: Uuid,
+    collapsed: &mut HashSet<Uuid>,
+) {
+    let mut next = Some(folder_id);
+    let mut seen = HashSet::new();
+    while let Some(id) = next {
+        if !seen.insert(id) {
+            break;
+        }
+        collapsed.remove(&id);
+        next = folders
+            .iter()
+            .find(|f| f.meta.id == id)
+            .and_then(|f| f.parent_id);
+    }
+}
+
 fn folder_paths(folders: &[NoteFolder]) -> Vec<(Uuid, Vec<(Uuid, String)>)> {
     let index: HashMap<_, _> = folders.iter().map(|f| (f.meta.id, f)).collect();
     let mut paths: Vec<_> = folders
@@ -5239,21 +5275,16 @@ mod tests {
             shell.update(cx, |shell, cx| shell.show_notes_library(cx));
             window.render_frame(cx);
         });
-        let [navigation, list, editor] = visual.update(|w, _| {
-            [
-                "note-library-navigation",
-                "note-library-list",
-                "note-library-editor",
-            ]
-            .map(|id| w.find(id).bounds())
+        let [list, editor] = visual.update(|w, _| {
+            assert!(w.try_find("note-library-navigation").is_none());
+            assert!(w.try_find("library-section-header").is_none());
+            ["note-library-list", "note-library-editor"].map(|id| w.find(id).bounds())
         });
-        assert!(navigation.right() <= list.left());
         assert!(list.right() <= editor.left());
+        assert_eq!(list.top(), editor.top());
 
         let folder_id = SharedString::from(format!("note-folder-{}", folder.meta.id));
         visual.update(|window, cx| {
-            window.click(folder_id.clone(), cx);
-            window.render_frame(cx);
             assert!(
                 window
                     .try_find(SharedString::from(format!(
@@ -5268,7 +5299,36 @@ mod tests {
                         "edit-saved-note-{}",
                         outside.meta.id
                     )))
+                    .is_some()
+            );
+            // Clicking folder toggles collapse in the 2B hybrid tree without hiding unfiled items.
+            window.click(folder_id.clone(), cx);
+            window.render_frame(cx);
+            assert!(
+                window
+                    .try_find(SharedString::from(format!(
+                        "edit-saved-note-{}",
+                        nested.meta.id
+                    )))
                     .is_none()
+            );
+            assert!(
+                window
+                    .try_find(SharedString::from(format!(
+                        "edit-saved-note-{}",
+                        outside.meta.id
+                    )))
+                    .is_some()
+            );
+            window.click(folder_id.clone(), cx);
+            window.render_frame(cx);
+            assert!(
+                window
+                    .try_find(SharedString::from(format!(
+                        "edit-saved-note-{}",
+                        nested.meta.id
+                    )))
+                    .is_some()
             );
         });
         let position = visual.update(|window, _| window.find(folder_id.clone()).bounds().center());
@@ -5319,6 +5379,11 @@ mod tests {
         );
 
         visual.update(|window, cx| {
+            window.click(
+                SharedString::from(format!("edit-saved-note-{}", nested.meta.id)),
+                cx,
+            );
+            window.render_frame(cx);
             window.click("note-toggle-preview", cx);
             assert!(!shell.read(cx).notes.show_preview);
             let footer = window.find("library-action-bar").bounds();
@@ -5445,7 +5510,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn note_folders_nest_under_all_and_follow_collapse(cx: &mut TestAppContext) {
+    fn note_tree_respects_collapse_and_keeps_synced_orphans_visible(cx: &mut TestAppContext) {
         cx.update(gpui_kit::init);
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -5512,6 +5577,8 @@ mod tests {
             let child_row = window
                 .find(SharedString::from(format!("note-folder-{}", child.meta.id)))
                 .bounds();
+            let note_row_id = SharedString::from(format!("edit-saved-note-{}", note.meta.id));
+            let note_row = window.find(note_row_id.clone()).bounds();
             let parent_slot = window
                 .find(SharedString::from(format!(
                     "note-folder-slot-{}",
@@ -5524,11 +5591,9 @@ mod tests {
                     child.meta.id
                 )))
                 .bounds();
-            let pinned = window.find("note-pinned").bounds();
             assert!(all.top() < parent_row.top());
             assert!(parent_row.top() < child_row.top());
-            assert!(child_row.bottom() <= pinned.top());
-            assert_eq!(parent_slot.left(), all.left());
+            assert!(child_row.top() < note_row.top());
             assert_eq!(child_slot.left() - parent_slot.left(), px(16.));
             let parent_icon = window
                 .find(SharedString::from(format!("note-folder-icon-{}", parent.meta.id)))
@@ -5545,20 +5610,195 @@ mod tests {
             window.click(parent_toggle.clone(), cx);
             window.render_frame(cx);
             assert!(window.try_find(child_row_id.clone()).is_none());
+            assert!(window.try_find(note_row_id.clone()).is_none());
             window.click(parent_toggle, cx);
             window.render_frame(cx);
             assert!(window.try_find(child_row_id.clone()).is_some());
+            assert!(window.try_find(note_row_id.clone()).is_some());
+            window.click(child_row_id.clone(), cx);
+            window.render_frame(cx);
+            assert_eq!(shell.read(cx).notes.active_folder, Some(child.meta.id));
+            assert!(window.try_find(note_row_id.clone()).is_none());
             window.click(child_row_id, cx);
             window.render_frame(cx);
-            assert_eq!(shell.read(cx).notes.folder, Some(child.meta.id));
-            assert!(
-                window
-                    .try_find(SharedString::from(format!(
-                        "edit-saved-note-{}",
-                        note.meta.id
-                    )))
-                    .is_some()
-            );
+            assert!(window.try_find(note_row_id.clone()).is_some());
+
+            let direct_note = vault
+                .save_note(
+                    NoteRecord {
+                        meta: VaultRecordMeta::new(Uuid::nil()),
+                        title: "Synced note".into(),
+                        folder_id: Some(parent.meta.id),
+                        tags: Vec::new(),
+                        linked_host_ids: Vec::new(),
+                        body_markdown: SecretText::new("Synced content"),
+                    },
+                    None,
+                )
+                .unwrap();
+            let direct_row_id =
+                SharedString::from(format!("edit-saved-note-{}", direct_note.meta.id));
+            let mut snapshot = vault.export_sync_snapshot().unwrap();
+            snapshot
+                .note_folders
+                .get_mut(&parent.meta.id)
+                .unwrap()
+                .meta
+                .mark_deleted(Uuid::new_v4());
+            vault.apply_sync_snapshot(snapshot).unwrap();
+            cx.notify(shell.entity_id());
+            window.render_frame(cx);
+            assert!(window.try_find(note_row_id.clone()).is_some());
+            assert!(window.try_find(direct_row_id.clone()).is_some());
+
+            let mut snapshot = vault.export_sync_snapshot().unwrap();
+            snapshot
+                .notes
+                .get_mut(&direct_note.meta.id)
+                .unwrap()
+                .folder_id = Some(Uuid::new_v4());
+            snapshot
+                .note_folders
+                .get_mut(&child.meta.id)
+                .unwrap()
+                .parent_id = Some(child.meta.id);
+            vault.apply_sync_snapshot(snapshot).unwrap();
+            cx.notify(shell.entity_id());
+            window.render_frame(cx);
+            assert!(window.try_find(note_row_id).is_some());
+            assert!(window.try_find(direct_row_id).is_some());
+        });
+    }
+
+    #[gpui_kit::test]
+    fn note_filters_flatten_tree_and_tag_popover_escape(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let settings = Arc::new(SettingsStore::open(dir.path().join("settings.json")));
+        settings.update(|s| s.reduce_motion = true).unwrap();
+        let vault = Arc::new(VaultService::open(&dir.path().join("vault.db")).unwrap());
+        vault.initialize("fixture master password").unwrap();
+        let folder = vault.save_note_folder("Runbooks", None).unwrap();
+        let host_id = Uuid::new_v4();
+        let pinned_linked = vault
+            .save_note(
+                NoteRecord {
+                    meta: VaultRecordMeta::new(Uuid::nil()),
+                    title: "Nginx Check".into(),
+                    folder_id: Some(folder.meta.id),
+                    tags: vec!["pin".into(), "ops".into()],
+                    linked_host_ids: vec![host_id],
+                    body_markdown: SecretText::new("Check nginx config"),
+                },
+                None,
+            )
+            .unwrap();
+        let unlinked = vault
+            .save_note(
+                NoteRecord {
+                    meta: VaultRecordMeta::new(Uuid::nil()),
+                    title: "Release Checklist".into(),
+                    folder_id: None,
+                    tags: vec!["release".into()],
+                    linked_host_ids: Vec::new(),
+                    body_markdown: SecretText::new("Verify migrations"),
+                },
+                None,
+            )
+            .unwrap();
+        let (handle, shell) = cx.update(|cx| {
+            let options = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                    point(px(0.), px(0.)),
+                    size(px(1200.), px(720.)),
+                ))),
+                ..Default::default()
+            };
+            gpui_kit::open_window(options, cx, |window, cx| {
+                cx.new(|cx| {
+                    AppShell::new(
+                        Arc::new(SessionRegistry::new()),
+                        vault.clone(),
+                        settings,
+                        Arc::new(RwLock::new(ThemeRegistry::new())),
+                        runtime.handle().clone(),
+                        window,
+                        cx,
+                    )
+                })
+            })
+            .unwrap()
+        });
+        let mut visual = VisualTestContext::from_window(handle, cx);
+        let folder_row = SharedString::from(format!("note-folder-{}", folder.meta.id));
+        let pinned_row = SharedString::from(format!("edit-saved-note-{}", pinned_linked.meta.id));
+        let unlinked_row = SharedString::from(format!("edit-saved-note-{}", unlinked.meta.id));
+        visual.update(|window, cx| {
+            shell.update(cx, |shell, cx| shell.show_notes_library(cx));
+            window.render_frame(cx);
+            assert!(window.try_find(folder_row.clone()).is_some());
+            assert!(window.try_find(pinned_row.clone()).is_some());
+            assert!(window.try_find(unlinked_row.clone()).is_some());
+
+            // Pinned filter flattens tree.
+            window.click("note-pinned", cx);
+            window.render_frame(cx);
+            assert!(window.try_find(folder_row.clone()).is_none());
+            assert!(window.try_find(pinned_row.clone()).is_some());
+            assert!(window.try_find(unlinked_row.clone()).is_none());
+
+            // Linked / Unlinked filters flatten tree.
+            window.click("note-linked", cx);
+            window.render_frame(cx);
+            assert!(window.try_find(folder_row.clone()).is_none());
+            assert!(window.try_find(pinned_row.clone()).is_some());
+            assert!(window.try_find(unlinked_row.clone()).is_none());
+
+            window.click("note-general", cx);
+            window.render_frame(cx);
+            assert!(window.try_find(folder_row.clone()).is_none());
+            assert!(window.try_find(pinned_row.clone()).is_none());
+            assert!(window.try_find(unlinked_row.clone()).is_some());
+
+            // Returning to All restores tree.
+            window.click("note-notebook-root", cx);
+            window.render_frame(cx);
+            assert!(window.try_find(folder_row.clone()).is_some());
+
+            // Search flattens tree; clearing restores tree.
+            let search = shell.read(cx).notes.search.clone();
+            search.update(cx, |input, cx| input.set_value("migrations", window, cx));
+            window.render_frame(cx);
+            assert!(window.try_find(folder_row.clone()).is_none());
+            assert!(window.try_find(pinned_row.clone()).is_none());
+            assert!(window.try_find(unlinked_row.clone()).is_some());
+            window.click("note-search-clear", cx);
+            window.render_frame(cx);
+            assert!(window.try_find(folder_row.clone()).is_some());
+
+            // Tag popover opens, Escape closes it, selecting tag filters flat list.
+            window.click("note-tag-filter", cx);
+            window.render_frame(cx);
+            assert!(window.try_find("note-tag-menu").is_some());
+            shell.update(cx, |shell, cx| {
+                assert!(shell.handle_note_escape(window, cx));
+            });
+            window.render_frame(cx);
+            assert!(window.try_find("note-tag-menu").is_none());
+
+            window.click("note-tag-filter", cx);
+            window.render_frame(cx);
+            window.click("note-tag-choice-0", cx);
+            window.render_frame(cx);
+            assert!(window.try_find(folder_row.clone()).is_none());
+            window.click("note-notebook-root", cx);
+            window.render_frame(cx);
+            assert!(window.try_find(folder_row).is_some());
+            window.remove_window();
         });
     }
 

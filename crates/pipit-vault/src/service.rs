@@ -26,6 +26,9 @@ use crate::device_unlock::{DeviceUnlockStore, SystemDeviceUnlockStore};
 use crate::error::{VaultError, VaultResult};
 use crate::store::{LocalSyncState, StoredRecordRow, VaultStore};
 
+mod library_order;
+pub use library_order::{LibraryEntry, LibraryOrder, LibraryPlacement};
+
 const WEBDAV_PASSWORD: &str = "webdav_password";
 const BIOMETRIC_BINDING: &str = "biometric_binding_v2";
 const BIOMETRIC_TOKEN_MAGIC: &[u8] = b"PipitBio1";
@@ -144,6 +147,7 @@ struct UnlockedState {
     snippet_folders: HashMap<Uuid, SnippetFolder>,
     notes: HashMap<Uuid, NoteRecord>,
     note_folders: HashMap<Uuid, NoteFolder>,
+    library_orders: library_order::Orders,
     last_activity: Instant,
 }
 
@@ -830,6 +834,7 @@ impl VaultService {
             snippet_folders: HashMap::new(),
             notes: HashMap::new(),
             note_folders: HashMap::new(),
+            library_orders: HashMap::new(),
             last_activity: Instant::now(),
         };
         self.check_unlock_attempt(attempt)?;
@@ -1204,6 +1209,7 @@ impl VaultService {
         }
 
         Ok(UnlockedState {
+            library_orders: library_order::load(&self.store.lock(), &dek)?,
             dek,
             header,
             groups,

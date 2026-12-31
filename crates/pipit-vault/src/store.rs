@@ -183,6 +183,23 @@ impl VaultStore {
         tx.commit().map_err(|e| VaultError::Storage(e.to_string()))
     }
 
+    pub(crate) fn put_library_order(
+        &self,
+        name: &str,
+        ciphertext: &[u8],
+        moved: Option<&StoredRecordRow>,
+    ) -> VaultResult<()> {
+        let tx = self
+            .conn
+            .unchecked_transaction()
+            .map_err(|e| VaultError::Storage(e.to_string()))?;
+        if let Some(row) = moved {
+            self.put_record(row)?;
+        }
+        self.put_local_secret(name, ciphertext)?;
+        tx.commit().map_err(|e| VaultError::Storage(e.to_string()))
+    }
+
     pub fn replace_records(&self, records: &[StoredRecordRow]) -> VaultResult<()> {
         let tx = self
             .conn
