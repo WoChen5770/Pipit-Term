@@ -1434,38 +1434,57 @@ impl TerminalView {
                 return false;
             }
         }
-        if let SuggestionSource::Snippet { id, revision, .. } = &candidate.source {
-            let record = snippets.read().get_by_id(*id).cloned();
-            let Some(record) = record.filter(|record| record.meta.revision == *revision) else {
-                return false;
+        let (replacement_text, cursor_left) =
+            if let SuggestionSource::Snippet { id, revision, .. } = &candidate.source {
+                let record = snippets.read().get_by_id(*id).cloned();
+                let Some(record) = record.filter(|record| record.meta.revision == *revision) else {
+                    return false;
+                };
+                let request = || SnippetExpansionRequest {
+                    session_id: self.session_id,
+                    context: expected.context.clone(),
+                    range: candidate.range.clone(),
+                    snippet_id: *id,
+                    snippet_revision: *revision,
+                    index_version: expected.snapshot.snippet_version,
+                    connection_attempt: Some(expected.attempt),
+                    runtime: Arc::downgrade(&session),
+                };
+                match pipit_core::terminal_expansion_plan(
+                    &record,
+                    session.engine().modes().bracketed_paste,
+                ) {
+                    pipit_core::TerminalExpansionPlan::Inline { text, cursor_left } => {
+                        (text, cursor_left)
+                    }
+                    pipit_core::TerminalExpansionPlan::ConfirmLines => {
+                        cx.emit(TerminalViewEvent::ConfirmSnippetLines(request()));
+                        self.suggestions = None;
+                        self.selected_suggestion = None;
+                        self.suggestion_selection_invalidated = false;
+                        cx.notify();
+                        return true;
+                    }
+                    pipit_core::TerminalExpansionPlan::Popover => {
+                        cx.emit(TerminalViewEvent::StageSnippet(request()));
+                        self.suggestions = None;
+                        self.selected_suggestion = None;
+                        self.suggestion_selection_invalidated = false;
+                        cx.notify();
+                        return true;
+                    }
+                }
+            } else {
+                (candidate.text.expose().to_owned(), 0usize)
             };
-            if record.send_line_by_line && suggestion_preview(candidate.text.expose()).1 > 1 {
-                cx.emit(TerminalViewEvent::ConfirmSnippetLines(
-                    SnippetExpansionRequest {
-                        session_id: self.session_id,
-                        context: expected.context.clone(),
-                        range: candidate.range.clone(),
-                        snippet_id: *id,
-                        snippet_revision: *revision,
-                        index_version: expected.snapshot.snippet_version,
-                        connection_attempt: Some(expected.attempt),
-                        runtime: Arc::downgrade(&session),
-                    },
-                ));
-                self.suggestions = None;
-                self.selected_suggestion = None;
-                self.suggestion_selection_invalidated = false;
-                cx.notify();
-                return true;
-            }
-        }
-        if let Err(error) = session.replace_shell_token(
+        if let Err(error) = session.replace_shell_token_with_cursor_left(
             &expected.context,
             candidate.range.clone(),
-            candidate.text.expose(),
+            &replacement_text,
+            cursor_left,
         ) {
             let chinese = self.language == ResolvedLanguage::ZhCn;
-            let message = if candidate.text.expose().contains(['\n', '\r', '\t'])
+            let message = if replacement_text.contains(['\n', '\r', '\t'])
                 && !session.engine().modes().bracketed_paste
             {
                 if chinese {
@@ -1701,37 +1720,56 @@ impl TerminalView {
         let Some((range, record, index_version)) = matched else {
             return false;
         };
-        let text = record.render(&[]);
-        if pipit_core::is_multiline(&text)
-            || text.chars().any(char::is_control)
-            || record
-                .parameters()
-                .iter()
-                .any(|(_, default)| default.is_none())
-        {
-            cx.emit(TerminalViewEvent::StageSnippet(SnippetExpansionRequest {
-                session_id: self.session_id,
-                context,
-                range,
-                snippet_id: record.meta.id,
-                snippet_revision: record.meta.revision,
-                index_version,
-                connection_attempt: self.history_attempt,
-                runtime: Arc::downgrade(session),
-            }));
-            return true;
-        }
-        if session.replace_shell_token(&context, range, &text).is_ok() {
-            self.history.invalidate();
-            cx.emit(TerminalViewEvent::UserActivity(self.session_id));
-            cx.emit(TerminalViewEvent::SnippetUsed {
-                vault_id: self.history_vault_id,
-                snippet_id: record.meta.id,
-            });
-            cx.notify();
-            true
-        } else {
-            false
+        let plan = pipit_core::terminal_expansion_plan(
+            &record,
+            session.engine().modes().bracketed_paste,
+        );
+        match plan {
+            pipit_core::TerminalExpansionPlan::Inline { text, cursor_left } => {
+                if session
+                    .replace_shell_token_with_cursor_left(&context, range, &text, cursor_left)
+                    .is_ok()
+                {
+                    self.history.invalidate();
+                    cx.emit(TerminalViewEvent::UserActivity(self.session_id));
+                    cx.emit(TerminalViewEvent::SnippetUsed {
+                        vault_id: self.history_vault_id,
+                        snippet_id: record.meta.id,
+                    });
+                    cx.notify();
+                    true
+                } else {
+                    false
+                }
+            }
+            pipit_core::TerminalExpansionPlan::ConfirmLines => {
+                cx.emit(TerminalViewEvent::ConfirmSnippetLines(
+                    SnippetExpansionRequest {
+                        session_id: self.session_id,
+                        context,
+                        range,
+                        snippet_id: record.meta.id,
+                        snippet_revision: record.meta.revision,
+                        index_version,
+                        connection_attempt: self.history_attempt,
+                        runtime: Arc::downgrade(session),
+                    },
+                ));
+                true
+            }
+            pipit_core::TerminalExpansionPlan::Popover => {
+                cx.emit(TerminalViewEvent::StageSnippet(SnippetExpansionRequest {
+                    session_id: self.session_id,
+                    context,
+                    range,
+                    snippet_id: record.meta.id,
+                    snippet_revision: record.meta.revision,
+                    index_version,
+                    connection_attempt: self.history_attempt,
+                    runtime: Arc::downgrade(session),
+                }));
+                true
+            }
         }
     }
 
@@ -3415,5 +3453,211 @@ mod tests {
             normalize_line_wheel(-3.0, Some(Duration::from_millis(60)), false),
             -3.0
         );
+    }
+
+    #[gpui_kit::test]
+    fn terminal_tab_and_suggestion_follow_unified_expansion_plan(cx: &mut TestAppContext) {
+        use gpui_kit::test::TestWindowExt;
+        cx.update(gpui_kit::init);
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        let registry = Arc::new(SessionRegistry::new());
+        let id = SessionId::new();
+        let transport = Arc::new(SuggestionTransport {
+            writes: parking_lot::Mutex::new(Vec::new()),
+        });
+        let session = TerminalSession::spawn(
+            id,
+            transport.clone(),
+            pipit_core::TerminalSize::default(),
+            100,
+            Default::default(),
+            registry.clone(),
+            runtime.handle(),
+        );
+        registry
+            .register_terminal(
+                pipit_core::SessionMetadata::new_terminal(id, "fixture", "SSH"),
+                transport.clone(),
+                Some(session.clone()),
+            )
+            .unwrap();
+
+        let make = |trigger: &str, body: &str| {
+            let mut record = pipit_core::SnippetRecord::new(trigger, body);
+            record.trigger = Some(trigger.into());
+            record
+        };
+        let records = vec![
+            make("gr", "grep {{pat}} app.log"),
+            make("grd", "grep {{pat:error}} app.log"),
+            make("dup", "cp {{file}} {{file}}.bak"),
+            make("nlm", "cd {{dir}}\nls -la"),
+            make("mll", "set -e\ngrep {{pat:ok}} app.log"),
+        ];
+        let index = Arc::new(RwLock::new(pipit_core::SnippetTriggerIndex::build(
+            1, &records,
+        )));
+        let attempt = ConnectionAttempt {
+            id: uuid::Uuid::new_v4(),
+            generation: 1,
+        };
+        let vault_id = uuid::Uuid::new_v4();
+        let settings = AppSettings::default();
+        let (handle, view) = cx.update(|cx| {
+            gpui_kit::open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+                        None,
+                        size(px(500.), px(240.)),
+                        cx,
+                    ))),
+                    ..Default::default()
+                },
+                cx,
+                |window, cx| {
+                    let view = cx.new(|cx| TerminalView::new(id, registry, &settings, cx));
+                    view.update(cx, |view, cx| {
+                        view.set_snippet_index(index, cx);
+                        view.set_command_history(
+                            Arc::new(RwLock::new(None)),
+                            None,
+                            attempt,
+                            vault_id,
+                            cx,
+                        );
+                        window.focus(&view.focus_handle, cx);
+                    });
+                    view
+                },
+            )
+            .unwrap()
+        });
+        let events = Arc::new(parking_lot::Mutex::new(Vec::<TerminalViewEvent>::new()));
+        let sink = events.clone();
+        let _sub = cx.update(|cx| {
+            view.update(cx, |_, cx| {
+                let entity = cx.entity();
+                cx.subscribe(&entity, move |_, _, event: &TerminalViewEvent, _| {
+                    sink.lock().push(event.clone());
+                })
+            })
+        });
+
+        let type_and_tab = |trigger: &str, bp: bool, cx: &mut TestAppContext| {
+            session.engine().feed_bytes(if bp {
+                b"\r\n\x1b[?2004h\x1b]133;A\x07host$ \x1b]133;B\x07"
+            } else {
+                b"\r\n\x1b[?2004l\x1b]133;A\x07host$ \x1b]133;B\x07"
+            });
+            cx.update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                window.input(trigger, cx);
+            })
+            .unwrap();
+            session.engine().feed_bytes(trigger.as_bytes());
+            cx.update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                window.press("tab", cx);
+            })
+            .unwrap();
+        };
+
+        // 1. Single-line 1 param without default -> inline empty + cursor left
+        events.lock().clear();
+        type_and_tab("gr", false, cx);
+        let mut expected = vec![0x7f; 2];
+        expected.extend_from_slice(b"grep  app.log");
+        expected.extend_from_slice(&b"\x1b[D".repeat(8));
+        assert_eq!(transport.writes.lock().last().unwrap(), &expected);
+        assert!(
+            !events
+                .lock()
+                .iter()
+                .any(|e| matches!(e, TerminalViewEvent::StageSnippet(_)))
+        );
+
+        // 2. Single-line 1 param with default (Option A) -> inline default + cursor left
+        events.lock().clear();
+        type_and_tab("grd", false, cx);
+        let mut expected = vec![0x7f; 3];
+        expected.extend_from_slice(b"grep error app.log");
+        expected.extend_from_slice(&b"\x1b[D".repeat(8));
+        assert_eq!(transport.writes.lock().last().unwrap(), &expected);
+        assert!(
+            !events
+                .lock()
+                .iter()
+                .any(|e| matches!(e, TerminalViewEvent::StageSnippet(_)))
+        );
+
+        // 3. Repeated same placeholder name -> StageSnippet (Popover)
+        events.lock().clear();
+        let before = transport.writes.lock().len();
+        type_and_tab("dup", true, cx);
+        assert_eq!(transport.writes.lock().len(), before + 3); // only "d", "u", "p"
+        assert!(
+            events
+                .lock()
+                .iter()
+                .any(|e| matches!(e, TerminalViewEvent::StageSnippet(_)))
+        );
+
+        // 4. Non-last-line placeholder -> StageSnippet (Popover)
+        events.lock().clear();
+        let before = transport.writes.lock().len();
+        type_and_tab("nlm", true, cx);
+        assert_eq!(transport.writes.lock().len(), before + 3);
+        assert!(
+            events
+                .lock()
+                .iter()
+                .any(|e| matches!(e, TerminalViewEvent::StageSnippet(_)))
+        );
+
+        // 5. Multiline with 1 param on last line + bracketed_paste -> inline paste + cursor left outside \x1b[201~
+        events.lock().clear();
+        type_and_tab("mll", true, cx);
+        let mut expected = vec![0x7f; 3];
+        expected.extend_from_slice(b"\x1b[200~set -e\ngrep ok app.log\x1b[201~");
+        expected.extend_from_slice(&b"\x1b[D".repeat(8));
+        assert_eq!(transport.writes.lock().last().unwrap(), &expected);
+        assert!(
+            !events
+                .lock()
+                .iter()
+                .any(|e| matches!(e, TerminalViewEvent::StageSnippet(_)))
+        );
+
+        // 6. Selecting "dup" from suggestion popup also emits StageSnippet instead of raw {{file}}
+        events.lock().clear();
+        session
+            .engine()
+            .feed_bytes(b"\r\n\x1b[?2004h\x1b]133;A\x07host$ \x1b]133;B\x07");
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.input("dup", cx);
+        })
+        .unwrap();
+        session.engine().feed_bytes(b"dup");
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.render_frame(cx);
+            assert!(window.find("terminal-command-suggestions").visible());
+            window.press("down", cx);
+            window.press("enter", cx);
+        })
+        .unwrap();
+        assert!(
+            events
+                .lock()
+                .iter()
+                .any(|e| matches!(e, TerminalViewEvent::StageSnippet(_)))
+        );
+        cx.update_window(handle, |_, window, _| window.remove_window())
+            .unwrap();
     }
 }

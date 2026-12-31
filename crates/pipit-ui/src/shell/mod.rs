@@ -2107,6 +2107,7 @@ impl AppShell {
             return;
         }
         self.active_context_menu = None;
+        self.command_bar.snippet_popover = None;
         self.files.close();
         self.active_view = ActiveWorkspaceView::HostsHome;
         if self.home_group_filter == HomeGroupFilter::Recent {
@@ -2129,6 +2130,7 @@ impl AppShell {
             return;
         }
         self.active_context_menu = None;
+        self.command_bar.snippet_popover = None;
         self.files.close();
         self.notes.library = false;
         self.snippets.library = false;
@@ -2150,6 +2152,7 @@ impl AppShell {
             return;
         }
         self.active_context_menu = None;
+        self.command_bar.snippet_popover = None;
         self.files.close();
         self.notes.library = false;
         self.snippets.library = false;
@@ -2368,6 +2371,9 @@ impl AppShell {
             }
         }
         if self.handle_tab_rename_key(ev, window, cx) {
+            return;
+        }
+        if self.handle_snippet_popover_key(ev, window, cx) {
             return;
         }
         if self.handle_sftp_path_edit_key(ev, window, cx) {
@@ -3497,6 +3503,7 @@ impl AppShell {
                     this.active_session = Some(*sid);
                     if matches!(this.active_view, ActiveWorkspaceView::Session(_)) {
                         if this.active_view != ActiveWorkspaceView::Session(*sid) {
+                            this.command_bar.snippet_popover = None;
                             this.files.close();
                         }
                         this.active_view = ActiveWorkspaceView::Session(*sid);
@@ -3594,6 +3601,7 @@ impl AppShell {
         let registered = SessionEvent::Registered(meta);
         self.activity.handle(&registered);
         self.handle_history_session_event(&registered, cx);
+        self.command_bar.snippet_popover = None;
         self.files.close();
         self.notes.library = false;
         self.snippets.library = false;
@@ -3728,6 +3736,7 @@ impl AppShell {
                     this.active_session = Some(*sid);
                     if matches!(this.active_view, ActiveWorkspaceView::Session(_)) {
                         if this.active_view != ActiveWorkspaceView::Session(*sid) {
+                            this.command_bar.snippet_popover = None;
                             this.files.close();
                         }
                         this.active_view = ActiveWorkspaceView::Session(*sid);
@@ -3757,6 +3766,7 @@ impl AppShell {
         );
         self.panel_subscriptions.insert(id, sub);
         self.panels.insert(id, panel.clone());
+        self.command_bar.snippet_popover = None;
         self.files.close();
         self.notes.library = false;
         self.snippets.library = false;
@@ -4644,6 +4654,14 @@ impl AppShell {
             self.files.close();
             if self.active_session != Some(id) {
                 self.tmux_focus(id);
+            }
+            if self
+                .command_bar
+                .snippet_popover
+                .as_ref()
+                .is_some_and(|popover| popover.request.session_id != id)
+            {
+                self.command_bar.snippet_popover = None;
             }
             self.notes.library = false;
             self.snippets.library = false;
@@ -5641,6 +5659,9 @@ impl Render for AppShell {
         }
         if notes_page && vault_status == VaultStatus::Unlocked {
             root = root.children(self.note_dialog(window, cx));
+        }
+        if let Some(popover) = self.render_terminal_snippet_popover(viewport, window, cx) {
+            root = root.child(popover);
         }
         self.present_external_link(window, cx);
         #[cfg(any(windows, target_os = "macos"))]

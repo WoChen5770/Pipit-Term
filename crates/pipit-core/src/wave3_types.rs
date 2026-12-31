@@ -213,6 +213,38 @@ impl Zeroize for SnippetRecord {
     }
 }
 
+pub(crate) fn parse_snippet_placeholder(inner: &str) -> Option<(&str, Option<&str>)> {
+    let (name, default) = inner
+        .split_once(':')
+        .map_or((inner, None), |(name, default)| (name, Some(default)));
+    let name = name.trim();
+    (!name.is_empty()
+        && name
+            .chars()
+            .all(|ch| ch.is_alphanumeric() || matches!(ch, '_' | '-' | '.')))
+    .then_some((name, default))
+}
+
+pub(crate) fn for_each_snippet_placeholder<'a>(
+    text: &'a str,
+    mut visit: impl FnMut(std::ops::Range<usize>, &'a str, Option<&'a str>),
+) {
+    let mut cursor = 0;
+    while let Some(rel_start) = text[cursor..].find("{{") {
+        let start = cursor + rel_start;
+        let inner_start = start + 2;
+        let Some(rel_end) = text[inner_start..].find("}}") else {
+            break;
+        };
+        let inner_end = inner_start + rel_end;
+        let end = inner_end + 2;
+        if let Some((name, default)) = parse_snippet_placeholder(&text[inner_start..inner_end]) {
+            visit(start..end, name, default);
+        }
+        cursor = end;
+    }
+}
+
 fn visit_snippet_tokens(mut text: &str, mut visit: impl FnMut(&str, Option<(&str, Option<&str>)>)) {
     while let Some(start) = text.find("{{") {
         let offset = start + 2;
@@ -220,16 +252,7 @@ fn visit_snippet_tokens(mut text: &str, mut visit: impl FnMut(&str, Option<(&str
             break;
         };
         visit(&text[..start], None);
-        let value = &text[offset..end];
-        let (name, default) = value
-            .split_once(':')
-            .map_or((value, None), |(name, default)| (name, Some(default)));
-        let name = name.trim();
-        let parameter = (!name.is_empty()
-            && name
-                .chars()
-                .all(|ch| ch.is_alphanumeric() || matches!(ch, '_' | '-' | '.')))
-        .then_some((name, default));
+        let parameter = parse_snippet_placeholder(&text[offset..end]);
         visit(&text[start..end + 2], parameter);
         text = &text[end + 2..];
     }

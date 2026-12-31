@@ -160,11 +160,27 @@ impl ShellInputTracker {
         range: Range<usize>,
         replacement: &str,
     ) {
+        self.replaced_with_cursor_left(context, range, replacement, 0);
+    }
+
+    pub fn replaced_with_cursor_left(
+        &mut self,
+        context: &ShellInputContext,
+        range: Range<usize>,
+        replacement: &str,
+        cursor_left: usize,
+    ) {
         if let Some(line) = &mut self.line
             && line == context
         {
             line.text.replace_range(range.clone(), replacement);
             line.cursor = range.start + replacement.len();
+            for _ in 0..cursor_left {
+                line.cursor = line.text[..line.cursor]
+                    .char_indices()
+                    .next_back()
+                    .map_or(0, |(i, _)| i);
+            }
             self.revision = self.revision.wrapping_add(1);
             line.input_revision = self.revision;
         }
@@ -224,5 +240,23 @@ mod tests {
             assert!(tracker.confirmed(&echo(1, "sout", "")).is_none());
             assert!(tracker.confirmed(&echo(2, "sout", "")).is_some());
         }
+    }
+    #[test]
+    fn replaced_with_cursor_left_tracks_unicode_cursor_position() {
+        let mut tracker = ShellInputTracker::default();
+        tracker.observe(Some(&echo(1, "", "")), b"gr");
+        let context = tracker.confirmed(&echo(1, "gr", "")).unwrap();
+        // "grep error 中文" with suffix " 中文" (3 chars: space, 中, 文)
+        tracker.replaced_with_cursor_left(&context, 0..2, "grep error 中文", 3);
+        let after = tracker.confirmed(&echo(1, "grep error", " 中文")).unwrap();
+        assert_eq!(after.text, "grep error 中文");
+        assert_eq!(after.cursor, "grep error".len());
+        assert!(after.input_revision > context.input_revision);
+
+        // Zero cursor_left behaves identically to replaced()
+        tracker.replaced_with_cursor_left(&after, 0..after.cursor, "ls", 0);
+        let end = tracker.confirmed(&echo(1, "ls", " 中文")).unwrap();
+        assert_eq!(end.text, "ls 中文");
+        assert_eq!(end.cursor, 2);
     }
 }

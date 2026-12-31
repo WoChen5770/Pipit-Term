@@ -433,12 +433,10 @@ pub fn query_suggestions(
                 let stats = usage
                     .iter()
                     .find(|u| u.vault_id == query.vault_id && u.snippet_id == snippet.meta.id);
-                let staged = crate::is_multiline(&text)
-                    || text.chars().any(char::is_control)
-                    || snippet
-                        .parameters()
-                        .iter()
-                        .any(|(_, default)| default.is_none());
+                let staged = !matches!(
+                    crate::terminal_expansion_plan(snippet, true),
+                    crate::TerminalExpansionPlan::Inline { .. }
+                );
                 snippet_candidates.push(CommandSuggestion {
                     source: SuggestionSource::Snippet {
                         id: snippet.meta.id,

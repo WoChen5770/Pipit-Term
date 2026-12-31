@@ -809,6 +809,7 @@ impl AppShell {
                     return;
                 }
                 this.active_view = ActiveWorkspaceView::Settings;
+                this.command_bar.snippet_popover = None;
                 this.files.close();
                 this.notes.library = false;
                 this.snippets.library = false;

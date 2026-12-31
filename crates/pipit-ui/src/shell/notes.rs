@@ -212,6 +212,7 @@ impl AppShell {
             return;
         }
         self.files.close();
+        self.command_bar.snippet_popover = None;
         if self.active_view == super::ActiveWorkspaceView::Settings {
             self.active_view = super::ActiveWorkspaceView::HostsHome;
         }

@@ -201,6 +201,96 @@ pub fn is_multiline(text: &str) -> bool {
     text.contains(['\n', '\r'])
 }
 
+/// Terminal abbreviation expansion plan decided strictly by placeholder occurrences.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TerminalExpansionPlan {
+    /// Expand directly inside the terminal without opening any popover or modal.
+    /// `cursor_left` is the number of Unicode scalar characters to move left after paste.
+    Inline { text: String, cursor_left: usize },
+    /// Zero placeholders, multiline, and `send_line_by_line` enabled: open confirmation modal.
+    ConfirmLines,
+    /// Open the in-terminal parameter popover.
+    Popover,
+}
+
+fn has_unsafe_terminal_control(text: &str) -> bool {
+    text.chars()
+        .any(|ch| ch.is_control() && !matches!(ch, '\n' | '\t'))
+}
+
+/// Compute how a matched snippet should expand in a terminal session.
+///
+/// Rules are evaluated on raw placeholder *occurrences* (not deduplicated names):
+/// - Any placeholder outside the last line, or `>= 2` occurrences on the last line,
+///   always opens `Popover`.
+/// - Unsafe control characters always open `Popover`.
+/// - Multiline with `send_line_by_line`: `ConfirmLines` when there are 0 occurrences,
+///   otherwise `Popover`.
+/// - Single occurrence on the last line expands inline (empty if no default, or default
+///   value with cursor left at the end of that default) when safe for the shell paste mode.
+pub fn terminal_expansion_plan(
+    record: &SnippetRecord,
+    supports_bracketed_paste: bool,
+) -> TerminalExpansionPlan {
+    let normalized = record.body.replace("\r\n", "\n").replace('\r', "\n");
+    if has_unsafe_terminal_control(&normalized) {
+        return TerminalExpansionPlan::Popover;
+    }
+
+    let multiline = normalized.contains('\n');
+    let last_line_start = normalized
+        .rsplit_once('\n')
+        .map_or(0, |(prefix, _)| prefix.len() + 1);
+    let mut non_last_occurrences = 0usize;
+    let mut last_occurrences = Vec::new();
+    crate::wave3_types::for_each_snippet_placeholder(&normalized, |range, _name, default| {
+        if range.start < last_line_start {
+            non_last_occurrences += 1;
+        } else {
+            last_occurrences.push((range, default));
+        }
+    });
+
+    if non_last_occurrences > 0 || last_occurrences.len() >= 2 {
+        return TerminalExpansionPlan::Popover;
+    }
+
+    if last_occurrences.is_empty() {
+        if multiline && record.send_line_by_line {
+            return TerminalExpansionPlan::ConfirmLines;
+        }
+        if normalized.contains(['\n', '\t']) && !supports_bracketed_paste {
+            return TerminalExpansionPlan::Popover;
+        }
+        return TerminalExpansionPlan::Inline {
+            text: normalized,
+            cursor_left: 0,
+        };
+    }
+
+    if multiline && record.send_line_by_line {
+        return TerminalExpansionPlan::Popover;
+    }
+
+    let (range, default) = &last_occurrences[0];
+    let suffix = &normalized[range.end..];
+    let text = format!(
+        "{}{}{}",
+        &normalized[..range.start],
+        default.unwrap_or(""),
+        suffix
+    );
+    if has_unsafe_terminal_control(&text)
+        || (text.contains(['\n', '\t']) && !supports_bracketed_paste)
+    {
+        return TerminalExpansionPlan::Popover;
+    }
+    TerminalExpansionPlan::Inline {
+        text,
+        cursor_left: suffix.chars().count(),
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LineEnding {
     Lf,
@@ -474,5 +564,156 @@ mod tests {
         assert_eq!(restored, record);
         assert_eq!(restored.parameters(), [("value".into(), Some("ok".into()))]);
         assert_eq!(restored.meta, record.meta);
+    }
+
+    #[test]
+    fn terminal_expansion_plan_covers_occurrences_defaults_multiline_and_safety() {
+        let plan = |body: &str, line_by_line: bool, bp: bool| {
+            let mut record = SnippetRecord::new("test", body);
+            record.send_line_by_line = line_by_line;
+            terminal_expansion_plan(&record, bp)
+        };
+
+        // Single line, 0 placeholders
+        assert_eq!(
+            plan("docker ps", false, false),
+            TerminalExpansionPlan::Inline {
+                text: "docker ps".into(),
+                cursor_left: 0
+            }
+        );
+
+        // Single line, 1 placeholder at end (no default / with default)
+        assert_eq!(
+            plan("docker logs {{name}}", false, false),
+            TerminalExpansionPlan::Inline {
+                text: "docker logs ".into(),
+                cursor_left: 0
+            }
+        );
+        assert_eq!(
+            plan("docker logs {{name:web}}", false, false),
+            TerminalExpansionPlan::Inline {
+                text: "docker logs web".into(),
+                cursor_left: 0
+            }
+        );
+
+        // Single line, 1 placeholder in the middle (no default / with default, Unicode suffix)
+        assert_eq!(
+            plan("grep {{pat}} app.log", false, false),
+            TerminalExpansionPlan::Inline {
+                text: "grep  app.log".into(),
+                cursor_left: 8
+            }
+        );
+        assert_eq!(
+            plan("grep {{pat:error}} app.log", false, false),
+            TerminalExpansionPlan::Inline {
+                text: "grep error app.log".into(),
+                cursor_left: 8
+            }
+        );
+        assert_eq!(
+            plan("echo {{msg}} 中文", false, false),
+            TerminalExpansionPlan::Inline {
+                text: "echo  中文".into(),
+                cursor_left: 3
+            }
+        );
+        assert_eq!(
+            plan("echo {{msg:嗨}} 🐦!", false, false),
+            TerminalExpansionPlan::Inline {
+                text: "echo 嗨 🐦!".into(),
+                cursor_left: 3
+            }
+        );
+
+        // Repeated same placeholder name -> 2 occurrences -> Popover
+        assert_eq!(
+            plan("cp {{file}} {{file}}.bak", false, true),
+            TerminalExpansionPlan::Popover
+        );
+
+        // Two distinct placeholders -> Popover
+        assert_eq!(
+            plan("scp {{src}} {{dst}}", false, true),
+            TerminalExpansionPlan::Popover
+        );
+
+        // Multiline with placeholder on non-last line -> Popover
+        assert_eq!(
+            plan("cd {{dir}}\nls -la", false, true),
+            TerminalExpansionPlan::Popover
+        );
+        assert_eq!(
+            plan("echo {{x}}\n", false, true),
+            TerminalExpansionPlan::Popover
+        );
+
+        // Multiline with 2 placeholders on last line -> Popover
+        assert_eq!(
+            plan("set -e\ncp {{a}} {{b}}", false, true),
+            TerminalExpansionPlan::Popover
+        );
+
+        // Multiline with 0 or 1 placeholder on last line (bracketed paste on vs off)
+        assert_eq!(
+            plan("set -e\r\nls -la", false, true),
+            TerminalExpansionPlan::Inline {
+                text: "set -e\nls -la".into(),
+                cursor_left: 0
+            }
+        );
+        assert_eq!(
+            plan("set -e\nls -la", false, false),
+            TerminalExpansionPlan::Popover
+        );
+        assert_eq!(
+            plan("set -e\ngrep {{pat:ok}} app.log", false, true),
+            TerminalExpansionPlan::Inline {
+                text: "set -e\ngrep ok app.log".into(),
+                cursor_left: 8
+            }
+        );
+        assert_eq!(
+            plan("set -e\ngrep {{pat:ok}} app.log", false, false),
+            TerminalExpansionPlan::Popover
+        );
+
+        // Multiline with send_line_by_line
+        assert_eq!(
+            plan("echo 1\necho 2", true, false),
+            TerminalExpansionPlan::ConfirmLines
+        );
+        assert_eq!(
+            plan("echo 1\necho 2", true, true),
+            TerminalExpansionPlan::ConfirmLines
+        );
+        assert_eq!(
+            plan("echo 1\necho {{msg}}", true, true),
+            TerminalExpansionPlan::Popover
+        );
+
+        // Unsafe control characters & tab without bracketed paste
+        assert_eq!(
+            plan("echo hi\x03", false, true),
+            TerminalExpansionPlan::Popover
+        );
+        assert_eq!(
+            plan("echo {{x:a\x03b}}", false, true),
+            TerminalExpansionPlan::Popover
+        );
+        assert_eq!(
+            plan("echo\t{{x}}", false, false),
+            TerminalExpansionPlan::Popover
+        );
+        assert_eq!(
+            plan("echo\t{{x}}", false, true),
+            TerminalExpansionPlan::Inline {
+                text: "echo\t".into(),
+                cursor_left: 0
+            }
+        );
     }
 }

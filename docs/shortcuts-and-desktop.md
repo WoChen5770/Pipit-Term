@@ -32,6 +32,10 @@ Expanded sidebar menu labels, including Hosts, Recent, and Settings, use bold te
 
 In the Notes and Snippets libraries, right-click pin and favorite actions preserve unsaved edits. If the record has changed elsewhere, saving reports a conflict and keeps the draft for review. Markdown exports support mixed Chinese, Latin, and emoji note titles.
 
+When typing a snippet trigger and pressing <kbd>Tab</kbd> in a terminal, snippets with placeholders only on the last line (at most one occurrence, and safe for the shell's paste mode when multiline without line-by-line send) expand inline with the cursor placed directly at that placeholder (or at the end of its default value). Snippets with multiple occurrences or non-last-line placeholders open an in-terminal parameter popover (<kbd>Tab</kbd> to cycle fields, <kbd>Enter</kbd> to insert, <kbd>Esc</kbd> to cancel) without leaving the active session.
+
+The parameter popover handles keys while it has focus in its source session and closes when you navigate away. Line-by-line confirmation and sending preserve the text before and after the trigger.
+
 ---
 
 ## Remote Desktop (RDP) Clipboard & Shortcuts

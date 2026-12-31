@@ -587,6 +587,18 @@ impl TerminalSession {
         range: std::ops::Range<usize>,
         replacement: &str,
     ) -> CoreResult<()> {
+        self.replace_shell_token_with_cursor_left(expected, range, replacement, 0)
+    }
+
+    /// Replace an already echoed ASCII trigger in the source PTY and optionally move
+    /// the cursor left by `cursor_left` Unicode scalar characters after pasting.
+    pub fn replace_shell_token_with_cursor_left(
+        &self,
+        expected: &crate::ShellInputContext,
+        range: std::ops::Range<usize>,
+        replacement: &str,
+        cursor_left: usize,
+    ) -> CoreResult<()> {
         let replacement = replacement.replace("\r\n", "\n").replace('\r', "\n");
         let modes = self.engine.modes();
         if replacement.contains(['\n', '\t']) && !modes.bracketed_paste {
@@ -615,11 +627,14 @@ impl TerminalSession {
         }
         let mut bytes = vec![0x7f; range.len()];
         bytes.extend(crate::encode_paste(&replacement, modes));
+        for _ in 0..cursor_left {
+            bytes.extend_from_slice(b"\x1b[D");
+        }
         let encoded = self.encoding().encode(
             std::str::from_utf8(&bytes).map_err(|e| CoreError::Unsupported(e.to_string()))?,
         )?;
         self.write_transport(&encoded)?;
-        tracker.replaced(expected, range, &replacement);
+        tracker.replaced_with_cursor_left(expected, range, &replacement, cursor_left);
         self.set_scroll_paused(false);
         self.engine.clear_selection();
         self.mark_dirty();
@@ -814,6 +829,75 @@ mod tests {
         assert_eq!(transport.writes.lock().last().unwrap(), &encoded);
         assert_eq!(transport.writes.lock().len(), before + 1);
         assert!(session.pending_submission.lock().is_none());
+    }
+
+    #[tokio::test]
+    async fn replace_shell_token_with_cursor_left_places_left_arrows_outside_paste() {
+        let transport = Arc::new(ManualShell {
+            writes: Mutex::new(Vec::new()),
+        });
+        let session = TerminalSession::spawn(
+            SessionId::new(),
+            transport.clone(),
+            TerminalSize::default(),
+            100,
+            Default::default(),
+            Arc::new(SessionRegistry::new()),
+            &TokioHandle::current(),
+        );
+        // Single-line without bracketed paste
+        session
+            .engine
+            .feed_bytes(b"\x1b]133;A\x07host$ \x1b]133;B\x07");
+        session.write_input(b"gr").unwrap();
+        session.engine.feed_bytes(b"gr");
+        let expected = session.editable_input_context().unwrap();
+        session
+            .replace_shell_token_with_cursor_left(&expected, 0..2, "grep  中文", 3)
+            .unwrap();
+        let mut bytes = vec![0x7f; 2];
+        bytes.extend_from_slice("grep  中文".as_bytes());
+        bytes.extend_from_slice(b"\x1b[D\x1b[D\x1b[D");
+        assert_eq!(transport.writes.lock().last().unwrap(), &bytes);
+
+        // Tracker stays synchronized after cursor-left replacement (" 中文" is 5 display cols)
+        session
+            .engine
+            .feed_bytes(b"\x08\x08grep  \xe4\xb8\xad\xe6\x96\x87\x1b[5D");
+        let tracked = session.editable_input_context().unwrap();
+        assert_eq!(tracked.text, "grep  中文");
+        assert_eq!(tracked.cursor, "grep ".len());
+
+        // Multiline with bracketed paste keeps \x1b[D outside \x1b[201~
+        session
+            .engine
+            .feed_bytes(b"\r\n\x1b[?2004h\x1b]133;A\x07host$ \x1b]133;B\x07");
+        session.write_input(b"ml").unwrap();
+        session.engine.feed_bytes(b"ml");
+        let expected_ml = session.editable_input_context().unwrap();
+        session
+            .replace_shell_token_with_cursor_left(&expected_ml, 0..2, "set -e\ngrep ok .log", 5)
+            .unwrap();
+        let mut ml_bytes = vec![0x7f; 2];
+        ml_bytes.extend_from_slice(b"\x1b[200~set -e\ngrep ok .log\x1b[201~");
+        for _ in 0..5 {
+            ml_bytes.extend_from_slice(b"\x1b[D");
+        }
+        assert_eq!(transport.writes.lock().last().unwrap(), &ml_bytes);
+
+        // cursor_left == 0 emits no arrow keys
+        session
+            .engine
+            .feed_bytes(b"\r\n\x1b[?2004l\x1b]133;A\x07host$ \x1b]133;B\x07");
+        session.write_input(b"ls").unwrap();
+        session.engine.feed_bytes(b"ls");
+        let expected_end = session.editable_input_context().unwrap();
+        session
+            .replace_shell_token_with_cursor_left(&expected_end, 0..2, "ls -la", 0)
+            .unwrap();
+        let mut end_bytes = vec![0x7f; 2];
+        end_bytes.extend_from_slice(b"ls -la");
+        assert_eq!(transport.writes.lock().last().unwrap(), &end_bytes);
     }
 
     #[tokio::test]

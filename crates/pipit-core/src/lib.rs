@@ -18,8 +18,8 @@ pub mod snippets;
 pub use notes::{NoteFolder, NoteRecord};
 pub use snippets::{
     LineEnding, SnippetSendAction, SnippetSendPlan, SnippetTriggerError, SnippetTriggerIndex,
-    byte_offset_to_utf16, is_multiline, normalize_snippet_trigger, snippet_token_before_cursor,
-    utf16_offset_to_byte,
+    TerminalExpansionPlan, byte_offset_to_utf16, is_multiline, normalize_snippet_trigger,
+    snippet_token_before_cursor, terminal_expansion_plan, utf16_offset_to_byte,
 };
 pub mod command_history;
 mod portable;
